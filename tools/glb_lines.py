@@ -1,0 +1,128 @@
+"""Append polylines to a finished GLB as glTF LINES primitives.
+
+Blender's glTF exporter has no option for lines and silently drops a mesh that
+has no faces, so wire centerlines cannot pass through it. They are written
+here instead, into the same file the exporter produced.
+"""
+
+import json
+import struct
+from pathlib import Path
+
+MAGIC = 0x46546C67
+JSON_KIND = b"JSON"
+BIN_KIND = b"BIN\x00"
+FLOAT = 5126
+UINT = 5125
+USHORT = 5123
+LINES = 1
+TRIANGLES = 4
+
+
+def _split(data):
+    magic, _, total = struct.unpack("<III", data[:12])
+    if magic != MAGIC:
+        raise ValueError("not a GLB file")
+    chunks = {}
+    offset = 12
+    while offset < total:
+        length, kind = struct.unpack("<I4s", data[offset:offset + 8])
+        chunks[kind] = data[offset + 8:offset + 8 + length]
+        offset += 8 + length
+    return chunks
+
+
+def _pad(buffer, alignment=4):
+    while len(buffer) % alignment:
+        buffer += b"\x00"
+    return buffer
+
+
+def _assemble(document, binary):
+    text = json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    while len(text) % 4:
+        text += b" "
+    binary = _pad(binary)
+    total = 12 + 8 + len(text) + (8 + len(binary) if binary else 0)
+    out = struct.pack("<III", MAGIC, 2, total)
+    out += struct.pack("<I4s", len(text), JSON_KIND) + text
+    if binary:
+        out += struct.pack("<I4s", len(binary), BIN_KIND) + binary
+    return out
+
+
+def append_lines(path, lines, mode=LINES):
+    """Add one mesh per entry of `lines` to the GLB at `path`.
+
+    Each entry is {"name", "points", "edges", "parent", "extras"}, where
+    "edges" holds index tuples: pairs for LINES, triples for TRIANGLES. Points
+    are glTF-space coordinates; this function does no axis conversion.
+    """
+    path = Path(path)
+    chunks = _split(path.read_bytes())
+    document = json.loads(chunks[JSON_KIND].decode("utf-8"))
+    binary = bytearray(chunks.get(BIN_KIND, b""))
+
+    document.setdefault("accessors", [])
+    document.setdefault("bufferViews", [])
+    document.setdefault("meshes", [])
+    document.setdefault("nodes", [])
+    buffers = document.setdefault("buffers", [{"byteLength": 0}])
+    index_of = {node.get("name"): i for i, node in enumerate(document["nodes"])}
+
+    def add_view(payload, alignment=4):
+        while len(binary) % alignment:
+            binary.append(0)
+        offset = len(binary)
+        binary.extend(payload)
+        document["bufferViews"].append(
+            {"buffer": 0, "byteOffset": offset, "byteLength": len(payload)})
+        return len(document["bufferViews"]) - 1
+
+    added = 0
+    for line in lines:
+        points = line["points"]
+        edges = line["edges"]
+        if len(points) < 2 or not edges:
+            continue
+        flat = b"".join(struct.pack("<3f", *p) for p in points)
+        position = add_view(flat)
+        document["accessors"].append({
+            "bufferView": position, "componentType": FLOAT, "count": len(points),
+            "type": "VEC3",
+            "min": [min(p[i] for p in points) for i in range(3)],
+            "max": [max(p[i] for p in points) for i in range(3)],
+        })
+        position_accessor = len(document["accessors"]) - 1
+
+        small = len(points) <= 0xFFFF
+        fmt = "<H" if small else "<I"
+        payload = b"".join(struct.pack(fmt, i) for face in edges for i in face)
+        indices = add_view(payload, 2 if small else 4)
+        document["accessors"].append({
+            "bufferView": indices, "componentType": USHORT if small else UINT,
+            "count": sum(len(face) for face in edges), "type": "SCALAR",
+        })
+        index_accessor = len(document["accessors"]) - 1
+
+        document["meshes"].append({
+            "name": line["name"],
+            "primitives": [{"attributes": {"POSITION": position_accessor},
+                            "indices": index_accessor, "mode": mode}],
+        })
+        node = {"name": line["name"], "mesh": len(document["meshes"]) - 1}
+        if line.get("extras"):
+            node["extras"] = line["extras"]
+        document["nodes"].append(node)
+        child = len(document["nodes"]) - 1
+
+        parent = index_of.get(line.get("parent"))
+        if parent is None:
+            document["scenes"][0].setdefault("nodes", []).append(child)
+        else:
+            document["nodes"][parent].setdefault("children", []).append(child)
+        added += 1
+
+    buffers[0]["byteLength"] = len(_pad(bytes(binary)))
+    path.write_bytes(_assemble(document, bytes(binary)))
+    return added

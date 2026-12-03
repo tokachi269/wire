@@ -10,6 +10,18 @@ import sys
 from pathlib import Path
 
 import bpy
+from mathutils import Matrix
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import glb_lines
+
+WIRING = "配線案"
+EDGE_ONLY = "辺だけ出力"
+PARTS_ONLY = "部品だけ出力"
+RADIUS = "線の半径 (m)"
+# Blender is Z-up and the export runs with export_yup, which converts every
+# node transform. Appended geometry has to be converted the same way.
+TO_YUP = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)))
 
 
 def export_fittings(output):
@@ -20,9 +32,14 @@ def export_fittings(output):
     roots = [obj for obj in objects if obj.parent not in objects]
     if not roots or any(obj.type != "EMPTY" or not obj.name.endswith("_ROOT") for obj in roots):
         raise ValueError("Each pattern must have one top-level *_ROOT Empty")
-    bpy.ops.object.select_all(action="DESELECT")
+    # bpy.ops.object.select_all has no valid context in background mode.
+    view_layer = bpy.context.view_layer
+    for obj in view_layer.objects:
+        obj.select_set(False)
     for obj in objects:
-        obj.select_set(True)
+        if obj.name in view_layer.objects:
+            obj.select_set(True)
+    view_layer.objects.active = roots[0]
     output = Path(output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.export_scene.gltf(
@@ -35,6 +52,105 @@ def export_fittings(output):
         export_cameras=False,
         export_lights=False,
     )
+    count = glb_lines.append_lines(output, collect_wiring(roots[0]))
+    print(f"appended {count} wire polylines as LINES")
+    parts = collect_parts(roots[0])
+    made = glb_lines.append_lines(output, parts, glb_lines.TRIANGLES)
+    print(f"appended {made} faced part meshes as TRIANGLES")
+
+
+def socket_value(modifier, name, value=None):
+    item = next((i for i in modifier.node_group.interface.items_tree
+                 if getattr(i, "in_out", "") == "INPUT" and i.name == name), None)
+    if item is None:
+        return None
+    entry = modifier.properties.inputs[item.identifier]
+    if value is not None:
+        entry["value"] = value
+    return entry["value"]
+
+
+def collect_wiring(root):
+    """Read the wiring drafts as polylines in the pattern root's frame."""
+    collection = bpy.data.collections.get(WIRING)
+    if collection is None:
+        return []
+    restore = []
+    for obj in collection.all_objects:
+        for modifier in obj.modifiers:
+            if modifier.type == "NODES" and modifier.node_group:
+                before = socket_value(modifier, EDGE_ONLY)
+                if before is False:
+                    socket_value(modifier, EDGE_ONLY, True)
+                    restore.append((modifier, before))
+        obj.update_tag()
+
+    lines = []
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    depsgraph.update()
+    local = TO_YUP @ root.matrix_world.inverted()
+    for obj in sorted(collection.all_objects, key=lambda o: o.name):
+        evaluated = obj.evaluated_get(depsgraph)
+        mesh = evaluated.to_mesh()
+        matrix = local @ obj.matrix_world
+        if mesh.polygons:
+            raise ValueError(f"{obj.name} still exports faces; {EDGE_ONLY} did not apply")
+        radius = next((socket_value(m, RADIUS) for m in obj.modifiers
+                       if m.type == "NODES" and m.node_group), None)
+        lines.append({
+            "name": obj.name,
+            "points": [tuple(matrix @ v.co) for v in mesh.vertices],
+            "edges": [tuple(e.vertices) for e in mesh.edges],
+            "parent": root.name,
+            "extras": {"wire_radius_m": radius} if radius is not None else None,
+        })
+        evaluated.to_mesh_clear()
+
+    for modifier, before in restore:
+        socket_value(modifier, EDGE_ONLY, before)
+    return lines
+
+
+def collect_parts(root):
+    """Read the faced parts of the wiring: sheath tubes, clips and covers."""
+    collection = bpy.data.collections.get(WIRING)
+    if collection is None:
+        return []
+    touched = []
+    for obj in collection.all_objects:
+        for modifier in obj.modifiers:
+            if modifier.type != "NODES" or not modifier.node_group:
+                continue
+            if socket_value(modifier, PARTS_ONLY) is None:
+                continue
+            socket_value(modifier, PARTS_ONLY, True)
+            socket_value(modifier, EDGE_ONLY, False)
+            touched.append(modifier)
+        obj.update_tag()
+
+    meshes = []
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    depsgraph.update()
+    local = TO_YUP @ root.matrix_world.inverted()
+    for obj in sorted(collection.all_objects, key=lambda o: o.name):
+        evaluated = obj.evaluated_get(depsgraph)
+        mesh = evaluated.to_mesh()
+        # A wire with no clip and no sheath evaluates to nothing in this mode.
+        if mesh is not None and mesh.polygons:
+            mesh.calc_loop_triangles()
+            matrix = local @ obj.matrix_world
+            meshes.append({
+                "name": f"{obj.name} 部品",
+                "points": [tuple(matrix @ v.co) for v in mesh.vertices],
+                "edges": [tuple(t.vertices) for t in mesh.loop_triangles],
+                "parent": root.name,
+                "extras": None,
+            })
+        evaluated.to_mesh_clear()
+
+    for modifier in touched:
+        socket_value(modifier, PARTS_ONLY, False)
+    return meshes
 
 
 if __name__ == "__main__":

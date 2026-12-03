@@ -204,11 +204,13 @@ describe("model asset cache", () => {
       "connect_hv_0", "connect_hv_1", "connect_lv_0", "connect_lv_1", "connect_lv_2"
     ]);
     const [hv0, , lv0] = transformer.sockets;
-    expect(hv0.positionX).toBeCloseTo(0.2292666666666667, 6);
-    expect(hv0.positionY).toBeCloseTo(-0.125, 6);
-    expect(hv0.positionZ).toBeCloseTo(0.655, 6);
-    expect(hv0.directionX).toBeCloseTo(-0.330350, 5);
-    expect(hv0.directionZ).toBeCloseTo(0.943858, 5);
+    // connect_hv_0 was re-aimed to leave along the authored HV lead, which the
+    // hv_lead_ref markers follow, instead of straight up off the tank.
+    expect(hv0.positionX).toBeCloseTo(0.219802529, 6);
+    expect(hv0.positionY).toBeCloseTo(-0.170587957, 6);
+    expect(hv0.positionZ).toBeCloseTo(0.696918964, 6);
+    expect(hv0.directionX).toBeCloseTo(-0.607849, 5);
+    expect(hv0.directionY).toBeCloseTo(0.792931, 5);
     expect(lv0.positionX).toBeCloseTo(0.3292666666666667, 6);
     expect(lv0.positionY).toBeCloseTo(-0.1, 6);
     expect(lv0.positionZ).toBeCloseTo(0, 6);
@@ -230,14 +232,21 @@ describe("model asset cache", () => {
     expect(left.geometry).toBe(right.geometry);
     expect(left.material).toBe(right.material);
     const armBounds = new THREE.Box3().setFromObject(left);
-    expect(armBounds.min.x).toBeCloseTo(-0.25, 6);
-    expect(armBounds.max.x).toBeCloseTo(1.25, 6);
+    // The arms keep their 1.5 m length but hang further out on the line side.
+    expect(armBounds.min.x).toBeCloseTo(-0.116385, 6);
+    expect(armBounds.max.x).toBeCloseTo(1.383615, 6);
     expect(armBounds.max.z).toBeCloseTo(0, 6);
     const insulator = transformer.source.getObjectByName("arm_insulator")!;
     expect(new THREE.Box3().setFromObject(insulator).min.z).toBeCloseTo(0, 6);
   });
 
   it("keeps authored child edits and sockets while excluding the root display transform", async () => {
+    // The authored socket position is asserted elsewhere. This reads it back
+    // so that moving a socket in Blender does not fail the edit logic too.
+    const authored = await new ModelAssetCache(async () => await readFittings())
+      .load("poleTransformerM01");
+    const before = authored.sockets.find((entry) => entry.name === "connect_hv_0")!;
+
     const source = await readFittings();
     const root = source.getObjectByName("transformer_m_01_ROOT")!;
     root.position.set(12, 5, -3);
@@ -248,10 +257,10 @@ describe("model asset cache", () => {
     root.getObjectByName("connect_hv_0")!.name = "External HV connector";
     const asset = await new ModelAssetCache(async () => source).load("poleTransformerM01");
     const socket = asset.sockets.find((entry) => entry.name === "connect_hv_0")!;
-    expect(socket.positionX).toBeCloseTo(0.2292666666666667 + 0.15, 6);
+    expect(socket.positionX).toBeCloseTo(before.positionX + 0.15, 6);
     const arm = asset.source.getObjectByName("support_left")!;
     const position = new THREE.Vector3().setFromMatrixPosition(arm.matrixWorld);
-    expect(position.x).toBeCloseTo(0.5, 6);
+    expect(position.x).toBeCloseTo(0.633615, 6);
     expect(root.position.x).toBe(12);
     expect(root.scale.x).toBe(2);
   });

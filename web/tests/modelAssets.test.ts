@@ -190,6 +190,21 @@ describe("model asset cache", () => {
     expect(lowVoltage.parts[0].sockets[0].positionZ).toBeCloseTo(0, 12);
     expect(lowVoltage.wireSocket).toEqual({ partId: 1, socketName: "wire" });
   });
+  it("turns the shipped fixed-wire lines into meshes under the transformer", async () => {
+    const cache = new ModelAssetCache(async () => readFittings());
+    const asset = await cache.load("poleTransformerM01");
+    const wires: THREE.Object3D[] = [];
+    asset.source.traverse((node) => { if (node.userData.wire_radius_m !== undefined) wires.push(node); });
+    expect(wires.length).toBeGreaterThan(0);
+    for (const wire of wires) {
+      expect(wire).toBeInstanceOf(THREE.Group);
+      expect(wire.children.length).toBeGreaterThan(0);
+      for (const run of wire.children) {
+        expect(run).toBeInstanceOf(THREE.Mesh);
+        expect((run as THREE.Mesh).geometry.getIndex()!.count).toBeGreaterThan(0);
+      }
+    }
+  });
   it("reads the transformer's wire sockets out of the shipped GLB", async () => {
     const cache = new ModelAssetCache(async (url) => {
       return url.endsWith("pole_fittings.glb") ? readFittings() : fixtureScene();

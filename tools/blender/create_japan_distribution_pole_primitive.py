@@ -2,7 +2,7 @@
 
 Run with Blender:
 
-  blender --background --python tools/create_japan_distribution_pole_primitive.py -- ^
+  blender --background --python tools/blender/create_japan_distribution_pole_primitive.py -- ^
     --out-dir assets/generated/japan_distribution_pole_primitive_v0
 
 The default output is an editable .blend. Use --export-glb only when a quick

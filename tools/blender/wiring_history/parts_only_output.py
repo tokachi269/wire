@@ -7,7 +7,7 @@ mode, which the export uses for its second pass.
 
 Run with Blender, from the repository root:
   blender --background --factory-startup assets/pole_fittings.blend \
-      --python tools/parts_only_output.py -- --output assets/pole_fittings.blend
+      --python tools/blender/wiring_history/parts_only_output.py -- --output assets/pole_fittings.blend
 """
 
 import argparse

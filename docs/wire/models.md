@@ -79,7 +79,7 @@ model assembly更新時は、既存の更新操作がmodel instanceとvisual cur
 
 beltは円環1つなので配置高さの`pole_radius_at_height_m`へradial scaleできる。変圧器のバンドは電柱とタンクの両方を1周する閉ループであり、2つの円の共通接線で形が決まるため、単一transformでは電柱径に追従しない。したがってバンドは焼き込みとし、fit modeは`kRigid`に限定する。
 
-- バンド形状と各部品の相対位置は`assets/pole_fittings.blend`内に保持する。`tools/export_fittings.py`は編集済みのCollectionを書き出すだけで、形状や座標を再生成しない。
+- バンド形状と各部品の相対位置は`assets/pole_fittings.blend`内に保持する。`tools/blender/export_fittings.py`は編集済みのCollectionを書き出すだけで、形状や座標を再生成しない。
 - 取付高さ7.26mは既存のCore配置入力としてadapterに残す。パターンROOTのlocal原点をその取付高さの電柱軸へ置く。バンドはこの高さの公称径向けのrigid meshであり、取付高さや柱径が大きく変わる場合の自動fitはしない。
 - 取付高さが公称から1m動いても電柱半径の差は7mm程度で、バンドの板厚と同程度に収まる。高さ別assetは持たない。
 - 固定支持腕はGLB内の別nodeとして保持し、左右でMeshデータを共有する。可変rowの腕金は既存Coreのassemblyに残す。

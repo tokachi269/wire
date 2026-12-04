@@ -9,7 +9,7 @@ rewrites those pointers to the copies.
 
 Run with Blender, from the repository root:
   blender --background --factory-startup assets/pole_fittings.blend \
-      --python tools/duplicate_pattern.py -- --name transformer_m_02 \
+      --python tools/blender/duplicate_pattern.py -- --name transformer_m_02 \
       --output exports/pole_fittings_two_patterns.blend
 """
 

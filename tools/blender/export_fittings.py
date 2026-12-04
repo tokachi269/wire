@@ -1,7 +1,7 @@
 """Export the edited Fittings collection without generating or placing parts.
 
 Run with Blender, from the repository root:
-  blender --background --factory-startup assets/pole_fittings.blend --python tools/export_fittings.py
+  blender --background --factory-startup assets/pole_fittings.blend --python tools/blender/export_fittings.py
 Use -- --output path/to/file.glb for a separate verification export.
 """
 
@@ -154,7 +154,7 @@ def collect_parts(root):
 
 
 if __name__ == "__main__":
-    repo = Path(__file__).resolve().parents[1]
+    repo = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=repo / "web/src/assets/pole_fittings.glb")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])

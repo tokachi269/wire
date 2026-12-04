@@ -9,7 +9,7 @@ and doubled the number of clips.
 
 Run with Blender, from the repository root:
   blender --background --factory-startup assets/pole_fittings.blend \
-      --python tools/clips_on_every_branch.py -- --output assets/pole_fittings.blend
+      --python tools/blender/wiring_history/clips_on_every_branch.py -- --output assets/pole_fittings.blend
 """
 
 import argparse

@@ -8,7 +8,7 @@ through unswept so the export keeps working.
 
 Run with Blender, from the repository root:
   blender --background --factory-startup assets/pole_fittings.blend \
-      --python tools/sheath_tube.py -- --output assets/pole_fittings.blend
+      --python tools/blender/wiring_history/sheath_tube.py -- --output assets/pole_fittings.blend
 """
 
 import argparse

@@ -21,6 +21,8 @@ M01の固定部品は`assets/pole_fittings.blend`にまとめ、電柱軸上のR
 
 被覆・分岐・撚り線・結束を編集する例は [pole_wiring.blend](../../assets/wiring/pole_wiring.blend) にある。シーンを「配線編集例」「派生例　撚り線をほぐす」「機材上　M01の配線」に切り替えて使う。区間と部品を指定する手順はファイル内のテキスト「このファイルの使い方」にある。
 
+「配線エディター」を有効にすると、編集モードの3Dビューで `N` →「配線」から選択辺のタイプと本数を変更できる。途中の頂点を `E` で押し出した直後に「この線を幹にする」を押すと、押し出した線から元の2辺へ分岐する。配布用ZIPはリポジトリ直下で `blender --background --factory-startup --command extension build --source-dir tools/blender` を実行して作り、Blenderのプリファレンスの「ディスクからインストール」で開く。
+
 機材に取り付けた例の [GLB](../../assets/wiring/pole_wiring.glb) は、リポジトリのルートから次のコマンドで再出力できる。
 
 ```sh

@@ -193,19 +193,25 @@ def guides():
     q=t.sample(geo,p,other);way=t.vec("NORMALIZE",t.vec("SUBTRACT",q,p))
     parent=t.eq(other,t.attr("wg_parent"));is_tube=t.eq(t.attr("wg_kind"),4)
     tube_count=t.acc(is_tube,vid);one_tube=t.eq(tube_count,1)
-    eligible=t.pick("BOOLEAN",one_tube,t.calc("SUBTRACT",1,is_tube),t.calc("SUBTRACT",1,parent))
+    chosen=t.attr("wire_main_edge")
+    match=t.calc("MULTIPLY",t.calc("GREATER_THAN",chosen,0),t.eq(t.attr("wire_edge_id"),chosen))
+    explicit=t.calc("MULTIPLY",t.calc("GREATER_THAN",t.attr("wg_degree"),2.5),t.eq(t.acc(match,vid),1))
+    parent=t.pick("BOOLEAN",explicit,match,parent)
+    # An explicit non-sheath entry also takes precedence over the sheath tangent.
+    shell_entry=t.calc("MULTIPLY",one_tube,t.pick("BOOLEAN",explicit,t.acc(t.calc("MULTIPLY",match,is_tube),vid),True))
+    eligible=t.pick("BOOLEAN",shell_entry,t.calc("SUBTRACT",1,is_tube),t.calc("SUBTRACT",1,parent))
     cnt=t.attr("wg_count");eligible_count=t.calc("MULTIPLY",eligible,cnt)
     outgoing=t.acc(eligible_count,vid)
     incoming=t.acc(t.calc("MULTIPLY",cnt,parent),vid)
-    slots=t.pick("INT",one_tube,outgoing,t.pick("INT",t.calc("GREATER_THAN",incoming,.5),incoming,outgoing))
+    slots=t.pick("INT",shell_entry,outgoing,t.pick("INT",t.calc("GREATER_THAN",incoming,.5),incoming,outgoing))
     base=t.pick("INT",eligible,t.acc(eligible_count,vid,"INT","Trailing"),0)
     d=t.attr("wg_degree")
     tangent=t.acc(t.vec("SCALE",way,t.pick("FLOAT",parent,-1,1)),vid,"FLOAT_VECTOR")
     into=t.acc(t.vec("SCALE",way,t.calc("MULTIPLY",parent,-1)),vid,"FLOAT_VECTOR")
     shell_axis=t.acc(t.vec("SCALE",way,t.calc("MULTIPLY",is_tube,-1)),vid,"FLOAT_VECTOR")
     generic=t.pick("VECTOR",t.calc("MULTIPLY",t.calc("GREATER_THAN",d,2.5),t.calc("GREATER_THAN",incoming,.5)),into,tangent)
-    axis=t.vec("NORMALIZE",t.pick("VECTOR",one_tube,shell_axis,generic))
-    sign=t.pick("FLOAT",one_tube,t.pick("FLOAT",is_tube,-1,1),t.pick("FLOAT",parent,-1,1))
+    axis=t.vec("NORMALIZE",t.pick("VECTOR",shell_entry,shell_axis,generic))
+    sign=t.pick("FLOAT",shell_entry,t.pick("FLOAT",is_tube,-1,1),t.pick("FLOAT",parent,-1,1))
     away=t.vec("SCALE",axis,sign)
     code=t.calc("MULTIPLY_ADD",t.attr("wg_kind"),16,cnt)
     same=t.eq(t.acc(code,vid),t.calc("MULTIPLY",code,2))
@@ -248,6 +254,7 @@ def guides():
         handle=t.vec("ADD",p,t.vec("SCALE",t.attr("wp_dir","FLOAT_VECTOR"),t.attr("wp_len","FLOAT")))
         t.set(at,Curve=geom,Selection=t.calc("MULTIPLY",active,ep.outputs[0]),Position=handle);geom=at.outputs[0]
     geom=t.store(round_returns(t,geom),[("wp_section","INT",idx)],"CURVE")
+    t.g["wire_main_edge_version"]=1
     t.put(geom,next(n for n in t.g.nodes if n.type=="GROUP_OUTPUT").inputs[0])
     return t.g
 

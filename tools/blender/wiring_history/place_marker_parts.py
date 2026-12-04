@@ -7,7 +7,7 @@ the centerline's tangent.
 
 Run with Blender, from the repository root:
   blender --background --factory-startup assets/pole_fittings.blend \
-      --python tools/place_marker_parts.py -- --output assets/pole_fittings.blend
+      --python tools/blender/wiring_history/place_marker_parts.py -- --output assets/pole_fittings.blend
 """
 
 import argparse

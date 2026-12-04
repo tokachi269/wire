@@ -6,7 +6,7 @@ Edges carrying the same positions therefore produce the same shape.
 
 Run with Blender, from the repository root:
   blender --background --factory-startup assets/pole_fittings.blend \
-      --python tools/accept_edge_input.py -- --output assets/pole_fittings.blend
+      --python tools/blender/wiring_history/accept_edge_input.py -- --output assets/pole_fittings.blend
 """
 
 import argparse

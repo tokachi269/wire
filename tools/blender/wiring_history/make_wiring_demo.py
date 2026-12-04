@@ -7,7 +7,7 @@ outside 配線案 so the export ignores it.
 
 Run with Blender, from the repository root:
   blender --background --factory-startup assets/pole_fittings.blend \
-      --python tools/make_wiring_demo.py -- --output assets/pole_fittings.blend
+      --python tools/blender/wiring_history/make_wiring_demo.py -- --output assets/pole_fittings.blend
 """
 
 import argparse

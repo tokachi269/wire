@@ -91,7 +91,7 @@ export const modelAssetAdapters = {
     modelKey: "pole_body",
     url: poleBodyUrl,
     mountRule: "pole-ground",
-    // tools/create_japan_distribution_pole_primitive.py POLE settings.
+    // tools/blender/create_japan_distribution_pole_primitive.py POLE settings.
     visibleLengthM: polePrimitive.visibleHeightM,
     radialReferenceM: poleRadiusAtDistanceFromTop(polePrimitive.visibleHeightM),
     radialTopM: poleRadiusAtDistanceFromTop(0.0)

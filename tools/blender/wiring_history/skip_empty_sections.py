@@ -8,7 +8,7 @@ having points.
 
 Run with Blender, from the repository root:
   blender --background --factory-startup assets/pole_fittings.blend \
-      --python tools/skip_empty_sections.py -- --output assets/pole_fittings.blend
+      --python tools/blender/wiring_history/skip_empty_sections.py -- --output assets/pole_fittings.blend
 """
 
 import argparse

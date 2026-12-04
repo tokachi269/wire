@@ -176,9 +176,11 @@ def branch_edges(group, mesh):
 
 
 def value_socket(store):
-    """Store Named Attribute keeps one Value socket per type, all named the
-    same. Taking the first one silently wrote to the float socket and the
-    boolean never arrived."""
+    """Pick the Value socket that matches the node's data type.
+
+    Measured on Blender 5.2.2: only one socket named Value is ever present and
+    it is always enabled, so inputs["Value"] already returns the right one.
+    This is kept because it stays correct if that ever changes."""
     return next(socket for socket in store.inputs
                 if socket.name == "Value" and socket.enabled)
 

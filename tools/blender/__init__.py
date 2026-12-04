@@ -334,6 +334,37 @@ class WIRE_OT_main_edge(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class WIRE_OT_select_wobble(bpy.types.Operator):
+    bl_idname = "mesh.wire_select_wobble"
+    bl_label = "補正のある辺を選択"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, ctx):
+        obj = ctx.edit_object
+        if not guide_node(obj):
+            return {"CANCELLED"}
+        bm = bmesh.from_edit_mesh(obj.data)
+        layer = bm.edges.layers.float.get("wire_wobble")
+        corrected = [edge for edge in bm.edges if layer and edge[layer]]
+        if not corrected:
+            self.report({"INFO"}, "補正のある辺はありません")
+            return {"CANCELLED"}
+        # Vertex mode cannot show two corrected edges without the uncorrected
+        # one between them, and flushing selection upward brings it back.
+        ctx.tool_settings.mesh_select_mode = (False, True, False)
+        for vert in bm.verts:
+            vert.select = False
+        for edge in bm.edges:
+            edge.select = False
+        for edge in corrected:
+            edge.select = True
+            for vert in edge.verts:
+                vert.select = True
+        bm.select_history.clear()
+        bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+        return {"FINISHED"}
+
+
 class WIRE_PT_edit(bpy.types.Panel):
     bl_idname = "WIRE_PT_edit"
     bl_label = "配線編集"
@@ -397,7 +428,11 @@ class WIRE_PT_edit(bpy.types.Panel):
                 op.vertex = fork.index
                 op.clear = True
         header, body = layout.panel("wire_local_wobble", default_closed=True)
-        header.label(text="区間の揺らぎ")
+        # A local correction looks the same as the global setting until the
+        # edge is selected, so the count says where the exceptions are.
+        corrected = bm.edges.layers.float.get("wire_wobble")
+        exceptions = sum(1 for e in bm.edges if corrected and e[corrected]) if corrected else 0
+        header.label(text=f"区間の揺らぎ（補正 {exceptions} 辺）" if exceptions else "区間の揺らぎ")
         if body:
             layer = bm.edges.layers.float.get("wire_wobble")
             values = {round(e[layer],6) if layer else 0 for e in edges}
@@ -405,6 +440,8 @@ class WIRE_PT_edit(bpy.types.Panel):
                 body.label(text="選択中：全体設定")
             elif values:
                 body.label(text=f"選択中：{next(iter(values)):+g} m" if len(values)==1 else "選択中：複数の値")
+            if exceptions:
+                body.operator(WIRE_OT_select_wobble.bl_idname, text=f"補正のある{exceptions}辺を選択")
             body.prop(wm, "wire_wobble_offset", text="大きな揺らぎの増減")
             row = body.row(align=True)
             row.enabled = bool(edges)
@@ -412,7 +449,7 @@ class WIRE_PT_edit(bpy.types.Panel):
             row.operator(WIRE_OT_wobble.bl_idname, text="全体に戻す").offset = 0
 
 
-classes = (WIRE_OT_section, WIRE_OT_main_edge, WIRE_OT_wobble, WIRE_OT_extrude_guides, WIRE_OT_extrude_move, WIRE_PT_edit)
+classes = (WIRE_OT_section, WIRE_OT_main_edge, WIRE_OT_wobble, WIRE_OT_select_wobble, WIRE_OT_extrude_guides, WIRE_OT_extrude_move, WIRE_PT_edit)
 keymaps = []
 
 

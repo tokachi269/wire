@@ -101,6 +101,78 @@ def port_radius(t,count,r):
                   t.calc("DIVIDE",t.calc("MULTIPLY",r,1.03),t.calc("SINE",t.calc("DIVIDE",math.pi,t.calc("MAXIMUM",2,count)))),0)
 
 
+def round_returns(t, curve):
+    """Give a returning branch room for a quarter turn before it heads back."""
+    index=t.node("GeometryNodeInputIndex").outputs[0]
+    p=t.node("GeometryNodeInputPosition").outputs[0]
+    weight=t.attr("wp_turn","FLOAT")
+    end=t.node("GeometryNodeCurveEndpointSelection")
+    end.inputs["Start Size"].default_value=0
+    at_end=end.outputs[0]
+    following=t.node("GeometryNodeOffsetPointInCurve")
+    t.put(1,following.inputs["Offset"])
+    next_end=t.at(t.calc("MULTIPLY",at_end,weight),following.outputs["Point Index"],"FLOAT")
+    cut=t.calc("MAXIMUM",t.pick("FLOAT",at_end,0,weight),
+               t.calc("MULTIPLY",following.outputs["Is Valid Offset"],next_end))
+    # Keep neighboring AUTO handles at their authored-curve positions when
+    # Blender inserts a knot. Otherwise crossing 90 degrees shifts the curve.
+    preceding=t.node("GeometryNodeOffsetPointInCurve")
+    t.put(-1,preceding.inputs["Offset"])
+    prev_cut=t.at(cut,preceding.outputs["Point Index"],"FLOAT")
+    hold=t.node("GeometryNodeCurveSetHandles");hold.handle_type="FREE";hold.mode={"LEFT","RIGHT"}
+    t.set(hold,Curve=curve,Selection=t.calc("MAXIMUM",cut,t.calc("MULTIPLY",preceding.outputs["Is Valid Offset"],prev_cut)))
+    marked=t.store(hold.outputs[0],[("wp_knot","FLOAT",index)])
+    split=t.node("GeometryNodeSubdivideCurve","折り返す区間にだけ中間点を置く")
+    t.set(split,Curve=marked,Cuts=t.calc("GREATER_THAN",cut,0))
+    knot=t.attr("wp_knot","FLOAT")
+    middle=t.calc("GREATER_THAN",t.calc("FRACT",knot),.25)
+    lo=t.calc("FLOOR",knot);hi=t.calc("CEIL",knot)
+    def original(field,i,typ="FLOAT_VECTOR"):
+        return t.sample(curve,field,i,typ)
+    left_weight=original(t.pick("FLOAT",at_end,0,weight),lo,"FLOAT")
+    right_weight=original(t.pick("FLOAT",at_end,weight,0),hi,"FLOAT")
+    total=t.calc("ADD",left_weight,right_weight)
+    blend=t.calc("DIVIDE",right_weight,total)
+    influence=t.calc("MINIMUM",1,total)
+    direction=t.attr("wp_dir","FLOAT_VECTOR")
+    side=t.attr("wp_turn_side","FLOAT_VECTOR")
+    radius=t.calc("MULTIPLY",t.attr("wp_len","FLOAT"),1.05)
+    advance=t.vec("SCALE",direction,radius)
+    lateral=t.vec("SCALE",side,radius)
+    apex=t.vec("ADD",p,t.vec("ADD",advance,lateral))
+    # A quarter circle's cubic handles are 4/3*tan(pi/8) times its radius.
+    handle_ratio=4/3*math.tan(math.pi/8)
+    radial_handle=t.vec("ADD",p,t.vec("SCALE",advance,handle_ratio))
+    middle_pos=t.mix(original(apex,lo),original(apex,hi),blend)
+    handles=t.node("GeometryNodeInputCurveHandlePositions")
+    positions=[("wp_turn_pos","FLOAT_VECTOR",t.pick("VECTOR",middle,t.mix(p,middle_pos,influence),p))]
+    # The return leg spans the distance back to the authored point. Give it
+    # a longer tangent so curvature does not spike just beyond the apex.
+    for mode in ("Left","Right"):
+        target0=t.vec("ADD",apex,t.vec("SCALE",lateral,-handle_ratio if mode=="Left" else 1.5))
+        target1=t.vec("ADD",apex,t.vec("SCALE",lateral,1.5 if mode=="Left" else -handle_ratio))
+        target=t.mix(original(target0,lo),original(target1,hi),blend)
+        old=handles.outputs[mode]
+        # Subdivision halves the original root handle. Keep that exact baseline
+        # as the bend weight goes to zero, including at a reversed spline end.
+        handle=t.pick("VECTOR",middle,t.mix(old,target,influence),t.mix(old,radial_handle,weight))
+        positions.append(("wp_turn_"+mode,"FLOAT_VECTOR",handle))
+    geo=t.store(split.outputs[0],positions)
+    selected=t.calc("MAXIMUM",middle,weight)
+    free=t.node("GeometryNodeCurveSetHandles");free.handle_type="FREE";free.mode={"LEFT","RIGHT"}
+    t.set(free,Curve=geo,Selection=selected)
+    geo=t.pos(free.outputs[0],t.attr("wp_turn_pos","FLOAT_VECTOR"))
+    for mode in ("Left","Right"):
+        endpoint=t.pick("FLOAT",at_end,int(mode=="Left"),int(mode=="Right"))
+        handle=t.node("GeometryNodeSetCurveHandlePositions");handle.mode=mode.upper()
+        t.set(handle,Curve=geo,Selection=t.calc("MAXIMUM",middle,t.calc("MULTIPLY",endpoint,weight)),
+              Position=t.attr("wp_turn_"+mode,"FLOAT_VECTOR"))
+        geo=handle.outputs[0]
+    for name in ("wp_knot","wp_turn","wp_turn_side","wp_turn_pos","wp_turn_Left","wp_turn_Right"):
+        remove=t.node("GeometryNodeRemoveAttribute");t.set(remove,Geometry=geo,Name=name);geo=remove.outputs[0]
+    return geo
+
+
 def guides():
     t=group("配線ガイドの区間",[("Geometry","NodeSocketGeometry"),("線半径","NodeSocketFloat")])
     geo=t.entry.outputs["Geometry"];r=t.entry.outputs["線半径"]
@@ -139,9 +211,23 @@ def guides():
     same=t.eq(t.acc(code,vid),t.calc("MULTIPLY",code,2))
     through=t.calc("MULTIPLY",t.eq(d,2),same)
     boundary=t.calc("MULTIPLY",t.calc("SUBTRACT",1,through),t.calc("GREATER_THAN",d,1.5))
+    alignment=t.vec("DOT_PRODUCT",away,way)
+    branch=t.calc("MULTIPLY",t.calc("MULTIPLY",boundary,eligible),t.calc("SUBTRACT",1,is_tube))
+    turn=t.calc("MULTIPLY",branch,
+                t.smooth(t.calc("MULTIPLY",alignment,-1),0,.9))
+    across=t.vec("SUBTRACT",way,t.vec("SCALE",away,alignment))
+    # An axially aligned return has no authored bend plane. Ease it into the
+    # port frame, keeping small edits on either side of the axis continuous.
+    frame=t.rot(away)
+    bias=t.calc("MULTIPLY",.26,t.smooth(t.calc("MULTIPLY",-1,alignment),.88,1))
+    across=t.vec("ADD",across,t.vec("SCALE",t.rotate((0,1,0),frame),bias))
+    escape=t.calc("SUBTRACT",1,t.smooth(t.vec("LENGTH",across),0,.2))
+    across=t.vec("ADD",across,t.vec("SCALE",t.rotate((1,0,0),frame),t.calc("MULTIPLY",.2,escape)))
+    side=t.vec("SCALE",across,t.calc("DIVIDE",1,t.calc("MAXIMUM",.12,t.vec("LENGTH",across))))
     ring=t.calc("ADD",port_radius(t,slots,r),t.calc("MULTIPLY",r,1.08))
     rec=t.store(order.outputs[0],[("wp_active","BOOLEAN",boundary),("wp_axis","FLOAT_VECTOR",axis),
         ("wp_dir","FLOAT_VECTOR",away),("wp_len","FLOAT",t.calc("DIVIDE",t.vec("DISTANCE",q,p),3)),
+        ("wp_turn","FLOAT",turn),("wp_turn_side","FLOAT_VECTOR",side),
         ("wp_first","INT",base),("wp_total","INT",t.calc("MAXIMUM",1,slots)),("wp_shell","FLOAT",t.pick("FLOAT",one_tube,ring,0)),
         ("wp_key","FLOAT_VECTOR",t.xyz(vid,t.pick("INT",through,-1,t.attr("wg_edge")))),
         ("wp_kind","INT",t.attr("wg_kind")),("wp_count","INT",cnt)])
@@ -161,7 +247,7 @@ def guides():
         at=t.node("GeometryNodeSetCurveHandlePositions");at.mode=side
         handle=t.vec("ADD",p,t.vec("SCALE",t.attr("wp_dir","FLOAT_VECTOR"),t.attr("wp_len","FLOAT")))
         t.set(at,Curve=geom,Selection=t.calc("MULTIPLY",active,ep.outputs[0]),Position=handle);geom=at.outputs[0]
-    geom=t.store(geom,[("wp_section","INT",idx)],"CURVE")
+    geom=t.store(round_returns(t,geom),[("wp_section","INT",idx)],"CURVE")
     t.put(geom,next(n for n in t.g.nodes if n.type=="GROUP_OUTPUT").inputs[0])
     return t.g
 
@@ -483,6 +569,18 @@ EDITOR_SOURCE="import bpy\nimport bmesh\n\nclass WireSection(bpy.types.Operator)
 
 
 def package(add_example=True):
+    outer=bpy.data.node_groups[OUTER]
+    if BAND_WIDTH in GN(outer).entry.outputs:
+        # Refresh an already editable study without rebuilding its scenes or guides.
+        node=next(n for n in outer.nodes if n.type=="GROUP" and n.label=="辺から区間と分岐断面を取る")
+        previous=node.node_tree
+        current=guides()
+        arrange(current)
+        name=previous.name
+        previous.user_remap(current)
+        bpy.data.node_groups.remove(previous)
+        current.name=name
+        return outer
     g=build()
     for tree in [g,bpy.data.node_groups["配線ガイドの区間"]]:arrange(tree)
     tools=bpy.data.texts.get("配線編集コマンド.py") or bpy.data.texts.new("配線編集コマンド.py")

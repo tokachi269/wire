@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "wire_wiring_editor"
-version = "1.0.0"
+version = "1.1.0"
 name = "配線エディター"
 tagline = "配線ガイドの区間、本数、分岐の幹を3Dビューで編集"
 maintainer = "Wire contributors"

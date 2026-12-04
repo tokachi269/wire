@@ -175,6 +175,7 @@ def round_returns(t, curve):
 
 def guides():
     t=group("配線ガイドの区間",[("Geometry","NodeSocketGeometry"),("線半径","NodeSocketFloat")])
+    t.g.interface.new_socket(name="区間設定",in_out="OUTPUT",socket_type="NodeSocketGeometry")
     geo=t.entry.outputs["Geometry"];r=t.entry.outputs["線半径"]
     idx=t.node("GeometryNodeInputIndex").outputs[0];p=t.node("GeometryNodeInputPosition").outputs[0]
     deg=t.node("GeometryNodeInputMeshVertexNeighbors").outputs["Vertex Count"]
@@ -192,30 +193,43 @@ def guides():
     order=t.node("GeometryNodeSortElements");order.domain="POINT";t.set(order,Geometry=dup.outputs[0],**{"Sort Weight":other,"Group ID":vid})
     q=t.sample(geo,p,other);way=t.vec("NORMALIZE",t.vec("SUBTRACT",q,p))
     parent=t.eq(other,t.attr("wg_parent"));is_tube=t.eq(t.attr("wg_kind"),4)
-    tube_count=t.acc(is_tube,vid);one_tube=t.eq(tube_count,1)
     chosen=t.attr("wire_main_edge")
     match=t.calc("MULTIPLY",t.calc("GREATER_THAN",chosen,0),t.eq(t.attr("wire_edge_id"),chosen))
     explicit=t.calc("MULTIPLY",t.calc("GREATER_THAN",t.attr("wg_degree"),2.5),t.eq(t.acc(match,vid),1))
     parent=t.pick("BOOLEAN",explicit,match,parent)
+    edge_id=t.attr("wire_edge_id")
+    first=t.attr("wire_through_a");second=t.attr("wire_through_b")
+    keep=t.calc("MAXIMUM",t.eq(edge_id,first),t.eq(edge_id,second))
+    pair=t.calc("MULTIPLY",t.calc("GREATER_THAN",t.calc("MINIMUM",first,second),0),t.eq(t.acc(keep,vid),2))
+    pair=t.calc("MULTIPLY",pair,t.calc("SUBTRACT",1,explicit))
+    # Base tangents, slot counts and sheath fit on the pre-existing path.
+    # A new side tap may use its port, but cannot enlarge or rotate that port.
+    original=t.pick("BOOLEAN",pair,keep,True)
+    tube_entry=t.calc("MULTIPLY",is_tube,original)
+    one_tube=t.eq(t.acc(tube_entry,vid),1)
     # An explicit non-sheath entry also takes precedence over the sheath tangent.
     shell_entry=t.calc("MULTIPLY",one_tube,t.pick("BOOLEAN",explicit,t.acc(t.calc("MULTIPLY",match,is_tube),vid),True))
-    eligible=t.pick("BOOLEAN",shell_entry,t.calc("SUBTRACT",1,is_tube),t.calc("SUBTRACT",1,parent))
+    eligible=t.pick("BOOLEAN",shell_entry,t.calc("SUBTRACT",1,tube_entry),t.calc("SUBTRACT",1,parent))
     cnt=t.attr("wg_count");eligible_count=t.calc("MULTIPLY",eligible,cnt)
-    outgoing=t.acc(eligible_count,vid)
+    outgoing=t.acc(t.calc("MULTIPLY",eligible_count,original),vid)
     incoming=t.acc(t.calc("MULTIPLY",cnt,parent),vid)
     slots=t.pick("INT",shell_entry,outgoing,t.pick("INT",t.calc("GREATER_THAN",incoming,.5),incoming,outgoing))
-    base=t.pick("INT",eligible,t.acc(eligible_count,vid,"INT","Trailing"),0)
+    base=t.pick("INT",eligible,t.acc(t.calc("MULTIPLY",eligible_count,original),vid,"INT","Trailing"),0)
     d=t.attr("wg_degree")
-    tangent=t.acc(t.vec("SCALE",way,t.pick("FLOAT",parent,-1,1)),vid,"FLOAT_VECTOR")
+    tangent=t.acc(t.vec("SCALE",way,t.calc("MULTIPLY",original,t.pick("FLOAT",parent,-1,1))),vid,"FLOAT_VECTOR")
     into=t.acc(t.vec("SCALE",way,t.calc("MULTIPLY",parent,-1)),vid,"FLOAT_VECTOR")
-    shell_axis=t.acc(t.vec("SCALE",way,t.calc("MULTIPLY",is_tube,-1)),vid,"FLOAT_VECTOR")
-    generic=t.pick("VECTOR",t.calc("MULTIPLY",t.calc("GREATER_THAN",d,2.5),t.calc("GREATER_THAN",incoming,.5)),into,tangent)
+    shell_axis=t.acc(t.vec("SCALE",way,t.calc("MULTIPLY",tube_entry,-1)),vid,"FLOAT_VECTOR")
+    effective_degree=t.pick("INT",pair,2,d)
+    generic=t.pick("VECTOR",t.calc("MULTIPLY",t.calc("GREATER_THAN",effective_degree,2.5),t.calc("GREATER_THAN",incoming,.5)),into,tangent)
     axis=t.vec("NORMALIZE",t.pick("VECTOR",shell_entry,shell_axis,generic))
-    sign=t.pick("FLOAT",shell_entry,t.pick("FLOAT",is_tube,-1,1),t.pick("FLOAT",parent,-1,1))
+    sign=t.pick("FLOAT",shell_entry,t.pick("FLOAT",tube_entry,-1,1),t.pick("FLOAT",parent,-1,1))
     away=t.vec("SCALE",axis,sign)
     code=t.calc("MULTIPLY_ADD",t.attr("wg_kind"),16,cnt)
     same=t.eq(t.acc(code,vid),t.calc("MULTIPLY",code,2))
     through=t.calc("MULTIPLY",t.eq(d,2),same)
+    same_pair=t.eq(t.acc(t.calc("MULTIPLY",code,keep),vid),t.calc("MULTIPLY",code,2))
+    keep=t.calc("MULTIPLY",keep,pair)
+    through=t.calc("MAXIMUM",through,t.calc("MULTIPLY",keep,same_pair))
     boundary=t.calc("MULTIPLY",t.calc("SUBTRACT",1,through),t.calc("GREATER_THAN",d,1.5))
     alignment=t.vec("DOT_PRODUCT",away,way)
     branch=t.calc("MULTIPLY",t.calc("MULTIPLY",boundary,eligible),t.calc("SUBTRACT",1,is_tube))
@@ -236,12 +250,40 @@ def guides():
         ("wp_turn","FLOAT",turn),("wp_turn_side","FLOAT_VECTOR",side),
         ("wp_first","INT",base),("wp_total","INT",t.calc("MAXIMUM",1,slots)),("wp_shell","FLOAT",t.pick("FLOAT",one_tube,ring,0)),
         ("wp_key","FLOAT_VECTOR",t.xyz(vid,t.pick("INT",through,-1,t.attr("wg_edge")))),
-        ("wp_kind","INT",t.attr("wg_kind")),("wp_count","INT",cnt)])
+        ("wp_kind","INT",t.attr("wg_kind")),("wp_count","INT",cnt),("wp_noise_key","INT",t.attr("wire_noise_key"))])
     rec=t.pos(rec,t.attr("wp_key","FLOAT_VECTOR"))
     weld=t.node("GeometryNodeMergeByDistance");t.set(weld,Geometry=rec,Distance=.001)
     rec=t.pos(weld.outputs[0],t.attr("wg_pos","FLOAT_VECTOR"))
     curve=t.node("GeometryNodeMeshToCurve");t.set(curve,Mesh=rec)
-    bez=t.node("GeometryNodeCurveSplineType");bez.spline_type="BEZIER";t.put(curve.outputs[0],bez.inputs[0])
+    # If the original first tip is extended, mesh-to-curve can reverse the
+    # entire spline. Keep its original winding and the original phase origin.
+    curve_of=t.node("GeometryNodeCurveOfPoint");t.put(idx,curve_of.inputs[0])
+    group_id=curve_of.outputs[0]
+    ends_at=t.node("GeometryNodeCurveEndpointSelection");t.set(ends_at,**{"Start Size":0,"End Size":1})
+    prefix=t.attr("wire_prefix")
+    last_prefix=t.acc(t.calc("MULTIPLY",ends_at.outputs[0],prefix),group_id)
+    first_at=t.node("GeometryNodeCurveEndpointSelection");t.set(first_at,**{"Start Size":1,"End Size":0})
+    first_prefix=t.acc(t.calc("MULTIPLY",first_at.outputs[0],prefix),group_id)
+    reverse=t.node("GeometryNodeReverseCurve")
+    t.set(reverse,Curve=curve.outputs[0],Selection=t.calc("GREATER_THAN",last_prefix,first_prefix))
+    # Identify an authored span by its two vertex IDs. Crossings in physical
+    # space therefore never pick up another cable's local settings.
+    def edge_key(a,b):
+        return t.xyz(t.calc("MINIMUM",a,b),t.calc("MAXIMUM",a,b))
+    table=t.node("GeometryNodeMeshToPoints");table.mode="EDGES"
+    t.set(table,Mesh=geo,Position=edge_key(ends.outputs["Vertex Index 1"],ends.outputs["Vertex Index 2"]))
+    def neighbor(delta):
+        offset=t.node("GeometryNodeOffsetPointInCurve");t.put(delta,offset.inputs["Offset"])
+        query=edge_key(vid,t.at(vid,offset.outputs["Point Index"],"INT"))
+        nearest=t.node("GeometryNodeSampleNearest");nearest.domain="POINT"
+        t.set(nearest,Geometry=table.outputs[0],**{"Sample Position":query})
+        value=t.sample(table.outputs[0],t.attr("wire_wobble","FLOAT"),nearest.outputs[0],"FLOAT")
+        return offset.outputs["Is Valid Offset"],value
+    has_prev,prev=neighbor(-1);has_next,nxt=neighbor(1)
+    equal=t.calc("COMPARE",prev,nxt,.000001)
+    joint=t.pick("FLOAT",has_prev,t.pick("FLOAT",has_next,t.pick("FLOAT",equal,nxt,0),prev),nxt)
+    settings=t.store(reverse.outputs[0],[("wp_cursor","FLOAT",idx),("wp_after","FLOAT",nxt),("wp_joint","FLOAT",joint)])
+    bez=t.node("GeometryNodeCurveSplineType");bez.spline_type="BEZIER";t.put(settings,bez.inputs[0])
     auto=t.node("GeometryNodeCurveSetHandles");auto.handle_type="AUTO";auto.mode={"LEFT","RIGHT"};t.put(bez.outputs[0],auto.inputs[0])
     geom=auto.outputs[0]
     # A sheath end keeps its tangent even when a new edge turns a leaf into a fork.
@@ -253,10 +295,71 @@ def guides():
         at=t.node("GeometryNodeSetCurveHandlePositions");at.mode=side
         handle=t.vec("ADD",p,t.vec("SCALE",t.attr("wp_dir","FLOAT_VECTOR"),t.attr("wp_len","FLOAT")))
         t.set(at,Curve=geom,Selection=t.calc("MULTIPLY",active,ep.outputs[0]),Position=handle);geom=at.outputs[0]
-    geom=t.store(round_returns(t,geom),[("wp_section","INT",idx)],"CURVE")
-    t.g["wire_main_edge_version"]=1
-    t.put(geom,next(n for n in t.g.nodes if n.type=="GROUP_OUTPUT").inputs[0])
+    origin=t.calc("MULTIPLY",t.attr("wire_run_start"),t.node("GeometryNodeSplineParameter").outputs["Length"])
+    phase=t.calc("MULTIPLY",first_prefix,t.acc(origin,group_id,"FLOAT"))
+    geom=t.store(round_returns(t,geom),[("wp_phase","FLOAT",phase)])
+    geom=t.store(geom,[("wp_section","INT",idx)],"CURVE")
+    t.g["wire_main_edge_version"]=2
+    end=next(n for n in t.g.nodes if n.type=="GROUP_OUTPUT")
+    t.put(geom,end.inputs[0]);t.put(t.store(settings,[("wp_section","INT",idx)],"CURVE"),end.inputs["区間設定"])
     return t.g
+
+
+def edit_fields(outer):
+    """Use authored spans for local wobble and persistent procedural seeds."""
+    if outer.get("wire_edit_fields",0)>=2:return
+    t=GN(outer);guide=t.label("辺から区間と分岐断面を取る")
+    section=t.attr("wp_section")
+    # Only the random seed used a scaled section index. Marker lookup still
+    # needs the unique current spline index for its own geometry.
+    for node in list(outer.nodes):
+        if node.type!="MATH" or node.operation!="MULTIPLY":continue
+        x,y=node.inputs[:2]
+        if not (x.is_linked and not y.is_linked and y.default_value==13):continue
+        source=x.links[0].from_node
+        if source.bl_idname!="GeometryNodeInputNamedAttribute" or source.inputs["Name"].default_value!="wp_section":continue
+        key=t.attr("wp_noise_key")
+        t.put(t.pick("INT",t.calc("GREATER_THAN",key,0),t.calc("SUBTRACT",key,1),section),x)
+    cursor=t.attr("wp_cursor","FLOAT");lo=t.calc("FLOOR",cursor);hi=t.calc("CEIL",cursor)
+    frac=t.calc("FRACT",cursor);table=guide.outputs["区間設定"]
+    def read(name,i):return t.sample(table,t.attr(name,"FLOAT"),i,"FLOAT")
+    middle=read("wp_after",lo)
+    # Interpolate only within this edge. An untouched neighbor stays at zero.
+    def blend(a,b,w):return t.calc("MULTIPLY_ADD",t.calc("SUBTRACT",b,a),w,a)
+    delta=blend(read("wp_joint",lo),middle,t.smooth(frac,0,.2))
+    delta=blend(delta,read("wp_joint",hi),t.smooth(frac,.8,1))
+    coarse="大きな揺らぎ (m)"
+    t.put(t.calc("MAXIMUM",0,t.calc("ADD",t.entry.outputs[coarse],delta)),t.label("共通の中心線").inputs[coarse])
+    # Only the repeating features use the old start as their origin. Distance
+    # to an endpoint or a manually placed part stays in actual arc length.
+    def input_of(node,socket):
+        return node.inputs[socket].links[0].from_socket
+    phase=t.attr("wp_phase","FLOAT")
+    arc=input_of(t.label("guide_arc"),"Value")
+    station=input_of(t.label("tie_distance"),"Value")
+    step=input_of(station.node,1)
+    bias=t.calc("FLOORED_MODULO",phase,step)
+    local_arc=t.calc("SUBTRACT",arc,bias)
+    rotations=t.calc("SUBTRACT",arc,phase)
+    for link in list(arc.links):
+        op=link.to_node
+        if op.type!="MATH":continue
+        if op.operation=="MULTIPLY" and not op.inputs[1].is_linked:
+            t.put(rotations,link.to_socket)
+        elif op.operation=="DIVIDE" and input_of(op,1)==step:
+            t.put(local_arc,link.to_socket)
+        elif op.operation=="SUBTRACT" and op.inputs[1].is_linked:
+            other=input_of(op,1).node
+            if other.type=="MATH" and other.operation=="MULTIPLY" and other.inputs[0].is_linked and input_of(other,0)==step:
+                t.put(local_arc,link.to_socket)
+    total=t.label("guide_length").inputs["Value"].links[0].from_socket
+    for link in list(total.links):
+        n=link.to_node
+        if n.type=="MATH" and n.operation=="SUBTRACT" and n.inputs[1].is_linked:
+            if any(l.to_node.type=="MATH" and l.to_node.operation=="DIVIDE" and input_of(l.to_node,1)==step for l in n.outputs[0].links):
+                t.put(t.calc("SUBTRACT",total,bias),link.to_socket)
+    t.put(t.calc("ADD",station,bias),t.label("tie_distance").inputs["Value"])
+    outer["wire_edit_fields"]=2
 
 def strap_template():
     mesh=bpy.data.meshes.new("バンドの展開寸法")
@@ -468,6 +571,7 @@ def build():
                 slot=m.properties.inputs[clip.identifier]
                 if slot["value"]==bpy.data.objects.get("結束具［置き換え可］"):slot["value"]=None
                 obj.update_tag()
+    edit_fields(g)
     return g
 
 def sample_layout(g):
@@ -587,6 +691,7 @@ def package(add_example=True):
         previous.user_remap(current)
         bpy.data.node_groups.remove(previous)
         current.name=name
+        edit_fields(outer)
         return outer
     g=build()
     for tree in [g,bpy.data.node_groups["配線ガイドの区間"]]:arrange(tree)

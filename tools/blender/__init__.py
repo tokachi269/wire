@@ -3,8 +3,8 @@ import bpy
 from bpy.props import FloatProperty, IntProperty
 
 
-KINDS = ("単線", "密集束", "細線", "ばらけた束", "被覆", "撚り線")
-BUNDLES = {1, 3, 5}
+KINDS = ("単線", "密集束", "細線", "ばらけた束", "被覆", "撚り線", "結線")
+BUNDLES = {1, 3, 5, 6}
 
 
 def guide_node(obj):
@@ -35,7 +35,7 @@ class WIRE_OT_section(bpy.types.Operator):
     bl_idname = "mesh.wire_sidebar_section"
     bl_label = "選択区間に適用"
     bl_options = {"REGISTER", "UNDO"}
-    kind: IntProperty(default=-1, min=-1, max=5)
+    kind: IntProperty(default=-1, min=-1, max=len(KINDS) - 1)
     count: IntProperty(default=3, min=1, max=12)
 
     def execute(self, ctx):

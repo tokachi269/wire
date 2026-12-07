@@ -676,7 +676,90 @@ def arrange(group):
         n.location=(depth*225,-rows.get(depth,0));rows[depth]=rows.get(depth,0)+175+min(12,len(n.inputs))*20
 
 
-EDITOR_SOURCE="import bpy\nimport bmesh\n\nclass WireSection(bpy.types.Operator):\n    bl_idname = \"mesh.wiring_section\"\n    bl_label = \"配線区間を設定\"\n    bl_options = {\"REGISTER\", \"UNDO\"}\n    kind: bpy.props.EnumProperty(name=\"区間\", items=[\n        (\"0\",\"単線\",\"\"),(\"1\",\"密集束\",\"\"),(\"2\",\"細線\",\"\"),(\"3\",\"ばらけた束\",\"\"),(\"4\",\"被覆\",\"\"),(\"5\",\"撚り線\",\"\")])\n    count: bpy.props.IntProperty(name=\"本数\", default=3, min=1, max=12)\n    @classmethod\n    def poll(cls,ctx): return ctx.mode==\"EDIT_MESH\"\n    def invoke(self,ctx,event): return ctx.window_manager.invoke_props_dialog(self)\n    def execute(self,ctx):\n        mesh=ctx.edit_object.data\n        bm=bmesh.from_edit_mesh(mesh)\n        edges=[e for e in bm.edges if e.select]\n        if not edges:\n            self.report({\"WARNING\"},\"先に辺を選択してください\");return {\"CANCELLED\"}\n        layers=bm.edges.layers.int\n        kind=layers.get(\"wire_kind\") or layers.new(\"wire_kind\")\n        count=layers.get(\"wire_count\") or layers.new(\"wire_count\")\n        for e in edges:\n            e[kind]=int(self.kind);e[count]=self.count if self.kind in {\"1\",\"3\",\"5\"} else 0\n        bmesh.update_edit_mesh(mesh);return {\"FINISHED\"}\n\nclass WirePart(bpy.types.Operator):\n    bl_idname = \"mesh.wiring_part\"\n    bl_label = \"配線部品をカーソルに置く\"\n    bl_options = {\"REGISTER\",\"UNDO\"}\n    part: bpy.props.EnumProperty(name=\"部品\",items=[(\"1\",\"結束バンド\",\"\"),(\"2\",\"スリーブ\",\"\"),(\"3\",\"接続カバー\",\"\")])\n    @classmethod\n    def poll(cls,ctx): return ctx.mode==\"EDIT_MESH\"\n    def invoke(self,ctx,event): return ctx.window_manager.invoke_props_dialog(self)\n    def execute(self,ctx):\n        obj=ctx.edit_object;bm=bmesh.from_edit_mesh(obj.data)\n        marks=bm.verts.layers.int.get(\"part\") or bm.verts.layers.int.new(\"part\")\n        for e in bm.edges:e.select=False\n        for v in bm.verts:v.select=False\n        v=bm.verts.new(obj.matrix_world.inverted()@ctx.scene.cursor.location)\n        v[marks]=int(self.part);v.select=True;bm.select_history.add(v)\n        bmesh.update_edit_mesh(obj.data);return {\"FINISHED\"}\n\nfor cls in (WireSection,WirePart):\n    old=getattr(bpy.types,cls.__name__,None)\n    if old: bpy.utils.unregister_class(old)\n    bpy.utils.register_class(cls)\n"
+EDITOR_SOURCE="import bpy\nimport bmesh\n\nclass WireSection(bpy.types.Operator):\n    bl_idname = \"mesh.wiring_section\"\n    bl_label = \"配線区間を設定\"\n    bl_options = {\"REGISTER\", \"UNDO\"}\n    kind: bpy.props.EnumProperty(name=\"区間\", items=[\n        (\"0\",\"単線\",\"\"),(\"1\",\"密集束\",\"\"),(\"2\",\"細線\",\"\"),(\"3\",\"ばらけた束\",\"\"),(\"4\",\"被覆\",\"\"),(\"5\",\"撚り線\",\"\"),(\"6\",\"結線\",\"\")])\n    count: bpy.props.IntProperty(name=\"本数\", default=3, min=1, max=12)\n    @classmethod\n    def poll(cls,ctx): return ctx.mode==\"EDIT_MESH\"\n    def invoke(self,ctx,event): return ctx.window_manager.invoke_props_dialog(self)\n    def execute(self,ctx):\n        mesh=ctx.edit_object.data\n        bm=bmesh.from_edit_mesh(mesh)\n        edges=[e for e in bm.edges if e.select]\n        if not edges:\n            self.report({\"WARNING\"},\"先に辺を選択してください\");return {\"CANCELLED\"}\n        layers=bm.edges.layers.int\n        kind=layers.get(\"wire_kind\") or layers.new(\"wire_kind\")\n        count=layers.get(\"wire_count\") or layers.new(\"wire_count\")\n        for e in edges:\n            e[kind]=int(self.kind);e[count]=self.count if self.kind in {\"1\",\"3\",\"5\",\"6\"} else 0\n        bmesh.update_edit_mesh(mesh);return {\"FINISHED\"}\n\nclass WirePart(bpy.types.Operator):\n    bl_idname = \"mesh.wiring_part\"\n    bl_label = \"配線部品をカーソルに置く\"\n    bl_options = {\"REGISTER\",\"UNDO\"}\n    part: bpy.props.EnumProperty(name=\"部品\",items=[(\"1\",\"結束バンド\",\"\"),(\"2\",\"スリーブ\",\"\"),(\"3\",\"接続カバー\",\"\")])\n    @classmethod\n    def poll(cls,ctx): return ctx.mode==\"EDIT_MESH\"\n    def invoke(self,ctx,event): return ctx.window_manager.invoke_props_dialog(self)\n    def execute(self,ctx):\n        obj=ctx.edit_object;bm=bmesh.from_edit_mesh(obj.data)\n        marks=bm.verts.layers.int.get(\"part\") or bm.verts.layers.int.new(\"part\")\n        for e in bm.edges:e.select=False\n        for v in bm.verts:v.select=False\n        v=bm.verts.new(obj.matrix_world.inverted()@ctx.scene.cursor.location)\n        v[marks]=int(self.part);v.select=True;bm.select_history.add(v)\n        bmesh.update_edit_mesh(obj.data);return {\"FINISHED\"}\n\nfor cls in (WireSection,WirePart):\n    old=getattr(bpy.types,cls.__name__,None)\n    if old: bpy.utils.unregister_class(old)\n    bpy.utils.register_class(cls)\n"
+
+
+SPLICE=6
+STRAIGHT="結線はまっすぐ"
+
+
+def splice():
+    """Give 結線 the shape of a loose bundle that cannot bend.
+
+    A splice sleeve is rigid, so the strands running through it are straight.
+    Kind 6 answers yes wherever the graph asks for kind 3; the difference is
+    that the wobble offsets are scaled to zero on its points. Each group is
+    patched on its own because a refresh rebuilds only the guide.
+    """
+    def marked(g):return any(n.label==STRAIGHT for n in g.nodes)
+
+    def keep_at(g,near,drop):
+        read=g.nodes.new("GeometryNodeInputNamedAttribute");read.data_type="INT"
+        read.inputs["Name"].default_value="wp_kind"
+        same=g.nodes.new("ShaderNodeMath");same.operation="COMPARE"
+        same.inputs[1].default_value=float(SPLICE);same.inputs[2].default_value=.1
+        keep=g.nodes.new("ShaderNodeMath");keep.operation="SUBTRACT";keep.inputs[0].default_value=1.
+        g.links.new(read.outputs["Attribute"],same.inputs[0]);g.links.new(same.outputs[0],keep.inputs[1])
+        for i,n in enumerate((read,same,keep)):
+            n.label=STRAIGHT;n.location=(near.location.x-540+i*180,near.location.y-drop)
+        return keep.outputs[0]
+
+    def gate(g,source,targets,near,drop):
+        node=g.nodes.new("ShaderNodeVectorMath");node.operation="SCALE";node.label=STRAIGHT
+        node.location=(near.location.x+180,near.location.y-drop)
+        for socket in targets:g.links.new(node.outputs["Vector"],socket)
+        g.links.new(source,node.inputs[0]);g.links.new(keep_at(g,near,drop+180),node.inputs["Scale"])
+
+    def widen(g):
+        reads={n.name for n in g.nodes if n.bl_idname=="GeometryNodeInputNamedAttribute"
+               and not n.inputs["Name"].links
+               and n.inputs["Name"].default_value in {"wire_kind","wg_kind","wp_kind"}}
+        for test in [n for n in g.nodes if n.bl_idname=="ShaderNodeMath" and n.operation=="COMPARE"
+                     and n.inputs[0].links and n.inputs[0].links[0].from_node.name in reads
+                     and abs(n.inputs[1].default_value-3)<.01]:
+            read=test.inputs[0].links[0].from_node
+            also=g.nodes.new("ShaderNodeMath");also.operation="COMPARE";also.label=STRAIGHT
+            also.location=(test.location.x,test.location.y-160)
+            g.links.new(read.outputs["Attribute"],also.inputs[0])
+            also.inputs[1].default_value=float(SPLICE);also.inputs[2].default_value=.1
+            either=g.nodes.new("ShaderNodeMath");either.operation="MAXIMUM";either.label=STRAIGHT
+            either.location=(test.location.x+170,test.location.y-80)
+            for socket in [l.to_socket for l in test.outputs[0].links]:
+                g.links.new(either.outputs[0],socket)
+            g.links.new(test.outputs[0],either.inputs[0]);g.links.new(also.outputs[0],either.inputs[1])
+
+    def meeting(g,starts):
+        """The first node every one of these chains flows into."""
+        reach=[]
+        for start in starts:
+            depth,frontier={},[(start,0)]
+            while frontier:
+                node,d=frontier.pop(0)
+                if node.name in depth:continue
+                depth[node.name]=d
+                for out in node.outputs:
+                    for link in out.links:frontier.append((link.to_node,d+1))
+            reach.append(depth)
+        shared=set.intersection(*[set(d) for d in reach])
+        return g.nodes[min(shared,key=lambda name:max(d[name] for d in reach))]
+
+    guide=bpy.data.node_groups["柱上の短い配線（辺ガイド）"]
+    section=bpy.data.node_groups["配線ガイドの区間"]
+    outer=bpy.data.node_groups[OUTER]
+    if not marked(section):widen(section)
+    if not marked(outer):
+        widen(outer)
+        fine="細かな揺らぎ (m)"
+        entry=next(n for n in outer.nodes if n.type=="GROUP_INPUT"
+                   and any(s.name==fine and s.links for s in n.outputs))
+        starts=[l.to_node for s in entry.outputs if s.name==fine for l in s.links]
+        join=meeting(outer,starts)
+        gate(outer,join.outputs["Vector"],[l.to_socket for l in join.outputs["Vector"].links],join,120)
+    if not marked(guide):
+        centre=next(n for n in guide.nodes
+                    if n.bl_idname=="GeometryNodeSetPosition" and n.label=="中心線")
+        offset=centre.inputs["Offset"]
+        gate(guide,offset.links[0].from_socket,[offset],centre,200)
 
 
 def package(add_example=True):
@@ -692,8 +775,10 @@ def package(add_example=True):
         bpy.data.node_groups.remove(previous)
         current.name=name
         edit_fields(outer)
+        splice()
         return outer
     g=build()
+    splice()
     for tree in [g,bpy.data.node_groups["配線ガイドの区間"]]:arrange(tree)
     tools=bpy.data.texts.get("配線編集コマンド.py") or bpy.data.texts.new("配線編集コマンド.py")
     tools.clear();tools.write(EDITOR_SOURCE)

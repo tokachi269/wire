@@ -31,12 +31,12 @@ blender --background --factory-startup assets/wiring/pole_wiring.blend -S "機�
 
 前版「被覆と結束の編集」で編集中の形を引き継ぐには、Blenderのテキストエディターから [update_wiring_study.py](../../tools/blender/update_wiring_study.py) を実行する。更新版は同じ場所に別名で保存される。旧試作の生成・移行スクリプトは [wiring_history](../../tools/blender/wiring_history/) にまとめている。
 
-`assets/pole_fittings.blend`を開き、`Fittings/transformer_m_01`のROOT以下を編集する。タンク全体の移動は`transformer_m_01` Empty、左右の支持腕は`support_left`と`support_right`、腕上の碍子は`arm_insulator`を動かす。タンクの外部socketはその子階層にあり、タンクの移動に追従する。左右の腕の位置は別々に編集でき、形状の編集は共有Meshに反映される。`Reference`の電柱は確認用で、出力しない。
+`assets/wiring/pole_wiring.blend`を開き、`Fittings/transformer_m_01`のROOT以下を編集する。タンク全体の移動は`transformer_m_01` Empty、左右の支持腕は`support_left`と`support_right`、腕上の碍子は`arm_insulator`を動かす。タンクの外部socketはその子階層にあり、タンクの移動に追従する。左右の腕の位置は別々に編集でき、形状の編集は共有Meshに反映される。`Reference`の電柱は確認用で、出力しない。
 
-保存後に次のcommandで出力し、既存Wire viewerを再読込する。出力先は`web/src/assets/pole_fittings.glb`である。Blenderの通常のglTF exporterでも、`Fittings`だけを選択し、GLB、Y-up、Custom Properties有効、Apply Modifiers無効で書き出せる。
+配線は`配線案`に辺で引く（[pole_wiring_authoring.md](pole_wiring_authoring.md)）。保存後に次のcommandで出力し、既存Wire viewerを再読込する。出力先は`web/src/assets/pole_fittings.glb`である。Blenderの通常のglTF exporterでも、`Fittings`だけを選択し、GLB、Y-up、Custom Properties有効、Apply Modifiers無効で書き出せる。
 
 ```sh
-blender --background --factory-startup assets/pole_fittings.blend --python tools/blender/export_fittings.py
+blender --background --factory-startup assets/wiring/pole_wiring.blend --python-exit-code 1 --python tools/blender/export_fittings.py
 ```
 
 ROOTの移動・回転・scaleは比較展示用として読み捨てる。部品の配置を変えるときはROOT以下の対象を編集する。外部socketの安定名はEmptyの`wire_socket` Custom Propertyが正本であり、Mesh共有の判定には名前を使わない。

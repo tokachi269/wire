@@ -32,10 +32,14 @@ def export_fittings(output):
     roots = [obj for obj in objects if obj.parent not in objects]
     if not roots or any(obj.type != "EMPTY" or not obj.name.endswith("_ROOT") for obj in roots):
         raise ValueError("Each pattern must have one top-level *_ROOT Empty")
-    # bpy.ops.object.select_all has no valid context in background mode.
+    # bpy.ops.object.select_all has no valid context in background mode. Every
+    # view layer has to be cleared: a flag left set in another scene still
+    # reaches use_selection and lands in the GLB as a node outside the ROOT.
     view_layer = bpy.context.view_layer
-    for obj in view_layer.objects:
-        obj.select_set(False)
+    for scene in bpy.data.scenes:
+        for layer in scene.view_layers:
+            for obj in layer.objects:
+                obj.select_set(False, view_layer=layer)
     for obj in objects:
         if obj.name in view_layer.objects:
             obj.select_set(True)

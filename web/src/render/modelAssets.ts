@@ -56,7 +56,7 @@ export const poleRadiusAtDistanceFromTop = (distanceM: number): number =>
   (polePrimitive.topDiameterM + distanceM / polePrimitive.taperRatio) * 0.5;
 
 // Core placement height of the rigid pattern; child transforms live in Blender.
-const TRANSFORMER_MOUNT_HEIGHT_M = 7.26;
+const TRANSFORMER_MOUNT_HEIGHT_M = 7.17;
 
 export const modelAssetAdapters = {
   belt: {
@@ -556,7 +556,7 @@ export function buildDefaultModelBootstrap(
     throw new Error("Pole adapter requires a valid measured radial profile");
   }
   const distributionPoleTransform = identityTransform();
-  distributionPoleTransform.scaleZ = 10.0 / poleVisibleLength;
+  distributionPoleTransform.scaleZ = 11.40 / poleVisibleLength;
   const communicationPoleTransform = identityTransform();
   communicationPoleTransform.scaleZ = 11.35 / poleVisibleLength;
   const beltInnerRadius = belt.radialReferenceM;

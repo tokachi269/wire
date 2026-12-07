@@ -22,21 +22,21 @@ import bpy
 
 
 POLE = {
-    "total_length_m": 12.0,
-    "visible_height_m": 10.0,
+    "total_length_m": 14.0,
+    "visible_height_m": 11.40,
     "top_diameter_m": 0.190,
     "taper_ratio": 75.0,
     "render_sides": 16,
 }
 
 BANDS = {
-    "ground_wire_z_m": 10.2,
-    "hv_z_m": 9.2,
-    "lv_z_m": 7.4,
-    "equipment_z_min_m": 5.8,
-    "equipment_z_max_m": 7.3,
-    "communication_z_min_m": 4.8,
-    "communication_z_max_m": 5.8,
+    "ground_wire_z_m": 11.30,
+    "hv_z_m": 11.15,
+    "lv_z_m": 8.87,
+    "equipment_z_min_m": 7.17,
+    "equipment_z_max_m": 8.10,
+    "communication_z_min_m": 5.50,
+    "communication_z_max_m": 6.40,
 }
 
 HV_X = [-0.75, 0.0, 0.75]
@@ -193,7 +193,7 @@ def build_scene(asset_name: str) -> None:
         location=(0.0, 0.0, pole_center_z),
     )
     pole = bpy.context.object
-    pole.name = "pole_body_tapered_12m_visible10m"
+    pole.name = "pole_body_tapered_14m_visible11p4m"
     pole["wire_role"] = "pole_body"
     pole["total_length_m"] = POLE["total_length_m"]
     pole["visible_height_m"] = POLE["visible_height_m"]

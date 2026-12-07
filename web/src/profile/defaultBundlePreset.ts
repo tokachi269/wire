@@ -6,22 +6,22 @@ export const DEFAULT_BUNDLE_RULES: ReadonlyArray<RandomBundleRule> = [
   {
     bundleTemplateId: 101, minInstances: 1, maxInstances: 1,
     conductorCount: 3,
-    heightMin: 9.2, heightMax: 9.2, lateralAbsMin: 0.2, lateralAbsMax: 0.2
+    heightMin: 11.15, heightMax: 11.15, lateralAbsMin: 0.2, lateralAbsMax: 0.2
   },
   {
     bundleTemplateId: 102, minInstances: 2, maxInstances: 4,
     conductorCount: 1,
-    heightMin: 7.0, heightMax: 7.7, lateralAbsMin: 0.12, lateralAbsMax: 0.52
+    heightMin: 8.52, heightMax: 9.22, lateralAbsMin: 0.12, lateralAbsMax: 0.52
   },
   {
     bundleTemplateId: 104, minInstances: 1, maxInstances: 4,
     conductorCount: 1,
-    heightMin: 5.0, heightMax: 5.8, lateralAbsMin: 0.12, lateralAbsMax: 0.50
+    heightMin: 5.70, heightMax: 6.50, lateralAbsMin: 0.12, lateralAbsMax: 0.50
   },
   {
     bundleTemplateId: 105, minInstances: 1, maxInstances: 2,
     conductorCount: 1,
-    heightMin: 4.9, heightMax: 5.7, lateralAbsMin: 0.12, lateralAbsMax: 0.50
+    heightMin: 5.40, heightMax: 6.20, lateralAbsMin: 0.12, lateralAbsMax: 0.50
   }
 ];
 

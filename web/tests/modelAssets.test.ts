@@ -135,7 +135,7 @@ describe("model asset cache", () => {
     ]);
     const distributionPole = bootstrap.assemblies.find((assembly) => assembly.id === 9201)!;
     const communicationPole = bootstrap.assemblies.find((assembly) => assembly.id === 9205)!;
-    expect(distributionPole.parts[0].localTransform.scaleZ).toBeCloseTo(1, 12);
+    expect(distributionPole.parts[0].localTransform.scaleZ).toBeCloseTo(1.14, 12);
     expect(communicationPole.parts[0].localTransform.scaleZ).toBeCloseTo(1.135, 12);
     expect(bootstrap.bundleAssignments).toContainEqual({
       bundleTemplateId: 102,

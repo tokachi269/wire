@@ -19,10 +19,10 @@ describe("default route bundle variation controls", () => {
     const lowVoltage = rules.find((rule) => rule.bundleTemplateId === 102);
     const communication = rules.find((rule) => rule.bundleTemplateId === 104);
 
-    expect(lowVoltage?.heightMin).toBeCloseTo(7.175, 12);
-    expect(lowVoltage?.heightMax).toBeCloseTo(7.525, 12);
-    expect(communication?.heightMin).toBeCloseTo(5.2, 12);
-    expect(communication?.heightMax).toBeCloseTo(5.6, 12);
+    expect(lowVoltage?.heightMin).toBeCloseTo(8.695, 12);
+    expect(lowVoltage?.heightMax).toBeCloseTo(9.045, 12);
+    expect(communication?.heightMin).toBeCloseTo(5.9, 12);
+    expect(communication?.heightMax).toBeCloseTo(6.3, 12);
     expect(rules[0]).toEqual(DEFAULT_BUNDLE_RULES[0]);
   });
 

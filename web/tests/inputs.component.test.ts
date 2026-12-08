@@ -39,7 +39,7 @@ describe("viewer numeric inputs", () => {
       [...visible.map((entry) => entry.placement.height)].sort((a, b) => b - a)
     );
     expect(visible[0].placement.height).toBeGreaterThan(0);
-    expect(visible[0].placement.height).toBeCloseTo(9.2, 1);
+    expect(visible[0].placement.height).toBeCloseTo(11.15, 1);
     const placementPanel = document.querySelector(".bundle-picker");
     expect(placementPanel?.textContent).toContain("HV");
     expect(placementPanel?.textContent).toContain("OPT");

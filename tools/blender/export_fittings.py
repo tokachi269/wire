@@ -56,11 +56,20 @@ def export_fittings(output):
         export_cameras=False,
         export_lights=False,
     )
-    count = glb_lines.append_lines(output, collect_wiring(roots[0]))
+    count = glb_lines.append_lines(output, collect_wiring(roots))
     print(f"appended {count} wire polylines as LINES")
-    parts = collect_parts(roots[0])
-    made = glb_lines.append_lines(output, parts, glb_lines.TRIANGLES)
+    made = glb_lines.append_lines(output, collect_parts(roots), glb_lines.TRIANGLES)
     print(f"appended {made} faced part meshes as TRIANGLES")
+
+
+def owning_root(obj, roots):
+    """Find the pattern each wiring draft belongs to by following its parent."""
+    node = obj
+    while node is not None:
+        if node in roots:
+            return node
+        node = node.parent
+    return None
 
 
 def socket_value(modifier, name, value=None):
@@ -74,8 +83,8 @@ def socket_value(modifier, name, value=None):
     return entry["value"]
 
 
-def collect_wiring(root):
-    """Read the wiring drafts as polylines in the pattern root's frame."""
+def collect_wiring(roots):
+    """Read the wiring drafts as polylines in their own pattern root's frame."""
     collection = bpy.data.collections.get(WIRING)
     if collection is None:
         return []
@@ -92,11 +101,13 @@ def collect_wiring(root):
     lines = []
     depsgraph = bpy.context.evaluated_depsgraph_get()
     depsgraph.update()
-    local = TO_YUP @ root.matrix_world.inverted()
     for obj in sorted(collection.all_objects, key=lambda o: o.name):
+        root = owning_root(obj, roots)
+        if root is None:
+            raise ValueError(f"{obj.name} hangs under no pattern root")
         evaluated = obj.evaluated_get(depsgraph)
         mesh = evaluated.to_mesh()
-        matrix = local @ obj.matrix_world
+        matrix = TO_YUP @ root.matrix_world.inverted() @ obj.matrix_world
         if mesh.polygons:
             raise ValueError(f"{obj.name} still exports faces; {EDGE_ONLY} did not apply")
         radius = next((socket_value(m, RADIUS) for m in obj.modifiers
@@ -115,7 +126,7 @@ def collect_wiring(root):
     return lines
 
 
-def collect_parts(root):
+def collect_parts(roots):
     """Read the faced parts of the wiring: sheath tubes, clips and covers."""
     collection = bpy.data.collections.get(WIRING)
     if collection is None:
@@ -135,14 +146,16 @@ def collect_parts(root):
     meshes = []
     depsgraph = bpy.context.evaluated_depsgraph_get()
     depsgraph.update()
-    local = TO_YUP @ root.matrix_world.inverted()
     for obj in sorted(collection.all_objects, key=lambda o: o.name):
+        root = owning_root(obj, roots)
+        if root is None:
+            raise ValueError(f"{obj.name} hangs under no pattern root")
         evaluated = obj.evaluated_get(depsgraph)
         mesh = evaluated.to_mesh()
         # A wire with no clip and no sheath evaluates to nothing in this mode.
         if mesh is not None and mesh.polygons:
             mesh.calc_loop_triangles()
-            matrix = local @ obj.matrix_world
+            matrix = TO_YUP @ root.matrix_world.inverted() @ obj.matrix_world
             meshes.append({
                 "name": f"{obj.name} 部品",
                 "points": [tuple(matrix @ v.co) for v in mesh.vertices],

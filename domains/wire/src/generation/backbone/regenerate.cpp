@@ -633,13 +633,15 @@ EditResult<bool> CoreState::regenerate_backbone_edge_bundles(BundleTemplateId bu
     append_unique(change_set->deleted_ids, replay.change_set.deleted_ids);
   }
   // TODO: pass a scoped span set after regenerate stops rebuilding through the trial-state boundary.
+  generation::backbone::layout placed_models{};
+  placed_models.model_instances = trial.view().visual_model_instances();
   EditResult<VisualCurvePartCache> visual_curves =
-      generation::backbone::make_visual_curve_parts(trial, {});
+      generation::backbone::make_visual_curve_parts(trial, placed_models);
   if (!visual_curves.ok) {
     result.error = visual_curves.error;
     return result;
   }
-  VisualModelInstanceCache model_instances = trial.view().visual_model_instances();
+  VisualModelInstanceCache model_instances = std::move(placed_models.model_instances);
   trial.cache_visual_curve_parts(std::move(visual_curves.value));
   trial.cache_visual_model_instances(std::move(model_instances));
 
@@ -1688,12 +1690,6 @@ EditResult<bool> CoreState::rebuild_loaded_outputs() {
   }
 
   runtime_.cache_state = std::move(assembled.runtime_.cache_state);
-  EditResult<VisualCurvePartCache> visual_curves =
-      generation::backbone::make_visual_curve_parts(*this, {});
-  if (!visual_curves.ok) {
-    result.error = visual_curves.error;
-    return result;
-  }
   EditResult<generation::backbone::FixturePlacementPlanByPort> fixture_plan =
       generation::backbone::fixture_placement_plan_from_cache(*this);
   if (!fixture_plan.ok) {
@@ -1705,6 +1701,16 @@ EditResult<bool> CoreState::rebuild_loaded_outputs() {
           *this, fixture_plan.value);
   if (!model_instances.ok) {
     result.error = model_instances.error;
+    return result;
+  }
+  // Models first: a drop wire that lands on a fitting reads where that
+  // fitting ended up, so it cannot be drawn against an older placement.
+  generation::backbone::layout placed_models{};
+  placed_models.model_instances = model_instances.value;
+  EditResult<VisualCurvePartCache> visual_curves =
+      generation::backbone::make_visual_curve_parts(*this, placed_models);
+  if (!visual_curves.ok) {
+    result.error = visual_curves.error;
     return result;
   }
   cache_visual_curve_parts(std::move(visual_curves.value));

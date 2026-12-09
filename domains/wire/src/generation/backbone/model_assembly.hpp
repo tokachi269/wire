@@ -3,6 +3,8 @@
 #include "city/wire/core_state.hpp"
 #include "city/wire/core_view.hpp"
 
+#include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -44,6 +46,7 @@ struct PoleDecorationPlacement {
 
 [[nodiscard]] double endpoint_down_offset(const EndpointLayoutRule& endpoint);
 
+
 // Resolves the endpoint-fixture root and its exported wire point from one
 // placement chain. A row fixture may contribute position through its explicit
 // endpoint mount socket; endpoint orientation remains the Port PoleFrame.
@@ -55,6 +58,14 @@ struct PoleDecorationPlacement {
 [[nodiscard]] EditResult<Vec3d> resolve_model_assembly_wire_socket(const CoreState& state,
                                                                    const Port& port,
                                                                    double down_offset_m = 0.0);
+
+// World position of the fitting that holds a drop wire part way down, when the
+// row assembly this Port hangs from carries a socket named after the drop
+// wire's connect socket. Drop wires are built in another translation unit, so
+// they have to ask here. An absent socket is not an error: most rows carry none.
+[[nodiscard]] EditResult<std::optional<Vec3d>> resolve_row_lead_support(
+    const CoreState& state, const Port& port, const std::string& connect_socket_name,
+    const VisualModelInstanceCache& model_instances);
 
 [[nodiscard]] EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rules(
     const CoreState& state, const std::vector<SpanLayoutRule>& rules);

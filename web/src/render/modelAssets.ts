@@ -102,6 +102,12 @@ export const modelAssetAdapters = {
     rootNode: "transformer_m_01_ROOT",
     mountRule: "origin"
   },
+  leadSupportH01: {
+    modelKey: "lead_support_h_01",
+    url: poleFittingsUrl,
+    rootNode: "lead_support_h_01_ROOT",
+    mountRule: "origin"
+  },
   nonHvSupportRowProxy: {
     modelKey: "non_hv_support_row_proxy",
     url: "primitive:non_hv_support_row_proxy",
@@ -169,6 +175,11 @@ function mountAnchor(bounds: THREE.Box3, size: THREE.Vector3, rule: MountRule): 
 }
 
 // The authored Empty's local +X is the direction the external wire leaves.
+// connect_ is where a wire enters or leaves the pattern; lead_ is a point a
+// wire is carried through on its way elsewhere. Parts and the pattern root may
+// share either prefix, so only a marker without geometry counts.
+const SOCKET_PREFIXES = ["connect_", "lead_"] as const;
+
 function extractSockets(source: THREE.Group): ModelSocketInput[] {
   const out: ModelSocketInput[] = [];
   source.updateMatrixWorld(true);
@@ -180,7 +191,8 @@ function extractSockets(source: THREE.Group): ModelSocketInput[] {
   source.traverse((node) => {
     const name = node.userData.wire_socket ?? node.name;
     if (typeof name !== "string") throw new Error("wire_socket must be a socket name");
-    if (!name.startsWith("connect_")) return;
+    if (!SOCKET_PREFIXES.some((prefix) => name.startsWith(prefix))) return;
+    if ((node as THREE.Mesh).isMesh || name.endsWith("_ROOT")) return;
     if (out.some((socket) => socket.name === name)) throw new Error(`Duplicate model socket: ${name}`);
     position.setFromMatrixPosition(node.matrixWorld);
     direction.set(1, 0, 0).applyMatrix4(rotation.extractRotation(node.matrixWorld)).normalize();
@@ -544,6 +556,7 @@ export function buildDefaultModelBootstrap(
   const communicationClamp = assets.communicationClamp;
   const communicationClampLong = assets.communicationClampLong;
   const transformer = assets.poleTransformerM01;
+  const leadSupport = assets.leadSupportH01;
   const poleVisibleLength = pole.adapter.visibleLengthM;
   if (poleVisibleLength === undefined || !Number.isFinite(poleVisibleLength) || poleVisibleLength <= 0) {
     throw new Error("Pole adapter requires a positive configured visible length");
@@ -615,7 +628,8 @@ export function buildDefaultModelBootstrap(
         id: hvRowAssemblyId,
         parts: [
           part(crossarm, 1, 3, crossarmTransform, endpointMountSocket),
-          part(belt, 2, 2, beltTransform)
+          part(belt, 2, 2, beltTransform),
+          part(leadSupport, 3, 0, identityTransform(), leadSupport.sockets)
         ],
         wireSocket: null,
         endpointMountSocket: { partId: 1, socketName: "endpoint_mount" }

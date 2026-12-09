@@ -697,7 +697,8 @@ std::vector<Vec3d> local_decoration_samples(const Vec3d& target,
                                             const Vec3d& socket,
                                             const Vec3d& socket_out,
                                             const PoleFrame& frame,
-                                            std::uint64_t seed) {
+                                            std::uint64_t seed,
+                                            const std::optional<Vec3d>& support) {
   Vec3d chord = socket - target;
   if (!Normalize(&chord)) {
     chord = frame.forward;
@@ -705,6 +706,20 @@ std::vector<Vec3d> local_decoration_samples(const Vec3d& target,
   const double sign = (seed & 1ull) == 0 ? 1.0 : -1.0;
   const Vec3d lateral = ScaleVec(frame.lateral, sign * kLocalDecorationCurveOffsetM);
   const Vec3d lift = ScaleVec(frame.up, ((seed >> 1ull) & 1ull) == 0 ? 0.06 : -0.04);
+  if (support.has_value()) {
+    // A fitting carries the lead here, so the slack belongs to the two runs
+    // either side of it and the sideways wander must not pull the wire off it.
+    const Vec3d upper = *support - target;
+    const Vec3d lower = socket - *support;
+    const Vec3d bend = ScaleVec(lateral, 0.35);
+    return {target,
+            target + ScaleVec(target_out, 0.12) + bend,
+            *support - ScaleVec(upper, 0.25) + bend,
+            *support,
+            *support + ScaleVec(lower, 0.20) + lift,
+            socket + ScaleVec(socket_out, 0.12) + bend,
+            socket};
+  }
   const Vec3d guide_a = target + ScaleVec(target_out, 0.12) + lateral;
   const Vec3d guide_b = target + ScaleVec(chord, 0.50) + lateral + lift;
   const Vec3d guide_c = socket + ScaleVec(socket_out, 0.12) + ScaleVec(lateral, 0.35);
@@ -714,6 +729,7 @@ std::vector<Vec3d> local_decoration_samples(const Vec3d& target,
 void append_pole_decoration_curves_for_node(const CoreState& state,
                                             ObjectId node_id,
                                             const std::vector<curve_endpoint_ref>& endpoints,
+                                            const VisualModelInstanceCache& model_instances,
                                             VisualCurvePartCache* out) {
   if (out == nullptr) {
     return;
@@ -793,8 +809,20 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
     part.tangent_b = ScaleVec(socket_out, -1.0);
     copy_span_appearance(state, target.section_key.logical_span_id, &part);
     part.source_version = hash_combine(span_source_version(state, target.section_key.logical_span_id), seed);
+    std::optional<Vec3d> support{};
+    const Port* target_port = state.view().ports().find(target.port_id);
+    if (target_port != nullptr) {
+      const EditResult<std::optional<Vec3d>> resolved =
+          resolve_row_lead_support(state, *target_port, socket_ref.socket->name, model_instances);
+      if (!resolved.ok) {
+        out->diagnostics.push_back({node_id, target.port_id, target.bundle_template_id,
+                                    socket_ref.index, resolved.error});
+        continue;
+      }
+      support = resolved.value;
+    }
     part.samples = local_decoration_samples(target.point, target.away_from_node, socket_world, part.tangent_b,
-                                            frame, seed);
+                                            frame, seed, support);
     part.bounds = curve_part_bounds(part.samples);
     if (part.samples.size() >= 2 && finite_point(part.samples.front()) &&
         finite_point(part.samples.back())) {
@@ -806,6 +834,7 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
 void append_pole_decoration_curves(const CoreState& state,
                                    const std::vector<curve_endpoint_ref>& endpoints,
                                    const std::unordered_set<ObjectId>& scoped_nodes,
+                                   const VisualModelInstanceCache& model_instances,
                                    VisualCurvePartCache* out) {
   std::unordered_set<ObjectId> node_ids{};
   for (const curve_endpoint_ref& endpoint : endpoints) {
@@ -819,8 +848,11 @@ void append_pole_decoration_curves(const CoreState& state,
   }
   std::vector<ObjectId> ordered_nodes(node_ids.begin(), node_ids.end());
   std::sort(ordered_nodes.begin(), ordered_nodes.end());
+  if (ordered_nodes.empty()) {
+    return;
+  }
   for (ObjectId node_id : ordered_nodes) {
-    append_pole_decoration_curves_for_node(state, node_id, endpoints, out);
+    append_pole_decoration_curves_for_node(state, node_id, endpoints, model_instances, out);
   }
 }
 
@@ -1682,7 +1714,12 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
     }
   }
   apply_span_visual_assemblies(state, assembly_endpoints, &out);
-  append_pole_decoration_curves(state, endpoints, affected_nodes, &out);
+  // This run's models when it placed any, else the ones already on screen.
+  append_pole_decoration_curves(
+      state, endpoints, affected_nodes,
+      made.model_instances.instances.empty() ? state.view().visual_model_instances()
+                                             : made.model_instances,
+      &out);
   if (!changed_spans.empty()) {
     result.value = merge_visual_changes(
         state, std::move(out), changed_spans, affected_nodes);

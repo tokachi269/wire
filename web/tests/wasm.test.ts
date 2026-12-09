@@ -164,11 +164,12 @@ async function productionLikeModelBootstrap(): Promise<ModelAssemblyBootstrapInp
   const load = async () => {
     const geometry = new THREE.BoxGeometry(0.1, 0.2, 0.4);
     const source = new THREE.Group();
-    source.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial()));
-    const root = new THREE.Group();
-    root.name = "transformer_m_01_ROOT";
-    root.add(...source.children);
-    source.add(root);
+    for (const name of ["transformer_m_01_ROOT", "lead_support_h_01_ROOT"]) {
+      const root = new THREE.Group();
+      root.name = name;
+      root.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial()));
+      source.add(root);
+    }
     return source;
   };
   const cache = new ModelAssetCache(load);
@@ -1316,6 +1317,56 @@ describe("wire wasm smoke", () => {
     expect(decorations.some((decoration) =>
       !same(poleYaws.get(poleOf(decoration.stableKey))! - 90, decoration.rotationZ)
     )).toBe(true);
+  });
+
+  it("carries the high voltage drop through the lead support on the row", async () => {
+    const bootstrap = modelBootstrap();
+    const row = bootstrap.assemblies.find((assembly) => assembly.id === 9902)!;
+    // Socket at the part origin, so the instance the scene reports is the
+    // point the wire has to touch.
+    row.parts.push({
+      partId: 3, modelKey: "lead_support_h_01",
+      descriptorName: "leadSupport", descriptorVersion: 1,
+      fitMode: 0,
+      localTransform: {
+        positionX: 0.30, positionY: -0.55, positionZ: -0.08,
+        rotationX: 0, rotationY: 0, rotationZ: 0, scaleX: 1, scaleY: 1, scaleZ: 1
+      },
+      sockets: [{
+        name: "lead_hv_0",
+        positionX: 0, positionY: 0, positionZ: 0,
+        directionX: 1, directionY: 0, directionZ: 0
+      }]
+    });
+
+    const bridge = await WireBridge.create();
+    expect(bridge.configureModelAssemblies(bootstrap).ok).toBe(true);
+    const generated = bridge.generate(
+      SUPPORT_DETAIL_SCENE_POINTS,
+      SUPPORT_DETAIL_SCENE_BUNDLE_TEMPLATE_IDS, 0, 1,
+      SUPPORT_DETAIL_SCENE_COUNTS, 0, 0, []
+    );
+    expect(generated.ok, generated.error).toBe(true);
+    const scene = bridge.scene();
+
+    const supports = scene.models
+      .filter((model) => model.modelKey === "lead_support_h_01")
+      .map((model) => [model.positionX, model.positionY, model.positionZ] as [number, number, number]);
+    expect(supports.length).toBeGreaterThan(0);
+
+    const taps = scene.parts.filter((part) =>
+      part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable &&
+      part.info.bundleTemplateId === 101
+    );
+    const held = taps.filter((part) => Math.floor(part.samples.length / 3) === 7);
+    expect(held.length).toBeGreaterThan(0);
+    for (const part of held) {
+      const through: [number, number, number] = [part.samples[9], part.samples[10], part.samples[11]];
+      expect(Math.min(...supports.map((support) => distance(through, support)))).toBeLessThan(1e-9);
+    }
+    // Only the socket the row carries bends a drop; the rest stay as they were.
+    expect(taps.filter((part) => Math.floor(part.samples.length / 3) === 5).length)
+      .toBeGreaterThan(0);
   });
 
   it("derives pole decoration model and local curves in the core visual output", async () => {

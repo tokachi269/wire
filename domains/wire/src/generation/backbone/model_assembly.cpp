@@ -20,6 +20,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -793,7 +794,10 @@ EditResult<Vec3d> resolve_model_assembly_wire_socket(const CoreState& state, con
   return out;
 }
 
-double endpoint_down_offset(const EndpointLayoutRule& endpoint) {
+namespace {
+
+template <typename Endpoint>
+double endpoint_down_offset_of(const Endpoint& endpoint) {
   if (!endpoint.default_lower_required && !endpoint.semantic.lower_required) {
     return 0.0;
   }
@@ -807,6 +811,12 @@ double endpoint_down_offset(const EndpointLayoutRule& endpoint) {
     return endpoint.automatic_branch_down_offset_m;
   }
   return std::max(0.0, -endpoint.automatic_endpoint_offset_z_m);
+}
+
+} // namespace
+
+double endpoint_down_offset(const EndpointLayoutRule& endpoint) {
+  return endpoint_down_offset_of(endpoint);
 }
 
 namespace {
@@ -901,6 +911,81 @@ EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rules(
   }
   attach_row_fixture_placement_plans(&out, state);
   resolve_endpoint_fixture_placements(&out, state);
+  return out;
+}
+
+EditResult<std::optional<Vec3d>> resolve_row_lead_support(
+    const CoreState& state, const Port& port, const std::string& connect_socket_name,
+    const VisualModelInstanceCache& model_instances) {
+  EditResult<std::optional<Vec3d>> out{};
+  out.ok = true;
+  static constexpr std::string_view kConnectPrefix = "connect_";
+  if (connect_socket_name.rfind(kConnectPrefix, 0) != 0) {
+    return out;
+  }
+  const std::string support_name =
+      "lead_" + connect_socket_name.substr(kConnectPrefix.size());
+  const EditResult<PortFixtureContext> context = port_fixture_context(state, port);
+  if (!context.ok) {
+    out.ok = false;
+    out.error = context.error;
+    return out;
+  }
+  if (context.value.pole == nullptr || context.value.row_assembly == nullptr) {
+    return out;
+  }
+  const ModelAssemblyPart* support_part = nullptr;
+  const ModelAssemblySocket* support_socket = nullptr;
+  for (const ModelAssemblyPart& part : context.value.row_assembly->parts) {
+    for (const ModelAssemblySocket& socket : part.sockets) {
+      if (socket.name == support_name) {
+        support_part = &part;
+        support_socket = &socket;
+      }
+    }
+  }
+  if (support_part == nullptr || support_socket == nullptr) {
+    return out;
+  }
+
+  EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state);
+  if (!contexts.ok) {
+    out.ok = false;
+    out.error = contexts.error;
+    return out;
+  }
+  // The wire reads the fitting that was actually placed, so it cannot drift
+  // from it when the row moves or the row placement is resolved elsewhere.
+  for (const RowFixtureContext& row : contexts.value.rows) {
+    const bool holds_port = std::any_of(
+        row.members.begin(), row.members.end(),
+        [&](const RowFixtureContext::Member& member) {
+          return std::find(member.port_ids.begin(), member.port_ids.end(), port.id) !=
+                 member.port_ids.end();
+        });
+    if (!holds_port || row.pole == nullptr) {
+      continue;
+    }
+    const std::string key = "row:" + std::to_string(row.pole->id) + ":" +
+                            row_key_text(row.row_key) + ":" + std::to_string(row.bundle_id) +
+                            ":" + std::to_string(context.value.row_assembly->id) + ":" +
+                            std::to_string(support_part->part_id);
+    const auto instance = std::find_if(
+        model_instances.instances.begin(), model_instances.instances.end(),
+        [&](const VisualModelInstance& candidate) { return candidate.stable_key == key; });
+    if (instance == model_instances.instances.end()) {
+      continue;
+    }
+    const EditResult<Vec3d> socket_world =
+        resolve_part_socket_world(instance->world_transform, *support_socket);
+    if (!socket_world.ok) {
+      out.ok = false;
+      out.error = socket_world.error;
+      return out;
+    }
+    out.value = socket_world.value;
+    return out;
+  }
   return out;
 }
 

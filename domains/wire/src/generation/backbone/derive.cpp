@@ -441,21 +441,6 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
     }
     runtime_.cache_state.span_layout_cache.support_groups = std::move(rebuilt_groups.value);
   }
-  VisualCurvePartCache rebuilt_visual_curves{};
-  bool has_rebuilt_visual_curves = false;
-  if (plan.kind == UpdateKind::kReposition || plan.kind == UpdateKind::kReshape) {
-    EditResult<VisualCurvePartCache> visual_curves =
-        generation::backbone::make_visual_curve_parts(*this, {}, plan.affected.spans);
-    if (!visual_curves.ok) {
-      timing.total_ms =
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-      debug_.last_update_timing = timing;
-      out.error = visual_curves.error;
-      return out;
-    }
-    rebuilt_visual_curves = std::move(visual_curves.value);
-    has_rebuilt_visual_curves = true;
-  }
   generation::backbone::FixturePlacementPlanByPort model_fixture_plan{};
   if (plan.kind == UpdateKind::kReposition) {
     model_fixture_plan = std::move(reposition_fixture_plan);
@@ -479,6 +464,25 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
     debug_.last_update_timing = timing;
     out.error = model_instances.error;
     return out;
+  }
+  // Models first: a drop wire that lands on a fitting reads where that
+  // fitting ended up, so it cannot be drawn against an older placement.
+  VisualCurvePartCache rebuilt_visual_curves{};
+  bool has_rebuilt_visual_curves = false;
+  if (plan.kind == UpdateKind::kReposition || plan.kind == UpdateKind::kReshape) {
+    generation::backbone::layout placed_models{};
+    placed_models.model_instances = model_instances.value;
+    EditResult<VisualCurvePartCache> visual_curves =
+        generation::backbone::make_visual_curve_parts(*this, placed_models, plan.affected.spans);
+    if (!visual_curves.ok) {
+      timing.total_ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+      debug_.last_update_timing = timing;
+      out.error = visual_curves.error;
+      return out;
+    }
+    rebuilt_visual_curves = std::move(visual_curves.value);
+    has_rebuilt_visual_curves = true;
   }
   if (has_rebuilt_visual_curves) {
     cache_visual_curve_parts(std::move(rebuilt_visual_curves));

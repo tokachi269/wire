@@ -15,10 +15,12 @@ afterEach(() => vi.unstubAllGlobals());
 
 function fixtureScene(): THREE.Group {
   const source = new THREE.Group();
-  const root = new THREE.Group();
-  root.name = "transformer_m_01_ROOT";
-  root.add(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.2, 0.4), new THREE.MeshStandardMaterial()));
-  source.add(root);
+  for (const name of ["transformer_m_01_ROOT", "lead_support_h_01_ROOT"]) {
+    const root = new THREE.Group();
+    root.name = name;
+    root.add(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.2, 0.4), new THREE.MeshStandardMaterial()));
+    source.add(root);
+  }
   return source;
 }
 
@@ -181,6 +183,11 @@ describe("model asset cache", () => {
     expect(highVoltageArm.localTransform.positionX).toBeCloseTo(0, 12);
     expect(highVoltage.endpointMountSocket).toEqual({ partId: 1, socketName: "endpoint_mount" });
     expect(highVoltageArm.sockets[0].positionZ).toBeCloseTo(crossarm.size.y * 0.5, 12);
+    // The lead support hangs off the row, not the pole, so its height comes
+    // from the row Core places and never from a number baked into the model.
+    const leadSupport = highVoltage.parts.find((part) => part.modelKey === "lead_support_h_01")!;
+    expect(leadSupport.fitMode).toBe(0);
+    expect(leadSupport.localTransform.positionZ).toBe(0);
     const lowVoltage = bootstrap.assemblies.find((assembly) => assembly.id === 9206)!;
     expect(lowVoltage.parts.map((part) => part.modelKey)).toEqual(["communication_clamp_long"]);
     expect(lowVoltage.parts[0].fitMode).toBe(0);
@@ -219,18 +226,20 @@ describe("model asset cache", () => {
       "connect_hv_0", "connect_hv_1", "connect_lv_0", "connect_lv_1", "connect_lv_2"
     ]);
     const [hv0, , lv0] = transformer.sockets;
-    // connect_hv_0 was re-aimed to leave along the authored HV lead, which the
-    // hv_lead_ref markers follow, instead of straight up off the tank.
-    expect(hv0.positionX).toBeCloseTo(0.219802529, 6);
-    expect(hv0.positionY).toBeCloseTo(-0.170587957, 6);
-    expect(hv0.positionZ).toBeCloseTo(0.696918964, 6);
-    expect(hv0.directionX).toBeCloseTo(-0.607849, 5);
-    expect(hv0.directionY).toBeCloseTo(0.792931, 5);
-    expect(lv0.positionX).toBeCloseTo(0.3292666666666667, 6);
-    expect(lv0.positionY).toBeCloseTo(-0.1, 6);
-    expect(lv0.positionZ).toBeCloseTo(0, 6);
-    expect(lv0.directionY).toBeCloseTo(-0.242536, 5);
-    expect(lv0.directionZ).toBeCloseTo(-0.970143, 5);
+    // The HV drop ends on the insulator at the tip of the transformer arm and
+    // leaves it aimed back up at the support it came down from.
+    expect(hv0.positionX).toBeCloseTo(1.499713, 5);
+    expect(hv0.positionY).toBeCloseTo(-0.217404, 5);
+    expect(hv0.positionZ).toBeCloseTo(0.084252, 5);
+    expect(hv0.directionX).toBeCloseTo(-0.174731, 5);
+    expect(hv0.directionZ).toBeCloseTo(0.984616, 5);
+    // The low voltage leads run up the pole as one bundle and split where that
+    // run ends, so all three start from the same point.
+    expect(lv0.positionX).toBeCloseTo(-0.0714, 5);
+    expect(lv0.positionY).toBeCloseTo(-0.0965, 5);
+    expect(lv0.positionZ).toBeCloseTo(1.93721, 5);
+    expect(lv0.directionY).toBeCloseTo(-0.301131, 5);
+    expect(lv0.directionZ).toBeCloseTo(0.953583, 5);
     // mountRule "origin" keeps the authored datum, so Core sees these unshifted.
     expect(transformer.mountAnchor.length()).toBeCloseTo(0, 12);
 
@@ -255,12 +264,35 @@ describe("model asset cache", () => {
     expect(new THREE.Box3().setFromObject(insulator).min.z).toBeCloseTo(0, 6);
   });
 
+  it("carries the lead support sockets on the row pattern", async () => {
+    const cache = new ModelAssetCache(async (url) => {
+      return url.endsWith("pole_fittings.glb") ? readFittings() : fixtureScene();
+    });
+    const assets = await loadModelAssets(cache);
+    const support = assets.leadSupportH01;
+
+    expect(support.sockets.map((socket) => socket.name)).toEqual(["lead_hv_0", "lead_hv_1"]);
+    const [lead0, lead1] = support.sockets;
+    // Row-local: x runs along the route, y along the crossarm, z from the row.
+    expect(lead0.positionX).toBeCloseTo(-0.2174, 5);
+    expect(lead0.positionY).toBeCloseTo(-0.822568, 5);
+    expect(lead0.positionZ).toBeCloseTo(-0.08, 5);
+    expect(lead1.positionX).toBeCloseTo(0.2783, 5);
+    expect(lead1.positionY).toBeCloseTo(-0.822568, 5);
+    expect(lead1.positionZ).toBeCloseTo(-0.08, 5);
+    // Same part, same mesh: the support insulators reuse the authored one.
+    const bodies = ["lead_support_insulator_0", "lead_support_insulator_1"].map(
+      (name) => support.source.getObjectByName(name) as THREE.Mesh
+    );
+    expect(bodies[0].geometry).toBe(bodies[1].geometry);
+  });
+
   it("keeps authored child edits and sockets while excluding the root display transform", async () => {
     // The authored socket position is asserted elsewhere. This reads it back
     // so that moving a socket in Blender does not fail the edit logic too.
     const authored = await new ModelAssetCache(async () => await readFittings())
       .load("poleTransformerM01");
-    const before = authored.sockets.find((entry) => entry.name === "connect_hv_0")!;
+    const before = authored.sockets.find((entry) => entry.name === "connect_lv_0")!;
 
     const source = await readFittings();
     const root = source.getObjectByName("transformer_m_01_ROOT")!;
@@ -271,7 +303,10 @@ describe("model asset cache", () => {
     tank.position.x += 0.15;
     root.getObjectByName("connect_hv_0")!.name = "External HV connector";
     const asset = await new ModelAssetCache(async () => source).load("poleTransformerM01");
-    const socket = asset.sockets.find((entry) => entry.name === "connect_hv_0")!;
+    expect(asset.sockets.some((entry) => entry.name === "connect_hv_0")).toBe(true);
+    // The HV sockets hang off the lead support hardware, so only the low
+    // voltage ones follow a tank edit.
+    const socket = asset.sockets.find((entry) => entry.name === "connect_lv_0")!;
     expect(socket.positionX).toBeCloseTo(before.positionX + 0.15, 6);
     const arm = asset.source.getObjectByName("support_left")!;
     const position = new THREE.Vector3().setFromMatrixPosition(arm.matrixWorld);

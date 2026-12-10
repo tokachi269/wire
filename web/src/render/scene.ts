@@ -1779,6 +1779,8 @@ export class WireScene {
     for (const mesh of batch.meshes) {
       mesh.count = models.length;
       mesh.instanceMatrix.needsUpdate = true;
+      // Instance transforms changed. Three recomputes the culling sphere on its next use.
+      mesh.boundingSphere = null;
     }
   }
 

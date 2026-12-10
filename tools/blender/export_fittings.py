@@ -1,7 +1,7 @@
 """Export the edited Fittings collection without generating or placing parts.
 
 Run with Blender, from the repository root:
-  blender --background --factory-startup assets/pole_fittings.blend --python tools/blender/export_fittings.py
+  blender --background --factory-startup assets/wiring/pole_wiring.blend --python tools/blender/export_fittings.py
 Use -- --output path/to/file.glb for a separate verification export.
 """
 
@@ -32,6 +32,16 @@ def export_fittings(output):
     roots = [obj for obj in objects if obj.parent not in objects]
     if not roots or any(obj.type != "EMPTY" or not obj.name.endswith("_ROOT") for obj in roots):
         raise ValueError("Each pattern must have one top-level *_ROOT Empty")
+    export_selection(output, objects, roots[0])
+    wiring = bpy.data.collections.get(WIRING)
+    guides = [o for o in wiring.all_objects if o.visible_get()] if wiring else []
+    count = glb_lines.append_lines(output, collect_wiring(roots, guides))
+    print(f"appended {count} wire polylines as LINES")
+    made = glb_lines.append_lines(output, collect_parts(roots, guides), glb_lines.TRIANGLES)
+    print(f"appended {made} faced part meshes as TRIANGLES")
+
+
+def export_selection(output, objects, active):
     # bpy.ops.object.select_all has no valid context in background mode. Every
     # view layer has to be cleared: a flag left set in another scene still
     # reaches use_selection and lands in the GLB as a node outside the ROOT.
@@ -43,7 +53,7 @@ def export_fittings(output):
     for obj in objects:
         if obj.name in view_layer.objects:
             obj.select_set(True)
-    view_layer.objects.active = roots[0]
+    view_layer.objects.active = active
     output = Path(output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.export_scene.gltf(
@@ -56,10 +66,6 @@ def export_fittings(output):
         export_cameras=False,
         export_lights=False,
     )
-    count = glb_lines.append_lines(output, collect_wiring(roots))
-    print(f"appended {count} wire polylines as LINES")
-    made = glb_lines.append_lines(output, collect_parts(roots), glb_lines.TRIANGLES)
-    print(f"appended {made} faced part meshes as TRIANGLES")
 
 
 def owning_root(obj, roots):
@@ -83,13 +89,10 @@ def socket_value(modifier, name, value=None):
     return entry["value"]
 
 
-def collect_wiring(roots):
+def collect_wiring(roots, guides):
     """Read the wiring drafts as polylines in their own pattern root's frame."""
-    collection = bpy.data.collections.get(WIRING)
-    if collection is None:
-        return []
     restore = []
-    for obj in collection.all_objects:
+    for obj in guides:
         for modifier in obj.modifiers:
             if modifier.type == "NODES" and modifier.node_group:
                 before = socket_value(modifier, EDGE_ONLY)
@@ -101,7 +104,7 @@ def collect_wiring(roots):
     lines = []
     depsgraph = bpy.context.evaluated_depsgraph_get()
     depsgraph.update()
-    for obj in sorted(collection.all_objects, key=lambda o: o.name):
+    for obj in sorted(guides, key=lambda o: o.name):
         root = owning_root(obj, roots)
         if root is None:
             raise ValueError(f"{obj.name} hangs under no pattern root")
@@ -126,13 +129,10 @@ def collect_wiring(roots):
     return lines
 
 
-def collect_parts(roots):
+def collect_parts(roots, guides):
     """Read the faced parts of the wiring: sheath tubes, clips and covers."""
-    collection = bpy.data.collections.get(WIRING)
-    if collection is None:
-        return []
     touched = []
-    for obj in collection.all_objects:
+    for obj in guides:
         for modifier in obj.modifiers:
             if modifier.type != "NODES" or not modifier.node_group:
                 continue
@@ -146,7 +146,7 @@ def collect_parts(roots):
     meshes = []
     depsgraph = bpy.context.evaluated_depsgraph_get()
     depsgraph.update()
-    for obj in sorted(collection.all_objects, key=lambda o: o.name):
+    for obj in sorted(guides, key=lambda o: o.name):
         root = owning_root(obj, roots)
         if root is None:
             raise ValueError(f"{obj.name} hangs under no pattern root")
@@ -170,9 +170,46 @@ def collect_parts(roots):
     return meshes
 
 
+def export_line_fitting(scene, output):
+    bpy.context.window.scene = scene
+    objects = set(scene.objects)
+    markers = []
+    try:
+        for guide in scene.objects[:]:
+            if not guide.get("wire_branch_curve"):
+                continue
+            objects.remove(guide)
+            splines = guide.data.splines
+            if len(splines) != 1 or splines[0].type != "BEZIER" or len(splines[0].bezier_points) != 2:
+                raise ValueError(f"{guide.name}: the branch bend needs two Bézier points")
+            start, end = splines[0].bezier_points
+            for name, point in (("route_start", start.co), ("route_start_handle", start.handle_right),
+                                ("route_end_handle", end.handle_left), ("route_end", end.co)):
+                obj = bpy.data.objects.new(name, None)
+                scene.collection.objects.link(obj)
+                obj["wire_socket"] = name
+                obj.location = guide.matrix_world @ point
+                markers.append(obj)
+                objects.add(obj)
+        export_selection(output, objects, next(iter(objects)))
+    finally:
+        for obj in markers:
+            bpy.data.objects.remove(obj, do_unlink=True)
+
+
 if __name__ == "__main__":
     repo = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=repo / "web/src/assets/pole_fittings.glb")
+    parser.add_argument("--output", type=Path, help="Export the M01 asset alone to this path")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
-    export_fittings(args.output)
+    # The editing view layer owns which fixed wires are used on the transformer.
+    bpy.context.window.scene = bpy.data.scenes["配線編集例"]
+    destination = repo / "web/src/assets"
+    product = destination / "pole_fittings.glb"
+    export_fittings(args.output or product)
+    if args.output is None:
+        (repo / "assets/wiring/pole_wiring.glb").write_bytes(product.read_bytes())
+        for scene in bpy.data.scenes:
+            key = scene.get("wire_fitting_asset")
+            if key:
+                export_line_fitting(scene, destination / (key + ".glb"))

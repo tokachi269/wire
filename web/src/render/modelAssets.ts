@@ -14,6 +14,7 @@ import communicationClampLongUrl from "../assets/communication_clamp_long_1.glb?
 import crossarmHvUrl from "../assets/crossarm_hv_1p7m.glb?url";
 import hvInsulatorUrl from "../assets/hv_phase_1_disc_3.glb?url";
 import poleBodyUrl from "../assets/pole_body_tapered_12m_visible10m.glb?url";
+import messengerBranchUrl from "../assets/messenger_branch.glb?url";
 import branchConnectorUrl from "../assets/branch_connector.glb?url";
 import outletBindingUrl from "../assets/outlet_binding.glb?url";
 import poleFittingsUrl from "../assets/pole_fittings.glb?url";
@@ -98,6 +99,7 @@ export const modelAssetAdapters = {
     radialReferenceM: poleRadiusAtDistanceFromTop(polePrimitive.visibleHeightM),
     radialTopM: poleRadiusAtDistanceFromTop(0.0)
   },
+  messengerBranch: { modelKey: "messenger_branch", url: messengerBranchUrl, mountRule: "origin" },
   branchConnector: { modelKey: "branch_connector", url: branchConnectorUrl, mountRule: "origin" },
   outletBinding: { modelKey: "outlet_binding", url: outletBindingUrl, mountRule: "origin" },
   poleTransformerM01: {
@@ -182,7 +184,7 @@ function mountAnchor(bounds: THREE.Box3, size: THREE.Vector3, rule: MountRule): 
 // connect_ is where a wire enters or leaves the pattern; lead_ is a point a
 // wire is carried through on its way elsewhere. Parts and the pattern root may
 // share either prefix, so only a marker without geometry counts.
-const SOCKET_PREFIXES = ["connect_", "lead_"] as const;
+const SOCKET_PREFIXES = ["connect_", "lead_", "bend_connect_", "route_"] as const;
 
 function extractSockets(source: THREE.Group): ModelSocketInput[] {
   const out: ModelSocketInput[] = [];
@@ -624,8 +626,14 @@ export function buildDefaultModelBootstrap(
   const poleTransformerAssemblyId = 9208;
   const tapAssemblyId = 9209;
   const outletBindingAssemblyId = 9210;
+  const supportBranchAssemblyId = 9211;
   return {
     assemblies: [
+      {
+        id: supportBranchAssemblyId,
+        parts: [part(assets.messengerBranch, 1, 0, identityTransform(), assets.messengerBranch.sockets)],
+        wireSocket: { partId: 1, socketName: "drop" }
+      },
       {
         id: tapAssemblyId,
         parts: [part(assets.branchConnector, 1, 0, identityTransform(), assets.branchConnector.sockets)],
@@ -715,7 +723,8 @@ export function buildDefaultModelBootstrap(
         bundleTemplateId: 102,
         rowAssemblyId: beltRowAssemblyId,
         endpointAssemblyId: lowVoltageEndpointAssemblyId,
-        outletBindingAssemblyId
+        outletBindingAssemblyId,
+        supportBranchAssemblyId
       },
       {
         bundleTemplateId: 104,
@@ -724,6 +733,7 @@ export function buildDefaultModelBootstrap(
       },
       {
         bundleTemplateId: 105,
+        supportBranchAssemblyId,
         rowAssemblyId: beltRowAssemblyId,
         endpointAssemblyId: communicationEndpointAssemblyId
       }

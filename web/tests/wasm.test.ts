@@ -165,7 +165,7 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
 
 async function productionLikeModelBootstrap(): Promise<ModelAssemblyBootstrapInput> {
   const load = async (url: string) => {
-    const fitting = ["branch_connector.glb", "outlet_binding.glb"].find((name) => url.endsWith(name));
+    const fitting = ["branch_connector.glb", "outlet_binding.glb", "messenger_branch.glb"].find((name) => url.endsWith(name));
     if (fitting) {
       const bytes = await fs.readFile(fileURLToPath(new URL("../src/assets/" + fitting, import.meta.url)));
       return (await new GLTFLoader().parseAsync(
@@ -2199,6 +2199,93 @@ describe("wire wasm smoke", () => {
     }
     assertHvSeparatedByEdge(runState);
     runState.delete();
+  });
+
+  it("seats the branch messenger in the clamp and routes the cable through a separate takeoff", async () => {
+    const state = createState();
+    try {
+      const config = await productionLikeModelBootstrap();
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      const rows = defaultBundlePlacements().filter((p) => p.bundleTemplateId === 102).slice(0, 1);
+      expect(state.generatePlacements(new Float64Array([0, 0, 0, 21, 0, 0]), rows, 0, 1, 0, 0, []).ok).toBe(true);
+      const original = visualParts(state).find((p) => p.info.supplementalKind === 1)!;
+      const edge = state.backboneEdge(0), a = state.supportNode(0), b = state.supportNode(1);
+      const pick = state.resolveBranchPick({
+        hitKind: 2, hitId: "0", hitX: 8, hitY: 0, hitZ: 0, hasSegmentEndpoints: true,
+        segmentNodeAId: edge.nodeAId, segmentNodeBId: edge.nodeBId,
+        segmentEndpointAX: a.x, segmentEndpointAY: a.y, segmentEndpointAZ: a.z,
+        segmentEndpointBX: b.x, segmentEndpointBY: b.y, segmentEndpointBZ: b.z
+      }, [102]);
+      expect(pick.ok, pick.error).toBe(true);
+      const branch = state.generatePlacements(new Float64Array([pick.positionX, pick.positionY, pick.positionZ,
+        12, 10, 0]), rows, 0, 1, 0, 0, [{ pointIndex: 0, supportKind: pick.supportKind, nodeId: pick.nodeId }]);
+      expect(branch.ok, branch.error).toBe(true);
+      const fitting = () => state.visualScene().models.filter((m) => m.modelKey === "messenger_branch");
+      const assembly = config.assemblies.find((a) => a.parts[0].modelKey === "messenger_branch")!;
+      const drop = assembly.parts[0].sockets.find((s) => s.name === "drop")!;
+      const verify = () => {
+        const parts = visualParts(state);
+        const carrier = parts.find((p) => p.info.sourceSpanId === original.info.sourceSpanId &&
+          p.info.supplementalKind === 1)!;
+        const lead = parts.find((p) => p.info.kind === 2)!;
+        const support = parts.find((p) => p.info.supplementalKind === 1 && p.info.sourceSpanId === lead.info.sourceSpanId)!;
+        const distanceTo = (position: [number, number, number], path: typeof carrier) => Math.min(
+          ...Array.from({ length: path.info.sampleCount - 1 }, (_, i) =>
+            pointLineDistance(position, samplePoint(path.samples, i), samplePoint(path.samples, i + 1))));
+        const models = fitting();
+        expect(models).toHaveLength(1);
+        const m = models[0];
+        const center: [number, number, number] = [m.positionX, m.positionY, m.positionZ];
+        expect(distanceTo(center, carrier)).toBeLessThan(1e-7);
+        const rad = THREE.MathUtils.degToRad;
+        const socket = new THREE.Vector3(drop.positionX, drop.positionY, drop.positionZ)
+          .applyEuler(new THREE.Euler(rad(m.rotationX), rad(m.rotationY), rad(m.rotationZ), "ZYX"))
+          .add(new THREE.Vector3(...center));
+        expect(socket.distanceTo(new THREE.Vector3(...startPoint(support)))).toBeLessThan(1e-7);
+        const main = parts.find((p) => p.info.kind === 0 && p.info.sourceSpanId === carrier.info.sourceSpanId)!;
+        expect(distanceTo(startPoint(lead), main)).toBeLessThan(1e-7);
+        expect(distance(startPoint(lead), center)).toBeGreaterThan(0.15);
+        return m;
+      };
+      const beforeEdit = verify();
+      // A projected endpoint follows the edited carrier. Only the pole end
+      // uses the branch placement's height and lateral settings.
+      const edits = [original.info.sourceBundleId, visualParts(state).find((p) => p.info.kind === 2)!.info.sourceBundleId];
+      for (const [i, bundleId] of edits.entries()) {
+        const edit = state.updateBackboneBundlePlacement(bundleId, {
+          ...rows[0], explicit: true, height: 8.9 + i * 0.3, offset: -0.35, spacing: 0.2
+        });
+        expect(edit.ok, edit.error).toBe(true);
+        const live = verify();
+        const routes = () => visualParts(state).filter((p) => p.info.kind === 2 || p.info.supplementalKind === 1)
+          .map((p) => Array.from(p.samples));
+        const edited = routes();
+        expect(state.loadState(state.saveState()).ok).toBe(true);
+        expect(verify()).toEqual(live);
+        expect(routes()).toEqual(edited);
+      }
+      const before = verify();
+      expect(before.positionZ).not.toBeCloseTo(beforeEdit.positionZ, 3);
+      expect(state.updateGeometrySettings({ ...state.geometrySettings(), sagEnabled: false }).ok).toBe(true);
+      const after = verify();
+      expect(after.positionZ).not.toBeCloseTo(before.positionZ, 3);
+      expect(state.loadState(state.saveState()).ok).toBe(true);
+      expect(verify()).toEqual(after);
+      const template = Array.from({length: state.bundleTemplateCount()}, (_, i) => state.bundleTemplate(i))
+        .find((t) => t.id === 102)!;
+      expect(state.updateBundleTemplate({ ...template, spanVisualAssembly: {
+        ...template.spanVisualAssembly, helixEnabled: true, endpointTrim: 0 } }).ok).toBe(true);
+      const wrapped = verify();
+      const branchWrap = visualParts(state).find((p) => p.info.supplementalKind === 2 &&
+        p.info.sourceSpanId !== original.info.sourceSpanId)!;
+      expect(distance(startPoint(branchWrap), [wrapped.positionX, wrapped.positionY, wrapped.positionZ]))
+        .toBeGreaterThan(0.20);
+      expect(state.updateBundleTemplate({ ...template, spanVisualAssembly: {
+        ...template.spanVisualAssembly, supportPathEnabled: false } }).ok).toBe(true);
+      expect(fitting()).toHaveLength(0);
+    } finally {
+      state.delete();
+    }
   });
 
   it("keeps HV when resolving a pole snap through the UI hit payload and excludes HV for midair branch", () => {

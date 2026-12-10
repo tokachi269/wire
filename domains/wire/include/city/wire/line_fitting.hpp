@@ -10,6 +10,10 @@ namespace city::wire {
 struct LineFitting {
   const ModelAssemblyPart* part = nullptr;
   const ModelAssemblySocket* outlet = nullptr;
+  const ModelAssemblySocket* route_start = nullptr;
+  const ModelAssemblySocket* start_handle = nullptr;
+  const ModelAssemblySocket* end_handle = nullptr;
+  const ModelAssemblySocket* route_end = nullptr;
   double before_m = 0.0;
   double after_m = 0.0;
 };
@@ -23,6 +27,10 @@ inline LineFitting line_fitting(const ModelAssemblyTemplate& assembly) {
       Length(local.scale - Vec3d{1, 1, 1}) > kLooseUnitlessTolerance) return {};
   LineFitting fit{&part};
   for (const auto& socket : part.sockets) {
+    if (socket.name == "route_start") fit.route_start = &socket;
+    if (socket.name == "route_start_handle") fit.start_handle = &socket;
+    if (socket.name == "route_end_handle") fit.end_handle = &socket;
+    if (socket.name == "route_end") fit.route_end = &socket;
     const auto& p = socket.local_position;
     if (assembly.wire_socket && assembly.wire_socket->part_id == part.part_id &&
         assembly.wire_socket->socket_name == socket.name) fit.outlet = &socket;
@@ -36,13 +44,18 @@ inline LineFitting line_fitting(const ModelAssemblyTemplate& assembly) {
 
 template<class Assemblies>
 inline const char* lead_fitting_error(const BundleTemplate& bundle, const Assemblies& assemblies) {
-  for (auto id : {bundle.tap_assembly_id, bundle.outlet_binding_assembly_id}) {
+  for (auto id : {bundle.tap_assembly_id, bundle.outlet_binding_assembly_id, bundle.support_branch_assembly_id}) {
     if (id == kInvalidModelAssemblyTemplateId) continue;
     const auto it = assemblies.find(id);
     if (it == assemblies.end()) return "Lead fitting references an unknown assembly";
     const auto fit = line_fitting(it->second);
     if (!fit.part) return "Lead fitting requires a rigid asset with line_in and line_out on its X axis";
-    if (id == bundle.tap_assembly_id && !fit.outlet) return "Tap fitting requires a branch wire socket";
+    if ((fit.route_start || fit.start_handle || fit.end_handle || fit.route_end) &&
+        !(fit.route_start && fit.start_handle && fit.end_handle && fit.route_end &&
+          fit.route_end->local_position.z > kLengthToleranceM))
+      return "Branch cable bend requires both endpoints, both handles and a positive outgoing reach";
+    if ((id == bundle.tap_assembly_id || id == bundle.support_branch_assembly_id) && !fit.outlet)
+      return "Branch fitting requires a wire socket";
   }
   return nullptr;
 }

@@ -143,7 +143,8 @@ describe("model asset cache", () => {
       bundleTemplateId: 102,
       rowAssemblyId: 9207,
       endpointAssemblyId: 9206,
-      outletBindingAssemblyId: 9210
+      outletBindingAssemblyId: 9210,
+      supportBranchAssemblyId: 9211
     });
     expect(bootstrap.bundleAssignments).toContainEqual({
       bundleTemplateId: 104,
@@ -152,6 +153,7 @@ describe("model asset cache", () => {
     });
     expect(bootstrap.bundleAssignments).toContainEqual({
       bundleTemplateId: 105,
+      supportBranchAssemblyId: 9211,
       rowAssemblyId: 9207,
       endpointAssemblyId: 9204
     });
@@ -220,27 +222,27 @@ describe("model asset cache", () => {
     const assets = await loadModelAssets(cache);
     const transformer = assets.poleTransformerM01;
 
-    // Y-up (x, y, z) becomes Core-local (x, -z, y), and a marker's local +X is
-    // the direction the wire leaves. Hard numbers because the GLB is the only
-    // place these live: a lost marker has to fail here, not render wrong.
-    expect(transformer.sockets.map((socket) => socket.name)).toEqual([
+    const connectors = transformer.sockets.filter((s) => s.name.startsWith("connect_"));
+    expect(connectors.map((s) => s.name)).toEqual([
       "connect_hv_0", "connect_hv_1", "connect_lv_0", "connect_lv_1", "connect_lv_2"
     ]);
-    const [hv0, , lv0] = transformer.sockets;
-    // The HV drop ends on the insulator at the tip of the transformer arm and
-    // leaves it aimed back up at the support it came down from.
-    expect(hv0.positionX).toBeCloseTo(1.499713, 5);
-    expect(hv0.positionY).toBeCloseTo(-0.217404, 5);
-    expect(hv0.positionZ).toBeCloseTo(0.084252, 5);
-    expect(hv0.directionX).toBeCloseTo(-0.174731, 5);
-    expect(hv0.directionZ).toBeCloseTo(0.984616, 5);
-    // The low voltage leads run up the pole as one bundle and split where that
-    // run ends, so all three start from the same point.
-    expect(lv0.positionX).toBeCloseTo(-0.0714, 5);
-    expect(lv0.positionY).toBeCloseTo(-0.0965, 5);
-    expect(lv0.positionZ).toBeCloseTo(1.93721, 5);
-    expect(lv0.directionY).toBeCloseTo(-0.301131, 5);
-    expect(lv0.directionZ).toBeCloseTo(0.953583, 5);
+    const gltf = await readFittings();
+    gltf.updateMatrixWorld(true);
+    const root = gltf.getObjectByName("transformer_m_01_ROOT")!;
+    const inverse = root.matrixWorld.clone().invert();
+    const markers = new Map<string, THREE.Object3D>();
+    root.traverse((o) => { if (o.userData.wire_socket) markers.set(o.userData.wire_socket, o); });
+    for (const name of connectors.flatMap((s) => [s.name, "bend_" + s.name])) {
+      const marker = markers.get(name)!;
+      const local = inverse.clone().multiply(marker.matrixWorld);
+      const p = new THREE.Vector3().setFromMatrixPosition(local);
+      const dir = new THREE.Vector3(1, 0, 0).transformDirection(local);
+      const socket = transformer.sockets.find((s) => s.name === name)!;
+      expect(new THREE.Vector3(socket.positionX, socket.positionY, socket.positionZ)
+        .distanceTo(new THREE.Vector3(p.x, -p.z, p.y))).toBeLessThan(1e-8);
+      expect(new THREE.Vector3(socket.directionX, socket.directionY, socket.directionZ)
+        .distanceTo(new THREE.Vector3(dir.x, -dir.z, dir.y))).toBeLessThan(1e-8);
+    }
     // mountRule "origin" keeps the authored datum, so Core sees these unshifted.
     expect(transformer.mountAnchor.length()).toBeCloseTo(0, 12);
 

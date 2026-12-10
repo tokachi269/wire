@@ -2058,6 +2058,11 @@ EditResult<bool> CoreState::UpdateBackboneBundlePlacement(ObjectId bundle_id, bo
         continue;
       }
       Port* port = trial.authoritative_.edit_state.ports.find(binding->port_id);
+      const auto* node = trial.view().backbone_node(binding->row_key.node_id);
+      if (port && port->owner_pole_id == kInvalidObjectId && node &&
+          node->support_kind == SupportKind::kMidair && node->has_source_edge) {
+        continue; // This endpoint follows its saved carrier projection.
+      }
       const Pole* pole = port == nullptr ? nullptr : trial.authoritative_.edit_state.poles.find(port->owner_pole_id);
       const PoleTypeDefinition* pole_type = pole == nullptr ? nullptr : trial.find_pole_type(pole->pole_type_id);
       const PortPlacementBand* band =
@@ -2193,6 +2198,7 @@ EditResult<bool> CoreState::UpdateModelAssemblyTemplate(
     if (bundle_template == trial.authoritative_.bundle_templates.end() ||
         (bundle_template->second.row_fixture_assembly_id != model_assembly_template.id &&
          bundle_template->second.endpoint_fixture_assembly_id != model_assembly_template.id &&
+         bundle_template->second.support_branch_assembly_id != model_assembly_template.id &&
          bundle_template->second.tap_assembly_id != model_assembly_template.id &&
          bundle_template->second.outlet_binding_assembly_id != model_assembly_template.id)) {
       continue;

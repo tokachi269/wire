@@ -447,6 +447,7 @@ template <typename T> [[nodiscard]] T property(const val& object, const char* na
       return assignment[key].isUndefined() ? city::wire::kInvalidModelAssemblyTemplateId
                                             : property<city::wire::ModelAssemblyTemplateId>(assignment, key);
     };
+    bundle_template.support_branch_assembly_id = assembly_id("supportBranchAssemblyId");
     bundle_template.tap_assembly_id = assembly_id("tapAssemblyId");
     bundle_template.outlet_binding_assembly_id = assembly_id("outletBindingAssemblyId");
     const auto updated = trial.UpdateBundleTemplate(bundle_template);

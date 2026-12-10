@@ -1,5 +1,6 @@
 #include "city/wire/core_state.hpp"
 #include "city/wire/core_view.hpp"
+#include "../generation/backbone/out.hpp"
 #include <algorithm>
 #include <chrono>
 #include <unordered_set>
@@ -330,26 +331,28 @@ EditResult<UpdatePlan> CoreState::make_update_plan(UpdateRequest request) const 
     return out;
   }
 
-  const std::vector<ObjectId> source_edges = plan.affected.edges;
-  bool added_source_projection_dependent = false;
+  // A port edit can affect one lane without marking the whole edge. Follow the
+  // saved span bindings so each projected endpoint gets the rebuilt carrier.
+  std::unordered_multimap<ObjectId, ObjectId> branches;
   for (const SavedBackboneSpanBinding& binding : authoritative_.backbone.span_bindings) {
     const SpanLayoutRulesView rules = runtime_.cache_state.span_layout_cache.rules_view(binding.span_id);
     if (!rules.has_rule()) {
       continue;
     }
-    const auto depends_on_source_edge = [&](const EndpointLayoutRule& endpoint) {
-      return endpoint.source_projection.valid() &&
-             std::find(source_edges.begin(), source_edges.end(), endpoint.source_projection.source_edge_id) !=
-                 source_edges.end();
-    };
-    if (depends_on_source_edge(rules.rule->start) || depends_on_source_edge(rules.rule->end)) {
-      const std::size_t before = plan.affected.spans.size();
-      add_unique(&plan.affected.spans, binding.span_id);
-      added_source_projection_dependent = added_source_projection_dependent || plan.affected.spans.size() != before;
+    for (const auto* side : {&rules.rule->start, &rules.rule->end}) {
+      const auto& ref = side->source_projection;
+      if (!ref.valid()) continue;
+      if (const auto* source = generation::backbone::source_span_binding_for(*this, ref)) {
+        branches.emplace(source->span_id, binding.span_id);
+      }
     }
   }
-  if (added_source_projection_dependent && plan.kind == UpdateKind::kReshape) {
-    plan.kind = UpdateKind::kReposition;
+  for (std::size_t i = 0; i < plan.affected.spans.size(); ++i) {
+    const auto [first, last] = branches.equal_range(plan.affected.spans[i]);
+    for (auto it = first; it != last; ++it) {
+      add_unique(&plan.affected.spans, it->second);
+      if (plan.kind == UpdateKind::kReshape) plan.kind = UpdateKind::kReposition;
+    }
   }
 
   std::sort(plan.affected.poles.begin(), plan.affected.poles.end());

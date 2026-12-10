@@ -8,7 +8,7 @@
 
 ## モデルの3層構造とCoreテンプレート
 
-柱上機材の固定パターンは`assets/pole_fittings.blend`を制作正本とし、`web/src/assets/pole_fittings.glb`へ出力する。`Fittings` Collection内の各パターンは電柱軸上のROOT Emptyを持つ。ROOTのtransformは比較展示用であり、adapterは指定ROOTの子階層をそのROOTのlocal座標で読む。内部の部品transformは保持する。取付高さと全体の姿勢は既存Coreへの配置入力に残す。
+柱上機材の固定パターンは`assets/wiring/pole_wiring.blend`を制作正本とし、`web/src/assets/pole_fittings.glb`へ出力する。`Fittings` Collection内の各パターンは電柱軸上のROOT Emptyを持つ。ROOTのtransformは比較展示用であり、adapterは指定ROOTの子階層をそのROOTのlocal座標で読む。内部の部品transformは保持する。取付高さと全体の姿勢は既存Coreへの配置入力に残す。
 
 adapterはパターン全体を1つのrigid partとして登録し、そのlocal socketをGLBのEmptyから渡す。Blenderが固定部品の形状・相対配置を所有し、Coreがworld配置を所有する。GLBの子nodeをCoreのpartへ複写せず、同じ配置をTypeScriptで作り直さない。viewerは子nodeのMeshデータを既存のInstancedMesh経路で描く。共有はMeshデータの参照で判定する。
 
@@ -79,7 +79,7 @@ model assembly更新時は、既存の更新操作がmodel instanceとvisual cur
 
 beltは円環1つなので配置高さの`pole_radius_at_height_m`へradial scaleできる。変圧器のバンドは電柱とタンクの両方を1周する閉ループであり、2つの円の共通接線で形が決まるため、単一transformでは電柱径に追従しない。したがってバンドは焼き込みとし、fit modeは`kRigid`に限定する。
 
-- バンド形状と各部品の相対位置は`assets/pole_fittings.blend`内に保持する。`tools/blender/export_fittings.py`は編集済みのCollectionを書き出すだけで、形状や座標を再生成しない。
+- バンド形状と各部品の相対位置は`assets/wiring/pole_wiring.blend`内に保持する。`tools/blender/export_fittings.py`は編集済みのCollectionを書き出すだけで、形状や座標を再生成しない。
 - 取付高さ7.26mは既存のCore配置入力としてadapterに残す。パターンROOTのlocal原点をその取付高さの電柱軸へ置く。バンドはこの高さの公称径向けのrigid meshであり、取付高さや柱径が大きく変わる場合の自動fitはしない。
 - 取付高さが公称から1m動いても電柱半径の差は7mm程度で、バンドの板厚と同程度に収まる。高さ別assetは持たない。
 - 固定支持腕はGLB内の別nodeとして保持し、左右でMeshデータを共有する。可変rowの腕金は既存Coreのassemblyに残す。
@@ -221,11 +221,13 @@ M01では、本線の取り出し口と機器側の共通出口に金具を置�
 
 - 分岐コネクタは本線の接線に沿わせ、枝口を支持碍子または機器の側へ向ける。枝線の端と最初の向きはコネクタのwire socketに合わせる。
 - 結束具は同じ機器部品から同じ位置・向きに出るリードが二本以上あるとき、全てが重なる直線部分の末端に一個置く。一本だけの出口では省く。
-- どちらも一個のrigid partを実寸で用いる。モデル原点を線上に置き、ローカルX軸上の `line_in` と `line_out` で取付に必要な長さを示す。枝口のあるモデルは+Z側を枝側、+Xをその方向への本線軸とする。使える長さが足りない場合は配線だけを描く。[制作元のblend](../../assets/line_fittings.blend)
+- どちらも一個のrigid partを実寸で用いる。モデル原点を線上に置き、ローカルX軸上の `line_in` と `line_out` で取付に必要な長さを示す。枝口のあるモデルは+Z側を枝側、+Xをその方向への本線軸とする。使える長さが足りない場合は配線だけを描く。[制作元のblend](../../assets/wiring/pole_wiring.blend)
 
 Coreは金具の位置・姿勢をリードと一緒に再生成する。viewerはその結果で同じメッシュを配置する。玉碍子で隠す区間は既存のSpan Attachment、柱間分岐の支持線と分岐先は保存済みの接続関係で扱う。[装柱と接続部の確認結果](../status.md#m01の接続金具)
 
 現行の`at_row`と`at_endpoint`は支持部の配置に使える。`interval`は両端を結ぶ直線を基準にしており、柱際では[表示される本線の曲線が切り替わる](cable_visual.md#visual-curve-parts)。下記の`Attachment`はSpan上の位置・socket・線の区間置換を扱う。`AttachmentTemplate`に表示モデルの参照はなく、短い引下線は表示用の`VisualCurvePart`として生成される。固定配線には結束を描き込める。機器の共通出口を外れた短い線の任意位置や繰り返し配置は未対応。
+
+柱間分岐では、保存済みのsource edge・edge bundle・laneが支持線とケーブルの組を決める。支持線を描く束には `support_branch_assembly_id` で分岐金具を指定する。金具は本線側の支持線に沿い、枝側の支持線は金具のwire socketから始まる。ケーブルは金具から少し離れた位置で対応する表示線から取り出し、曲がって枝側のケーブルに合流する。支持線のない区間と交差だけの線には吊架金具を置かない。操作と保存する分岐の識別情報は[空中分岐の契約](generation.md#identity-mapping)に従う。
 
 たとえば玉碍子をユーザーがSpanに取り付けた場合は、どのSpanのどこに置いたかを保存する。一方、M01を置くたびに本線と装柱から決まる引下線と金具は、その都度まとめて導出できる。線上の位置を求める計算を共有しても、自動で付く金具を一個ずつ保存する必要はない。
 

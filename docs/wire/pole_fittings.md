@@ -23,7 +23,7 @@ Blenderの1ファイルを制作上の正本にする。AIが作ったモデル�
 - 固定部品の形状と相対配置はBlenderが決める。Coreは既存の取付位置とroot姿勢を決め、row/endpoint fixtureを引き続き所有する。変圧器の固定支持腕を可変rowへ置き換えない。
 - adapterは選択したROOTを基準にモデルと外部socketを抽出する。CoreはGLBを読まず、内部接続も推測しない。
 
-M01の固定部品は`assets/pole_fittings.blend`にまとめ、電柱軸上のROOTから1つのrigid partとして登録する。固定部品の相対位置をTypeScriptへ転記する経路は廃止した。固定配線と2パターンは、1パターンの往復編集を検証してから独立した単位で進める。
+M01の固定部品は`assets/wiring/pole_wiring.blend`にまとめ、電柱軸上のROOTから1つのrigid partとして登録する。固定部品の相対位置をTypeScriptへ転記する経路は廃止した。固定配線と2パターンは、1パターンの往復編集を検証してから独立した単位で進める。
 
 ### 編集と出力
 
@@ -31,17 +31,20 @@ M01の固定部品は`assets/pole_fittings.blend`にまとめ、電柱軸上のR
 
 「配線エディター」を有効にすると、編集モードの3Dビューで `N` →「配線」から選択辺のタイプと本数を変更できる。途中の頂点を `E` で押し出した直後に「この線を幹にする」を押すと、押し出した線から元の2辺へ分岐する。配布用ZIPはリポジトリ直下で `blender --background --factory-startup --command extension build --source-dir tools/blender` を実行して作り、Blenderのプリファレンスの「ディスクからインストール」で開く。
 
-機材に取り付けた例の [GLB](../../assets/wiring/pole_wiring.glb) は、リポジトリのルートから次のコマンドで再出力できる。
-
-```sh
-blender --background --factory-startup assets/wiring/pole_wiring.blend -S "機材上　M01の配線" --python-exit-code 1 --python tools/blender/export_fittings.py -- --output assets/wiring/pole_wiring.glb
-```
-
 前版「被覆と結束の編集」で編集中の形を引き継ぐには、Blenderのテキストエディターから [update_wiring_study.py](../../tools/blender/update_wiring_study.py) を実行する。更新版は同じ場所に別名で保存される。旧試作の生成・移行スクリプトは [wiring_history](../../tools/blender/wiring_history/) にまとめている。
 
 `assets/wiring/pole_wiring.blend`を開き、`Fittings/transformer_m_01`のROOT以下を編集する。タンク全体の移動は`transformer_m_01` Empty、左右の支持腕は`support_left`と`support_right`、腕上の碍子は`arm_insulator`を動かす。タンクの外部socketはその子階層にあり、タンクの移動に追従する。左右の腕の位置は別々に編集でき、形状の編集は共有Meshに反映される。`Reference`の電柱は確認用で、出力しない。
 
-配線は`配線案`に辺で引く（[pole_wiring_authoring.md](pole_wiring_authoring.md)）。保存後に次のcommandで出力し、既存Wire viewerを再読込する。出力先は`web/src/assets/pole_fittings.glb`である。Blenderの通常のglTF exporterでも、`Fittings`だけを選択し、GLB、Y-up、Custom Properties有効、Apply Modifiers無効で書き出せる。
+変圧器の固定配線は「配線編集例」の「配線案」に辺で引く。[固定配線の編集](pole_wiring_authoring.md)。このシーンの現在のビューレイヤーで表示される線と、その線に付けた部品が製品に入る。試案は非表示またはコレクションの除外にして残せる。
+
+| 直したい箇所 | 同じblendで編集する場所 |
+|---|---|
+| 変圧器から本線へ出る線 | 「配線編集例」で、機器の出口は `connect_*`、高圧の支持点は `lead_hv_*` を移動する。各出口の子「曲がり connect_…」を動かすと、出口から最初の支持点または本線までのふくらみが変わる。 |
+| 支持線をつかむ分岐金具 | シーン「柱間分岐　支持線用」のメッシュと環を編集する。枝の支持線が出る位置と向きは「分岐金具 drop」で指定する。 |
+| 空中で曲がって出るケーブル | 同シーンの「分岐ケーブル　曲がりを編集」を編集モードにする。始点を本線方向（X）に動かすと取り出し位置、終点を枝方向（Z）に動かすと曲げ終わるまでの長さが変わる。二点の内側ハンドルで途中の曲がりを形作る。Wireは両端をその場の線に合わせる。 |
+| 高圧のコネクタ、低圧の結束具 | シーン「分岐コネクタ」「出口の結束」で形とsocketを編集する。 |
+
+保存後、リポジトリのルートで次を実行してviewerを再読込する。変圧器、3種類の金具、確認用の [pole_wiring.glb](../../assets/wiring/pole_wiring.glb) を同じ制作元から出力する。
 
 ```sh
 blender --background --factory-startup assets/wiring/pole_wiring.blend --python-exit-code 1 --python tools/blender/export_fittings.py
@@ -97,7 +100,7 @@ rowの枠は柱軸とrow高さの交点が原点で、+Xが線に沿う向き、
 
 面を持たないMeshの辺で制作し、連続した経路を基本的に1オブジェクトにする。通常メッシュと区別し、glTFのLINESとして出力する。読み込んだ経路は既存の電線メッシュ化処理で表示し、半径と材質を既存wire表現に合わせる。固定配線をSpanやPortにせず、Coreに内部接続の推測・再計算をさせない。
 
-制作途中の配線は`assets/pole_fittings.blend`の`配線案`以下にある。`01 既存経路を分けた線`が既存経路を分割した10本、`02 写真を参考に足した線`が写真を見て足した4本で、いずれも`transformer_m_01_ROOT`を基準にしたCurveと`柱上の短い配線`系のノードグループで作る。端点の吸着先は`配線案の接続面候補`、結束具の原型は`配線案の結束具原型`、分割前の元データは`元の配線（保管）`に置く。制作ガイドは`Fittings`の外に置く。書き出し時に`配線案`の評価結果から電線の辺と部品の面を取り出し、同じGLBのパターンROOTの子に追加する。方式の検討は[`pole_wiring_authoring.md`](pole_wiring_authoring.md)にある。
+変圧器の固定配線は「配線案」の評価結果から電線の辺と部品の面を取り出し、同じGLBのパターンROOTの子に追加する。分岐ケーブルの編集用ベジェは実寸の金具と一緒に確認でき、書き出しでは位置とハンドルだけを渡す。
 
 パターン内の固定電線はGLBのLINESとノードの`extras.wire_radius_m`で識別する。モデル読込時に辺のindexで連続区間を辿り、指定半径と電線表示の断面でメッシュ化する。同じ位置に端点を持つ別の線も、それぞれの経路を保つ。被覆と結束具は通常の面メッシュとして読む。
 

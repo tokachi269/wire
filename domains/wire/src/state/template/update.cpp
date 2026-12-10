@@ -382,6 +382,7 @@ std::uint32_t classify_bundle_template_changes(const BundleTemplate& before,
   if (before.support_wire_pole_band_id != after.support_wire_pole_band_id ||
       before.row_fixture_assembly_id != after.row_fixture_assembly_id ||
       before.endpoint_fixture_assembly_id != after.endpoint_fixture_assembly_id ||
+      before.support_branch_assembly_id != after.support_branch_assembly_id ||
       before.tap_assembly_id != after.tap_assembly_id ||
       before.outlet_binding_assembly_id != after.outlet_binding_assembly_id ||
       !population_rules_equal(before.population_rules, after.population_rules) ||

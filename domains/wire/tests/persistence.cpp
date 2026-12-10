@@ -264,7 +264,7 @@ bool full_fat_fixture_is_non_default(const city::wire::CoreState& state) {
   const auto lv_it = view.bundle_templates().find(city::wire::kDefaultLowVoltageBundleTemplateId);
   if (lv_it == view.bundle_templates().end() || lv_it->second.population_rules.size() < 2 ||
       !lv_it->second.span_visual_assembly.helix_enabled || lv_it->second.tap_assembly_id != 9810 ||
-      lv_it->second.outlet_binding_assembly_id != 9811) return false;
+      lv_it->second.support_branch_assembly_id != 9810 || lv_it->second.outlet_binding_assembly_id != 9811) return false;
   const auto comm_it = view.bundle_templates().find(
       city::wire::DefaultBundleTemplateId(city::wire::BundleKind::kCommunication));
   const auto& overrides = city::wire::CoreStateTestHook::override_state(
@@ -343,6 +343,7 @@ bool make_roundtrip_source(city::wire::CoreState* state, std::string* saved, Der
   fitting.wire_socket = city::wire::AssemblySocketRef{1, "drop"};
   if (!state->RegisterModelAssemblyTemplate(fitting).ok) return false;
   lv.tap_assembly_id = fitting.id;
+  lv.support_branch_assembly_id = fitting.id;
   fitting.id = 9811;
   fitting.wire_socket.reset();
   if (!state->RegisterModelAssemblyTemplate(fitting).ok) return false;

@@ -868,9 +868,10 @@ bool archive_bundle_template(Archive& ar, const std::string& p, Value& v) {
                 v.span_visual_assembly.visual_member_count) ||
       !ar.field(p, "span_visual_assembly.visual_member_spacing_m",
                 v.span_visual_assembly.visual_member_spacing_m)) return false;
-  // Older files have neither assignment. Both are optional visual fittings.
+  // Missing optional visual assignments in older files keep their default.
   for (const auto& [name, id] : {std::pair{"tap_assembly_id", &v.tap_assembly_id},
-                                 std::pair{"outlet_binding_assembly_id", &v.outlet_binding_assembly_id}}) {
+                                 std::pair{"outlet_binding_assembly_id", &v.outlet_binding_assembly_id},
+                                 std::pair{"support_branch_assembly_id", &v.support_branch_assembly_id}}) {
     const std::string key = child(p, name);
     if constexpr (Archive::loading) {
       if (!ar.contains(key)) continue;

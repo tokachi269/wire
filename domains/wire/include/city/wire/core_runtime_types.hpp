@@ -106,6 +106,8 @@ enum class VisualSupplementalKind : std::uint8_t {
   kSupportPath = 1,
   kHelix = 2,
   kLocalDecoration = 3,
+  kGroundWire,
+  kGripWire,
 };
 
 enum class NodePatchClassification : std::uint8_t {
@@ -181,6 +183,7 @@ struct VisualModelInstance {
 };
 
 struct VisualCurvePart {
+  unsigned piece_index = 0;
   std::vector<VisualModelInstance> fittings{};
   VisualCurvePartKind kind = VisualCurvePartKind::kEdgeBody;
   VisualSupplementalKind supplemental_kind = VisualSupplementalKind::kNone;

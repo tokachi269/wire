@@ -59,7 +59,7 @@ void CoreState::register_default_pole_types() {
   dist.id = kDistributionPoleType;
   dist.name = "DistributionPole";
   dist.description = "Default distribution pole";
-  dist.default_height_m = 11.40;
+  dist.default_height_m = 12.35;
   dist.port_bands = {
       make_band(100, ConnectionCategory::kHighVoltage, -0.75, 11.15, 2, SlotSide::kLeft, SlotRole::kTrunkPreferred, 30,
                 0.40, false, 0.08, 0.06, BandOverflowPolicy::kTrySiblingBand),

@@ -871,6 +871,7 @@ bool archive_bundle_template(Archive& ar, const std::string& p, Value& v) {
   // Missing optional visual assignments in older files keep their default.
   for (const auto& [name, id] : {std::pair{"tap_assembly_id", &v.tap_assembly_id},
                                  std::pair{"outlet_binding_assembly_id", &v.outlet_binding_assembly_id},
+                                 std::pair{"inline_assembly_id", &v.inline_assembly_id},
                                  std::pair{"support_branch_assembly_id", &v.support_branch_assembly_id}}) {
     const std::string key = child(p, name);
     if constexpr (Archive::loading) {
@@ -889,7 +890,7 @@ bool archive_bundle_template(Archive& ar, const std::string& p, Value& v) {
 
 
 #ifdef _MSC_VER
-static_assert(sizeof(BundleTemplate) == 240, "field added: update archive visitor and full-fat persistence fixture");
+static_assert(sizeof(BundleTemplate) == 248, "field added: update archive visitor and full-fat persistence fixture");
 #endif
 
 template <typename Archive, typename Value>

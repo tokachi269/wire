@@ -5,6 +5,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -12,6 +13,8 @@ namespace city::wire::generation::backbone {
 
 [[nodiscard]] VisualModelInstance place_line_model(const ModelAssemblyPart& part,
     const Vec3d& position, const Vec3d& tangent, const Vec3d& toward, std::string key);
+
+[[nodiscard]] std::optional<Vec3d> pole_model_socket(const CoreState& state, const Pole& pole, std::string_view name);
 
 struct ResolvedEndpointPlacement {
   Transformd fixture_root{};

@@ -266,6 +266,7 @@ struct BundleTemplate {
   ModelAssemblyTemplateId endpoint_fixture_assembly_id = kInvalidModelAssemblyTemplateId;
   ModelAssemblyTemplateId tap_assembly_id = kInvalidModelAssemblyTemplateId;
   ModelAssemblyTemplateId outlet_binding_assembly_id = kInvalidModelAssemblyTemplateId;
+  ModelAssemblyTemplateId inline_assembly_id = kInvalidModelAssemblyTemplateId;
   ModelAssemblyTemplateId support_branch_assembly_id = kInvalidModelAssemblyTemplateId;
   SpanVisualAssemblyTemplate span_visual_assembly{};
   std::vector<CablePopulationRule> population_rules{};

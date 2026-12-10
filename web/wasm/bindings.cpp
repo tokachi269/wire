@@ -447,6 +447,7 @@ template <typename T> [[nodiscard]] T property(const val& object, const char* na
       return assignment[key].isUndefined() ? city::wire::kInvalidModelAssemblyTemplateId
                                             : property<city::wire::ModelAssemblyTemplateId>(assignment, key);
     };
+    bundle_template.inline_assembly_id = assembly_id("inlineAssemblyId");
     bundle_template.support_branch_assembly_id = assembly_id("supportBranchAssemblyId");
     bundle_template.tap_assembly_id = assembly_id("tapAssemblyId");
     bundle_template.outlet_binding_assembly_id = assembly_id("outletBindingAssemblyId");
@@ -849,6 +850,7 @@ private:
         part_key += ":e:" + std::to_string(edge_id);
       }
       val output = val::object();
+      if (part.piece_index) part_key += ":piece:" + std::to_string(part.piece_index);
       output.set("partKey", part_key);
       output.set("sourceVersion", std::to_string(part.source_version));
       output.set("sampleOffset", sample_offset);

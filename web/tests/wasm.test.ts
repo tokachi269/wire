@@ -165,7 +165,7 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
 
 async function productionLikeModelBootstrap(): Promise<ModelAssemblyBootstrapInput> {
   const load = async (url: string) => {
-    const fitting = ["branch_connector.glb", "outlet_binding.glb", "messenger_branch.glb"].find((name) => url.endsWith(name));
+    const fitting = ["branch_connector.glb", "outlet_binding.glb", "messenger_branch.glb", "strain_bead.glb", "optical_splice.glb", "ground_peak.glb"].find((name) => url.endsWith(name));
     if (fitting) {
       const bytes = await fs.readFile(fileURLToPath(new URL("../src/assets/" + fitting, import.meta.url)));
       return (await new GLTFLoader().parseAsync(
@@ -2199,6 +2199,68 @@ describe("wire wasm smoke", () => {
     }
     assertHvSeparatedByEdge(runState);
     runState.delete();
+  });
+
+  it("cuts the ground wire and optical cable at the authored sockets and preserves the messenger", async () => {
+    const state = createState();
+    try {
+      const config = await productionLikeModelBootstrap();
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      const rows = [
+        { id: 1, bundleTemplateId: 101, count: 3, explicit: true, height: 11.15, offset: 0, spacing: 0.62 },
+        { id: 2, bundleTemplateId: 105, count: 1, explicit: true, height: 7.4, offset: -0.22, spacing: 0.2 }
+      ];
+      expect(state.generatePlacements(new Float64Array([0, 0, 0, 18, 0, 0, 8, 5, 0]), rows, 0, 1, 0, 0, []).ok).toBe(true);
+      const verify = () => {
+        const parts = visualParts(state);
+        const models = state.visualScene().models;
+        expect(new Set(parts.map(p => p.info.partKey)).size).toBe(parts.length);
+        for (const key of ["strain_bead", "optical_splice"]) {
+          const modelsOnLine = models.filter(m => m.modelKey === key);
+          expect(modelsOnLine).toHaveLength(2);
+          const assembly = config.assemblies.find(a => a.parts[0].modelKey === key)!;
+          for (const m of modelsOnLine) {
+            const center = new THREE.Vector3(m.positionX, m.positionY, m.positionZ);
+            const rad = THREE.MathUtils.degToRad;
+            const rotation = new THREE.Euler(rad(m.rotationX), rad(m.rotationY), rad(m.rotationZ), "ZYX");
+            const line = parts.filter(p => key === "strain_bead" ? p.info.supplementalKind === 4 :
+              p.info.bundleTemplateId === 105 && p.info.kind === 0);
+            for (const socket of assembly.parts[0].sockets.filter(s => ["line_in", "line_out"].includes(s.name))) {
+              const world = new THREE.Vector3(socket.positionX, socket.positionY, socket.positionZ).applyEuler(rotation).add(center);
+              expect(line.some(p => [startPoint(p), endPoint(p)].some(end =>
+                world.distanceTo(new THREE.Vector3(...end)) < 1e-6))).toBe(true);
+            }
+            if (key === "optical_splice") {
+              const above = parts.filter(p => p.info.supplementalKind === 1).some(p =>
+                Array.from({ length: p.info.sampleCount - 1 }, (_, i) =>
+                  pointLineDistance([center.x, center.y, center.z], samplePoint(p.samples, i), samplePoint(p.samples, i + 1)))
+                  .some(gap => gap > 0.10 && gap < 0.5));
+              expect(above).toBe(true);
+            }
+          }
+        }
+        const jumpers = parts.filter(p => p.info.bundleTemplateId === 101 && p.info.kind === 3);
+        expect(jumpers).toHaveLength(3);
+        const bodies = parts.filter(p => p.info.bundleTemplateId === 101 && p.info.kind === 0);
+        const ends = bodies.flatMap(p => [startPoint(p), endPoint(p)]);
+        const crests = jumpers.map(jumper => {
+          for (const seat of [startPoint(jumper), endPoint(jumper)]) {
+            expect(ends.some(point => distance(point, seat) < 1e-7)).toBe(true);
+            expect(parts.some(p => p.info.supplementalKind === 5 &&
+              distance(endPoint(p), seat) < 1e-7 && p.info.wireRadius < bodies[0].info.wireRadius)).toBe(true);
+          }
+          return Math.max(...Array.from(jumper.samples).filter((_, i) => i % 3 === 2));
+        });
+        expect(Math.max(...crests) - Math.min(...crests)).toBeLessThan(0.01);
+        return parts.filter(p => p.info.supplementalKind === 4 || p.info.supplementalKind === 5)
+          .map(p => [p.info.partKey, Array.from(p.samples)]);
+      };
+      const initial = verify();
+      expect(state.loadState(state.saveState()).ok).toBe(true);
+      expect(verify()).toEqual(initial);
+    } finally {
+      state.delete();
+    }
   });
 
   it("seats the branch messenger in the clamp and routes the cable through a separate takeoff", async () => {

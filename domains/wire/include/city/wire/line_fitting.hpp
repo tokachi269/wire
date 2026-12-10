@@ -44,7 +44,7 @@ inline LineFitting line_fitting(const ModelAssemblyTemplate& assembly) {
 
 template<class Assemblies>
 inline const char* lead_fitting_error(const BundleTemplate& bundle, const Assemblies& assemblies) {
-  for (auto id : {bundle.tap_assembly_id, bundle.outlet_binding_assembly_id, bundle.support_branch_assembly_id}) {
+  for (auto id : {bundle.inline_assembly_id, bundle.tap_assembly_id, bundle.outlet_binding_assembly_id, bundle.support_branch_assembly_id}) {
     if (id == kInvalidModelAssemblyTemplateId) continue;
     const auto it = assemblies.find(id);
     if (it == assemblies.end()) return "Lead fitting references an unknown assembly";

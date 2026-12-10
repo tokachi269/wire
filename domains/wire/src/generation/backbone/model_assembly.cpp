@@ -350,6 +350,7 @@ EditResult<Transformd> resolve_model_part_world_transform(const CoreState& state
       out.error = "model assembly unsupported: pole height fit requires a valid PoleType default height";
       return out;
     }
+    fitted.position.z *= pole.height_m / pole_type_it->second.default_height_m;
     fitted.scale.z *= pole.height_m / pole_type_it->second.default_height_m;
   } else if (part.fit_mode == ModelFitMode::kPoleRadial) {
     const double radius = state.view().pole_radius_at_height_m(pole, placement_height_m);
@@ -640,6 +641,23 @@ EditResult<RowFixturePlacementPlan> row_fixture_placement_plan(
 }
 
 } // namespace
+
+std::optional<Vec3d> pole_model_socket(const CoreState& state, const Pole& pole, std::string_view name) {
+  const auto view = state.view();
+  const auto& type = view.pole_types().at(pole.pole_type_id);
+  const auto assembly = view.model_assembly_templates().find(type.pole_visual_assembly_id);
+  if (assembly == view.model_assembly_templates().end()) return {};
+  const auto& root = pole.world_transform;
+  const auto frame = BuildPoleFrame(root, root.rotation_euler_deg.z);
+  for (const auto& part : assembly->second.parts) {
+    for (const auto& socket : part.sockets) {
+      if (socket.name != name) continue;
+      const auto world = resolve_model_part_world_transform(state, pole, frame, 0, root, {}, part);
+      if (world.ok) return transform_mount_point(world.value, socket.local_position);
+    }
+  }
+  return {};
+}
 
 VisualModelInstance place_line_model(const ModelAssemblyPart& part, const Vec3d& position,
     const Vec3d& tangent, const Vec3d& toward, std::string key) {

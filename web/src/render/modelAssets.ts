@@ -14,6 +14,9 @@ import communicationClampLongUrl from "../assets/communication_clamp_long_1.glb?
 import crossarmHvUrl from "../assets/crossarm_hv_1p7m.glb?url";
 import hvInsulatorUrl from "../assets/hv_phase_1_disc_3.glb?url";
 import poleBodyUrl from "../assets/pole_body_tapered_12m_visible10m.glb?url";
+import beadUrl from "../assets/strain_bead.glb?url";
+import spliceUrl from "../assets/optical_splice.glb?url";
+import peakUrl from "../assets/ground_peak.glb?url";
 import messengerBranchUrl from "../assets/messenger_branch.glb?url";
 import branchConnectorUrl from "../assets/branch_connector.glb?url";
 import outletBindingUrl from "../assets/outlet_binding.glb?url";
@@ -62,6 +65,9 @@ export const poleRadiusAtDistanceFromTop = (distanceM: number): number =>
 const TRANSFORMER_MOUNT_HEIGHT_M = 7.17;
 
 export const modelAssetAdapters = {
+  strainBead: { modelKey: "strain_bead", url: beadUrl, mountRule: "origin" },
+  opticalSplice: { modelKey: "optical_splice", url: spliceUrl, mountRule: "origin" },
+  groundPeak: { modelKey: "ground_peak", url: peakUrl, mountRule: "origin" },
   belt: {
     modelKey: "pole_belt",
     url: beltUrl,
@@ -198,7 +204,7 @@ function extractSockets(source: THREE.Group): ModelSocketInput[] {
     const name = node.userData.wire_socket ?? node.name;
     if (typeof name !== "string") throw new Error("wire_socket must be a socket name");
     if (!SOCKET_PREFIXES.some((prefix) => name.startsWith(prefix)) &&
-        name !== "line_in" && name !== "line_out" && name !== "drop") return;
+        name !== "peak_tip" && name !== "line_in" && name !== "line_out" && name !== "drop") return;
     if ((node as THREE.Mesh).isMesh || name.endsWith("_ROOT")) return;
     if (out.some((socket) => socket.name === name)) throw new Error(`Duplicate model socket: ${name}`);
     position.setFromMatrixPosition(node.matrixWorld);
@@ -576,7 +582,7 @@ export function buildDefaultModelBootstrap(
     throw new Error("Pole adapter requires a valid measured radial profile");
   }
   const distributionPoleTransform = identityTransform();
-  distributionPoleTransform.scaleZ = 11.40 / poleVisibleLength;
+  distributionPoleTransform.scaleZ = 12.35 / poleVisibleLength;
   const communicationPoleTransform = identityTransform();
   communicationPoleTransform.scaleZ = 11.35 / poleVisibleLength;
   const beltInnerRadius = belt.radialReferenceM;
@@ -616,6 +622,8 @@ export function buildDefaultModelBootstrap(
   const transformerTransform = identityTransform();
   transformerTransform.positionZ = TRANSFORMER_MOUNT_HEIGHT_M;
 
+  const peakTransform = identityTransform();
+  peakTransform.positionZ = 12.35;
   const poleAssemblyId = 9201;
   const hvRowAssemblyId = 9202;
   const hvEndpointAssemblyId = 9203;
@@ -629,6 +637,8 @@ export function buildDefaultModelBootstrap(
   const supportBranchAssemblyId = 9211;
   return {
     assemblies: [
+      { id: 9212, parts: [part(assets.strainBead, 1, 0, identityTransform(), assets.strainBead.sockets)], wireSocket: null },
+      { id: 9213, parts: [part(assets.opticalSplice, 1, 0, identityTransform(), assets.opticalSplice.sockets)], wireSocket: null },
       {
         id: supportBranchAssemblyId,
         parts: [part(assets.messengerBranch, 1, 0, identityTransform(), assets.messengerBranch.sockets)],
@@ -646,7 +656,7 @@ export function buildDefaultModelBootstrap(
       },
       {
         id: poleAssemblyId,
-        parts: [part(pole, 1, 1, distributionPoleTransform)],
+        parts: [part(pole, 1, 1, distributionPoleTransform), part(assets.groundPeak, 2, 1, peakTransform, assets.groundPeak.sockets)],
         wireSocket: null
       },
       {
@@ -717,7 +727,7 @@ export function buildDefaultModelBootstrap(
         bundleTemplateId: 101,
         rowAssemblyId: hvRowAssemblyId,
         endpointAssemblyId: hvEndpointAssemblyId,
-        tapAssemblyId
+        tapAssemblyId, inlineAssemblyId: 9212
       },
       {
         bundleTemplateId: 102,
@@ -732,7 +742,7 @@ export function buildDefaultModelBootstrap(
         endpointAssemblyId: communicationEndpointAssemblyId
       },
       {
-        bundleTemplateId: 105,
+        bundleTemplateId: 105, inlineAssemblyId: 9213,
         supportBranchAssemblyId,
         rowAssemblyId: beltRowAssemblyId,
         endpointAssemblyId: communicationEndpointAssemblyId

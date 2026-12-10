@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
+#include <tuple>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -27,7 +29,7 @@ constexpr double kNodePatchHorizontalLengthM = 0.35;
 constexpr double kNodePatchMaxSpanFraction = 0.25;
 constexpr double kPatchMetersPerSegment = 0.08;
 constexpr double kPatchRadiansPerSegment = 0.17453292519943295;
-constexpr double kLocalDecorationCurveOffsetM = 0.18;
+constexpr double kTapInsetM = 0.30;
 
 struct curve_endpoint_ref {
   CableSectionKey section_key{};
@@ -37,6 +39,7 @@ struct curve_endpoint_ref {
   ObjectId bundle_id = kInvalidObjectId;
   ObjectId port_id = kInvalidObjectId;
   ObjectId jumper_peer_port_id = kInvalidObjectId;
+  ObjectId continuation_span_id = kInvalidObjectId;
   BundleTemplateId bundle_template_id = kInvalidBundleTemplateId;
   std::size_t lane_index = 0;
   PoleTypeId pole_type_id = kInvalidPoleTypeId;
@@ -692,43 +695,75 @@ Vec3d socket_direction_world(const Transformd& part_world, Vec3d local_direction
   return out;
 }
 
-std::vector<Vec3d> local_decoration_samples(const Vec3d& target,
-                                            const Vec3d& target_out,
-                                            const Vec3d& socket,
-                                            const Vec3d& socket_out,
-                                            const PoleFrame& frame,
-                                            std::uint64_t seed,
-                                            const std::optional<Vec3d>& support) {
-  Vec3d chord = socket - target;
-  if (!Normalize(&chord)) {
-    chord = frame.forward;
+// Draw the free section as a quadratic bend. When its projection crosses the
+// shaft, interpolate around the pole axis instead; both mount points stay put.
+void append_lead_section(const Vec3d& end, const Vec3d& control, const PoleFrame& frame,
+                         double clearance, std::vector<Vec3d>* points) {
+  const Vec3d start = points->back();
+  const auto radial = [&](const Vec3d& point) {
+    const Vec3d delta = point - frame.origin;
+    return delta - ScaleVec(frame.up, Dot(delta, frame.up));
+  };
+  const Vec3d a = radial(start);
+  const Vec3d b = radial(end);
+  // A socket on a fitting can sit closer than the nominal shaft envelope.
+  const double radius = std::min({clearance, Length(a), Length(b)});
+  constexpr int segments = 8;
+  const std::size_t first = points->size();
+  Vec3d previous = a;
+  bool crosses = false;
+  for (int i = 1; i <= segments; ++i) {
+    const double t = static_cast<double>(i) / segments;
+    const double u = 1.0 - t;
+    const Vec3d p = ScaleVec(start, u * u) + ScaleVec(control, 2.0 * t * u) + ScaleVec(end, t * t);
+    const Vec3d next = radial(p);
+    crosses |= DistanceSquaredToSegment({}, previous, next) < radius * radius - kLengthSquaredToleranceM2;
+    points->push_back(p);
+    previous = next;
   }
-  const double sign = (seed & 1ull) == 0 ? 1.0 : -1.0;
-  const Vec3d lateral = ScaleVec(frame.lateral, sign * kLocalDecorationCurveOffsetM);
-  const Vec3d lift = ScaleVec(frame.up, ((seed >> 1ull) & 1ull) == 0 ? 0.06 : -0.04);
-  if (support.has_value()) {
-    // A fitting carries the lead here, so the slack belongs to the two runs
-    // either side of it and the sideways wander must not pull the wire off it.
-    const Vec3d upper = *support - target;
-    const Vec3d lower = socket - *support;
-    const Vec3d bend = ScaleVec(lateral, 0.35);
-    return {target,
-            target + ScaleVec(target_out, 0.12) + bend,
-            *support - ScaleVec(upper, 0.25) + bend,
-            *support,
-            *support + ScaleVec(lower, 0.20) + lift,
-            socket + ScaleVec(socket_out, 0.12) + bend,
-            socket};
+  if (!crosses) return;
+
+  const double angle = std::atan2(Dot(Cross(a, b), frame.up), Dot(a, b));
+  const Vec3d x = safe_unit(a, frame.forward);
+  const Vec3d y = Cross(frame.up, x);
+  // Leave enough margin that the chords between samples clear the shaft too.
+  const double arc_radius = clearance / std::cos(angle / (2 * segments));
+  for (int i = 1; i < segments; ++i) {
+    const double t = static_cast<double>(i) / segments;
+    Vec3d& p = (*points)[first + i - 1];
+    const double r = std::max(arc_radius, (1.0 - t) * Length(a) + t * Length(b));
+    p = p - radial(p) + ScaleVec(x, r * std::cos(t * angle)) + ScaleVec(y, r * std::sin(t * angle));
   }
-  const Vec3d guide_a = target + ScaleVec(target_out, 0.12) + lateral;
-  const Vec3d guide_b = target + ScaleVec(chord, 0.50) + lateral + lift;
-  const Vec3d guide_c = socket + ScaleVec(socket_out, 0.12) + ScaleVec(lateral, 0.35);
-  return {target, guide_a, guide_b, guide_c, socket};
 }
+
+std::vector<Vec3d> local_decoration_samples(const Vec3d& tap, const Vec3d& socket,
+                                            const Vec3d& socket_out, const PoleFrame& frame,
+                                            double clearance, const std::optional<Vec3d>& support) {
+  const Vec3d first_anchor = support.value_or(tap);
+  const double reach = Length(first_anchor - socket);
+  const Vec3d exit = socket + ScaleVec(socket_out, std::min(0.12, reach * 0.25));
+  std::vector<Vec3d> points{socket, exit};
+  append_lead_section(first_anchor, exit + ScaleVec(socket_out, std::min(0.25, reach * 0.4)),
+                      frame, clearance, &points);
+  if (support) {
+    const Vec3d middle = ScaleVec(*support + tap, 0.5);
+    append_lead_section(tap, middle - ScaleVec(frame.up, std::min(0.12, Length(tap - *support) * 0.2)),
+                        frame, clearance, &points);
+  }
+  std::reverse(points.begin(), points.end());
+  return points;
+}
+
+struct tap_side {
+  const curve_endpoint_ref* endpoint;
+  path_sample tap;
+};
+
+using node_taps = std::unordered_map<ObjectId, tap_side>;
 
 void append_pole_decoration_curves_for_node(const CoreState& state,
                                             ObjectId node_id,
-                                            const std::vector<curve_endpoint_ref>& endpoints,
+                                            const node_taps& taps,
                                             const VisualModelInstanceCache& model_instances,
                                             VisualCurvePartCache* out) {
   if (out == nullptr) {
@@ -750,26 +785,27 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
   if (sockets.empty()) {
     return;
   }
-  std::unordered_map<int, std::vector<const curve_endpoint_ref*>> endpoints_by_category{};
-  for (const curve_endpoint_ref& endpoint : endpoints) {
-    if (endpoint.node_id != node_id) {
+  std::unordered_map<int, std::vector<const tap_side*>> carriers;
+  for (const auto& [span_id, side] : taps) {
+    const curve_endpoint_ref& endpoint = *side.endpoint;
+    // Count a paired carrier once, keeping the lane order on the earlier side
+    // even when the saved continuity reverses lane order on the other edge.
+    if (const auto peer = taps.find(endpoint.continuation_span_id);
+        peer != taps.end() && peer->second.endpoint->edge_bundle_id < endpoint.edge_bundle_id) {
       continue;
     }
-    const int category_key = static_cast<int>(category_for_endpoint(state, endpoint));
-    endpoints_by_category[category_key].push_back(&endpoint);
+    carriers[static_cast<int>(category_for_endpoint(state, endpoint))].push_back(&side);
   }
-  for (auto& [category_key, refs] : endpoints_by_category) {
-    static_cast<void>(category_key);
-    std::sort(refs.begin(), refs.end(), [](const curve_endpoint_ref* a, const curve_endpoint_ref* b) {
-      if (a->lane_index != b->lane_index) return a->lane_index < b->lane_index;
-      if (a->edge_bundle_id != b->edge_bundle_id) return a->edge_bundle_id < b->edge_bundle_id;
-      return a->section_key.logical_span_id < b->section_key.logical_span_id;
+  for (auto& [category, sides] : carriers) {
+    std::sort(sides.begin(), sides.end(), [](const tap_side* a, const tap_side* b) {
+      return std::tie(a->endpoint->lane_index, a->endpoint->edge_bundle_id) <
+             std::tie(b->endpoint->lane_index, b->endpoint->edge_bundle_id);
     });
   }
 
   for (const decoration_socket_ref& socket_ref : sockets) {
-    const auto endpoints_it = endpoints_by_category.find(static_cast<int>(socket_ref.category));
-    if (endpoints_it == endpoints_by_category.end() ||
+    const auto endpoints_it = carriers.find(static_cast<int>(socket_ref.category));
+    if (endpoints_it == carriers.end() ||
         socket_ref.index >= endpoints_it->second.size()) {
       continue;
     }
@@ -778,11 +814,17 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
                                   "pole decoration connect socket requires a rigid part"});
       continue;
     }
-    const curve_endpoint_ref& target = *endpoints_it->second[socket_ref.index];
+    const tap_side* side = endpoints_it->second[socket_ref.index];
     const Transformd part_world =
         compose_mount_transform(decoration.root, socket_ref.part->local_transform);
     const Vec3d socket_world = transform_mount_point(part_world, socket_ref.socket->local_position);
     const Vec3d socket_out = socket_direction_world(part_world, socket_ref.socket->local_direction);
+    const auto peer = taps.find(side->endpoint->continuation_span_id);
+    if (peer != taps.end() && DistanceSquared(socket_world, peer->second.tap.point) <
+                              DistanceSquared(socket_world, side->tap.point)) {
+      side = &peer->second;
+    }
+    const curve_endpoint_ref& target = *side->endpoint;
     std::uint64_t seed = hash_combine(0, static_cast<std::uint64_t>(node_id));
     seed = hash_combine(seed, static_cast<std::uint64_t>(assembly.id));
     seed = hash_combine(seed, static_cast<std::uint64_t>(socket_ref.part->part_id));
@@ -803,9 +845,9 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
     part.section_key.rule_id = static_cast<CableSectionRuleId>(socket_ref.ordinal + 1);
     part.section_key.instance_index = socket_ref.index;
     add_unique_incident(target.edge_id, &part.incident_edge_ids);
-    part.boundary_a = target.point;
+    part.boundary_a = side->tap.point;
     part.boundary_b = socket_world;
-    part.tangent_a = target.away_from_node;
+    part.tangent_a = target.is_start ? side->tap.tangent : ScaleVec(side->tap.tangent, -1.0);
     part.tangent_b = ScaleVec(socket_out, -1.0);
     copy_span_appearance(state, target.section_key.logical_span_id, &part);
     part.source_version = hash_combine(span_source_version(state, target.section_key.logical_span_id), seed);
@@ -821,8 +863,9 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
       }
       support = resolved.value;
     }
-    part.samples = local_decoration_samples(target.point, target.away_from_node, socket_world, part.tangent_b,
-                                            frame, seed, support);
+    const double height = Dot(socket_world - frame.origin, frame.up);
+    const double clearance = state.view().pole_radius_at_height_m(*pole, height) + part.wire_radius_m;
+    part.samples = local_decoration_samples(side->tap.point, socket_world, socket_out, frame, clearance, support);
     part.bounds = curve_part_bounds(part.samples);
     if (part.samples.size() >= 2 && finite_point(part.samples.front()) &&
         finite_point(part.samples.back())) {
@@ -836,23 +879,28 @@ void append_pole_decoration_curves(const CoreState& state,
                                    const std::unordered_set<ObjectId>& scoped_nodes,
                                    const VisualModelInstanceCache& model_instances,
                                    VisualCurvePartCache* out) {
-  std::unordered_set<ObjectId> node_ids{};
+  std::unordered_map<ObjectId, std::size_t> bodies;
+  for (std::size_t i = 0; i < out->parts.size(); ++i) {
+    const VisualCurvePart& part = out->parts[i];
+    if (part.kind == VisualCurvePartKind::kEdgeBody && part.has_section_key && part.section_key.is_base()) {
+      bodies.emplace(part.source_span_id, i);
+    }
+  }
+  std::map<ObjectId, node_taps> by_node;
   for (const curve_endpoint_ref& endpoint : endpoints) {
-    if (endpoint.node_id == kInvalidObjectId) {
-      continue;
-    }
-    if (!scoped_nodes.empty() && !scoped_nodes.contains(endpoint.node_id)) {
-      continue;
-    }
-    node_ids.insert(endpoint.node_id);
+    if (!endpoint.section_key.is_base() || endpoint.node_id == kInvalidObjectId ||
+        (!scoped_nodes.empty() && !scoped_nodes.contains(endpoint.node_id))) continue;
+    const ObjectId span_id = endpoint.section_key.logical_span_id;
+    const auto body = bodies.find(span_id);
+    if (body == bodies.end()) continue;
+    const auto& samples = out->parts[body->second].samples;
+    const double length = PolylineLength(samples);
+    const double inset = std::min(kTapInsetM, length * 0.5);
+    const path_sample tap = sample_at_distance(samples, endpoint.is_start ? inset : length - inset);
+    by_node[endpoint.node_id].emplace(span_id, tap_side{&endpoint, tap});
   }
-  std::vector<ObjectId> ordered_nodes(node_ids.begin(), node_ids.end());
-  std::sort(ordered_nodes.begin(), ordered_nodes.end());
-  if (ordered_nodes.empty()) {
-    return;
-  }
-  for (ObjectId node_id : ordered_nodes) {
-    append_pole_decoration_curves_for_node(state, node_id, endpoints, model_instances, out);
+  for (const auto& [node_id, taps] : by_node) {
+    append_pole_decoration_curves_for_node(state, node_id, taps, model_instances, out);
   }
 }
 
@@ -1344,6 +1392,10 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
         const curve_endpoint_ref& endpoint_b = endpoints[endpoint_b_index];
         if (endpoint_a.edge_id == endpoint_b.edge_id) {
           continue;
+        }
+        if (endpoint_a.section_key.is_base() && endpoint_b.section_key.is_base()) {
+          endpoints[endpoint_a_index].continuation_span_id = endpoint_b.section_key.logical_span_id;
+          endpoints[endpoint_b_index].continuation_span_id = endpoint_a.section_key.logical_span_id;
         }
         const curve_patch_key key = patch_key_for(endpoint_a);
         if (!same_key(key, patch_key_for(endpoint_b))) {

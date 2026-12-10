@@ -232,6 +232,11 @@ function distance(a: [number, number, number], b: [number, number, number]): num
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 }
 
+function samplePoint(samples: Float64Array, index: number): [number, number, number] {
+  const offset = index * 3;
+  return [samples[offset], samples[offset + 1], samples[offset + 2]];
+}
+
 function pointLineDistance(
   point: [number, number, number],
   start: [number, number, number],
@@ -1358,15 +1363,11 @@ describe("wire wasm smoke", () => {
       part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable &&
       part.info.bundleTemplateId === 101
     );
-    const held = taps.filter((part) => Math.floor(part.samples.length / 3) === 7);
-    expect(held.length).toBeGreaterThan(0);
-    for (const part of held) {
-      const through: [number, number, number] = [part.samples[9], part.samples[10], part.samples[11]];
-      expect(Math.min(...supports.map((support) => distance(through, support)))).toBeLessThan(1e-9);
+    for (const tap of taps) {
+      const samples = Array.from({ length: tap.info.sampleCount }, (_, i) => samplePoint(tap.samples, i));
+      const touches = supports.some((point) => samples.some((p) => distance(p, point) < 1e-9));
+      expect(touches).toBe(tap.info.laneIndex === 0);
     }
-    // Only the socket the row carries bends a drop; the rest stay as they were.
-    expect(taps.filter((part) => Math.floor(part.samples.length / 3) === 5).length)
-      .toBeGreaterThan(0);
   });
 
   it("derives pole decoration model and local curves in the core visual output", async () => {
@@ -1421,51 +1422,28 @@ describe("wire wasm smoke", () => {
     expect(detailParts.filter((part) =>
       part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.inlineCable
     )).toHaveLength(0);
-    const derivedDetailParts = detailParts.filter((part) =>
-      part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable ||
-      part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.inlineCable
-    );
-    expect(derivedDetailParts.every((part) => Math.floor(part.samples.length / 3) <= 8)).toBe(true);
-    const hvEndpoints = scene.parts
-      .filter((part) => part.info.kind === 0 && part.info.bundleTemplateId === 101)
-      .flatMap((part) => [
-        [part.samples[0], part.samples[1], part.samples[2]] as [number, number, number],
-        [
-          part.samples[part.samples.length - 3],
-          part.samples[part.samples.length - 2],
-          part.samples[part.samples.length - 1]
-        ] as [number, number, number]
-      ]);
+    for (const node of scene.supportNodes) {
+      const taps = detailParts.filter((p) => p.info.sourceNodeId === node.id &&
+        p.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable);
+      expect(taps.filter((p) => p.info.bundleTemplateId === 101).map((p) => p.info.laneIndex).sort())
+        .toEqual([0, 1]);
+      expect(taps.filter((p) => p.info.bundleTemplateId === 102)).toHaveLength(1);
+      for (const tap of taps) {
+        const body = detailParts.find((p) => p.info.kind === 0 && p.info.sourceSpanId === tap.info.sourceSpanId)!;
+        const start = samplePoint(tap.samples, 0);
+        const gaps = Array.from({ length: body.info.sampleCount - 1 }, (_, i) =>
+          pointLineDistance(start, samplePoint(body.samples, i), samplePoint(body.samples, i + 1)));
+        expect(Math.min(...gaps)).toBeLessThan(1e-9);
+        expect(Math.min(distance(start, samplePoint(body.samples, 0)),
+          distance(start, samplePoint(body.samples, body.info.sampleCount - 1)))).toBeGreaterThan(0.1);
+      }
+    }
     const hvTapCables = detailParts.filter((part) =>
       part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable &&
       part.info.bundleTemplateId === 101
     );
     expect(hvTapCables.length).toBeGreaterThanOrEqual(2);
     expect(hvTapCables.every((part) => Math.floor(part.samples.length / 3) >= 5)).toBe(true);
-    expect(hvTapCables.every((part) => {
-      const first = [part.samples[0], part.samples[1], part.samples[2]] as [number, number, number];
-      const nearest = Math.min(...hvEndpoints.map((endpoint) => distance(first, endpoint)));
-      return nearest < 1e-9;
-    })).toBe(true);
-    expect(hvTapCables.every((part) => {
-      const pointCount = Math.floor(part.samples.length / 3);
-      const first = [part.samples[0], part.samples[1], part.samples[2]] as [number, number, number];
-      const lastOffset = part.samples.length - 3;
-      const last = [
-        part.samples[lastOffset],
-        part.samples[lastOffset + 1],
-        part.samples[lastOffset + 2]
-      ] as [number, number, number];
-      const distances = Array.from({ length: pointCount - 2 }, (_, index) => {
-        const offset = (index + 1) * 3;
-        return pointLineDistance([
-          part.samples[offset],
-          part.samples[offset + 1],
-          part.samples[offset + 2]
-        ] as [number, number, number], first, last);
-      });
-      return Math.max(...distances) > 0.12;
-    })).toBe(true);
     const hvEdgeAppearance = scene.parts.find((part) =>
       part.info.kind === 0 && part.info.bundleTemplateId === 101
     )?.info;
@@ -1477,16 +1455,6 @@ describe("wire wasm smoke", () => {
       part.info.materialStyle === hvEdgeAppearance!.materialStyle &&
       part.info.colorRgba === hvEdgeAppearance!.colorRgba
     )).toBe(true);
-    const lvEndpoints = scene.parts
-      .filter((part) => part.info.kind === 0 && part.info.bundleTemplateId === 102)
-      .flatMap((part) => [
-        [part.samples[0], part.samples[1], part.samples[2]] as [number, number, number],
-        [
-          part.samples[part.samples.length - 3],
-          part.samples[part.samples.length - 2],
-          part.samples[part.samples.length - 1]
-        ] as [number, number, number]
-      ]);
     const lvLeads = detailParts.filter((part) =>
       part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable &&
       part.info.bundleTemplateId === 102
@@ -1502,30 +1470,6 @@ describe("wire wasm smoke", () => {
       part.info.materialStyle === lvEdgeAppearance!.materialStyle &&
       part.info.colorRgba === lvEdgeAppearance!.colorRgba
     )).toBe(true);
-    expect(lvLeads.every((part) => {
-      const first = [part.samples[0], part.samples[1], part.samples[2]] as [number, number, number];
-      const nearest = Math.min(...lvEndpoints.map((endpoint) => distance(first, endpoint)));
-      return nearest < 1e-9;
-    })).toBe(true);
-    expect(lvLeads.every((part) => {
-      const pointCount = Math.floor(part.samples.length / 3);
-      const first = [part.samples[0], part.samples[1], part.samples[2]] as [number, number, number];
-      const lastOffset = part.samples.length - 3;
-      const last = [
-        part.samples[lastOffset],
-        part.samples[lastOffset + 1],
-        part.samples[lastOffset + 2]
-      ] as [number, number, number];
-      const distances = Array.from({ length: pointCount - 2 }, (_, index) => {
-        const offset = (index + 1) * 3;
-        return pointLineDistance([
-          part.samples[offset],
-          part.samples[offset + 1],
-          part.samples[offset + 2]
-        ] as [number, number, number], first, last);
-      });
-      return Math.max(...distances) > 0.08;
-    })).toBe(true);
     const saved = bridge.saveState();
     expect(saved).not.toMatch(/pole_decoration_x|LocalDecoration|pole-decoration:/);
     expect(saved).not.toMatch(/connect_hv_0|connect_lv_0/);
@@ -1586,6 +1530,46 @@ describe("wire wasm smoke", () => {
       part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable &&
       part.info.bundleTemplateId === 102
     )).toBe(false);
+  });
+
+  it("routes three independent LV carriers from a common outlet around the pole", async () => {
+    const bootstrap = modelBootstrap();
+    const part = bootstrap.assemblies.find((a) => a.id === 9905)!.parts[0];
+    // Upright outlet on the side of the shaft opposite the available terminal span.
+    for (const socket of part.sockets.filter((s) => s.name.startsWith("connect_lv_"))) {
+      Object.assign(socket, { positionX: -0.62, positionY: -0.20, positionZ: 0,
+        directionX: 0, directionY: 0, directionZ: 1 });
+    }
+    const bridge = await WireBridge.create();
+    expect(bridge.configureModelAssemblies(bootstrap).ok).toBe(true);
+    const generated = bridge.generate(new Float64Array([0, 0, 0, 20, 0, 0, 40, 0, 0]),
+      defaultBundlePlacements().slice(0, 4));
+    expect(generated.ok, generated.error).toBe(true);
+    const scene = bridge.scene();
+    let obstructed = false;
+    for (const pole of scene.poles) {
+      const node = scene.supportNodes.find((n) => n.poleId === pole.id)!;
+      const leads = scene.parts.filter((p) => p.info.sourceNodeId === node.id && p.info.bundleTemplateId === 102 &&
+        p.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable);
+      expect(new Set(leads.map((p) => p.info.sourceBundleId)).size).toBe(3);
+      expect(leads).toHaveLength(3);
+      const outlet = samplePoint(leads[0].samples, leads[0].info.sampleCount - 1);
+      for (const lead of leads) {
+        const tap = samplePoint(lead.samples, 0);
+        const exit = samplePoint(lead.samples, lead.info.sampleCount - 2);
+        obstructed ||= pointLineDistance([pole.positionX, pole.positionY, 0],
+          [exit[0], exit[1], 0], [tap[0], tap[1], 0]) < 0.1;
+        expect(samplePoint(lead.samples, lead.info.sampleCount - 1)).toEqual(outlet);
+        expect(pointLineDistance([outlet[0], outlet[1], outlet[2] + 0.01], outlet, exit)).toBeLessThan(1e-9);
+        for (let i = 1; i < lead.info.sampleCount; ++i) {
+          const a = samplePoint(lead.samples, i - 1);
+          const b = samplePoint(lead.samples, i);
+          const gap = pointLineDistance([pole.positionX, pole.positionY, 0], [a[0], a[1], 0], [b[0], b[1], 0]);
+          expect(gap - lead.info.wireRadius).toBeGreaterThan(0.1);
+        }
+      }
+    }
+    expect(obstructed, "fixture includes a carrier on the far side of the shaft").toBe(true);
   });
 
   it("refreshes decoration parts and sockets when restoring an updated assembly", async () => {

@@ -16,12 +16,6 @@ namespace {
 
 constexpr double kTwoPi = 6.28318530717958647692;
 
-struct path_sample {
-  Vec3d point{};
-  Vec3d tangent{1.0, 0.0, 0.0};
-  double distance = 0.0;
-};
-
 Vec3d unit_or(const Vec3d& value, const Vec3d& fallback) {
   // R5 fallback: legitimate degenerate visual sampling. Support/helix visuals keep finite frames for clamped samples.
   const double length = Length(value);
@@ -40,17 +34,12 @@ AABBd bounds_for(const std::vector<Vec3d>& points) {
   return bounds;
 }
 
-double path_length(const std::vector<Vec3d>& samples) {
-  double length = 0.0;
-  for (std::size_t i = 1; i < samples.size(); ++i) length += Length(samples[i] - samples[i - 1]);
-  return length;
-}
+} // namespace
 
 path_sample sample_at_distance(const std::vector<Vec3d>& samples, double target) {
   if (samples.empty()) return {};
-  if (samples.size() == 1) return {samples.front(), {}, 0.0};
-  const double total = path_length(samples);
-  target = std::clamp(target, 0.0, total);
+  if (samples.size() == 1) return {samples.front(), {}};
+  target = std::max(0.0, target);
   double accumulated = 0.0;
   for (std::size_t i = 1; i < samples.size(); ++i) {
     const Vec3d segment = samples[i] - samples[i - 1];
@@ -58,15 +47,17 @@ path_sample sample_at_distance(const std::vector<Vec3d>& samples, double target)
     if (target <= accumulated + length || i + 1 == samples.size()) {
       const double fraction = length <= kLengthToleranceM ? 0.0 : (target - accumulated) / length;
       return {samples[i - 1] + ScaleVec(segment, std::clamp(fraction, 0.0, 1.0)),
-              unit_or(segment, {1.0, 0.0, 0.0}), target};
+              unit_or(segment, {1.0, 0.0, 0.0})};
     }
     accumulated += length;
   }
-  return {samples.back(), unit_or(samples.back() - samples[samples.size() - 2], {1.0, 0.0, 0.0}), total};
+  return {samples.back(), {}};
 }
 
+namespace {
+
 path_sample sample_normalized(const std::vector<Vec3d>& samples, double t) {
-  return sample_at_distance(samples, path_length(samples) * std::clamp(t, 0.0, 1.0));
+  return sample_at_distance(samples, PolylineLength(samples) * std::clamp(t, 0.0, 1.0));
 }
 
 void frame_for(const Vec3d& tangent, Vec3d* lateral, Vec3d* up) {
@@ -281,7 +272,7 @@ void contain_members(const VisualCurvePart& support, const SpanVisualAssemblyTem
     original.push_back(member->samples);
     sample_count = std::min(sample_count, member->samples.size());
   }
-  const double member_length = path_length(original.front());
+  const double member_length = PolylineLength(original.front());
   for (std::size_t index = 0; index < sample_count; ++index) {
     const double t = sample_count < 2 ? 0.0 :
         static_cast<double>(index) / static_cast<double>(sample_count - 1);
@@ -322,7 +313,7 @@ VisualCurvePart make_helix_part(const VisualCurvePart& support, const SpanVisual
   helix.supplemental_kind = VisualSupplementalKind::kHelix;
   helix.resolved_helix_radius_m = radius;
   helix.samples.clear();
-  const double support_length = path_length(support.samples);
+  const double support_length = PolylineLength(support.samples);
   const double trim = std::min(settings.endpoint_trim_m, support_length * 0.5);
   const double visible = support_length - trim * 2.0;
   if (visible <= kLengthToleranceM) return helix;
@@ -356,7 +347,7 @@ void separate_support_from_member(VisualCurvePart* support,
                                   const SpanVisualAssemblyTemplate& settings) {
   if (support == nullptr || support->samples.size() < 2) return;
   const std::vector<Vec3d> source = support->samples;
-  const double total = path_length(source);
+  const double total = PolylineLength(source);
   double distance = 0.0;
   const double separation = support->wire_radius_m * 2.0;
   for (std::size_t index = 0; index < source.size(); ++index) {

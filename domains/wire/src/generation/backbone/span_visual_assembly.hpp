@@ -6,6 +6,14 @@
 
 namespace city::wire::generation::backbone {
 
+struct path_sample {
+  Vec3d point{};
+  Vec3d tangent{1.0, 0.0, 0.0};
+};
+
+// Distance along the polyline actually drawn, clamped to its ends.
+path_sample sample_at_distance(const std::vector<Vec3d>& samples, double distance);
+
 struct SpanVisualAssemblyEndpoints {
   Vec3d start{};
   Vec3d end{};

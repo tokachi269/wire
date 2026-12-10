@@ -142,7 +142,8 @@ describe("model asset cache", () => {
     expect(bootstrap.bundleAssignments).toContainEqual({
       bundleTemplateId: 102,
       rowAssemblyId: 9207,
-      endpointAssemblyId: 9206
+      endpointAssemblyId: 9206,
+      outletBindingAssemblyId: 9210
     });
     expect(bootstrap.bundleAssignments).toContainEqual({
       bundleTemplateId: 104,

@@ -1,3 +1,5 @@
+#include "city/wire/line_fitting.hpp"
+
 #include "city/wire/core_state.hpp"
 #include "city/wire/core_view.hpp"
 #include "city/wire/coord_utils.hpp"
@@ -745,6 +747,9 @@ ValidationResult CoreState::Validate() const {
     if (cable_templates.find(bundle_template.cable_template_id) == cable_templates.end()) {
       result.issues.push_back({ValidationSeverity::kError, "BundleTemplateCableMissing",
                                "BundleTemplate references unknown CableTemplate", kInvalidObjectId});
+    }
+    if (const char* error = lead_fitting_error(bundle_template, model_assembly_templates)) {
+      result.issues.push_back({ValidationSeverity::kError, "LeadFittingInvalid", error, kInvalidObjectId});
     }
     const auto assembly_exists = [&](ModelAssemblyTemplateId id) {
       return id == kInvalidModelAssemblyTemplateId || model_assembly_templates.contains(id);

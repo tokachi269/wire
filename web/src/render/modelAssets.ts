@@ -14,6 +14,8 @@ import communicationClampLongUrl from "../assets/communication_clamp_long_1.glb?
 import crossarmHvUrl from "../assets/crossarm_hv_1p7m.glb?url";
 import hvInsulatorUrl from "../assets/hv_phase_1_disc_3.glb?url";
 import poleBodyUrl from "../assets/pole_body_tapered_12m_visible10m.glb?url";
+import branchConnectorUrl from "../assets/branch_connector.glb?url";
+import outletBindingUrl from "../assets/outlet_binding.glb?url";
 import poleFittingsUrl from "../assets/pole_fittings.glb?url";
 
 type MountRule = "center" | "bottom" | "origin" | "pole-ground";
@@ -96,6 +98,8 @@ export const modelAssetAdapters = {
     radialReferenceM: poleRadiusAtDistanceFromTop(polePrimitive.visibleHeightM),
     radialTopM: poleRadiusAtDistanceFromTop(0.0)
   },
+  branchConnector: { modelKey: "branch_connector", url: branchConnectorUrl, mountRule: "origin" },
+  outletBinding: { modelKey: "outlet_binding", url: outletBindingUrl, mountRule: "origin" },
   poleTransformerM01: {
     modelKey: "pole_transformer_m_01",
     url: poleFittingsUrl,
@@ -191,7 +195,8 @@ function extractSockets(source: THREE.Group): ModelSocketInput[] {
   source.traverse((node) => {
     const name = node.userData.wire_socket ?? node.name;
     if (typeof name !== "string") throw new Error("wire_socket must be a socket name");
-    if (!SOCKET_PREFIXES.some((prefix) => name.startsWith(prefix))) return;
+    if (!SOCKET_PREFIXES.some((prefix) => name.startsWith(prefix)) &&
+        name !== "line_in" && name !== "line_out" && name !== "drop") return;
     if ((node as THREE.Mesh).isMesh || name.endsWith("_ROOT")) return;
     if (out.some((socket) => socket.name === name)) throw new Error(`Duplicate model socket: ${name}`);
     position.setFromMatrixPosition(node.matrixWorld);
@@ -617,8 +622,20 @@ export function buildDefaultModelBootstrap(
   const lowVoltageEndpointAssemblyId = 9206;
   const beltRowAssemblyId = 9207;
   const poleTransformerAssemblyId = 9208;
+  const tapAssemblyId = 9209;
+  const outletBindingAssemblyId = 9210;
   return {
     assemblies: [
+      {
+        id: tapAssemblyId,
+        parts: [part(assets.branchConnector, 1, 0, identityTransform(), assets.branchConnector.sockets)],
+        wireSocket: { partId: 1, socketName: "drop" }
+      },
+      {
+        id: outletBindingAssemblyId,
+        parts: [part(assets.outletBinding, 1, 0, identityTransform(), assets.outletBinding.sockets)],
+        wireSocket: null
+      },
       {
         id: poleAssemblyId,
         parts: [part(pole, 1, 1, distributionPoleTransform)],
@@ -691,12 +708,14 @@ export function buildDefaultModelBootstrap(
       {
         bundleTemplateId: 101,
         rowAssemblyId: hvRowAssemblyId,
-        endpointAssemblyId: hvEndpointAssemblyId
+        endpointAssemblyId: hvEndpointAssemblyId,
+        tapAssemblyId
       },
       {
         bundleTemplateId: 102,
         rowAssemblyId: beltRowAssemblyId,
-        endpointAssemblyId: lowVoltageEndpointAssemblyId
+        endpointAssemblyId: lowVoltageEndpointAssemblyId,
+        outletBindingAssemblyId
       },
       {
         bundleTemplateId: 104,

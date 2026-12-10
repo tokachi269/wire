@@ -1,3 +1,5 @@
+#include "city/wire/line_fitting.hpp"
+
 #include "curve_parts.hpp"
 
 #include "city/wire/core_view.hpp"
@@ -708,7 +710,8 @@ void append_lead_section(const Vec3d& end, const Vec3d& control, const PoleFrame
   const Vec3d b = radial(end);
   // A socket on a fitting can sit closer than the nominal shaft envelope.
   const double radius = std::min({clearance, Length(a), Length(b)});
-  constexpr int segments = 8;
+  const int segments = static_cast<int>(std::max<std::size_t>(8,
+      patch_segment_count(start, control - start, end, end - control)));
   const std::size_t first = points->size();
   Vec3d previous = a;
   bool crosses = false;
@@ -738,18 +741,24 @@ void append_lead_section(const Vec3d& end, const Vec3d& control, const PoleFrame
 
 std::vector<Vec3d> local_decoration_samples(const Vec3d& tap, const Vec3d& socket,
                                             const Vec3d& socket_out, const PoleFrame& frame,
-                                            double clearance, const std::optional<Vec3d>& support) {
-  const Vec3d first_anchor = support.value_or(tap);
+                                            double clearance, const std::optional<Vec3d>& support,
+                                            const std::optional<Vec3d>& branch_out) {
+  const double tip_length = std::min(0.035, Length(support.value_or(socket) - tap) * 0.15);
+  const Vec3d tip = branch_out ? tap + ScaleVec(*branch_out, tip_length) : tap;
+  const Vec3d first_anchor = support.value_or(tip);
   const double reach = Length(first_anchor - socket);
   const Vec3d exit = socket + ScaleVec(socket_out, std::min(0.12, reach * 0.25));
   std::vector<Vec3d> points{socket, exit};
   append_lead_section(first_anchor, exit + ScaleVec(socket_out, std::min(0.25, reach * 0.4)),
                       frame, clearance, &points);
   if (support) {
-    const Vec3d middle = ScaleVec(*support + tap, 0.5);
-    append_lead_section(tap, middle - ScaleVec(frame.up, std::min(0.12, Length(tap - *support) * 0.2)),
-                        frame, clearance, &points);
+    const double distance = Length(tip - *support);
+    const Vec3d control = branch_out
+        ? tip + ScaleVec(*branch_out, std::min(0.16, distance * 0.4))
+        : ScaleVec(*support + tap, 0.5) - ScaleVec(frame.up, std::min(0.12, distance * 0.2));
+    append_lead_section(tip, control, frame, clearance, &points);
   }
+  if (branch_out) points.push_back(tap);
   std::reverse(points.begin(), points.end());
   return points;
 }
@@ -757,7 +766,25 @@ std::vector<Vec3d> local_decoration_samples(const Vec3d& tap, const Vec3d& socke
 struct tap_side {
   const curve_endpoint_ref* endpoint;
   path_sample tap;
+  double room_m;
 };
+
+struct shared_outlet {
+  ModelAssemblyTemplateId assembly_id;
+  std::uint32_t device_part_id;
+  Vec3d position;
+  Vec3d direction;
+  double shared_length;
+  std::size_t first_lead;
+  std::size_t count;
+  std::string key;
+};
+
+LineFitting fitting_for(const CoreState& state, ModelAssemblyTemplateId id) {
+  const auto& assemblies = state.view().model_assembly_templates();
+  const auto it = assemblies.find(id);
+  return it == assemblies.end() ? LineFitting{} : line_fitting(it->second);
+}
 
 using node_taps = std::unordered_map<ObjectId, tap_side>;
 
@@ -803,6 +830,7 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
     });
   }
 
+  std::vector<shared_outlet> outlets;
   for (const decoration_socket_ref& socket_ref : sockets) {
     const auto endpoints_it = carriers.find(static_cast<int>(socket_ref.category));
     if (endpoints_it == carriers.end() ||
@@ -865,12 +893,51 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
     }
     const double height = Dot(socket_world - frame.origin, frame.up);
     const double clearance = state.view().pole_radius_at_height_m(*pole, height) + part.wire_radius_m;
-    part.samples = local_decoration_samples(side->tap.point, socket_world, socket_out, frame, clearance, support);
+    const auto& bundle = state.view().bundle_templates().at(target.bundle_template_id);
+    const LineFitting tap = fitting_for(state, bundle.tap_assembly_id);
+    const std::string key = "lead:" + std::to_string(node_id) + ":" + std::to_string(assembly.id) +
+                            ":" + std::to_string(socket_ref.part->part_id) + ":" + socket_ref.socket->name;
+    std::optional<Vec3d> branch_out;
+    if (tap.outlet && side->room_m >= std::max(tap.before_m, tap.after_m)) {
+      const Vec3d toward = support.value_or(socket_world) - side->tap.point;
+      Vec3d axis = part.tangent_a;
+      if (Dot(toward, axis) < 0.0) axis = ScaleVec(axis, -1);
+      auto instance = place_line_model(*tap.part, side->tap.point, axis, toward, key + ":tap");
+      part.boundary_a = transform_mount_point(instance.world_transform, tap.outlet->local_position);
+      branch_out = socket_direction_world(instance.world_transform, tap.outlet->local_direction);
+      part.tangent_a = *branch_out;
+      part.fittings.push_back(std::move(instance));
+    }
+    part.samples = local_decoration_samples(part.boundary_a, socket_world, socket_out, frame,
+                                            clearance, support, branch_out);
     part.bounds = curve_part_bounds(part.samples);
     if (part.samples.size() >= 2 && finite_point(part.samples.front()) &&
         finite_point(part.samples.back())) {
+      if (bundle.outlet_binding_assembly_id != kInvalidModelAssemblyTemplateId) {
+        const double length = Length(part.samples[part.samples.size() - 2] - socket_world);
+        const auto group = std::find_if(outlets.begin(), outlets.end(), [&](const shared_outlet& g) {
+          return g.assembly_id == bundle.outlet_binding_assembly_id && g.device_part_id == socket_ref.part->part_id &&
+                 DistanceSquared(g.position, socket_world) <= kLengthSquaredToleranceM2 &&
+                 Dot(g.direction, socket_out) >= 1.0 - kUnitlessTolerance;
+        });
+        if (group == outlets.end()) {
+          outlets.push_back({bundle.outlet_binding_assembly_id, socket_ref.part->part_id, socket_world,
+                             socket_out, length, out->parts.size(), 1, key});
+        } else {
+          ++group->count;
+          group->shared_length = std::min(group->shared_length, length);
+        }
+      }
       out->parts.push_back(std::move(part));
     }
+  }
+  for (const auto& group : outlets) {
+    if (group.count < 2) continue;
+    const auto fit = fitting_for(state, group.assembly_id);
+    if (!fit.part || fit.before_m + fit.after_m > group.shared_length) continue;
+    const Vec3d position = group.position + ScaleVec(group.direction, group.shared_length - fit.after_m);
+    out->parts[group.first_lead].fittings.push_back(
+        place_line_model(*fit.part, position, group.direction, frame.up, group.key + ":binding"));
   }
 }
 
@@ -895,9 +962,9 @@ void append_pole_decoration_curves(const CoreState& state,
     if (body == bodies.end()) continue;
     const auto& samples = out->parts[body->second].samples;
     const double length = PolylineLength(samples);
-    const double inset = std::min(kTapInsetM, length * 0.5);
+    const double inset = std::min(kTapInsetM, length * 0.25);
     const path_sample tap = sample_at_distance(samples, endpoint.is_start ? inset : length - inset);
-    by_node[endpoint.node_id].emplace(span_id, tap_side{&endpoint, tap});
+    by_node[endpoint.node_id].emplace(span_id, tap_side{&endpoint, tap, inset});
   }
   for (const auto& [node_id, taps] : by_node) {
     append_pole_decoration_curves_for_node(state, node_id, taps, model_instances, out);

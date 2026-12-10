@@ -142,11 +142,11 @@ void hash_double(std::uint64_t* hash, double value) {
   hash_u64(hash, std::bit_cast<std::uint64_t>(value));
 }
 
-std::uint64_t content_version(const ModelAssemblyTemplate& assembly,
+std::uint64_t content_version(ModelAssemblyTemplateId assembly_id,
                               const ModelAssemblyPart& part,
                               const Transformd& world_transform) {
   std::uint64_t hash = 1469598103934665603ull;
-  hash_u64(&hash, assembly.id);
+  hash_u64(&hash, assembly_id);
   hash_u64(&hash, part.part_id);
   hash_u64(&hash, part.descriptor_version);
   hash_bytes(&hash, part.model_key.data(), part.model_key.size());
@@ -425,7 +425,7 @@ void append_instances(const CoreState& state, const Pole& pole, double placement
                           std::to_string(part.part_id);
     instance.model_key = part.model_key;
     instance.world_transform = world.value;
-    instance.content_version = content_version(assembly, part, instance.world_transform);
+    instance.content_version = content_version(assembly.id, part, instance.world_transform);
     cache->instances.push_back(std::move(instance));
   }
 }
@@ -640,6 +640,25 @@ EditResult<RowFixturePlacementPlan> row_fixture_placement_plan(
 }
 
 } // namespace
+
+VisualModelInstance place_line_model(const ModelAssemblyPart& part, const Vec3d& position,
+    const Vec3d& tangent, const Vec3d& toward, std::string key) {
+  PoleFrame frame{};
+  frame.forward = tangent;
+  frame.lateral = Cross(toward, tangent);
+  if (!Normalize(&frame.lateral)) {
+    const Vec3d reference = std::abs(tangent.z) < 0.9 ? WorldUp() : WorldLateral();
+    frame.lateral = Cross(reference, tangent);
+    Normalize(&frame.lateral);
+  }
+  frame.up = Cross(tangent, frame.lateral);
+  VisualModelInstance instance{};
+  instance.stable_key = std::move(key);
+  instance.model_key = part.model_key;
+  instance.world_transform = transform_from_frame(frame, position);
+  instance.content_version = content_version(kInvalidModelAssemblyTemplateId, part, instance.world_transform);
+  return instance;
+}
 
 // Picks one pole decoration for this pole. Model instances and the drop wires
 // that land on them are built in different translation units, so both ask here:

@@ -1,3 +1,5 @@
+#include "city/wire/line_fitting.hpp"
+
 #include "../internal_services.hpp"
 
 #include "../../collection_utils.hpp"
@@ -380,6 +382,8 @@ std::uint32_t classify_bundle_template_changes(const BundleTemplate& before,
   if (before.support_wire_pole_band_id != after.support_wire_pole_band_id ||
       before.row_fixture_assembly_id != after.row_fixture_assembly_id ||
       before.endpoint_fixture_assembly_id != after.endpoint_fixture_assembly_id ||
+      before.tap_assembly_id != after.tap_assembly_id ||
+      before.outlet_binding_assembly_id != after.outlet_binding_assembly_id ||
       !population_rules_equal(before.population_rules, after.population_rules) ||
       !span_visual_assembly_equals(before.span_visual_assembly, after.span_visual_assembly)) {
     changes |= kDetail;
@@ -765,6 +769,10 @@ EditResult<bool> TemplateMutationService::UpdateBundleTemplate(CoreState& state,
     }
   }
 
+  if (const char* error = lead_fitting_error(bundle_template, state.view().model_assembly_templates())) {
+    result.error = error;
+    return result;
+  }
   BundleTemplate normalized = bundle_template;
   normalized.support_wire_pole_band_id = std::max(0, normalized.support_wire_pole_band_id);
   const SpanVisualAssemblyTemplate& assembly = normalized.span_visual_assembly;

@@ -2192,7 +2192,9 @@ EditResult<bool> CoreState::UpdateModelAssemblyTemplate(
         bundle.bundle_template_id);
     if (bundle_template == trial.authoritative_.bundle_templates.end() ||
         (bundle_template->second.row_fixture_assembly_id != model_assembly_template.id &&
-         bundle_template->second.endpoint_fixture_assembly_id != model_assembly_template.id)) {
+         bundle_template->second.endpoint_fixture_assembly_id != model_assembly_template.id &&
+         bundle_template->second.tap_assembly_id != model_assembly_template.id &&
+         bundle_template->second.outlet_binding_assembly_id != model_assembly_template.id)) {
       continue;
     }
     const auto spans = trial.runtime_.relation_index.spans_by_bundle.find(bundle.id);

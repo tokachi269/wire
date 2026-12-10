@@ -868,6 +868,15 @@ bool archive_bundle_template(Archive& ar, const std::string& p, Value& v) {
                 v.span_visual_assembly.visual_member_count) ||
       !ar.field(p, "span_visual_assembly.visual_member_spacing_m",
                 v.span_visual_assembly.visual_member_spacing_m)) return false;
+  // Older files have neither assignment. Both are optional visual fittings.
+  for (const auto& [name, id] : {std::pair{"tap_assembly_id", &v.tap_assembly_id},
+                                 std::pair{"outlet_binding_assembly_id", &v.outlet_binding_assembly_id}}) {
+    const std::string key = child(p, name);
+    if constexpr (Archive::loading) {
+      if (!ar.contains(key)) continue;
+    }
+    if (!ar.value(key, *id)) return false;
+  }
   std::size_t count = v.population_rules.size();
   if (!ar.count(child(p, "population_rules.count"), count)) return false;
   if constexpr (Archive::loading) v.population_rules.resize(count);
@@ -879,7 +888,7 @@ bool archive_bundle_template(Archive& ar, const std::string& p, Value& v) {
 
 
 #ifdef _MSC_VER
-static_assert(sizeof(BundleTemplate) == 232, "field added: update archive visitor and full-fat persistence fixture");
+static_assert(sizeof(BundleTemplate) == 240, "field added: update archive visitor and full-fat persistence fixture");
 #endif
 
 template <typename Archive, typename Value>

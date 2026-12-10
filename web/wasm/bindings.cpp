@@ -443,6 +443,12 @@ template <typename T> [[nodiscard]] T property(const val& object, const char* na
         property<city::wire::ModelAssemblyTemplateId>(assignment, "rowAssemblyId");
     bundle_template.endpoint_fixture_assembly_id =
         property<city::wire::ModelAssemblyTemplateId>(assignment, "endpointAssemblyId");
+    const auto assembly_id = [&](const char* key) -> city::wire::ModelAssemblyTemplateId {
+      return assignment[key].isUndefined() ? city::wire::kInvalidModelAssemblyTemplateId
+                                            : property<city::wire::ModelAssemblyTemplateId>(assignment, key);
+    };
+    bundle_template.tap_assembly_id = assembly_id("tapAssemblyId");
+    bundle_template.outlet_binding_assembly_id = assembly_id("outletBindingAssemblyId");
     const auto updated = trial.UpdateBundleTemplate(bundle_template);
     if (!updated.ok) {
       result.error = updated.error;
@@ -864,9 +870,8 @@ private:
     val result = val::object();
     result.set("parts", descriptors);
     val models = val::array();
-    const auto& model_instances = source.visual_model_instances().instances;
-    for (std::size_t index = 0; index < model_instances.size(); ++index) {
-      const auto& instance = model_instances[index];
+    std::size_t model_index = 0;
+    const auto append_model = [&](const city::wire::VisualModelInstance& instance) {
       val output = val::object();
       output.set("stableKey", instance.stable_key);
       output.set("modelKey", instance.model_key);
@@ -880,7 +885,11 @@ private:
       output.set("scaleX", instance.world_transform.scale.x);
       output.set("scaleY", instance.world_transform.scale.y);
       output.set("scaleZ", instance.world_transform.scale.z);
-      models.set(index, output);
+      models.set(model_index++, output);
+    };
+    for (const auto& instance : source.visual_model_instances().instances) append_model(instance);
+    for (const auto& part : parts) {
+      for (const auto& instance : part.fittings) append_model(instance);
     }
     result.set("models", models);
     result.set("samples", val(emscripten::typed_memory_view(sample_buffer_.size(), sample_buffer_.data())));

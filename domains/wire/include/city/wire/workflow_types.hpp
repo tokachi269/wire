@@ -264,6 +264,8 @@ struct BundleTemplate {
   int support_wire_pole_band_id = 0;
   ModelAssemblyTemplateId row_fixture_assembly_id = kInvalidModelAssemblyTemplateId;
   ModelAssemblyTemplateId endpoint_fixture_assembly_id = kInvalidModelAssemblyTemplateId;
+  ModelAssemblyTemplateId tap_assembly_id = kInvalidModelAssemblyTemplateId;
+  ModelAssemblyTemplateId outlet_binding_assembly_id = kInvalidModelAssemblyTemplateId;
   SpanVisualAssemblyTemplate span_visual_assembly{};
   std::vector<CablePopulationRule> population_rules{};
   std::uint64_t version = 1;

@@ -10,6 +10,9 @@
 
 namespace city::wire::generation::backbone {
 
+[[nodiscard]] VisualModelInstance place_line_model(const ModelAssemblyPart& part,
+    const Vec3d& position, const Vec3d& tangent, const Vec3d& toward, std::string key);
+
 struct ResolvedEndpointPlacement {
   Transformd fixture_root{};
   Vec3d wire_endpoint{};

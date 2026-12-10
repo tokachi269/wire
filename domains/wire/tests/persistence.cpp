@@ -263,7 +263,8 @@ bool full_fat_fixture_is_non_default(const city::wire::CoreState& state) {
   const auto& view = state.view();
   const auto lv_it = view.bundle_templates().find(city::wire::kDefaultLowVoltageBundleTemplateId);
   if (lv_it == view.bundle_templates().end() || lv_it->second.population_rules.size() < 2 ||
-      !lv_it->second.span_visual_assembly.helix_enabled) return false;
+      !lv_it->second.span_visual_assembly.helix_enabled || lv_it->second.tap_assembly_id != 9810 ||
+      lv_it->second.outlet_binding_assembly_id != 9811) return false;
   const auto comm_it = view.bundle_templates().find(
       city::wire::DefaultBundleTemplateId(city::wire::BundleKind::kCommunication));
   const auto& overrides = city::wire::CoreStateTestHook::override_state(
@@ -333,6 +334,19 @@ bool make_roundtrip_source(city::wire::CoreState* state, std::string* saved, Der
 
   city::wire::BundleTemplate lv = state->view().bundle_templates().at(
       city::wire::kDefaultLowVoltageBundleTemplateId);
+  city::wire::ModelAssemblyTemplate fitting{};
+  fitting.id = 9810;
+  descriptor.measurement.sockets[0].local_position = {-0.17, 0, 0};
+  descriptor.measurement.sockets[1].local_position = {0.17, 0, 0};
+  descriptor.measurement.sockets.push_back({"drop", {}, {0.08, 0, 0.03}, {1, 0, 0}});
+  fitting.parts = {city::wire::build_model_assembly_part(descriptor, 1, "test-fitting").part};
+  fitting.wire_socket = city::wire::AssemblySocketRef{1, "drop"};
+  if (!state->RegisterModelAssemblyTemplate(fitting).ok) return false;
+  lv.tap_assembly_id = fitting.id;
+  fitting.id = 9811;
+  fitting.wire_socket.reset();
+  if (!state->RegisterModelAssemblyTemplate(fitting).ok) return false;
+  lv.outlet_binding_assembly_id = fitting.id;
   lv.population_rules = {population_rule(31), population_rule(32)};
   lv.support_wire_pole_band_id = 100;
   lv.span_visual_assembly.support_path_enabled = true;

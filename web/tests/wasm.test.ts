@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { loadWireModule, type RoadStateHandle, type WireStateHandle } from "../src/bridge/wasm";
@@ -161,7 +164,14 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
 }
 
 async function productionLikeModelBootstrap(): Promise<ModelAssemblyBootstrapInput> {
-  const load = async () => {
+  const load = async (url: string) => {
+    const fitting = ["branch_connector.glb", "outlet_binding.glb"].find((name) => url.endsWith(name));
+    if (fitting) {
+      const bytes = await fs.readFile(fileURLToPath(new URL("../src/assets/" + fitting, import.meta.url)));
+      return (await new GLTFLoader().parseAsync(
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), ""
+      )).scene;
+    }
     const geometry = new THREE.BoxGeometry(0.1, 0.2, 0.4);
     const source = new THREE.Group();
     for (const name of ["transformer_m_01_ROOT", "lead_support_h_01_ROOT"]) {
@@ -1530,6 +1540,64 @@ describe("wire wasm smoke", () => {
       part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable &&
       part.info.bundleTemplateId === 102
     )).toBe(false);
+  });
+
+  it("seats branch sockets on the drawn conductors and binds only a shared outlet", async () => {
+    const config = modelBootstrap();
+    const fittings = await productionLikeModelBootstrap();
+    const tap = fittings.assemblies.find((a) => a.id === 9209)!;
+    const binding = fittings.assemblies.find((a) => a.id === 9210)!;
+    config.assemblies.push(tap, binding);
+    config.bundleAssignments[0].tapAssemblyId = tap.id;
+    config.bundleAssignments.push({ bundleTemplateId: 102, rowAssemblyId: 0, endpointAssemblyId: 0,
+      outletBindingAssemblyId: binding.id });
+    const device = config.assemblies.find((a) => a.id === 9905)!.parts[0];
+    for (const s of device.sockets.filter((s) => s.name.startsWith("connect_lv_"))) {
+      Object.assign(s, { positionX: 0, positionY: -0.5, positionZ: 0, directionX: 0, directionY: 0, directionZ: 1 });
+    }
+    const drop = tap.parts[0].sockets.find((s) => s.name === "drop")!;
+    for (const count of [1, 3]) {
+      const bridge = await WireBridge.create();
+      expect(bridge.configureModelAssemblies(config).ok).toBe(true);
+      const made = bridge.generate(new Float64Array([0, 0, 0, 20, 0, 0, 25, 18, 0]),
+        defaultBundlePlacements().slice(0, count + 1));
+      expect(made.ok, made.error).toBe(true);
+      const scene = bridge.scene();
+      for (const node of scene.supportNodes) {
+        const leads = scene.parts.filter((p) => p.info.sourceNodeId === node.id && p.info.supplementalKind === 3);
+        const fixtures = scene.models.filter((m) => m.stableKey.startsWith(`lead:${node.id}:`));
+        const connectors = fixtures.filter((m) => m.modelKey === "branch_connector");
+        expect(connectors).toHaveLength(2);
+        for (const m of connectors) {
+          const rad = THREE.MathUtils.degToRad;
+          const rot = new THREE.Euler(rad(m.rotationX), rad(m.rotationY), rad(m.rotationZ), "ZYX");
+          const center = new THREE.Vector3(m.positionX, m.positionY, m.positionZ);
+          const end = new THREE.Vector3(drop.positionX, drop.positionY, drop.positionZ).applyEuler(rot).add(center);
+          const lead = leads.find((p) => end.distanceTo(new THREE.Vector3(...samplePoint(p.samples, 0))) < 1e-7)!;
+          expect(lead).toBeDefined();
+          const body = scene.parts.find((p) => p.info.kind === 0 && p.info.sourceSpanId === lead.info.sourceSpanId)!;
+          const gap = Math.min(...Array.from({ length: body.info.sampleCount - 1 }, (_, i) =>
+            pointLineDistance([m.positionX, m.positionY, m.positionZ], samplePoint(body.samples, i),
+              samplePoint(body.samples, i + 1))));
+          expect(gap).toBeLessThan(1e-8);
+        }
+        const ties = fixtures.filter((m) => m.modelKey === "outlet_binding");
+        expect(ties).toHaveLength(count === 1 ? 0 : 1);
+        for (const m of ties) {
+          for (const lead of leads.filter((p) => p.info.bundleTemplateId === 102)) {
+            const n = lead.info.sampleCount;
+            expect(pointLineDistance([m.positionX, m.positionY, m.positionZ], samplePoint(lead.samples, n - 1),
+              samplePoint(lead.samples, n - 2))).toBeLessThan(1e-8);
+          }
+        }
+      }
+      const saved = bridge.saveState();
+      expect(bridge.loadState(saved).ok).toBe(true);
+      const fixtures = (s: SceneData) => s.models.filter((m) => m.stableKey.startsWith("lead:"))
+        .sort((a, b) => a.stableKey.localeCompare(b.stableKey));
+      expect(fixtures(bridge.scene())).toEqual(fixtures(scene));
+      bridge.dispose();
+    }
   });
 
   it("routes three independent LV carriers from a common outlet around the pole", async () => {

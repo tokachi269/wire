@@ -160,6 +160,8 @@ export interface ModelAssemblyBootstrapInput {
     bundleTemplateId: number;
     rowAssemblyId: number;
     endpointAssemblyId: number;
+    tapAssemblyId?: number;
+    outletBindingAssemblyId?: number;
   }>;
 }
 

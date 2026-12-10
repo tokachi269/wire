@@ -159,7 +159,29 @@ struct VisualCurveDiagnostic {
   std::string reason{};
 };
 
+struct VisualModelInstance {
+  std::string stable_key{};
+  std::string model_key{};
+  std::uint64_t content_version = 0;
+  Transformd world_transform{};
+
+  bool operator==(const VisualModelInstance& other) const {
+    return stable_key == other.stable_key && model_key == other.model_key &&
+           content_version == other.content_version &&
+           world_transform.position.x == other.world_transform.position.x &&
+           world_transform.position.y == other.world_transform.position.y &&
+           world_transform.position.z == other.world_transform.position.z &&
+           world_transform.rotation_euler_deg.x == other.world_transform.rotation_euler_deg.x &&
+           world_transform.rotation_euler_deg.y == other.world_transform.rotation_euler_deg.y &&
+           world_transform.rotation_euler_deg.z == other.world_transform.rotation_euler_deg.z &&
+           world_transform.scale.x == other.world_transform.scale.x &&
+           world_transform.scale.y == other.world_transform.scale.y &&
+           world_transform.scale.z == other.world_transform.scale.z;
+  }
+};
+
 struct VisualCurvePart {
+  std::vector<VisualModelInstance> fittings{};
   VisualCurvePartKind kind = VisualCurvePartKind::kEdgeBody;
   VisualSupplementalKind supplemental_kind = VisualSupplementalKind::kNone;
   NodePatchClassification node_patch_classification = NodePatchClassification::kNone;
@@ -209,27 +231,6 @@ struct VisualCurvePartCache {
   std::vector<VisualCurveDiagnostic> diagnostics{};
   std::vector<CablePopulationDiagnostic> population_diagnostics{};
   VisualCurvePartStats stats{};
-};
-
-struct VisualModelInstance {
-  std::string stable_key{};
-  std::string model_key{};
-  std::uint64_t content_version = 0;
-  Transformd world_transform{};
-
-  bool operator==(const VisualModelInstance& other) const {
-    return stable_key == other.stable_key && model_key == other.model_key &&
-           content_version == other.content_version &&
-           world_transform.position.x == other.world_transform.position.x &&
-           world_transform.position.y == other.world_transform.position.y &&
-           world_transform.position.z == other.world_transform.position.z &&
-           world_transform.rotation_euler_deg.x == other.world_transform.rotation_euler_deg.x &&
-           world_transform.rotation_euler_deg.y == other.world_transform.rotation_euler_deg.y &&
-           world_transform.rotation_euler_deg.z == other.world_transform.rotation_euler_deg.z &&
-           world_transform.scale.x == other.world_transform.scale.x &&
-           world_transform.scale.y == other.world_transform.scale.y &&
-           world_transform.scale.z == other.world_transform.scale.z;
-  }
 };
 
 struct VisualModelInstanceCache {

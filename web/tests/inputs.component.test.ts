@@ -138,6 +138,22 @@ describe("viewer numeric inputs", () => {
     expect(mounted.bridge.geometrySettings().sagFactor).toBeCloseTo(next, 8);
   });
 
+  it("edits short connection slack on the selected cable independently of span sag", async () => {
+    const mounted = await mountViewer();
+    const template = () => mounted.bridge.cableTemplates().find(c =>
+      c.id === current(mounted.store).selectedCableTemplateId)!;
+    const before = template();
+    const input = inputForLabel("Connection slack (m)");
+    input.value = "0.14";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 45));
+    expect(template().connectionSlack).toBeCloseTo(0.14);
+    input.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+    await tick();
+    expect(template().sagFactor).toBe(before.sagFactor);
+    expect(template().connectionSlack).toBeCloseTo(0.14);
+  });
+
   it("uses one route variation panel and applies the selected route immediately", async () => {
     const mounted = await mountViewer();
     const span = current(mounted.store).spans[0];

@@ -506,6 +506,7 @@ const cableTemplate: CableTemplateInfo = {
   outerDiameter: 0.03,
   bendStiffness: 1,
   minBendRadius: 0.2,
+  connectionSlack: 0.08,
   materialStyle: 2,
   colorRgba: 0xffffffff,
   sagFactor: 0.03,

@@ -347,6 +347,7 @@ export interface CableTemplateInfo {
   id: number;
   name: string;
   outerDiameter: number;
+  connectionSlack: number;
   bendStiffness: number;
   minBendRadius: number;
   materialStyle: number;

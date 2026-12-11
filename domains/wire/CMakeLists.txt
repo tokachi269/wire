@@ -33,6 +33,7 @@ add_library(
   src/geometry/detail_curve_postprocess.cpp
   src/geometry/style_context.cpp
   src/geometry/variation.cpp
+  src/geometry/connection_bend.cpp
   src/geometry/curve_support.cpp
   src/support/instrumentation.cpp
   src/state/span_runtime.cpp

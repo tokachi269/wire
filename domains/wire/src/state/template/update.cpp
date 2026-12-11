@@ -497,6 +497,10 @@ EditResult<bool> TemplateMutationService::UpdateCableTemplate(CoreState& state, 
   normalized.default_grouped_support_fanout_spacing_m = std::max(0.0, normalized.default_grouped_support_fanout_spacing_m);
   normalized.bend_stiffness = std::max(0.0, normalized.bend_stiffness);
   normalized.min_bend_radius_m = std::max(0.0, normalized.min_bend_radius_m);
+  if (!std::isfinite(normalized.connection_slack_m) || normalized.connection_slack_m < 0.0) {
+    result.error = "core invalid input: connection slack must be finite and nonnegative";
+    return result;
+  }
   normalized.sag_factor = std::max(0.0, normalized.sag_factor);
   for (auto& path : normalized.supplemental_paths) {
     path.endpoint_trim_m = std::max(0.0, path.endpoint_trim_m);
@@ -518,6 +522,7 @@ EditResult<bool> TemplateMutationService::UpdateCableTemplate(CoreState& state, 
                it->second.default_grouped_support_fanout_spacing_m) > kStrictLengthToleranceM ||
       std::abs(normalized.bend_stiffness - it->second.bend_stiffness) > kStrictLengthToleranceM ||
       std::abs(normalized.min_bend_radius_m - it->second.min_bend_radius_m) > kStrictLengthToleranceM ||
+      std::abs(normalized.connection_slack_m - it->second.connection_slack_m) > kStrictLengthToleranceM ||
       std::abs(normalized.sag_factor - it->second.sag_factor) > kStrictLengthToleranceM ||
       supplemental_paths_changed;
   const bool render_change =

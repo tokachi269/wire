@@ -2,6 +2,7 @@
 
 #include "curve_parts.hpp"
 #include "../../geometry/curve_support.hpp"
+#include "../../geometry/connection_bend.hpp"
 
 #include "city/wire/core_view.hpp"
 #include "city/wire/support/numeric_tolerances.hpp"
@@ -764,7 +765,7 @@ std::vector<Vec3d> local_decoration_samples(const Vec3d& tap, const Vec3d& socke
                                             const Vec3d& socket_out, const PoleFrame& frame,
                                             double clearance, const std::optional<Vec3d>& support,
                                             const std::optional<Vec3d>& branch_out,
-                                            const std::optional<Vec3d>& bend) {
+                                            const std::optional<Vec3d>& bend, const CableTemplate& cable) {
   const double tip_length = std::min(0.035, Length(support.value_or(socket) - tap) * 0.15);
   const Vec3d tip = branch_out ? tap + ScaleVec(*branch_out, tip_length) : tap;
   const Vec3d first_anchor = support.value_or(tip);
@@ -775,10 +776,12 @@ std::vector<Vec3d> local_decoration_samples(const Vec3d& tap, const Vec3d& socke
                       frame, clearance, &points);
   if (support) {
     const double distance = Length(tip - *support);
-    const Vec3d control = branch_out
-        ? tip + ScaleVec(*branch_out, std::min(0.16, distance * 0.4))
-        : ScaleVec(*support + tap, 0.5) - ScaleVec(frame.up, std::min(0.12, distance * 0.2));
-    append_lead_section(tip, control, frame, clearance, &points);
+    const Vec3d from_support = safe_unit(points.back() - points[points.size() - 2], socket_out);
+    const Vec3d into_tip = branch_out ? ScaleVec(*branch_out, -1) : safe_unit(tip - *support, from_support);
+    const Vec3d bow = ScaleVec(frame.up, -std::min(cable.connection_slack_m, distance * 0.25));
+    auto free_lead = connection_bend(*support, from_support, tip, into_tip, cable, bow);
+    clear_pole_shaft(free_lead, frame, clearance);
+    points.insert(points.end(), free_lead.begin() + 1, free_lead.end());
   }
   if (branch_out) points.push_back(tap);
   std::reverse(points.begin(), points.end());
@@ -935,7 +938,8 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
         [&](const ModelAssemblySocket& s) { return s.name == "bend_" + socket_ref.socket->name; });
     if (guide != socket_ref.part->sockets.end()) bend = transform_mount_point(part_world, guide->local_position);
     part.samples = local_decoration_samples(part.boundary_a, socket_world, socket_out, frame,
-                                            clearance, support, branch_out, bend);
+                                            clearance, support, branch_out, bend,
+                                            state.view().cable_templates().at(bundle.cable_template_id));
     part.bounds = curve_part_bounds(part.samples);
     if (part.samples.size() >= 2 && finite_point(part.samples.front()) &&
         finite_point(part.samples.back())) {
@@ -1174,7 +1178,7 @@ void set_path(VisualCurvePart &part, std::vector<Vec3d> points) {
 // Place one derived Attachment on its displayed carrier. The messenger stays
 // continuous. All optical members enter the same enclosure below it.
 void insert_inline_attachment(const LineFitting &fit, const std::vector<VisualCurvePart *> &members, double at,
-                              double drop, ModelAssemblyTemplateId template_id,
+                              double drop, const CableTemplate& cable, ModelAssemblyTemplateId template_id,
                               std::vector<VisualCurvePart> &extra) {
   auto &carrier = *members.front();
   auto axis = sample_at_distance(carrier.samples, at);
@@ -1204,10 +1208,12 @@ void insert_inline_attachment(const LineFitting &fit, const std::vector<VisualCu
     auto left = slice_path(points, 0, std::max(0.0, cut.start_m - ramp));
     auto right = slice_path(points, std::min(total, cut.end_m + ramp), total);
     if (!wrap) {
-      std::vector<Vec3d> controls, join;
-      const Vec3d ramp_start = left.back();
-      append_patch_section(ramp_start, axis.tangent, entry, axis.tangent, false, &controls, &left);
-      append_patch_section(exit, axis.tangent, right.front(), axis.tangent, true, &controls, &join);
+      const Vec3d entry_direction = sample_at_distance(points, cut.start_m - ramp).tangent;
+      const Vec3d exit_direction = sample_at_distance(points, cut.end_m + ramp).tangent;
+      const Vec3d bow = ScaleVec(WorldUp(), -std::min({drop, ramp * 0.25, cable.connection_slack_m}));
+      auto approach = connection_bend(left.back(), entry_direction, entry, axis.tangent, cable, bow);
+      left.insert(left.end(), approach.begin() + 1, approach.end());
+      auto join = connection_bend(exit, axis.tangent, right.front(), exit_direction, cable, bow);
       join.insert(join.end(), right.begin() + 1, right.end());
       right = std::move(join);
     }
@@ -1278,7 +1284,8 @@ void add_span_equipment(const CoreState &state, const std::vector<curve_endpoint
                               return DistanceSquared(p, anchor.point) < 1.44;
                             });
       if (!occupied) {
-        insert_inline_attachment(fit, it->second, place->distance_m, place->drop_m, tpl.inline_assembly_id, extra);
+        insert_inline_attachment(fit, it->second, place->distance_m, place->drop_m,
+                                   state.view().cable_templates().at(tpl.cable_template_id), tpl.inline_assembly_id, extra);
       }
       continue;
     }
@@ -1305,7 +1312,8 @@ void add_span_equipment(const CoreState &state, const std::vector<curve_endpoint
         set_path(ground, std::move(points));
         if (fit.part) {
           if (const auto place = inline_placement(ground.supplemental_kind, PolylineLength(ground.samples), false, 0))
-            insert_inline_attachment(fit, {&ground}, place->distance_m, place->drop_m, tpl.inline_assembly_id, extra);
+            insert_inline_attachment(fit, {&ground}, place->distance_m, place->drop_m,
+                                   state.view().cable_templates().at(tpl.cable_template_id), tpl.inline_assembly_id, extra);
         }
         extra.push_back(std::move(ground));
       }
@@ -2233,31 +2241,15 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
       };
       const auto a = seat(endpoint);
       const auto b = seat(*peer);
-      // Both halves follow the main at their grip and share a horizontal tangent at the crown.
-      const Vec3d toward_pole = safe_unit(ScaleVec(a.tangent + b.tangent, -1), a.tangent);
-      Vec3d across = safe_unit(Cross(toward_pole, WorldUp()), WorldLateral());
-      if (Dot(across, b.point - a.point) < 0) across = ScaleVec(across, -1);
-      auto crown = ScaleVec(a.point + b.point, 0.5) + ScaleVec(toward_pole, 0.12);
-      crown.z = std::max(endpoint.point.z, peer->point.z) + 0.22;
-      const auto& origin = pole->world_transform.position;
-      const double clearance = state.view().pole_radius_at_height_m(*pole, crown.z - origin.z) + 0.12;
-      const Vec3d radial{crown.x - origin.x, crown.y - origin.y, 0};
-      if (Length(radial) < clearance)
-        crown = crown + ScaleVec(safe_unit(radial, across), clearance - Length(radial));
-
-      const auto append_bend = [&](const Vec3d& from, const Vec3d& start, const Vec3d& to, const Vec3d& end) {
-        // Concentrate samples at the grips and crest so tube segments follow the same tangents.
-        constexpr int segments = 32;
-        for (int i = jumper_part.samples.empty() ? 0 : 1; i <= segments; ++i) {
-          const double u = static_cast<double>(i) / segments;
-          const double t = u * u * (3 - 2 * u);
-          jumper_part.samples.push_back(cubic_hermite(from, start, to, end, t));
-        }
-      };
-      const double handle = std::min(0.24, std::min(grip_inset(endpoint), grip_inset(*peer)) * 0.5);
-      const Vec3d crest_tangent = ScaleVec(across, 0.54);
-      append_bend(a.point, ScaleVec(a.tangent, -3 * handle), crown, crest_tangent);
-      append_bend(crown, crest_tangent, b.point, ScaleVec(b.tangent, 3 * handle));
+      const auto& cable = state.view().cable_templates().at(bundle.cable_template_id);
+      const double chord = Length(b.point - a.point);
+      const double rise = b.point.z - a.point.z;
+      const double peak = 0.5 + 0.25 * std::clamp(rise / std::max(chord * 0.5, kLengthToleranceM), -1.0, 1.0);
+      const Vec3d bow = ScaleVec(WorldUp(), std::min(cable.connection_slack_m, chord * 0.5));
+      jumper_part.samples = connection_bend(a.point, ScaleVec(a.tangent, -1), b.point, b.tangent, cable, bow, peak);
+      const PoleFrame frame = BuildPoleFrame(pole->world_transform, 0);
+      const double height = Dot(a.point - frame.origin, frame.up);
+      clear_pole_shaft(jumper_part.samples, frame, state.view().pole_radius_at_height_m(*pole, height) + jumper_part.wire_radius_m);
       set_path(jumper_part, std::move(jumper_part.samples));
     } else {
       append_patch_section(jumper_part.boundary_a, start_direction, jumper_part.boundary_b, end_direction, true,

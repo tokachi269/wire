@@ -1245,6 +1245,7 @@ public:
     output.set("id", cable_template.id);
     output.set("name", cable_template.name);
     output.set("outerDiameter", cable_template.outer_diameter_m);
+    output.set("connectionSlack", cable_template.connection_slack_m);
     output.set("bendStiffness", cable_template.bend_stiffness);
     output.set("minBendRadius", cable_template.min_bend_radius_m);
     output.set("materialStyle", static_cast<int>(cable_template.material_style));
@@ -1276,6 +1277,7 @@ public:
     }
     auto cable_template = it->second;
     cable_template.outer_diameter_m = property<double>(input, "outerDiameter");
+    cable_template.connection_slack_m = property<double>(input, "connectionSlack");
     cable_template.bend_stiffness = property<double>(input, "bendStiffness");
     cable_template.min_bend_radius_m = property<double>(input, "minBendRadius");
     cable_template.material_style =

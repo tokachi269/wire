@@ -790,6 +790,13 @@ bool archive_cable_template(Archive& ar, const std::string& p, Value& v) {
       !ar.field(p, "bend_stiffness", v.bend_stiffness) || !ar.field(p, "min_bend_radius_m", v.min_bend_radius_m) ||
       !ar.field(p, "material_style", v.material_style) || !ar.field(p, "color_rgba", v.color_rgba) ||
       !ar.field(p, "sag_factor", v.sag_factor)) return false;
+  const auto slack_key = child(p, "connection_slack_m");
+  if constexpr (Archive::loading) {
+    if (ar.contains(slack_key) && (!ar.value(slack_key, v.connection_slack_m) ||
+                                   !std::isfinite(v.connection_slack_m) || v.connection_slack_m < 0.0)) return false;
+  } else if (!ar.value(slack_key, v.connection_slack_m)) {
+    return false;
+  }
   if (!ar.field(p, "continuity_policy", v.continuity_policy) || !ar.field(p, "attachment_style", v.attachment_style) ||
       !ar.field(p, "default_endpoint_attachment_template_id", v.default_endpoint_attachment_template_id)) return false;
   std::size_t count = v.supplemental_paths.size();
@@ -802,7 +809,7 @@ bool archive_cable_template(Archive& ar, const std::string& p, Value& v) {
 }
 
 #ifdef _MSC_VER
-static_assert(sizeof(CableTemplate) == 144, "field added: update archive visitor and full-fat persistence fixture");
+static_assert(sizeof(CableTemplate) == 152, "field added: update archive visitor and full-fat persistence fixture");
 #endif
 
 template <typename Archive, typename Value>

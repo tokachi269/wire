@@ -361,6 +361,7 @@ bool make_roundtrip_source(city::wire::CoreState* state, std::string* saved, Der
   city::wire::CableTemplate cable = state->view().cable_templates().at(lv.cable_template_id);
   cable.default_endpoint_attachment_template_id = attachment_template_id;
   cable.sag_factor = 0.029;
+  cable.connection_slack_m = 0.12;
   if (!state->UpdateCableTemplate(cable).ok) return false;
   const auto comm_id = city::wire::DefaultBundleTemplateId(city::wire::BundleKind::kCommunication);
   city::wire::BundleTemplate comm = state->view().bundle_templates().at(comm_id);

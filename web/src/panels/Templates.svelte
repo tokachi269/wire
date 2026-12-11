@@ -399,6 +399,11 @@
           oninput={(event) => actions.previewCableTemplate("bendStiffness", numberValue(event))}
           onblur={(event) => actions.commitCableTemplate(patchCable(cable, "bendStiffness", numberValue(event)))} />
       </label>
+      <label>Connection slack (m)
+        <input type="number" min="0" step="0.01" value={fmt(cable.connectionSlack)}
+          oninput={(event) => actions.previewCableTemplate("connectionSlack", numberValue(event))}
+          onblur={(event) => actions.commitCableTemplate(patchCable(cable, "connectionSlack", numberValue(event)))} />
+      </label>
       <label>Min bend radius
         <input type="number" step="0.01" value={fmt(cable.minBendRadius)}
           oninput={(event) => actions.previewCableTemplate("minBendRadius", numberValue(event))}

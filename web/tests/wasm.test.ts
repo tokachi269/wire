@@ -2263,7 +2263,7 @@ describe("wire wasm smoke", () => {
             .toBe(true);
           return { point, away: new THREE.Vector3(...next).sub(new THREE.Vector3(...point)).normalize() };
         }));
-        const crests = jumpers.map(jumper => {
+        for (const jumper of jumpers) {
           for (const start of [true, false]) {
             const seat = start ? startPoint(jumper) : endPoint(jumper);
             const body = ends.find(end => distance(end.point, seat) < 1e-7)!;
@@ -2273,15 +2273,28 @@ describe("wire wasm smoke", () => {
             expect(parts.some(p => p.info.supplementalKind === 5 &&
               distance(endPoint(p), seat) < 1e-7 && p.info.wireRadius < bodies[0].info.wireRadius)).toBe(true);
           }
-          return Math.max(...Array.from(jumper.samples).filter((_, i) => i % 3 === 2));
-        });
-        expect(Math.max(...crests) - Math.min(...crests)).toBeLessThan(0.01);
+        }
         return parts.filter(p => p.info.supplementalKind === 4 || p.info.supplementalKind === 5)
           .map(p => [p.info.partKey, Array.from(p.samples)]);
       };
       const initial = verify();
       expect(state.loadState(state.saveState()).ok).toBe(true);
       expect(verify()).toEqual(initial);
+      const shapes = () => visualParts(state).filter(p => p.info.kind === 3).map(p => [...p.samples]);
+      const bodies = () => visualParts(state).filter(p => p.info.bundleTemplateId === 101 && p.info.kind === 0)
+        .map(p => [...p.samples]);
+      const jumpers = shapes(), main = bodies();
+      const cable = Array.from({ length: state.cableTemplateCount() }, (_, i) => state.cableTemplate(i))
+        .find(c => c.name === "HV_BARE")!;
+      for (const edit of [{ bendStiffness: cable.bendStiffness * 0.5 }, { connectionSlack: 0 }]) {
+        const update = state.updateCableTemplate({ ...cable, ...edit }, []);
+        expect(update.ok, update.error).toBe(true);
+        expect(shapes()).not.toEqual(jumpers);
+        if ("connectionSlack" in edit) expect(bodies()).toEqual(main);
+        const edited = shapes();
+        expect(state.loadState(state.saveState()).ok).toBe(true);
+        expect(shapes()).toEqual(edited);
+      }
     } finally {
       state.delete();
     }

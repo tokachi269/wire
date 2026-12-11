@@ -182,6 +182,7 @@ struct CableTemplate {
   double default_grouped_support_fanout_spacing_m = 0.2;
   double bend_stiffness = 1.0;
   double min_bend_radius_m = 0.2;
+  double connection_slack_m = 0.08;
   CableMaterialStyleKind material_style = CableMaterialStyleKind::kGeneric;
   std::uint32_t color_rgba = 0xFFFFFFFFu;
   double sag_factor = 0.03;

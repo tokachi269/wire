@@ -28,6 +28,8 @@ node / bundleテンプレート / lane / 保存済みplacement band単位でpatc
 
 高圧の引留柱でジャンパ線が続く場合は、引留位置における被覆本線の接線を両端で引き継ぐ。行先のない終端は引留位置で止める。変圧器の取り出し口は引留位置より径間側の本線上に置く。
 
+短い接続線の曲げにはケーブルの曲げ剛性と最小曲げ半径を目安として使う。引留ジャンパーは引留位置と本線の接線を保ったまま曲がり、同じ柱の各相で共通のケーブル設定を使う。`connection_slack_m`は自由に曲げられる短い接続部のふくらみ量（m）で、径間のたるみ比とは独立して調整できる。モデルに記録した出口・支持点・曲げガイドの位置は維持する。
+
 `EdgeBodyCurve`は正式`CableCurve`とadaptive tessellationを共有する。attachmentは動かさず、境界はmain spanの外向き実接線を所定の水平距離まで延長した位置へ置く。短いspanでは水平距離をspan長の25%以下に制限する。
 
 branch自体やfixture境界は、明示的なfixture/lead/jumper仕様が入るまでpatchを推測しない。source-edge途中分岐のsource projectionは`SavedBackboneSpanBinding`から解決した派生curveを評価し、port間chordで補間しない。

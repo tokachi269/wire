@@ -126,6 +126,7 @@ if(BUILD_TESTING)
     tests/backbone/guard.cpp
     tests/backbone/input.cpp
     tests/backbone/output.cpp
+    tests/backbone/line_fittings.cpp
     tests/backbone/bundle_template_identity.cpp
     tests/backbone/route_bundle_variation.cpp
     tests/backbone/semantics_coverage.cpp

@@ -263,9 +263,7 @@ double average_owned_port_height_for_layer(const city::wire::PoleDetailInfo& det
 bool test_communication_pole_default_band_order_places_japan_distribution_profile() {
   CoreState state;
   const auto pole_type = find_pole_type_by_name(state, "CommunicationPole");
-  if (!pole_type.has_value()) {
-    return false;
-  }
+  WIRE_TEST_EXPECT_PRESENCE(pole_type.has_value(), "missing CommunicationPole profile");
 
   double top_support_z = -std::numeric_limits<double>::infinity();
   double high_voltage_z = -std::numeric_limits<double>::infinity();
@@ -292,11 +290,14 @@ bool test_communication_pole_default_band_order_places_japan_distribution_profil
     }
   }
 
-  return std::isfinite(top_support_z) && std::isfinite(high_voltage_z) && std::isfinite(low_voltage_z) &&
-         std::isfinite(optical_z) && std::isfinite(communication_z) && std::isfinite(drop_z) &&
-         almost_equal(top_support_z, communication_z, 1e-9) &&
-         high_voltage_z > low_voltage_z && low_voltage_z > drop_z &&
-         drop_z > communication_z && communication_z > optical_z;
+  WIRE_TEST_EXPECT_PRESENCE(std::isfinite(top_support_z) && std::isfinite(high_voltage_z) &&
+                            std::isfinite(low_voltage_z) && std::isfinite(optical_z) &&
+                            std::isfinite(communication_z) && std::isfinite(drop_z), "missing enabled distribution band");
+  WIRE_TEST_EXPECT_ORACLE(almost_equal(top_support_z, communication_z, 1e-9),
+                          "support band 600 must align with communication");
+  WIRE_TEST_EXPECT_ORACLE(high_voltage_z > low_voltage_z && low_voltage_z > drop_z &&
+                          drop_z > communication_z && communication_z > optical_z, "wrong distribution band order");
+  return true;
 }
 
 bool test_communication_pole_communication_and_optical_bands_are_centered() {
@@ -331,9 +332,7 @@ bool test_communication_pole_communication_and_optical_bands_are_centered() {
 bool test_communication_pole_default_category_placement_values_match_viewer_defaults() {
   CoreState state;
   const auto pole_type = find_pole_type_by_name(state, "CommunicationPole");
-  if (!pole_type.has_value()) {
-    return false;
-  }
+  WIRE_TEST_EXPECT_PRESENCE(pole_type.has_value(), "missing CommunicationPole profile");
 
   auto band_matches = [](const city::wire::PortPlacementBand& band, city::wire::ConnectionCategory category, int layer) {
     return band.enabled && band.category == category && band.layer == layer;
@@ -373,34 +372,23 @@ bool test_communication_pole_default_category_placement_values_match_viewer_defa
     return spread;
   };
 
-  const double hv_offset = average_offset(city::wire::ConnectionCategory::kHighVoltage, 2);
-  const double lv_offset = average_offset(city::wire::ConnectionCategory::kLowVoltage, 1);
-  const double communication_offset = average_offset(city::wire::ConnectionCategory::kCommunication, 1);
-  const double optical_offset = average_offset(city::wire::ConnectionCategory::kOptical, 1);
-  const double drop_offset = average_offset(city::wire::ConnectionCategory::kDrop, 0);
-
-  return almost_equal(average_height(city::wire::ConnectionCategory::kHighVoltage, 2), 11.15, 1e-9) &&
-         almost_equal(hv_offset, 0.0, 1e-9) &&
-         almost_equal(max_spread(city::wire::ConnectionCategory::kHighVoltage, 2, hv_offset), 0.75, 1e-9) &&
-         almost_equal(average_height(city::wire::ConnectionCategory::kLowVoltage, 1), 8.87, 1e-9) &&
-         almost_equal(lv_offset, 0.0, 1e-9) &&
-         almost_equal(max_spread(city::wire::ConnectionCategory::kLowVoltage, 1, lv_offset), 0.45, 1e-9) &&
-         almost_equal(average_height(city::wire::ConnectionCategory::kCommunication, 1), 6.10, 1e-9) &&
-         almost_equal(communication_offset, 0.0, 1e-9) &&
-         almost_equal(max_spread(city::wire::ConnectionCategory::kCommunication, 1, communication_offset), 0.18, 1e-9) &&
-         almost_equal(average_height(city::wire::ConnectionCategory::kOptical, 1), 5.80, 1e-9) &&
-         almost_equal(optical_offset, 0.0, 1e-9) &&
-         almost_equal(max_spread(city::wire::ConnectionCategory::kOptical, 1, optical_offset), 0.35, 1e-9) &&
-         almost_equal(average_height(city::wire::ConnectionCategory::kDrop, 0), 6.75, 1e-9) &&
-         almost_equal(drop_offset, 0.0, 1e-9) &&
-         almost_equal(max_spread(city::wire::ConnectionCategory::kDrop, 0, drop_offset), 0.0, 1e-9);
+  using Category = city::wire::ConnectionCategory;
+  const auto matches = [&](Category category, int layer, double height, double spread) {
+    const double center = average_offset(category, layer);
+    return almost_equal(average_height(category, layer), height, 1e-9) && almost_equal(center, 0.0, 1e-9) &&
+           almost_equal(max_spread(category, layer, center), spread, 1e-9);
+  };
+  WIRE_TEST_EXPECT_ORACLE(matches(Category::kHighVoltage, 2, 11.15, 0.75), "HV placement");
+  WIRE_TEST_EXPECT_ORACLE(matches(Category::kLowVoltage, 1, 8.87, 0.45), "LV placement");
+  WIRE_TEST_EXPECT_ORACLE(matches(Category::kDrop, 0, 6.75, 0.0), "drop placement");
+  WIRE_TEST_EXPECT_ORACLE(matches(Category::kCommunication, 1, 6.10, 0.18), "communication placement");
+  WIRE_TEST_EXPECT_ORACLE(matches(Category::kOptical, 1, 5.80, 0.35), "optical placement");
+  return true;
 }
 
 bool test_core_defaults_own_viewer_startup_semantics() {
   CoreState state;
-  if (!state.view().geometry_settings().sag_enabled) {
-    return false;
-  }
+  WIRE_TEST_EXPECT_ORACLE(state.view().geometry_settings().sag_enabled, "sag should start enabled");
   auto cable_by_name = [&](const std::string& name) -> const city::wire::CableTemplate* {
     for (const auto& item : state.view().cable_templates()) {
       if (item.second.name == name) {
@@ -415,14 +403,15 @@ bool test_core_defaults_own_viewer_startup_semantics() {
   const auto* optical = cable_by_name("OPTICAL_FIBER");
   const auto* drop = cable_by_name("DROP_SERVICE");
   const auto pole_type = find_pole_type_by_name(state, "CommunicationPole");
-  return hv != nullptr && lv != nullptr && comm != nullptr && optical != nullptr &&
-         drop != nullptr && pole_type.has_value() &&
-         almost_equal(hv->outer_diameter_m, 0.024, 1e-12) &&
-         almost_equal(lv->outer_diameter_m, 0.020, 1e-12) &&
-         almost_equal(comm->outer_diameter_m, 0.016, 1e-12) &&
-         almost_equal(optical->outer_diameter_m, 0.012, 1e-12) &&
-         almost_equal(drop->outer_diameter_m, 0.016, 1e-12) &&
-         almost_equal(pole_type->default_height_m, 11.35, 1e-12);
+  WIRE_TEST_EXPECT_PRESENCE(hv && lv && comm && optical && drop && pole_type.has_value(),
+                            "missing default cable or pole profile");
+  WIRE_TEST_EXPECT_ORACLE(almost_equal(hv->outer_diameter_m, 0.024, 1e-12) &&
+                          almost_equal(lv->outer_diameter_m, 0.020, 1e-12) &&
+                          almost_equal(comm->outer_diameter_m, 0.016, 1e-12) &&
+                          almost_equal(optical->outer_diameter_m, 0.012, 1e-12) &&
+                          almost_equal(drop->outer_diameter_m, 0.016, 1e-12), "default cable diameters");
+  WIRE_TEST_EXPECT_ORACLE(almost_equal(pole_type->default_height_m, 11.35, 1e-12), "CommunicationPole height");
+  return true;
 }
 
 bool test_default_templates_do_not_register_optical_with_support_bundle() {

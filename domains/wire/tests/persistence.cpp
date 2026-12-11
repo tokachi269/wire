@@ -146,7 +146,9 @@ bool same_visual_part(const city::wire::VisualCurvePart& a, const city::wire::Vi
       a.section_key.rule_owner_id == b.section_key.rule_owner_id &&
       a.section_key.rule_id == b.section_key.rule_id &&
       a.section_key.instance_index == b.section_key.instance_index;
-  if (a.kind != b.kind || a.node_patch_classification != b.node_patch_classification ||
+  if (a.kind != b.kind || a.supplemental_kind != b.supplemental_kind || a.piece_index != b.piece_index ||
+      a.fittings != b.fittings || !same_double(a.resolved_helix_radius_m, b.resolved_helix_radius_m) ||
+      a.node_patch_classification != b.node_patch_classification ||
       a.source_node_id != b.source_node_id || a.source_edge_id != b.source_edge_id ||
       a.source_span_id != b.source_span_id || a.source_bundle_id != b.source_bundle_id ||
       a.bundle_template_id != b.bundle_template_id || a.lane_index != b.lane_index ||
@@ -259,13 +261,20 @@ city::wire::CablePopulationRule population_rule(std::uint64_t id) {
   return rule;
 }
 
-bool full_fat_fixture_is_non_default(const city::wire::CoreState& state) {
+bool has_authored_line_settings(const city::wire::CoreState& state) {
   const auto& view = state.view();
   const auto lv_it = view.bundle_templates().find(city::wire::kDefaultLowVoltageBundleTemplateId);
   if (lv_it == view.bundle_templates().end() || lv_it->second.population_rules.size() < 2 ||
       !lv_it->second.span_visual_assembly.helix_enabled || lv_it->second.tap_assembly_id != 9810 ||
       lv_it->second.support_branch_assembly_id != 9810 || lv_it->second.outlet_binding_assembly_id != 9811 ||
       lv_it->second.inline_assembly_id != 9811) return false;
+  const auto cable = view.cable_templates().find(lv_it->second.cable_template_id);
+  return cable != view.cable_templates().end() && cable->second.connection_slack_m == 0.12;
+}
+
+bool full_fat_fixture_is_non_default(const city::wire::CoreState& state) {
+  const auto& view = state.view();
+  if (!has_authored_line_settings(state)) return false;
   const auto comm_it = view.bundle_templates().find(
       city::wire::DefaultBundleTemplateId(city::wire::BundleKind::kCommunication));
   const auto& overrides = city::wire::CoreStateTestHook::override_state(
@@ -587,10 +596,14 @@ bool C757_authoritative_roundtrip_compares_fields_directly() {
   city::wire::CoreState source;
   std::string saved{};
   DerivedSnapshot ignored{};
-  if (!make_roundtrip_source(&source, &saved, &ignored)) return false;
+  WIRE_TEST_EXPECT_PRESENCE(make_roundtrip_source(&source, &saved, &ignored), "missing non-default archive inputs");
   city::wire::CoreState loaded;
-  return loaded.DeserializeAuthoritative(saved).ok &&
-         city::wire::CoreStateTestHook::authoritative_equals(source, loaded);
+  const auto result = loaded.DeserializeAuthoritative(saved);
+  WIRE_TEST_EXPECT_PRESENCE(result.ok, result.error);
+  WIRE_TEST_EXPECT_ORACLE(has_authored_line_settings(loaded), "lost fitting references or cable settings on reload");
+  WIRE_TEST_EXPECT_DIFFERENTIAL(city::wire::CoreStateTestHook::authoritative_equals(source, loaded),
+                                "authoritative fields differ after reload");
+  return true;
 }
 
 bool C763_model_assembly_registration_is_transactional_and_persistent() {

@@ -39,7 +39,7 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | Case ID | Family | 分類 | 目的 | Evidence | 壊れた時に守りたいユーザ価値 |
 |---|---|---|---|---|---|
 | C750 | Behavior | Invariant | authoritative saveはバージョン付きで決定的かつ編集を反映する | `legacy_unclassified` | 保存結果の非決定性と編集の取りこぼしを防ぐ |
-| C751 | Behavior | Invariant | 元の状態と初回loadの派生意味値がbit一致し、初回loadと再loadの完全比較も維持する | `presence` `differential` | layout・curve sample・bounds・visual curve・run IDを比較する。元の状態との比較では契約どおり実行時バージョンと診断用計測値を除外する。VisualModelInstanceCache全体はこのsnapshotの対象外 |
+| C751 | Behavior | Invariant | 元の状態と初回loadの派生意味値がbit一致し、初回loadと再loadの完全比較も維持する | `presence` `differential` | layout・curve sample・bounds・visual curve（区間番号・線上金具・副線種別・解決済みhelix半径を含む）・run IDを比較する。元の状態との比較では契約どおり実行時バージョンと診断用計測値を除外する。VisualModelInstanceCache全体はこのsnapshotの対象外 |
 | C752 | Behavior | Symptom | load後の再saveは元byteと一致する | `legacy_unclassified` | 保存と再読込の反復でプロジェクトfileを変質させない |
 | C753 | Behavior | Symptom | load後もID衝突なく編集を継続できる | `legacy_unclassified` | 読込後の編集で既存objectを上書きしない |
 | C754 | Behavior | Boundary | 不正loadは正本・派生出力・保留branchとその再試行結果を変更しない | `presence` `anchor` `differential` | 保存byteだけでは見えないキャッシュ破損、pending消費、識別情報採番の変化を防ぐ |
@@ -129,15 +129,15 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C161 | Behavior | Symptom | 長いbranch spanは横回り込みを抑える | `legacy_unclassified` | branch supportの横向きがspan全体を左右へ引っ張る回帰防止 |
 | C162 | Behavior | Symptom | branchの局所departureは短スパンほど強い | `legacy_unclassified` | branchの横成分抑制がspan長に応じて変わらない回帰防止 |
 | C163 | Behavior | Invariant | pass種別は端点処理を変えても指定された物理sag量を再加重しない | `oracle` | branch/mainの見た目差を理由にsag量へ隠れ倍率を掛ける回帰防止 |
-| C287 | Behavior | Symptom | CommunicationPoleはCore所有の日本配電profileを保つ | `legacy_unclassified` | Web起動時状態変更撤去後にCore既定profileが古い値へ戻る回帰防止 |
+| C287 | Behavior | Symptom | CommunicationPoleの有効な支持帯は上から高圧・低圧・引込・通信・光の順で、帯600は通信と同じ高さ | `presence` `oracle` | 支持帯の欠落、上下の逆転、通信支持線の高さのずれを検出する |
 | C289 | Behavior | Symptom | pole type高さ更新は既存pole本体高さとowned auto portsへ再適用される | `legacy_unclassified` | pole type編集後も既存poleの本体高さやport高さがstaleのまま残る回帰防止 |
 | C296 | Behavior | Authority | default poleテンプレートのHV categoryは単一高さを使う | `legacy_unclassified` | HV bandごとに高さが微妙にずれていてcategory UIの初期値だけ高く見える回帰防止 |
 | C297 | Behavior | Invariant | related pole typeのpost-editはbackboneをregenerateして適用する | `legacy_unclassified` | 旧直接適用や拒否でSavedGraphと実体を不整合にする回帰防止 |
 | C304 | Behavior | Authority | style context resolverはsemantic keyごとにdeterministicでroute-level傾向を共有する | `legacy_unclassified` | realism resolverがtransient idや呼び出し順に依存して不安定になり、route相関や再現性を失う回帰防止 |
 | C309 | Behavior | Symptom | CommunicationPoleのcommunication / optical既定bandは中央sideを保つ | `legacy_unclassified` | CommunicationPoleの既定bandが再びleft/rightに戻り、光ケーブルや通信ケーブルがpole配置で左右へ逃げる回帰防止 |
 | C310 | Behavior | Symptom | defaultテンプレートはoptical-with-supportの分岐typeを登録しない | `legacy_unclassified` | opticalだけ支持線有無でbundle typeが分かれてviewer上のtypeが増える回帰防止 |
-| C313 | Behavior | Symptom | CommunicationPoleのdefault Pole Placement値はCore所有のviewer profileと一致する | `legacy_unclassified` | Web起動時patch廃止後にdefaultテンプレートとPole Placement UIの初期値がずれる回帰防止 |
-| C783 | Behavior | Authority | Core defaultsがviewer startup semanticを所有する | `legacy_unclassified` | Webが起動時にupdateCableTemplate/updatePoleTemplate/updateGeometrySettingsで正本を書き換える経路の復活防止 |
+| C313 | Behavior | Symptom | CommunicationPoleの高圧・低圧・引込・通信・光の中心高は順に11.15・8.87・6.75・6.10・5.80 m。各段の横中心と広がりも検査する | `presence` `oracle` | 種別ごとにCoreの既定配置を照合する |
+| C783 | Behavior | Authority | Core初期状態でたるみが有効、CommunicationPoleは11.35 m、高圧・低圧・通信・光・引込の外径は順に24・20・16・12・16 mm | `presence` `oracle` | viewerを介さず既定値を検査する。Web起動時の書き換えの有無はこのテストの対象外 |
 | C784 | SourceGuard | Boundary | fixture placement planは操作単位で完全構築し、対象外memberを0 offsetで補わない | `source_guard` | fixture plan構築がaffected span数やendpoint port数に比例して全キャッシュ走査を繰り返す、または操作対象外memberを0 offsetで黙って平均へ混ぜる回帰防止 |
 | C357 | Behavior | Invariant | cable decision更新はbackbone出力をregenerateする | `legacy_unclassified` | decision変更をstale成功や未再導出にしない |
 | C368 | Behavior | Invariant | backbone milestone 1は単純line sliceを生成する | `legacy_unclassified` | v2が入口で最小縦スライスを通せない回帰防止 |
@@ -515,7 +515,7 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C685 | Behavior | Invariant | descriptor-builtテンプレートは既存更新経路で使用中spanを更新する | `legacy_unclassified` | モデル再読込専用経路を作らず、通常テンプレート更新経路で使用中attachmentを更新する契約を固定する |
 | C755 | Behavior | Invariant | 鋭角Jumperはincident spanへG1接続する | `legacy_unclassified` | 鋭角接続がport間chord接線で折れる既存不具合の固定 |
 | C756 | SourceGuard | Boundary | write/readは型別wrapperを持たず同じarchive visitorから導出する | `source_guard` | フィールド列挙一元化後にwrite/read二重familyが再発することを防ぐ |
-| C757 | Behavior | Invariant | load後authoritativeは同じarchiveフィールド列挙で直接一致する | `legacy_unclassified` | writer/reader双方から同じフィールドが落ちbyte一致だけ通る盲点を防ぐ |
+| C757 | Behavior | Invariant | 保存前後で正本のフィールドを比較し、読込後にも金具4種の参照と接続部のふくらみ0.12 mを含む既定外の入力値を直接検査する | `presence` `oracle` `differential` | 共通のフィールド列挙から抜けると往復比較だけでは見逃す値を検出する |
 | C758 | Behavior | Invariant | enabled assemblyはlogical spanごとにsupport pathとhelixを1本ずつ派生する | `legacy_unclassified` | Bundle全laneを一体化したりauthoritative topologyを増やす回帰を防ぐ |
 | C759 | SourceGuard | Boundary | support primary curve・helix・containment・wander・twistはspan visual assemblyだけが決定する | `source_guard` | category別support実装やvisual assemblyをtopology／curve_partsへ分散させる回帰を防ぐ |
 | C764 | Behavior | Invariant | straight HVはPoleとderived row/lane単位でモデルを派生しwire socketをcurve端点にする | `legacy_unclassified` | Port単位fixture二重化、Web後合わせ、laneごとの腕金重複、belt基準混同、post-edit時のstaleモデルを防ぐ |
@@ -613,6 +613,10 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C865 | Behavior | Invariant | 保存済みplacementからのmember断面はderived rebuildとsave/loadで同一で、Opticalも同じlogical-span packingから3 member・support・helixを生成し、member外周を共有helix containment内へ保つ | `legacy_unclassified` | rebuild/load時reroll、Communication/Opticalの断面処理分裂、helix外へのmember離脱を防ぐ |
 | C895 | Behavior | Differential | Webで公開するDensity 5xとHeight/Lateral spreadの全域はresolverが通常specへ解決でき、既存variationへatomic Applyすると本数および各spread由来のconcrete placementが変化する | `differential` `presence` `anchor` | 選択可能なcontrolがunsupportedになり、またはdescriptorだけ変わってconcrete placementへ反映されない回帰を防ぐ |
 | C896 | Behavior | Invariant | Coreはsag済みVisualCurvePartとhelix axis/resolved radiusだけを決定し、asset catalogを知らずにrebuild/save-loadで同じcurve意味論を維持する | `oracle` `differential` `presence` | asset presentation decisionのCore逆流、helix幾何semanticの欠落、GLB導入によるlogical topology変化を防ぐ |
+| C897 | Behavior | Invariant | 玉碍子の両口で地線を置換し、外すと同じ支持点間が連続する。高圧本線・細い引留線・両端で本線に接するジャンパーは維持する | `oracle` `presence` `anchor` `differential` | 玉碍子の指定で別の線の生成や端点まで変わる回帰を検出する |
+| C898 | Behavior | Invariant | 接続部のふくらみ変更はジャンパーに作用し、本線のたるみと引留位置を保つ。剛性と曲げ半径が形に反映され、再読込で再現する。負値・NaNのふくらみは拒否し、正本と経路を保つ | `oracle` `presence` `anchor` `differential` | 設定だけが保存され形状に効かない回帰、本線への波及、継ぎ目のずれを検出する |
+| C899 | Behavior | Invariant | 光ケーブルの各線がクロージャの両口につながり支持線は連続する。遠方の分岐では保持し、近傍の分岐で外す。その後に遠方の枝を足しても復活しない。ケーブルと支持線の接続先および履歴復元を照合する | `oracle` `presence` `anchor` `differential` | クランプへの誤接続、分岐編集直後と全量再導出の不一致を検出する |
+| C900 | Behavior | Invariant | 機器の高圧端子は別相の本線上、引留より径間側の金具へ対応する支持点を経てつながる。低圧は別Bundleを識別し、共通出口には結束具を一個置く。単独出口への編集で外れる | `oracle` `presence` `anchor` `differential` | 端点への吸い付き、別相・別束の取り違え、機器編集後も残る結束具を検出する |
 | C836 | Behavior | Invariant | 操作×状態表の各確定セルを実際の正本状態から分類し、各Observation tokenへその操作結果の独立した証拠を結び付けて実行する | `oracle` `presence` `anchor` | テストケース内の別cellやObserve自体の検証条件で未検証cellをcoverage済みにする、または接続状態だけ正しく派生frameが分裂する回帰を防ぐ |
 
 ## 廃止済み旧pipeline検査

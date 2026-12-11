@@ -1456,6 +1456,18 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "Core sag curves and resolved helix axis/radius remain stable without asset catalog knowledge",
                          "Invariant", false,
                          C896_visual_curve_semantics_are_stable_without_asset_catalog_knowledge);
+  test_registry::AddTest(tests, "C897_backbone_grips_and_ground_wire_are_independent_of_bead",
+                         "Removing the bead retains the ground supports, grips, and tangential conductor routes",
+                         "Invariant", false, C897_backbone_grips_and_ground_wire_are_independent_of_bead);
+  test_registry::AddTest(tests, "C898_backbone_connection_slack_changes_only_the_free_bend",
+                         "Cable edits change free jumper bends and preserve their physical joints on reload",
+                         "Invariant", false, C898_backbone_connection_slack_changes_only_the_free_bend);
+  test_registry::AddTest(tests, "C899_backbone_optical_splice_yields_only_to_a_bound_takeoff",
+                         "A bound takeoff updates the host enclosure and connects cable and messenger separately",
+                         "Invariant", false, C899_backbone_optical_splice_yields_only_to_a_bound_takeoff);
+  test_registry::AddTest(tests, "C900_backbone_device_leads_follow_bound_members_and_authored_outlets",
+                         "Device leads reach distinct conductors through their assigned support and bind shared outlets once",
+                         "Invariant", false, C900_backbone_device_leads_follow_bound_members_and_authored_outlets);
   test_registry::AddTest(tests, "C852_backbone_near_angle_row_order_uses_degree_contract",
                          "near-angle physical rows use degree ordering independent of path direction",
                          "Invariant", false,

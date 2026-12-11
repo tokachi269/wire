@@ -296,7 +296,7 @@ bool test_communication_pole_default_band_order_places_japan_distribution_profil
          std::isfinite(optical_z) && std::isfinite(communication_z) && std::isfinite(drop_z) &&
          almost_equal(top_support_z, communication_z, 1e-9) &&
          high_voltage_z > low_voltage_z && low_voltage_z > drop_z &&
-         drop_z > optical_z && almost_equal(optical_z, communication_z, 1e-9);
+         drop_z > communication_z && communication_z > optical_z;
 }
 
 bool test_communication_pole_communication_and_optical_bands_are_centered() {
@@ -379,19 +379,19 @@ bool test_communication_pole_default_category_placement_values_match_viewer_defa
   const double optical_offset = average_offset(city::wire::ConnectionCategory::kOptical, 1);
   const double drop_offset = average_offset(city::wire::ConnectionCategory::kDrop, 0);
 
-  return almost_equal(average_height(city::wire::ConnectionCategory::kHighVoltage, 2), 9.20, 1e-9) &&
+  return almost_equal(average_height(city::wire::ConnectionCategory::kHighVoltage, 2), 11.15, 1e-9) &&
          almost_equal(hv_offset, 0.0, 1e-9) &&
          almost_equal(max_spread(city::wire::ConnectionCategory::kHighVoltage, 2, hv_offset), 0.75, 1e-9) &&
-         almost_equal(average_height(city::wire::ConnectionCategory::kLowVoltage, 1), 7.40, 1e-9) &&
+         almost_equal(average_height(city::wire::ConnectionCategory::kLowVoltage, 1), 8.87, 1e-9) &&
          almost_equal(lv_offset, 0.0, 1e-9) &&
          almost_equal(max_spread(city::wire::ConnectionCategory::kLowVoltage, 1, lv_offset), 0.45, 1e-9) &&
-         almost_equal(average_height(city::wire::ConnectionCategory::kCommunication, 1), 5.30, 1e-9) &&
+         almost_equal(average_height(city::wire::ConnectionCategory::kCommunication, 1), 6.10, 1e-9) &&
          almost_equal(communication_offset, 0.0, 1e-9) &&
          almost_equal(max_spread(city::wire::ConnectionCategory::kCommunication, 1, communication_offset), 0.18, 1e-9) &&
-         almost_equal(average_height(city::wire::ConnectionCategory::kOptical, 1), 5.30, 1e-9) &&
+         almost_equal(average_height(city::wire::ConnectionCategory::kOptical, 1), 5.80, 1e-9) &&
          almost_equal(optical_offset, 0.0, 1e-9) &&
          almost_equal(max_spread(city::wire::ConnectionCategory::kOptical, 1, optical_offset), 0.35, 1e-9) &&
-         almost_equal(average_height(city::wire::ConnectionCategory::kDrop, 0), 5.50, 1e-9) &&
+         almost_equal(average_height(city::wire::ConnectionCategory::kDrop, 0), 6.75, 1e-9) &&
          almost_equal(drop_offset, 0.0, 1e-9) &&
          almost_equal(max_spread(city::wire::ConnectionCategory::kDrop, 0, drop_offset), 0.0, 1e-9);
 }
@@ -422,7 +422,7 @@ bool test_core_defaults_own_viewer_startup_semantics() {
          almost_equal(comm->outer_diameter_m, 0.016, 1e-12) &&
          almost_equal(optical->outer_diameter_m, 0.012, 1e-12) &&
          almost_equal(drop->outer_diameter_m, 0.016, 1e-12) &&
-         almost_equal(pole_type->default_height_m, 10.0, 1e-12);
+         almost_equal(pole_type->default_height_m, 11.35, 1e-12);
 }
 
 bool test_default_templates_do_not_register_optical_with_support_bundle() {

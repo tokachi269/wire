@@ -18,6 +18,14 @@ Backbone acceptanceの実行時は、filterに`backbone`を指定する。旧ali
 build-vs18-coretests\domains\wire\Debug\wire_core_tests.exe backbone
 ```
 
+## Coreの変更と仕様台帳
+
+Coreの観測可能な動作を変えるときは、変更した挙動ごとに、公開APIから結果を直接検査するケースと[仕様台帳](../../domains/wire/tests/spec_ledger.md)のC番号を照合する。既存ケースで扱う入力・期待結果・検証種別が変わる場合は、同じ変更で該当行を更新する。既存の検証で足りる場合は、そのC番号と確認できる結果をレビューで示す。実モデルの読込やWASMの変換はWeb側で確認する。
+
+登録と台帳の両方から抜けた挙動や、目的欄と実際の検査のずれは、ID照合だけでは分からない。`python tools/architecture_observation.py delta --base <変更前のcommit>` は、Wire Coreに差分があり台帳に差分がない場合に `wire_core_proof_review` を表示する。関連するテストが変更されていても、例えば保存後の値を調べるケースで、設定変更直後の曲線まで検査できるかを確認する。
+
+`wire_core_tests` は全登録IDと台帳の対応を確認してから、実行したケースのFamilyと実行時の検証種別を照合する。絞り込みで該当が0件なら失敗する。操作×状態の全体照合は全件実行時に行う。
+
 ## Fixtureとfamily manifest
 
 Backbone fixtureは`domains/wire/tests/backbone/fixtures.*`に置く。テストではv1 topology API、既存spanの幾何、位置の近さから正本となる入力を構築しない。代表的なsceneでは、最終出力に加えてtopology、connectivity、placementのdecision ownerも検証する。
@@ -41,7 +49,7 @@ Backbone fixtureは`domains/wire/tests/backbone/fixtures.*`に置く。テスト
 
 この照合が守るのは接続の遷移である。`K`の派生更新、失敗時の正本・派生・セッションの一時データ不変、対象外への非干渉、Port/Span識別情報、保存と再導出の等価性は、該当する既存の契約テストが検証する。セル到達や共通不変条件の成功から、これらの操作別契約まで検証済みとは扱わない。
 
-調査で確認した対応と故障注入結果は[`../../domains/wire/tests/audits/2026-11.md`](../../domains/wire/tests/audits/2026-11.md)に記録する。
+検証記録は[操作×状態と保存](../../domains/wire/tests/audits/2026-11.md)、[線上金具と仕様台帳](../../domains/wire/tests/audits/2026-12.md)を参照する。
 
 ### 正本に対するbackbone acceptance
 

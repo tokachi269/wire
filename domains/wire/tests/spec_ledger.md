@@ -34,14 +34,14 @@ matrix / aspectは外部仕様と観測点を表す。authority guardは、各�
 | sharp_jumper_derivation | `domains/wire/src/generation/backbone/curve_parts.cpp` | `endpoint.jumper_peer_port_id` `VisualCurvePartKind::kJumper` |  | `Length(peer->point - endpoint.point)` |
 | saved_row_support_assignment | `domains/wire/src/state/backbone.cpp` | `binding.support_level = support_level` `binding.support_group_id = support_group_id` | `binding.support_level =` `binding.support_group_id =` |  |
 
-Evidence列は実行時に記録したassertion種別を書く。宣言した種別は実際に記録されていなければならず、記録されない種別は書かない。未分類は`legacy_unclassified`単独とし、`source_guard`はSourceGuard familyの登録と一致させる。この照合はtest runnerが全件実行後に行う。
+Evidence列には、共通の検査で記録したものを含め、ケースの実行中に記録するassertion種別を過不足なく書く。種別を記録しない従来の未分類ケースには`legacy_unclassified`だけを記載する。`source_guard`は登録したSourceGuardに限る。絞り込み実行でも対象ケースのFamilyとEvidenceを照合する。[更新時の判断基準](../../../docs/wire/testing.md#coreの変更と仕様台帳)
 
 | Case ID | Family | 分類 | 目的 | Evidence | 壊れた時に守りたいユーザ価値 |
 |---|---|---|---|---|---|
 | C750 | Behavior | Invariant | authoritative saveはバージョン付きで決定的かつ編集を反映する | `legacy_unclassified` | 保存結果の非決定性と編集の取りこぼしを防ぐ |
 | C751 | Behavior | Invariant | 元の状態と初回loadの派生意味値がbit一致し、初回loadと再loadの完全比較も維持する | `presence` `differential` | layout・curve sample・bounds・visual curve（区間番号・線上金具・副線種別・解決済みhelix半径を含む）・run IDを比較する。元の状態との比較では契約どおり実行時バージョンと診断用計測値を除外する。VisualModelInstanceCache全体はこのsnapshotの対象外 |
 | C752 | Behavior | Symptom | load後の再saveは元byteと一致する | `legacy_unclassified` | 保存と再読込の反復でプロジェクトfileを変質させない |
-| C753 | Behavior | Symptom | load後もID衝突なく編集を継続できる | `legacy_unclassified` | 読込後の編集で既存objectを上書きしない |
+| C753 | Behavior | Symptom | load後もID衝突なく編集を継続できる | `anchor` `presence` | 読込後の編集で既存objectを上書きしない |
 | C754 | Behavior | Boundary | 不正loadは正本・派生出力・保留branchとその再試行結果を変更しない | `presence` `anchor` `differential` | 保存byteだけでは見えないキャッシュ破損、pending消費、識別情報採番の変化を防ぐ |
 | C762 | Behavior | Boundary | ModelDescriptorからassembly partへstable socketを値コピーする | `legacy_unclassified` | transient descriptorへのpointer保持やscene幾何からのsocket再推測を防ぐ |
 | C763 | Behavior | Boundary | assembly登録は検証後だけ反映し、wire socketとendpoint mount socketを含めsave/load対象になる | `legacy_unclassified` | adapterが正本mapを直書きする、不完全assemblyを部分反映する、またはmount追加で旧saveを読めなくする回帰を防ぐ |
@@ -86,7 +86,7 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C821 | SourceGuard | Boundary | BackboneSpec numeric入力検証はフィールド追加漏れを検出する | `source_guard` | 外部入力フィールド追加時にpreflight有限性検証を足し忘れる回帰防止 |
 | C822 | Behavior | Boundary | EditResult error kindはvalidation/unsupported/internalを機械可読に分類する | `legacy_unclassified` | viewerやadapterがerror文字列prefixを再解釈し、入力不正・未対応・内部不整合を混同する回帰防止 |
 | C823 | SourceGuard | Boundary | テスト失敗diagnostics helperが使える状態で、代表backboneシナリオへ適用されている | `source_guard` | 複数手順テストが再びboolだけに戻り、どの操作境界で壊れたか分からない状態へ退行するのを防ぐ |
-| C824 | Behavior | Invariant | seed付きroute fuzzは成功時に共通不変条件を満たし、拒否時は状態を変えない | `legacy_unclassified` | 手書きシナリオだけでは漏れる参照切れ、NaN幾何、拒否時状態変更を短時間で検出する |
+| C824 | Behavior | Invariant | seed付きroute fuzzは成功時に共通不変条件を満たし、拒否時は状態を変えない | `anchor` | 手書きシナリオだけでは漏れる参照切れ、NaN幾何、拒否時状態変更を短時間で検出する |
 | C825 | SourceGuard | Boundary | silent fallback候補の分類表が維持される | `source_guard` | fallbackを発見しても分類せず温存し、後続変更で同じ黙示補完を増やす回帰防止 |
 | C826 | SourceGuard | Boundary | core epsilonはsupport配下の共有ヘッダ1つから用途名付き定数を使う | `source_guard` | 退化判定・角度判定・位置比較のepsilonが再び局所aliasやmagic numberへ戻る回帰防止 |
 | C827 | SourceGuard | Boundary | モデルrotationとPoleFrame座標規約がmodels.mdに記録される | `source_guard` | DCC/adapter/viewerが回転順やpole local軸を推測し、fixture/socket位置がずれる回帰防止 |
@@ -109,7 +109,7 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C127 | Behavior | Symptom | PoleFrameのlocal/world roundtrip | `legacy_unclassified` | Pole傾き適用の回転順序ずれ防止 |
 | C128 | Behavior | Symptom | uベース曲線APIの端点拘束 | `legacy_unclassified` | 曲線生成をuベースに固定する |
 | C129 | Behavior | Symptom | sベース配置APIとsag合成 | `legacy_unclassified` | 正確な配置をsベースで扱える |
-| C141 | Behavior | Symptom | parabolic sagがsupportで実勾配を持つ | `legacy_unclassified` | supportで平坦になるdecorative sagへ戻る回帰防止 |
+| C141 | Behavior | Symptom | parabolic sagがsupportで実勾配を持つ | `oracle` | supportで平坦になるdecorative sagへ戻る回帰防止 |
 | C142 | Behavior | Symptom | 近直線での横揺れ抑止強化 | `legacy_unclassified` | 微小な横成分で左右にぐにゃる回帰防止 |
 | C143 | Behavior | Symptom | SmoothPassの横揺れ抑止 | `legacy_unclassified` | 継続カーブで不要な左右揺れを残す回帰防止 |
 | C130 | Behavior | Symptom | OffsetEndpoint端点 | `legacy_unclassified` | 支点近傍で急に折れない離脱表現の土台 |
@@ -140,7 +140,7 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C783 | Behavior | Authority | Core初期状態でたるみが有効、CommunicationPoleは11.35 m、高圧・低圧・通信・光・引込の外径は順に24・20・16・12・16 mm | `presence` `oracle` | viewerを介さず既定値を検査する。Web起動時の書き換えの有無はこのテストの対象外 |
 | C784 | SourceGuard | Boundary | fixture placement planは操作単位で完全構築し、対象外memberを0 offsetで補わない | `source_guard` | fixture plan構築がaffected span数やendpoint port数に比例して全キャッシュ走査を繰り返す、または操作対象外memberを0 offsetで黙って平均へ混ぜる回帰防止 |
 | C357 | Behavior | Invariant | cable decision更新はbackbone出力をregenerateする | `legacy_unclassified` | decision変更をstale成功や未再導出にしない |
-| C368 | Behavior | Invariant | backbone milestone 1は単純line sliceを生成する | `legacy_unclassified` | v2が入口で最小縦スライスを通せない回帰防止 |
+| C368 | Behavior | Invariant | backbone milestone 1は単純line sliceを生成する | `anchor` `oracle` `presence` | v2が入口で最小縦スライスを通せない回帰防止 |
 | C369 | Behavior | Invariant | backboneは生成spanごとにSpanLayoutRulesを保存する | `legacy_unclassified` | v2が旧authority/seedではなく保存済みrulesを正本にする境界確認 |
 | C370 | SourceGuard | Boundary | backboneは旧契約 / recalc内部に依存しない | `source_guard` | v2が旧support-layout/recalc wrapperへ戻る回帰防止 |
 | C371 | Behavior | Boundary | backboneは未対応入力をfallbackせず拒否する | `legacy_unclassified` | 未対応機能をv1 fallbackで埋めて境界が崩れる回帰防止 |
@@ -164,7 +164,7 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C389 | SourceGuard | Boundary | backbone row axisはpairs出力が担当箇所になる | `source_guard` | port placementがroute幾何からaxisを再発明する回帰防止 |
 | C390 | SourceGuard | Boundary | backboneは不正なpair incident入力を拒否する | `source_guard` | pairが曖昧でもfallbackで補ってdownstreamに流す回帰防止 |
 | C391 | SourceGuard | Boundary | backboneはjunction kind labelを持たない | `source_guard` | T/cross/branch分岐が別enumとして戻る回帰防止 |
-| C392 | Behavior | Invariant | backboneは3点routeの全spanに必須出力を保存する | `legacy_unclassified` | polyline対応でrules-only/layout-only/geom境界が崩れる回帰防止 |
+| C392 | Behavior | Invariant | backboneは3点routeの全spanに必須出力を保存する | `anchor` `oracle` `presence` | polyline対応でrules-only/layout-only/geom境界が崩れる回帰防止 |
 | C393 | Behavior | Invariant | backbone 3点route出力は決定的 | `legacy_unclassified` | pair/row確定がvector順や既存状態で揺れる回帰防止 |
 | C394 | Behavior | Boundary | backbone existing pole nodeはpoleを重複生成しない | `legacy_unclassified` | existing node対応が新規生成と混ざり、同じ位置にpoleを複製する回帰防止 |
 | C395 | Behavior | Invariant | backbone `is_new`はpair出力に影響しない | `legacy_unclassified` | existing/newの違いがpair/row axisの意味決定に混ざる回帰防止 |
@@ -172,7 +172,7 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C397 | Behavior | Boundary | backboneはmissing saved midair node specを拒否する | `legacy_unclassified` | saved graphなしにexisting midair reuseを推測する回帰防止 |
 | C398 | Behavior | Boundary | backboneは存在しないexisting pole idを拒否する | `legacy_unclassified` | 不正node idをfallbackで新規pole化する回帰防止 |
 | C399 | Behavior | Invariant | backbone existing pole node sequenceは決定的 | `legacy_unclassified` | existing pole nodeの処理が既存状態順やキャッシュで揺れる回帰防止 |
-| C400 | Behavior | Invariant | backboneは同じpairs graph上で複数bundleを生成する | `legacy_unclassified` | multiple bundleがv1 fallbackへ戻る回帰防止 |
+| C400 | Behavior | Invariant | backboneは同じpairs graph上で複数bundleを生成する | `anchor` `oracle` `presence` | multiple bundleがv1 fallbackへ戻る回帰防止 |
 | C401 | Behavior | Invariant | backbone複数bundle 3点routeは全spanに必須出力を保存する | `legacy_unclassified` | multiple bundle対応でrules/layout/geom境界が崩れる回帰防止 |
 | C402 | Behavior | Boundary | backbone bundle specはpair出力に影響しない | `legacy_unclassified` | bundle specがpair/row axisの意味決定へ混ざる回帰防止 |
 | C403 | Behavior | Invariant | backbone existing pole nodeとmultiple bundleは併用できる | `legacy_unclassified` | existing nodeとmultiple bundleの組み合わせがv1 fallbackやpole複製へ戻る回帰防止 |
@@ -230,8 +230,8 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C455 | SourceGuard | Boundary | backbone neutral layout APIはspan layoutキャッシュを読む | `source_guard` | neutral APIが旧キャッシュ担当箇所名へ戻る回帰防止 |
 | C456 | SourceGuard | Boundary | backbone sourceは旧layoutキャッシュ名を避ける | `source_guard` | backbone production pathが旧layout cache/read名へ戻る回帰防止 |
 | C457 | Behavior | Boundary | backbone layoutキャッシュ境界は生成結果を変えない | `legacy_unclassified` | キャッシュ担当箇所renameでbackbone derived outputsやno-input境界が崩れる回帰防止 |
-| C458 | Behavior | Boundary | backboneはexisting BにB-Dを追加できる | `legacy_unclassified` | existing junction contextを読めず新規branchがunsupportedに戻る回帰防止 |
-| C459 | Behavior | Boundary | backboneはexisting B経由のD-B-Eをkindなしで追加できる | `legacy_unclassified` | cross相当入力をT/cross kind分岐なしで扱えない回帰防止 |
+| C458 | Behavior | Boundary | backboneはexisting BにB-Dを追加できる | `anchor` `oracle` `presence` | existing junction contextを読めず新規branchがunsupportedに戻る回帰防止 |
+| C459 | Behavior | Boundary | backboneはexisting B経由のD-B-Eをkindなしで追加できる | `anchor` `oracle` `presence` | cross相当入力をT/cross kind分岐なしで扱えない回帰防止 |
 | C460 | Behavior | Boundary | backbone context linkはemitされない | `legacy_unclassified` | saved graph contextをtopology生成対象として誤emitする回帰防止 |
 | C461 | Behavior | Boundary | backbone same-edge requestはduplicate contextをskipする | `legacy_unclassified` | same edge追加がcontext duplicateでambiguous/rejectされる回帰防止 |
 | C462 | SourceGuard | Boundary | backbone existing contextはjunction kind labelを追加しない | `source_guard` | existing junction sliceがT/cross/branch分岐として再発する回帰防止 |
@@ -288,7 +288,7 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C513 | Behavior | Boundary | backbone lowered layoutはobsolete SupportArmを出さない | `legacy_unclassified` | loweringをmodel/socket配置で消費した後に旧SupportArmが復活する回帰防止 |
 | C514 | SourceGuard | Boundary | backbone draw saveはdirect store | `source_guard` | draw保存がrecalc/rebuild経路へ戻る回帰防止 |
 | C515 | Behavior | Boundary | backboneはsaved graphの無いexisting poleを拒否する | `legacy_unclassified` | v1/手動sceneを暗黙migrationする回帰防止 |
-| C516 | Behavior | Boundary | backbone生成済みpoleはexisting nodeとして使える | `legacy_unclassified` | M29 gateがbackbone正規saved graph contextまで拒否する回帰防止 |
+| C516 | Behavior | Boundary | backbone生成済みpoleはexisting nodeとして使える | `anchor` `oracle` `presence` | M29 gateがbackbone正規saved graph contextまで拒否する回帰防止 |
 | C517 | SourceGuard | Boundary | backbone migration gateはoutputsから推測しない | `source_guard` | span/layout/seed/curve/positionからgraphを復元する回帰防止 |
 | C518 | Behavior | Boundary | backbone lowered layoutはsupport_worldとendpoint_worldを最終fixture高さへ一致させる | `legacy_unclassified` | モデルを元高さに残し線端だけを下げる旧契約の復活を防ぐ |
 | C519 | SourceGuard | Boundary | backbone drawはlowering placeholderを出さない | `source_guard` | SupportArmで旧support/endpoint差を埋める経路の復活を防ぐ |
@@ -297,11 +297,11 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C522 | SourceGuard | Boundary | backbone supported scopeは文書化されている | `source_guard` | supported scopeが暗黙化し、実装判断が場当たりになる回帰防止 |
 | C523 | SourceGuard | Boundary | backbone scope gateはentrypointと一致する | `source_guard` | supported scope freezeと入口実装がズレる回帰防止 |
 | C524 | SourceGuard | Boundary | backbone simple lineシナリオはmainline出力とauthorityを見る | `source_guard` | 単純線が結果だけ通り、実際はv1/recalcに戻る回帰防止 |
-| C525 | Behavior | Boundary | backbone polylineシナリオはconnectivity一点決定を守る | `legacy_unclassified` | polyline対応でdownstreamがconnectivityを再判断する回帰防止 |
-| C526 | Behavior | Boundary | backbone multiple bundleシナリオはconnectivityを共有する | `legacy_unclassified` | bundle specごとにpair/open/rowを分岐させる回帰防止 |
-| C527 | Behavior | Boundary | backbone existing pole continuationシナリオはsaved graphだけを見る | `legacy_unclassified` | existing接続がsaved graphではなくspan/layout/seed推測へ戻る回帰防止 |
-| C528 | Behavior | Boundary | backbone branchシナリオはnew linkだけemitする | `legacy_unclassified` | context linkを生成・保存対象に混ぜる回帰防止 |
-| C529 | SourceGuard | Boundary | backbone crossシナリオはkind labelなしで通る | `source_guard` | T/cross/branch enumが再発する回帰防止 |
+| C525 | Behavior | Boundary | backbone polylineシナリオはconnectivity一点決定を守る | `anchor` `oracle` `presence` | polyline対応でdownstreamがconnectivityを再判断する回帰防止 |
+| C526 | Behavior | Boundary | backbone multiple bundleシナリオはconnectivityを共有する | `anchor` `oracle` `presence` | bundle specごとにpair/open/rowを分岐させる回帰防止 |
+| C527 | Behavior | Boundary | backbone existing pole continuationシナリオはsaved graphだけを見る | `anchor` `oracle` `presence` | existing接続がsaved graphではなくspan/layout/seed推測へ戻る回帰防止 |
+| C528 | Behavior | Boundary | backbone branchシナリオはnew linkだけemitする | `anchor` `oracle` `presence` | context linkを生成・保存対象に混ぜる回帰防止 |
+| C529 | SourceGuard | Boundary | backbone crossシナリオはkind labelなしで通る | `source_guard` `anchor` `oracle` `presence` | T/cross/branch enumが再発する回帰防止 |
 | C530 | Behavior | Boundary | backbone same-edge different-bundleシナリオはedgeを共有する | `legacy_unclassified` | 同じedgeのbundle追加がduplicate扱いになる、または異種portを共有する回帰防止 |
 | C531 | Behavior | Boundary | backbone duplicateシナリオは状態変更なしでrejectする | `legacy_unclassified` | duplicate rejectが生成後rollback前提になる回帰防止 |
 | C532 | Behavior | Boundary | backbone pass-through loweringシナリオは利用側chainを守る | `legacy_unclassified` | pass-throughがconnectivityを変える、またはdrawがloweringを再判断する回帰防止 |
@@ -434,7 +434,7 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C735 | SourceGuard | Boundary | source guardはBundleKind識別情報残存を拒否する | `source_guard` | 永続化前にenum識別情報を焼き戻す回帰防止 |
 | C736 | SourceGuard | Boundary | unsupported保留docsは対応済みbackbone更新を戻さない | `source_guard` | docsだけが古いunsupportedを再導入し、viewer後追い作業を誤誘導する回帰防止 |
 | C737 | Behavior | Boundary | overlay edge endpoint snapはsaved node spec idを返す | `legacy_unclassified` | web overlay edge endpointから伸ばす操作がunknown node referenceで止まる回帰防止 |
-| C837 | Behavior | Boundary | source bundle付きendpoint completionは別bundleのopen rowをpromotion候補にしない | `legacy_unclassified` | 終点へつなぐ操作で同種別の別route bundleを同じplacementへ混ぜ、promoted placement maps to multiple bundlesで拒否する回帰防止 |
+| C837 | Behavior | Boundary | source bundle付きendpoint completionは別bundleのopen rowをpromotion候補にしない | `anchor` | 終点へつなぐ操作で同種別の別route bundleを同じplacementへ混ぜ、promoted placement maps to multiple bundlesで拒否する回帰防止 |
 | C691 | Behavior | Invariant | run idはthrough sectionを接続する | `legacy_unclassified` | section scope idのままspan境界で見た目上1本のcableが分断される回帰防止 |
 | C692 | Behavior | Invariant | run idは世代跨ぎterminal extensionを接続する | `legacy_unclassified` | 別生成回の連続sectionが別run扱いになる回帰防止 |
 | C693 | Behavior | Invariant | branchとdead-endは別runになる | `legacy_unclassified` | jumperやbranchをpatch連続として誤集約する回帰防止 |
@@ -443,7 +443,7 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C660 | Behavior | Boundary | regenerate fixed count increaseはSavedGraph識別情報を維持して下流だけ更新する | `legacy_unclassified` | route-local regenerateが入力replayや位置推測でgraphを作り直す回帰防止 |
 | C661 | Behavior | Invariant | pair row axisは径間長ではなく単位接線二等分で決める | `legacy_unclassified` | pass-through cornerの横並びが長い径間へ引っ張られる回帰防止 |
 | C662 | Behavior | Invariant | pair row axisはincident spanのlane順を反転しない | `legacy_unclassified` | row axis変更で片側spanのlane順がねじれる回帰防止 |
-| C663 | Behavior | Invariant | 3相HV鋭角continuityは最終Port列に従ってlaneをmirrorし、径間別dead-end rowと3 Jumperを導出する | `oracle` `anchor` | span内部だけ直ってcross-edge continuity/Jumperがsame-laneのままねじれる回帰防止 |
+| C663 | Behavior | Invariant | 3相HV鋭角continuityは最終Port列に従ってlaneをmirrorし、径間別dead-end rowと3 Jumperを導出する | `oracle` `anchor` `presence` | span内部だけ直ってcross-edge continuity/Jumperがsame-laneのままねじれる回帰防止 |
 | C664 | SourceGuard | Boundary | 鋭角pole facingはpairsのcorner decisionを消費し再判定しない | `source_guard` | pole yawとrow/jumperが別々に鋭角を解釈する回帰防止 |
 | C665 | Behavior | Boundary | source-edge projectionは派生curve上に置く | `legacy_unclassified` | 途中分岐が既存cableから浮く回帰防止 |
 | C666 | Behavior | Boundary | 世代を跨ぐterminal continuationをcontinuityで接続する | `legacy_unclassified` | point proximityや同一port偶然一致へ依存する回帰防止 |
@@ -468,7 +468,7 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C747 | Behavior | Invariant | range count policyは保存済みconductor countを検証し、範囲内なら出力を再生成せず、範囲外なら対象bundleを示して状態不変で拒否する | `legacy_unclassified` | range化を不要にregenerateする、または範囲外の既存bundleを黙って不整合にする回帰防止 |
 | C748 | Behavior | Invariant | bundle policy差分はscopeをfresh等価へreconcileし、fresh-invalid入力は状態変更前に拒否する | `legacy_unclassified` | topology policyをrejectし続ける、scope外を再導出する、freshでは拒否される入力をpartial状態変更する回帰防止 |
 | C749 | Behavior | Invariant | Offset=0はband既定位置から追加移動せず、他bundleにも影響されない | `legacy_unclassified` | bundle index由来の隠れた横offset、band中心無視、HV全laneの単一band展開への回帰防止 |
-| C789 | Behavior | Invariant | multi-route同一band rowはPortを共通の論理anchorに保ちながら、同じルートの枝と別ルート識別子の両方でsupport levelを適用した最終endpoint間隔を保つ | `oracle` `anchor` | 論理Portの人工的Z分離を復活させる、物理fixture/socketのrow separationを失う、または別ルートが同じbandへ重なる回帰を防ぐ |
+| C789 | Behavior | Invariant | multi-route同一band rowはPortを共通の論理anchorに保ちながら、同じルートの枝と別ルート識別子の両方でsupport levelを適用した最終endpoint間隔を保つ | `oracle` `anchor` `presence` | 論理Portの人工的Z分離を復活させる、物理fixture/socketのrow separationを失う、または別ルートが同じbandへ重なる回帰を防ぐ |
 | C790 | Behavior | Boundary | 既存supportと同一座標のpath pointは明示node referenceを要求する | `legacy_unclassified` | 既存supportを暗黙選択または重複poleとして後段処理へ進め、pair/occupancy探索を肥大化させる回帰防止 |
 | C703 | SourceGuard | Boundary | bundle count migrationシンボルはdomains/wire/srcから消える | `source_guard` | 差分別migration操作が残る回帰防止 |
 | C704 | SourceGuard | Boundary | regenerateはpost-edit APIから直接呼ばれupdate plan経由で実行しない | `source_guard` | pipeline内にmigration語が残る、またはplanが差分入力なしでregenerate実行経路になる回帰防止 |
@@ -481,7 +481,7 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C711 | Behavior | Invariant | regenerate count減少は存続laneのattachmentを保持する | `legacy_unclassified` | count減少で存続spanのattachmentまで拒否または削除する回帰防止 |
 | C712 | Behavior | Invariant | cable decision差分はregenerateでfreshと一致する | `legacy_unclassified` | decision差分をstale成功やdirect deriveに逃がさず統一regenerateへ通す |
 | C738 | Behavior | Invariant | default endpoint attachment差分はauto endpointだけをreconcileする | `legacy_unclassified` | default endpoint差分を未消費またはuser attachmentまで置換し、scope外を再導出する回帰防止 |
-| C713 | Behavior | Invariant | pole type structural差分はregenerateでfreshと一致する | `legacy_unclassified` | poleテンプレート構造差分をrejectやstale成功にせず統一regenerateへ通す |
+| C713 | Behavior | Invariant | pole type structural差分はregenerateでfreshと一致する | `anchor` `differential` `presence` | poleテンプレート構造差分をrejectやstale成功にせず統一regenerateへ通す |
 | C714 | Behavior | Boundary | regenerateは退役laneのmanual portを状態変更前に拒否する | `legacy_unclassified` | 手編集済みportを退役時に暗黙削除する回帰防止 |
 | C715 | Behavior | Invariant | backbone span branch-down overrideはregenerateでlayout/curveに反映する | `legacy_unclassified` | backbone span overrideを拒否または保存だけして派生出力をstaleにする回帰防止 |
 | C716 | Behavior | Invariant | backbone span endpoint socket overrideはregenerateでlayoutに反映する | `legacy_unclassified` | socket overrideを非backbone専用の保存状態に閉じ込める回帰防止 |
@@ -518,25 +518,25 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C757 | Behavior | Invariant | 保存前後で正本のフィールドを比較し、読込後にも金具4種の参照と接続部のふくらみ0.12 mを含む既定外の入力値を直接検査する | `presence` `oracle` `differential` | 共通のフィールド列挙から抜けると往復比較だけでは見逃す値を検出する |
 | C758 | Behavior | Invariant | enabled assemblyはlogical spanごとにsupport pathとhelixを1本ずつ派生する | `legacy_unclassified` | Bundle全laneを一体化したりauthoritative topologyを増やす回帰を防ぐ |
 | C759 | SourceGuard | Boundary | support primary curve・helix・containment・wander・twistはspan visual assemblyだけが決定する | `source_guard` | category別support実装やvisual assemblyをtopology／curve_partsへ分散させる回帰を防ぐ |
-| C764 | Behavior | Invariant | straight HVはPoleとderived row/lane単位でモデルを派生しwire socketをcurve端点にする | `legacy_unclassified` | Port単位fixture二重化、Web後合わせ、laneごとの腕金重複、belt基準混同、post-edit時のstaleモデルを防ぐ |
+| C764 | Behavior | Invariant | straight HVはPoleとderived row/lane単位でモデルを派生しwire socketをcurve端点にする | `anchor` `oracle` `presence` | Port単位fixture二重化、Web後合わせ、laneごとの腕金重複、belt基準混同、post-edit時のstaleモデルを防ぐ |
 | C765 | Behavior | Invariant | branch loweringはfixture placementへ一度だけ適用し、最終モデルsocketをcurve endpointにする | `legacy_unclassified` | モデルを元高さに残して線端だけ下げる、またはedge endpoint Portごとにfixtureを二重生成する回帰を防ぐ |
 | C766 | Behavior | Invariant | row mount・endpoint fixture・接続線は一つのendpoint placementを共有し、band lateral変更へ追従する。beltは柱軸に残る | `legacy_unclassified` | 腕金のモデルoffsetだけが碍子・線へ伝わらない、腕金だけがband offsetへ追従しない、またはbeltまで柱から外れる回帰を防ぐ |
 | C767 | Behavior | Invariant | default HV/LVのsupport pathはOpticalと同じprimary curve生成を使い、接続曲線境界で切れず解決済みendpointへ届く | `legacy_unclassified` | EdgeBody複製によるnode patch境界での切断、カテゴリ別curve family、碍子socket無視、support-onlyでmember幾何を変える回帰を防ぐ |
-| C769 | Behavior | Invariant | 同じBundleTemplateを複数配置してもBundle単位で識別情報・絶対配置・node patch・中間分岐attachmentを分離する | `legacy_unclassified` | テンプレートid集合へ畳む、同テンプレートの最初のsource attachmentを使う、support/helix/node patchだけ旧位置や別Bundleへ混ざる回帰を防ぐ |
-| C770 | Behavior | Invariant | Bundle placementのheight更新はPortを新しいexplicit base heightへ置き、保存済みsupport level/groupによるrow placementを維持して碍子・腕金・線端へ反映する | `oracle` `anchor` | placement更新で旧Port offsetを別authorityとして温存する、またはモデルsocket補正を線端から落として交差部の碍子・腕金と線を分離する回帰を防ぐ |
-| C771 | Behavior | Invariant | incremental cross completionは既存endpoint識別情報を維持して2 continuityへ収束する | `legacy_unclassified` | degree fourのsaved/current差で未接続openが残る、または接続時に既存endpoint frameを動かす回帰を防ぐ |
+| C769 | Behavior | Invariant | 同じBundleTemplateを複数配置してもBundle単位で識別情報・絶対配置・node patch・中間分岐attachmentを分離する | `presence` | テンプレートid集合へ畳む、同テンプレートの最初のsource attachmentを使う、support/helix/node patchだけ旧位置や別Bundleへ混ざる回帰を防ぐ |
+| C770 | Behavior | Invariant | Bundle placementのheight更新はPortを新しいexplicit base heightへ置き、保存済みsupport level/groupによるrow placementを維持して碍子・腕金・線端へ反映する | `oracle` `anchor` `presence` | placement更新で旧Port offsetを別authorityとして温存する、またはモデルsocket補正を線端から落として交差部の碍子・腕金と線を分離する回帰を防ぐ |
+| C771 | Behavior | Invariant | incremental cross completionは既存endpoint識別情報を維持して2 continuityへ収束する | `anchor` `differential` | degree fourのsaved/current差で未接続openが残る、または接続時に既存endpoint frameを動かす回帰を防ぐ |
 | C772 | Behavior | Boundary | incremental pairingは複数の未接続候補を推測せず新edgeをopenで残す | `legacy_unclassified` | first-match、最小角度選択、曖昧時の操作拒否を防ぐ |
-| C773 | Behavior | Invariant | sharp cornerのincremental completionはcontinuityを記録し2 dead-end rowとjumperを導出する | `legacy_unclassified` | sharp接続を未接続として保存する、または通常NodePatchとして描く回帰を防ぐ |
+| C773 | Behavior | Invariant | sharp cornerのincremental completionはcontinuityを記録し2 dead-end rowとjumperを導出する | `anchor` | sharp接続を未接続として保存する、または通常NodePatchとして描く回帰を防ぐ |
 | C774 | Behavior | Invariant | bundle/port scopeが違うincremental completionは既存Portを誤共有しない | `legacy_unclassified` | row keyだけで異scopeのport bindingを再利用する回帰を防ぐ |
 | C775 | Behavior | Invariant | incremental canonical pair rowはsave/load後も維持される | `differential` `anchor` | 保存形式やload再派生でcanonical pairがopenへ戻る、または保存Spanと再導出endpointの向きが分裂する回帰を防ぐ |
-| C776 | Behavior | Invariant | incremental canonical pair rowはregenerate後も維持される | `legacy_unclassified` | regenerateがsaved open由来のpairを3rowへ戻す回帰を防ぐ |
-| C777 | Behavior | Invariant | reverse入力directionでもincremental completionは同じcontinuityと派生rowへ収束する | `legacy_unclassified` | 入力方向によってcontinuityやrow配置が反転する回帰を防ぐ |
+| C776 | Behavior | Invariant | incremental canonical pair rowはregenerate後も維持される | `anchor` `oracle` `presence` | regenerateがsaved open由来のpairを3rowへ戻す回帰を防ぐ |
+| C777 | Behavior | Invariant | reverse入力directionでもincremental completionは同じcontinuityと派生rowへ収束する | `anchor` `differential` | 入力方向によってcontinuityやrow配置が反転する回帰を防ぐ |
 | C778 | Behavior | Invariant | multi-templateのincremental completionは各互換scopeを1回だけ接続し、別scopeや別openを曖昧扱いしない | `legacy_unclassified` | endpoint bindingをscope外まで汎用探索して曖昧化する回帰を防ぐ |
 | C779 | Behavior | Invariant | same-template multi-placementのincremental completionはplacement_keyで既存Bundleへ接続しPortはedge別に保つ | `legacy_unclassified` | duplicate placement混同、shared Port再導入、HV欠落を防ぐ |
 | C780 | Behavior | Invariant | 同じテンプレート・同じ数値配置でもplacement_keyが違えば別placementとして扱い、request順序に依存しない | `legacy_unclassified` | height/offset/spacingやrequest配列順でmatchingする回帰を防ぐ |
 | C781 | Behavior | Invariant | completed crossからさらにedgeを伸ばしても既存spanをretireしない | `legacy_unclassified` | 既存Bundle IDを継続したedge bundleをcontext edge側までretire scopeに含め、元のspanを削除する回帰を防ぐ |
 | C782 | Behavior | Invariant | 接続済みsharp pairがあるjunctionへさらに鋭角edgeを追加しても既存pairを奪わず新規edgeをopenで残す | `legacy_unclassified` | 接続済みedgeを候補へ戻す、角度で再pairする、または追加操作を拒否する回帰を防ぐ |
-| C785 | Behavior | Invariant | HV 3相のincremental pair promotionは既存Port識別情報を維持し、通常pairの二等分frameへPort位置とbinding yawを再導出する。lane対応は識別情報 / complete reverseに限定し、context側正本を変更せず、必須frameを再構築できない失敗時は正本を不変に保つ | `legacy_unclassified` | lane対応反転、contextの通常生成、失敗時の部分更新、bindingとPortのframe分裂、shared Port再導入を防ぐ |
+| C785 | Behavior | Invariant | HV 3相のincremental pair promotionは既存Port識別情報を維持し、通常pairの二等分frameへPort位置とbinding yawを再導出する。lane対応は識別情報 / complete reverseに限定し、context側正本を変更せず、必須frameを再構築できない失敗時は正本を不変に保つ | `anchor` | lane対応反転、contextの通常生成、失敗時の部分更新、bindingとPortのframe分裂、shared Port再導入を防ぐ |
 | C786 | SourceGuard | Boundary | hash mix helperはproductionで1定義だけを持つ | `source_guard` | hash helper copy familyがcurve / 幾何に再発することを防ぐ |
 | C787 | SourceGuard | Boundary | BundleTemplate categoryと既定配置はCore/WASM payloadを正本にし、JSはlayerから推測しない | `source_guard` | webがSpanLayer→category対応表やband matchingを複製し、Core/WASMの分類とdriftする回帰を防ぐ |
 | C788 | SourceGuard | Boundary | belt radial fitとendpoint socket placementはmaterializationが所有する | `source_guard` | curve_partsやrendererがsocket/mesh幾何を再解釈する、またはbelt半径をmesh実体からCoreで読む回帰を防ぐ |
@@ -545,15 +545,15 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C795 | Behavior | Invariant | model-aware HV pair promotionはPort/Span識別情報を維持し、正本placement anchorから同一pair frameでPort/row fixture/endpoint fixture/curveを導出してNodePatch laneをcollapseさせない | `legacy_unclassified` | モデルありpromotionでfixtureとPortのframe分裂、3相collapse、shared Port再導入を防ぐ |
 | C796 | Behavior | Invariant | explicit placement heightはincremental row reflowで変更されず、mixed bundleとsame-template duplicateを混同しない | `legacy_unclassified` | explicit heightをrow spacingやstable slotでband既定値へずらす、same-template duplicateが混ざる、pair promotionで既存row高さが変わる回帰を防ぐ |
 | C797 | Behavior | Boundary | row continuity tableはrouteとpair promotionの各lane継続を保存する | `legacy_unclassified` | NodePatchの存在をcurve層がbundle/port/位置epsから推測し続ける回帰を防ぐ |
-| C798 | Behavior | Invariant | viewer既定T字branchはHVを生成し、branch-downはテンプレートflagだけで決まる | `legacy_unclassified` | 画面上snap済みの端点をCoreの3D距離判定でmidair扱いしてHVを除外する、category名でloweringする、またはT追加で既存Port高さを動かす回帰を防ぐ |
-| C800 | Behavior | Boundary | row continuity graph lintはroute/branch/cross出力の参照整合を検査する | `legacy_unclassified` | 不正参照や重複endpointをcurve層のsilent dropで隠す回帰を防ぐ |
-| C802 | Behavior | Invariant | viewer既定T字branchは既存電柱がpath終点でもHVを生成し、branch-downはテンプレートflagだけで決まる | `legacy_unclassified` | T branchの向き違いでHVだけ欠落する、category名でloweringする、またはT追加で既存Port高さを動かす回帰を防ぐ |
+| C798 | Behavior | Invariant | viewer既定T字branchはHVを生成し、branch-downはテンプレートflagだけで決まる | `anchor` | 画面上snap済みの端点をCoreの3D距離判定でmidair扱いしてHVを除外する、category名でloweringする、またはT追加で既存Port高さを動かす回帰を防ぐ |
+| C800 | Behavior | Boundary | row continuity graph lintはroute/branch/cross出力の参照整合を検査する | `anchor` | 不正参照や重複endpointをcurve層のsilent dropで隠す回帰を防ぐ |
+| C802 | Behavior | Invariant | viewer既定T字branchは既存電柱がpath終点でもHVを生成し、branch-downはテンプレートflagだけで決まる | `anchor` | T branchの向き違いでHVだけ欠落する、category名でloweringする、またはT追加で既存Port高さを動かす回帰を防ぐ |
 | C808 | Behavior | Invariant | T字branch loweringはHV categoryではなくBundleTemplate flagだけに従う | `legacy_unclassified` | HV専用分岐で高さを変える、またはflagを無視して非対象テンプレートのPort自体をrow reflowで下げる回帰を防ぐ |
-| C809 | Behavior | Invariant | 1 support levelは1 continuity pairまたは1未接続endpointだけを収容し、incremental追加では既存levelを維持して次の空きlevelへ進む | `legacy_unclassified` | 追加rowをすべて固定の2段目へ置く、接続時に段を変える、または通常状態の高さ・ID順から段を再推測する回帰を防ぐ |
+| C809 | Behavior | Invariant | 1 support levelは1 continuity pairまたは1未接続endpointだけを収容し、incremental追加では既存levelを維持して次の空きlevelへ進む | `anchor` `differential` `oracle` `presence` | 追加rowをすべて固定の2段目へ置く、接続時に段を変える、または通常状態の高さ・ID順から段を再推測する回帰を防ぐ |
 | C810 | Behavior | Invariant | 通常pairはedge endpoint別Portを持ち、共有row/fixtureだけを導出する | `legacy_unclassified` | shared Port、別計算の位置ずれ、fixture二重生成、通常repositionでのPort再生成を防ぐ |
 | C813 | Behavior | Invariant | MovePoleで通常/鋭角閾値を跨いでもendpoint識別情報を維持し表現だけを再導出する | `legacy_unclassified` | 保存pair/open表現やcached ruleにより角度変更後も古いrow/fixture/patchが残る回帰を防ぐ |
 | C814 | Behavior | Invariant | 同一操作の2 edgeを既存openより優先して接続しない | `legacy_unclassified` | 操作内隣接を特別扱いして曖昧候補から勝手にpairを選ぶ回帰を防ぐ |
-| C815 | Behavior | Invariant | 鋭角pairの段違い高さは一筆書きか段階追加かで変わらない | `legacy_unclassified` | 鋭角の2 derived rowを同じ高さへ潰す、片側だけをloweringする、または操作履歴でpair高さが変わる回帰を防ぐ |
+| C815 | Behavior | Invariant | 鋭角pairの段違い高さは一筆書きか段階追加かで変わらない | `anchor` | 鋭角の2 derived rowを同じ高さへ潰す、片側だけをloweringする、または操作履歴でpair高さが変わる回帰を防ぐ |
 | C816 | Behavior | Invariant | 通常pairはpair化後も割当済みsupport levelとbundle height更新を2本で維持する | `legacy_unclassified` | support level集合だけ合っていて、pair化したedgeがlevel 0へ戻る、後続pairと段を取り違える、またはheight更新がpair片側だけにしか効かない回帰を防ぐ |
 | C803 | Behavior | Invariant | mount graphはinstance socket親参照を深さ4まで合成し、欠落socketと循環を明示エラーにする | `legacy_unclassified` | row/endpointの2段専用伝搬に戻り、3段以上のモデル配置が動かない回帰を防ぐ |
 | C804 | SourceGuard | Boundary | 旧row/endpoint fixtureフィールドは入力adapterだけでPlacementRule化し、MountRef 3種とinterval anchor純関数を文書化する | `source_guard` | 新しい配置種ごとにBundleTemplate専用フィールドやmodel_assembly分岐を増やす、またはビットフラグ組合せで意味を曖昧にする回帰を防ぐ |
@@ -578,16 +578,16 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C867 | Behavior | FailureAtomicity | range Bundleの退役laneにuser Attachmentまたはmanual Portがあるcount減少はauthority不変で拒否する | `presence` `differential` | user-owned relationを暗黙削除する、または失敗後に一部だけretireする回帰を防ぐ |
 | C868 | Behavior | Boundary | fixed BundleTemplateの個別Bundle count変更とrange外count要求はauthority不変で拒否する | `presence` `differential` | count policyを個別overrideとして迂回する回帰を防ぐ |
 | C869 | Behavior | Invariant | 同一3点route上のexact Bundleだけを完全退役し、Bundle・EdgeBundle・Span・専用Port・binding・continuity・default Attachment・derived出力・実行時indexを消す一方、peer Bundle識別情報とtopologyを変えずsave/load後も同じ状態を保つ | `presence` `anchor` `differential` | exact scope外を巻き込む、退役relationを残す、load後に削除済みtopologyを復活させる回帰を防ぐ |
-| C870 | Behavior | Boundary | cross/sharpを含むexact Bundleの全saved componentを識別情報で退役して対象derived出力だけを消す。source-edge branch Bundleはsourceを残して退役でき、source Bundleに存続projectionがある場合はauthority不変で拒否する | `presence` `oracle` `differential` | branch/cross/sharp/source-edgeを一律unsupportedにする、derived接続曲線を残す、source dependencyを切断する回帰を防ぐ |
+| C870 | Behavior | Boundary | cross/sharpを含むexact Bundleの全saved componentを識別情報で退役して対象derived出力だけを消す。source-edge branch Bundleはsourceを残して退役でき、source Bundleに存続projectionがある場合はauthority不変で拒否する | `presence` `oracle` `differential` `anchor` | branch/cross/sharp/source-edgeを一律unsupportedにする、derived接続曲線を残す、source dependencyを切断する回帰を防ぐ |
 | C871 | Behavior | FailureAtomicity | exact BundleのSpanにuser AttachmentまたはSpan override、もしくはbound Portにmanual editがある退役要求はauthority不変で拒否する | `presence` `differential` | user-owned authorityを暗黙削除する、または部分退役後に失敗する回帰を防ぐ |
 | C872 | Behavior | Boundary | exact Bundle scopeの必須SpanBindingが不足する退役要求はfail-closedでauthorityを変更しない | `presence` `differential` | incomplete binding scopeをsilent skipしてBundleだけ削除する回帰を防ぐ |
 | C873 | Behavior | Invariant | exact anchor Bundleから別placement識別情報を追加し、全physical edge membershipとlane continuityを同型に保つ一方、Bundle/Port/Span識別情報を共有せずpeerを変更しない。save/load後も維持し、追加Bundleの退役でanchor topologyへ戻る | `anchor` `presence` `differential` | テンプレート一致だけの再利用、Port/Span共有、部分component生成、stale binding/cacheを防ぐ |
 | C874 | Behavior | Invariant | branch/cross/sharpのexact anchor relationをcategoryや通常pair候補から再判断せず新Bundleへ同型複製し、Jumper/NodePatchは既存derived経路から生成する | `anchor` `oracle` `presence` | branch除外、cross component混同、sharp continuityの再判定、parallel derived実装を防ぐ |
 | C875 | Behavior | FailureAtomicity | placement_key重複とexact source Bundle mappingを持たないsource-edge dependent anchorは状態変更前に拒否してauthorityを変更しない | `differential` `presence` | 識別情報衝突とsource dependency推測、部分状態変更を防ぐ |
 | C876 | Behavior | Boundary | anchorの必須SpanBindingまたはmulti-lane row continuityが部分欠落したBundle instance追加はfail-closedでauthorityを変更しない | `differential` `presence` | incomplete scopeやlane relationをsilent skipし、欠落したmembershipを複製成功扱いする回帰を防ぐ |
-| C877 | Behavior | Invariant | exact currentとdesired concrete Bundle集合が同一ならsemantic状態を変えず、同keyのplacementとkRange count変更ではBundle ObjectIdと存続lane識別情報を維持する | `anchor` `differential` | no-opでID/counterを進める、survivorをretire/addへ置換する、count変更で存続laneを置換する回帰を防ぐ |
+| C877 | Behavior | Invariant | exact currentとdesired concrete Bundle集合が同一ならsemantic状態を変えず、同keyのplacementとkRange count変更ではBundle ObjectIdと存続lane識別情報を維持する | `anchor` `differential` `presence` | no-opでID/counterを進める、survivorをretire/addへ置換する、count変更で存続laneを置換する回帰を防ぐ |
 | C878 | Behavior | Invariant | current/desiredのkey差分をouter trial内でadd/retireし、A+B、Aへの縮小、A+BからA+Cへの置換、2 -> 4 -> 2を通じて存続Bundle識別情報とexact membershipを維持する | `anchor` `presence` | partial commit、scope外retire、survivor識別情報置換、stale relationを防ぐ |
-| C879 | Behavior | Invariant | 3点以上およびbranch/cross/sharpのsaved relationを既存Add/Retireだけでreconcileし、desired/current入力順を反転しても同じkey別semantic topologyを得てsave/load後も維持する | `metamorphic` `anchor` `differential` | 入力vector順を新しいBundle ordering authorityにする、branch membershipやpairingを再判断する回帰を防ぐ |
+| C879 | Behavior | Invariant | 3点以上およびbranch/cross/sharpのsaved relationを既存Add/Retireだけでreconcileし、desired/current入力順を反転しても同じkey別semantic topologyを得てsave/load後も維持する | `metamorphic` `anchor` `differential` `oracle` `presence` | 入力vector順を新しいBundle ordering authorityにする、branch membershipやpairingを再判断する回帰を防ぐ |
 | C880 | Behavior | FailureAtomicity | survive placement/countとaddの後にlate retireがuser authorityで失敗する場合、およびsource-edge addがunsupportedとなる場合もouterトランザクション全体を元authorityへ戻す | `differential` `presence` | nested generic操作の途中commitを本状態へ漏らす回帰を防ぐ |
 | C881 | Behavior | Boundary | duplicate/nonzero key、template/layer/count/spacing、current-scope外anchor、anchor lane topology不一致を状態変更前またはouter trial内で拒否し、scope外の同値keyは別correlationとして扱う | `differential` `presence` | category/template/geometryによるscopeやanchor推測、placement keyのglobal識別情報化、silent normalization、暗黙テンプレートmigrationを防ぐ |
 | C882 | Behavior | Invariant | Generate/Applyトランザクションはその場のresolved resultとcommitするplacement識別情報を厳密対応させる一方、loadはstructurally validなdescriptorとsaved exact concrete scopeを復元しcurrent resolverを再実行しない | `anchor` `differential` `presence` | session-only recipe、トランザクション時の非resolver識別情報、resolver変更によるload不能、load時reroll、scope識別情報欠落を防ぐ |
@@ -597,8 +597,8 @@ Evidence列は実行時に記録したassertion種別を書く。宣言した種
 | C886 | Behavior | Boundary | 同じseedの別variationは同じplacement keyを持てるが、Bundle識別情報、descriptor、Apply scopeは完全に独立する | `anchor` `differential` | placement keyをrepo全体のBundle識別情報として扱い、別routeを誤更新するfalse collisionを防ぐ |
 | C888 | Behavior | Boundary | variation branch pickはvariation IDからexact live Bundle scopeを解決し、0-instance descriptor ruleをphysical branch modeへ含めない | `presence` `anchor` | Webがrecipe rulesから物理scopeを再構成し、存在しないHV等のpolicyで正当なbranch pickを拒否する回帰を防ぐ |
 | C892 | SourceGuard | Boundary | generic pipelineとloaded-output rebuildはvariation retentionをscanせず、live topologyをEdgeBundle relationだけから導出する | `source_guard` | variation固有retentionやdormant replayがpipeline/loadへ戻る回帰を防ぐ |
-| C894 | Behavior | Boundary | 現行sharp row契約はcategoryによらずcornerに2 Portを置きJumperで接続する。Communicationの最終viewer sampleで各Jumper endpointは対応するmain body endpointと一致し、両curveのendpoint-away tangentは逆向き同一直線となる | `anchor` `oracle` | 非HVだけ未定義にpoint-through化すること、短い接続線がmain bodyへ非G1で接続する回帰を防ぐ |
-| C852 | Behavior | Invariant | row角度差が1e-6 degreeより大きく1e-6 radianより小さい場合も、support levelは実角度順で決まりpath入力方向に依存しない | `metamorphic` `oracle` | atan2のradian値をdegree toleranceと比較し、ID順tieへ約57.3倍広げる回帰を防ぐ |
+| C894 | Behavior | Boundary | 現行sharp row契約はcategoryによらずcornerに2 Portを置きJumperで接続する。Communicationの最終viewer sampleで各Jumper endpointは対応するmain body endpointと一致し、両curveのendpoint-away tangentは逆向き同一直線となる | `anchor` `oracle` `presence` | 非HVだけ未定義にpoint-through化すること、短い接続線がmain bodyへ非G1で接続する回帰を防ぐ |
+| C852 | Behavior | Invariant | row角度差が1e-6 degreeより大きく1e-6 radianより小さい場合も、support levelは実角度順で決まりpath入力方向に依存しない | `metamorphic` `oracle` `differential` | atan2のradian値をdegree toleranceと比較し、ID順tieへ約57.3倍広げる回帰を防ぐ |
 | C853 | Behavior | Invariant | Portはband/explicit placementの論理anchorを保持し、support level/groupから一度resolveしたbranch downだけが物理endpointへ適用され、save/loadとscoped placement regenerateでも同じ意味結果を保つ | `differential` `oracle` `anchor` | row offset、stable slot、support level loweringが独立にPort/endpoint Zを決めて相互補償する回帰を防ぐ |
 | C854 | SourceGuard | Boundary | productionのrow height経路にrow-height offset、stable slot、bundle update時の保存offsetを残さず、row ordering角度はatan2直後にdegreeへ正規化する | `source_guard` | 別経路のno-op故障を他経路が補償する構造とradian/degree混在が再導入される回帰を防ぐ |
 | C855 | Behavior | Invariant | 非Autoのmain spanも単一のsag_factorをspan全体へ1回適用し、`chord length * ratio`の物理sag量と独立式`4u(1-u)`のparabolic profileを使う | `oracle` `presence` | continuity policyによるprofile分岐、sag ratio二重加算、長さ・pass・剛性による隠れ倍率を防ぐ |

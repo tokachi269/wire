@@ -175,6 +175,25 @@ class ArchitectureObservationTest(unittest.TestCase):
         self.assertIn("fallback_or_special_path_review", candidates)
         self.assertIn("not inferred", candidates["public_api_review"]["claim_limit"])
 
+    def test_wire_core_review_survives_unrelated_test_edits(self) -> None:
+        graph = build_graph(snapshot(), manifest())
+
+        def review_files(*paths: str) -> list[str]:
+            changes = [{"status": "M", "paths": [path]} for path in paths]
+            report = architecture_delta_report(graph, graph, changes)
+            return [
+                path
+                for row in report["human_review_candidates"]
+                if row["name"] == "wire_core_proof_review"
+                for path in row["files"]
+            ]
+
+        core = "domains/wire/src/core.cpp"
+        tests = ("web/tests/wasm.test.ts", "domains/wire/tests/persistence.cpp")
+        self.assertEqual([core], review_files(core, *tests))
+        self.assertEqual([], review_files(core, *tests, "domains/wire/tests/spec_ledger.md"))
+        self.assertEqual([], review_files(*tests))
+
     def test_first_parent_log_rename_maps_older_changes_to_current_path(self) -> None:
         text = (
             "\x1ec2\x1f2026-01-02T00:00:00+00:00\nR100\told.cpp\tnew.cpp\n"

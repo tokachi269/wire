@@ -166,7 +166,7 @@
     },
     {
       "name": "tools",
-      "patterns": ["tools/*.py", "tools/harness/*.py"],
+      "patterns": ["tools/*.py", "tools/harness/*.py", "tools/blender/*.py", "tools/blender/wiring_history/*.py"],
       "forbidden_tokens": []
     }
   ],

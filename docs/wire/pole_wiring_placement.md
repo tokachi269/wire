@@ -41,7 +41,7 @@
 
 **[実装]** 競合回避の刻みは `height_step = max(0.04, min_spacing_m * 0.45)` で、高圧0.18・低圧0.126だが、候補高さは帯へ `clamp` されるので**帯の幅(0.12 m)を超えて動けない**。
 
-**[実装]** 例外が1つある。`solve_constrained_fallback` は帯を越え、`max(帯の上限, 既存portの最大z) + max(0.05, min_spacing_m)` に積む。低圧は最小間隔0.28なので、帯が埋まると0.28 m刻みで上へ逃げる。これは電柱ごとの占有状況で決まるので、**電柱ごとに生じる唯一の大きなずれ**である。低圧の帯は3本すべて `allow_multiple = true` なので、Bundle 2〜4本の通常構成では発生しないと思われる。
+**[実装]** 例外が1つある。`solve_constrained_fallback` は帯を越え、帯の上限と既存portの最大zのうち高い側に、`max(0.05, min_spacing_m)`を加えた高さへ置く。低圧は最小間隔0.28なので、帯が埋まると0.28 m刻みで上へ逃げる。これは電柱ごとの占有状況で決まるので、**電柱ごとに生じる唯一の大きなずれ**である。低圧の帯は3本すべて `allow_multiple = true` なので、Bundle 2〜4本の通常構成では発生しないと思われる。
 
 **[判断]** よって変形が吸収すべき量は2種類に分かれる。
 
@@ -148,10 +148,9 @@
 
 **[判断]** 既存の `wirePatternAssets.ts` は流用しない。座標変換部分も流用しない。採るのは、監査が挙げた「両端の移動量を線の途中で滑らかに補間する」方式である。
 
-手描きの頂点 P、手描き時の両端 A₀ / B₀、実行時の両端 A / B に対して
+手描き時の両端をA₀とB₀、実行時の両端をAとBとする。手描きの頂点Pを弦A₀→B₀へ射影し、その正規化位置を滑らかにした値wを使って、変形後の頂点P′を求める。
 
 ```
-w = A₀→B₀ の弦に P を射影した正規化位置を滑らかにしたもの
 P' = P + (1-w)(A - A₀) + w(B - B₀)
 ```
 
@@ -517,7 +516,7 @@ P' = P + (1-w)(A - A₀) + w(B - B₀)
 
 **[実装]** 入れた場所。`registry.cpp` の `make_band` 21件すべてをカテゴリ単位で置換（高圧6・低圧6・通信4・光3・引込2）、`dist.default_height_m` 11.40 / `comm.default_height_m` 11.35。`defaultBundlePreset.ts` の封筒4件を新しい帯の中心へ移動。`modelAssets.ts` の `TRANSFORMER_MOUNT_HEIGHT_M` 7.17 と `distributionPoleTransform.scaleZ` の目標高 11.40。`create_japan_distribution_pole_primitive.py` の `POLE` と `BANDS`。
 
-**[計測]** `polePrimitive` の `totalLengthM` / `visibleHeightM` は**作ってあるGLB自身の寸法**であって場面の柱高ではない。場面の柱高は `distributionPoleTransform.scaleZ = <目標高> / poleVisibleLength` の分子で決まる。ここを読み違えて一度 `visibleHeightM` を書き換えたが戻した。柱のGLB（`pole_body_tapered_12m_visible10m.glb`）は作り直していないので、既存の12 m柱メッシュが 11.40 m へ伸ばされる。
+**[計測]** `polePrimitive` の `totalLengthM` / `visibleHeightM` は**作ってあるGLB自身の寸法**であって場面の柱高ではない。場面の柱高は `distributionPoleTransform.scaleZ = targetHeight / poleVisibleLength` の分子で決まる。ここを読み違えて一度 `visibleHeightM` を書き換えたが戻した。柱のGLB（`pole_body_tapered_12m_visible10m.glb`）は作り直していないので、既存の12 m柱メッシュが 11.40 m へ伸ばされる。
 
 **[未検証]** 柱のGLBを 14 m で作り直していない。プリミティブ生成スクリプトは 14 m / 地上 11.40 に直したが、出力名が `pole_body_tapered_14m_visible11p4m` に変わるので、作り直すなら `modelAssets.ts` の参照も合わせて変える必要がある。
 
@@ -551,14 +550,14 @@ P' = P + (1-w)(A - A₀) + w(B - B₀)
 - 書き出し時にアンカーと手描き線の端点の一致を検査する経路。
 - `solve_constrained_fallback` が既定構成で発動するか。
 - 書き出しが曲線の Custom Property を落とす。`collect_wiring` は extras を `wire_radius_m` だけに固定しているので、引下線の `wire_basis` / `wire_anchor_start` / `wire_anchor_end` は GLB に出ない。Empty とメッシュの `wire_basis` は出る。変形を実装するときに書き出しを広げる必要がある。
-- アンカーを `配線案` に置くと書き出しが落ちる。`collect_wiring` が `配線案` の全オブジェクトを `to_mesh()` するので、Empty があると「Object does not have geometry data」で止まる。`transformer_m_01` に置いて回避した。`配線案` を曲線だけに限る判定を入れていない。
+- アンカーを 「配線案」 に置くと書き出しが落ちる。`collect_wiring` が 「配線案」 の全オブジェクトを `to_mesh()` するので、Empty があると「Object does not have geometry data」で止まる。`transformer_m_01` に置いて回避した。「配線案」 を曲線だけに限る判定を入れていない。
 
 ## 11. まだ決めていないこと
 
 - 追加腕金の形。訂正9で削除した。制作と配置の方針は第13節で決めた。残っているのは参照写真から決める形そのものである。
 - 低圧の束と枝は第12節で一度辺で引いたが、ファイルには残っていない。引き直す前に、幹に対して直角に出る枝の付け根の折れ（第12節）をどう扱うかを決める必要がある。
-- `pole_wiring.blend` のノードグループ `柱上の配線` で、Group Input の「間引きの許容誤差 (m)」がどこにも繋がっていない。Blenderが未接続の入力をグレーアウトするので値を動かしても効かない。同名グループの `pole_fittings.blend` 側は入れ子の Group 5つへ繋がっており、2つのファイルでコピーが分かれている。`pole_wiring.blend` 側で同じ入力を持つ入れ子は `Group.006`（`柱上の短い配線（辺ガイド）`）の1つだけで、本線の Resample Curve は `Count <- Math.053` の本数指定で動いている。入力だけが取り残された状態で、繋ぎ直しには本線の経路を変える必要がある。
-- ノードグループ `柱上の短い配線` の 本数 / 広がった幅 / 終端で広げる長さ を低圧の束に使えるか。1本の曲線で3本に分かれて末端で広がるので見た目は合うが、終端アンカーが1つしか持てないので3つの行に別々に乗せられない。既存「01 下側の折返し・3本束」はこの機能で作られている。
+- `pole_wiring.blend` のノードグループ 「柱上の配線」 で、Group Input の「間引きの許容誤差 (m)」がどこにも繋がっていない。Blenderが未接続の入力をグレーアウトするので値を動かしても効かない。同名グループの `pole_fittings.blend` 側は入れ子の Group 5つへ繋がっており、2つのファイルでコピーが分かれている。`pole_wiring.blend` 側で同じ入力を持つ入れ子は `Group.006`（「柱上の短い配線（辺ガイド）」）の1つだけで、本線の Resample Curve は `Count <- Math.053` の本数指定で動いている。入力だけが取り残された状態で、繋ぎ直しには本線の経路を変える必要がある。
+- ノードグループ 「柱上の短い配線」 の 本数 / 広がった幅 / 終端で広げる長さ を低圧の束に使えるか。1本の曲線で3本に分かれて末端で広がるので見た目は合うが、終端アンカーが1つしか持てないので3つの行に別々に乗せられない。既存「01 下側の折返し・3本束」はこの機能で作られている。
 - `pole_fittings.blend` に残る手描き線13本と変圧器のメッシュに `wire_basis` を付けていない。すべて `pole` のはずだが、1つずつ確かめていない。
 
 
@@ -580,11 +579,11 @@ P' = P + (1-w)(A - A₀) + w(B - B₀)
 
 **[計測]** 行列の最大誤差は 1.8e-07 で、float32 の往復による。復元は両ファイルに当てた。
 
-**[判断]** 変位ブレンドとアンカーという仕組みも使わない。辺の方式では端点は手で置いた頂点そのもので、`接続面の候補` は端のハンドルの向きだけを近くの面から取る。`wire_basis` / `wire_anchor_start` / `wire_anchor_end` は曲線の Custom Property だったが、書き出しが曲線の extras を落とすため元から効いていなかった（第10節）。
+**[判断]** 変位ブレンドとアンカーという仕組みも使わない。辺の方式では端点は手で置いた頂点そのもので、「接続面の候補」 は端のハンドルの向きだけを近くの面から取る。`wire_basis` / `wire_anchor_start` / `wire_anchor_end` は曲線の Custom Property だったが、書き出しが曲線の extras を落とすため元から効いていなかった（第10節）。
 
 ### 2つのファイルは独立したコピーである
 
-**[計測]** `pole_wiring.blend` の `Fittings` はライブラリリンクではなく独立したコピーである。`bpy.data.libraries` は空で、両ファイルは自動では同期しない。同名の `配線案/01 既存経路を分けた線` の中身も世代が違い、`pole_fittings.blend` は曲線9本、`pole_wiring.blend` は辺メッシュ `wire_innner`（51頂点42辺）と `wire_innner.001`（5頂点4辺）である。
+**[計測]** `pole_wiring.blend` の `Fittings` はライブラリリンクではなく独立したコピーである。`bpy.data.libraries` は空で、両ファイルは自動では同期しない。同名の 「配線案/01 既存経路を分けた線」 の中身も世代が違い、`pole_fittings.blend` は曲線9本、`pole_wiring.blend` は辺メッシュ `wire_innner`（51頂点42辺）と `wire_innner.001`（5頂点4辺）である。
 
 **[判断]** 機材を触るときは両方に同じ編集を当てる。
 
@@ -612,7 +611,7 @@ P' = P + (1-w)(A - A₀) + w(B - B₀)
 
 ### 書き出し元を移した
 
-**[判断]** `export_fittings.py` は `assets/wiring/pole_wiring.blend` から読む。スクリプトに .blend のパスは持たせず、Blender が開いたファイルの `Fittings` と `配線案` を読む。出力先は `web/src/assets/pole_fittings.glb` のままである。
+**[判断]** `export_fittings.py` は `assets/wiring/pole_wiring.blend` から読む。スクリプトに .blend のパスは持たせず、Blender が開いたファイルの `Fittings` と 「配線案」 を読む。出力先は `web/src/assets/pole_fittings.glb` のままである。
 
 **[計測]** 移動で画面の線は減っていない。GLB のポリラインは 14 本から 7 本になるが、1本が1つの走りをまとめて持つためで、線の総長は 16.26 m から 17.57 m、bbox の差は最大 0.1 m である。
 

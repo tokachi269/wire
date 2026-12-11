@@ -14,8 +14,10 @@ struct LineFitting {
   const ModelAssemblySocket* start_handle = nullptr;
   const ModelAssemblySocket* end_handle = nullptr;
   const ModelAssemblySocket* route_end = nullptr;
-  double before_m = 0.0;
-  double after_m = 0.0;
+  const ModelAssemblySocket* entry = nullptr;
+  const ModelAssemblySocket* exit = nullptr;
+  double before_m() const { return -entry->local_position.x; }
+  double after_m() const { return exit->local_position.x; }
 };
 
 inline LineFitting line_fitting(const ModelAssemblyTemplate& assembly) {
@@ -35,10 +37,10 @@ inline LineFitting line_fitting(const ModelAssemblyTemplate& assembly) {
     if (assembly.wire_socket && assembly.wire_socket->part_id == part.part_id &&
         assembly.wire_socket->socket_name == socket.name) fit.outlet = &socket;
     if (std::hypot(p.y, p.z) > kGeometryToleranceM) continue;
-    if (socket.name == "line_in") fit.before_m = -p.x;
-    if (socket.name == "line_out") fit.after_m = p.x;
+    if (socket.name == "line_in" && p.x < 0.0) fit.entry = &socket;
+    if (socket.name == "line_out" && p.x > 0.0) fit.exit = &socket;
   }
-  if (fit.before_m <= 0 || fit.after_m <= 0 || (assembly.wire_socket && !fit.outlet)) return {};
+  if (!fit.entry || !fit.exit || (assembly.wire_socket && !fit.outlet)) return {};
   return fit;
 }
 

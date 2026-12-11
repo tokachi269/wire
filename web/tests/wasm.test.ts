@@ -324,6 +324,7 @@ function assertModelHvInsulatorsSeparatedByPole(state: WireStateHandle) {
 
 function expectBootstrapInsulatorSocketsOnStraightHvEndpoints(
   hvParts: ReturnType<typeof visualParts>,
+  grips: ReturnType<typeof visualParts>,
   models: ReturnType<WireStateHandle["visualScene"]>["models"]
 ) {
   const sortedParts = [...hvParts].sort((a, b) => a.info.laneIndex - b.info.laneIndex);
@@ -341,7 +342,11 @@ function expectBootstrapInsulatorSocketsOnStraightHvEndpoints(
     for (let index = 0; index < sortedParts.length; index += 1) {
       const endpoint = partsPoint(sortedParts[index]);
       const insulator = insulators[index];
-      expect(Number((insulator.positionZ + 0.18).toFixed(6))).toBe(Number(endpoint[2].toFixed(6)));
+      const grip = grips.find(part => part.info.sourceSpanId === sortedParts[index].info.sourceSpanId &&
+        distance(endPoint(part), endpoint) < 1e-7);
+      expect(grip).toBeDefined();
+      expect(distance(startPoint(grip!), [insulator.positionX, insulator.positionY, insulator.positionZ + 0.18]))
+        .toBeLessThan(1e-7);
       expect(Number((insulator.positionZ - crossarm!.positionZ).toFixed(6))).toBe(0.12);
       expect(distance(modelPosition(insulator), modelPosition(crossarm!))).toBeGreaterThan(0.05);
     }
@@ -1907,7 +1912,7 @@ describe("wire wasm smoke", () => {
     assertThreeYSpacing(insulators.slice(3, 6).map(modelPosition), 0.45);
     assertThreeYSpacing(hvParts.map(startPoint), 0.45);
     assertThreeYSpacing(hvParts.map(endPoint), 0.45);
-    expectBootstrapInsulatorSocketsOnStraightHvEndpoints(hvParts, models);
+    expectBootstrapInsulatorSocketsOnStraightHvEndpoints(hvParts, visualParts(runState).filter(p => p.info.supplementalKind === 5), models);
     runState.delete();
   });
 
@@ -2277,6 +2282,60 @@ describe("wire wasm smoke", () => {
       const initial = verify();
       expect(state.loadState(state.saveState()).ok).toBe(true);
       expect(verify()).toEqual(initial);
+    } finally {
+      state.delete();
+    }
+  });
+
+  it("removes only the bead when the ground wire has no inline assembly", async () => {
+    const config = await productionLikeModelBootstrap();
+    const state = createState();
+    try {
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      const rows = [{ id: 1, bundleTemplateId: 101, count: 3, explicit: true, height: 11.15, offset: 0, spacing: 0.62 }];
+      expect(state.generatePlacements(new Float64Array([0, 0, 0, 18, 0, 0, 8, 5, 0]), rows, 0, 1, 0, 0, []).ok).toBe(true);
+      const conductors = () => visualParts(state).filter(p => p.info.bundleTemplateId === 101 &&
+        (p.info.kind === 0 || p.info.kind === 3 || p.info.supplementalKind === 5)).map(p => [p.info.partKey, ...p.samples]);
+      const before = conductors();
+      expect(state.visualScene().models.filter(m => m.modelKey === "strain_bead")).toHaveLength(2);
+      config.bundleAssignments.find(row => row.bundleTemplateId === 101)!.inlineAssemblyId = 0;
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      expect(state.visualScene().models.some(m => m.modelKey === "strain_bead")).toBe(false);
+      expect(visualParts(state).filter(p => p.info.supplementalKind === 4)).toHaveLength(2);
+      expect(conductors()).toEqual(before);
+    } finally {
+      state.delete();
+    }
+  });
+
+  it("reconciles a carrier enclosure on a branch edit and on history restore", async () => {
+    const state = createState();
+    try {
+      const config = await productionLikeModelBootstrap();
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      const rows = [{ id: 1, bundleTemplateId: 105, count: 1, explicit: true, height: 7.4, offset: -0.22, spacing: 0.2 }];
+      expect(state.generatePlacements(new Float64Array([0, 0, 0, 21, 0, 0]), rows, 0, 1, 0, 0, []).ok).toBe(true);
+      const onHost = () => state.visualScene().models.filter(m => m.modelKey === "optical_splice" && Math.abs(m.positionY) < 1);
+      expect(onHost()).toHaveLength(1);
+      const original = state.saveState();
+      const edge = state.backboneEdge(0), a = state.supportNode(0), b = state.supportNode(1);
+      for (const x of [2.5, 12]) {
+        const pick = state.resolveBranchPick({
+          hitKind: 2, hitId: "0", hitX: x, hitY: 0, hitZ: 0, hasSegmentEndpoints: true,
+          segmentNodeAId: edge.nodeAId, segmentNodeBId: edge.nodeBId,
+          segmentEndpointAX: a.x, segmentEndpointAY: a.y, segmentEndpointAZ: a.z,
+          segmentEndpointBX: b.x, segmentEndpointBY: b.y, segmentEndpointBZ: b.z
+        }, [105]);
+        expect(pick.ok, pick.error).toBe(true);
+        const drawn = state.generatePlacements(new Float64Array([pick.positionX, pick.positionY, pick.positionZ,
+          x, 12, 0]), rows, 0, 1, 0, 0, [{ pointIndex: 0, supportKind: pick.supportKind, nodeId: pick.nodeId }]);
+        expect(drawn.ok, drawn.error).toBe(true);
+        expect(onHost()).toHaveLength(0);
+        expect(state.loadState(state.saveState()).ok).toBe(true);
+        expect(onHost()).toHaveLength(0);
+      }
+      expect(state.loadState(original).ok).toBe(true);
+      expect(onHost()).toHaveLength(1);
     } finally {
       state.delete();
     }

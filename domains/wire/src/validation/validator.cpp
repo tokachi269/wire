@@ -5,6 +5,7 @@
 #include "city/wire/coord_utils.hpp"
 #include "city/wire/support/numeric_tolerances.hpp"
 #include "../generation/support_policy.hpp"
+#include "../geometry/curve_support.hpp"
 #include "../state/route_bundle_variation_validation.hpp"
 
 #include <algorithm>
@@ -63,16 +64,6 @@ bool is_finite_xy_validation(const Vec3d& v) {
   return std::isfinite(v.x) && std::isfinite(v.y);
 }
 
-const AttachmentSocketTemplate* find_attachment_socket_for_validation(const AttachmentTemplate& attachment_template,
-                                                                      int socket_id) {
-  for (const AttachmentSocketTemplate& socket : attachment_template.sockets) {
-    if (socket.id == socket_id) {
-      return &socket;
-    }
-  }
-  return nullptr;
-}
-
 bool replacement_interval_for_validation(const Attachment& attachment, const AttachmentTemplate& attachment_template,
                                          double span_length_m, CurveLengthInterval* out) {
   if (out == nullptr || attachment_template.line_interaction_mode != AttachmentLineInteractionMode::kReplaceWithInternalPath ||
@@ -81,22 +72,10 @@ bool replacement_interval_for_validation(const Attachment& attachment, const Att
   }
   const AttachmentSocketTemplate* socket_a = nullptr;
   const AttachmentSocketTemplate* socket_b = nullptr;
-  if (!attachment_template.internal_paths.empty()) {
-    const AttachmentInternalPathTemplate& path = attachment_template.internal_paths.front();
-    socket_a = find_attachment_socket_for_validation(attachment_template, path.start_socket_id);
-    socket_b = find_attachment_socket_for_validation(attachment_template, path.end_socket_id);
-  } else if (attachment_template.sockets.size() >= 2) {
-    socket_a = &attachment_template.sockets[0];
-    socket_b = &attachment_template.sockets[1];
-  }
-  if (socket_a == nullptr || socket_b == nullptr) {
-    return false;
-  }
-  const double center_s = std::clamp(span_length_m * attachment.t, 0.0, span_length_m);
-  out->start_m =
-      std::clamp(center_s + std::min(socket_a->local_position.x, socket_b->local_position.x), 0.0, span_length_m);
-  out->end_m =
-      std::clamp(center_s + std::max(socket_a->local_position.x, socket_b->local_position.x), 0.0, span_length_m);
+  const AttachmentInternalPathTemplate* path = nullptr;
+  if (!resolve_attachment_socket_pair(attachment_template, &socket_a, &socket_b, &path)) return false;
+  *out = attachment_interval(span_length_m, attachment.t * span_length_m, socket_a->local_position,
+                             socket_b->local_position);
   return out->end_m - out->start_m > kLengthToleranceM;
 }
 

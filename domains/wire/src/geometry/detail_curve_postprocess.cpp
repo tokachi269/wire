@@ -375,7 +375,8 @@ void apply_attachment_line_effects_to_curve(const CoreState& state, ObjectId spa
         continue;
       }
 
-      const auto interval = attachment_interval(*attachment, curve->Length(), *socket_a, *socket_b);
+      const auto interval = attachment_interval(curve->Length(), attachment->t * curve->Length(),
+                                                socket_a->local_position, socket_b->local_position);
       const double start_s = interval.start_m;
       const double end_s = interval.end_m;
       if (end_s - start_s <= kLengthToleranceM) {

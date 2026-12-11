@@ -7,11 +7,11 @@
 namespace city::wire {
 
 struct Span;
-inline CurveLengthInterval attachment_interval(const Attachment& attachment, double length,
-                                              const AttachmentSocketTemplate& a, const AttachmentSocketTemplate& b) {
-  const double center = std::clamp(attachment.t, 0.0, 1.0) * length;
-  return {std::clamp(center + std::min(a.local_position.x, b.local_position.x), 0.0, length),
-          std::clamp(center + std::max(a.local_position.x, b.local_position.x), 0.0, length)};
+// Both saved attachments and derived fittings cut the displayed line in metres.
+inline CurveLengthInterval attachment_interval(double length, double center_m, const Vec3d& a, const Vec3d& b) {
+  const double center = std::clamp(center_m, 0.0, length);
+  return {std::clamp(center + std::min(a.x, b.x), 0.0, length),
+          std::clamp(center + std::max(a.x, b.x), 0.0, length)};
 }
 
 struct Bundle;

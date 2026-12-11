@@ -76,6 +76,7 @@ bool resolve_attachment_socket_pair(const AttachmentTemplate& attachment_templat
       *out_internal_path = &path;
       return true;
     }
+    return false;
   }
   if (attachment_template.sockets.size() >= 2) {
     *out_a = &attachment_template.sockets[0];

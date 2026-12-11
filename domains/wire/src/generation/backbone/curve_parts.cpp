@@ -34,6 +34,7 @@ constexpr double kNodePatchMaxSpanFraction = 0.25;
 constexpr double kPatchMetersPerSegment = 0.08;
 constexpr double kPatchRadiansPerSegment = 0.17453292519943295;
 constexpr double kTapInsetM = 0.30;
+constexpr double kHvTapInsetM = 0.95;
 
 struct curve_endpoint_ref {
   CableSectionKey section_key{};
@@ -57,6 +58,11 @@ struct curve_endpoint_ref {
   bool has_curve_tangent = false;
   bool is_start = true;
 };
+
+// Leave space for the equipment tap farther out on the same conductor, even on a short span.
+double grip_inset(const curve_endpoint_ref& endpoint) {
+  return std::min(0.48, endpoint.span_length_m * 0.12);
+}
 
 struct curve_patch_key {
   ObjectId node_id = kInvalidObjectId;
@@ -975,9 +981,13 @@ void append_pole_decoration_curves(const CoreState& state,
     if (body == bodies.end()) continue;
     const auto& samples = out->parts[body->second].samples;
     const double length = PolylineLength(samples);
-    const double inset = std::min(kTapInsetM, length * 0.25);
+    const bool high_voltage = category_for_endpoint(state, endpoint) == ConnectionCategory::kHighVoltage;
+    const double inset = std::min(high_voltage ? kHvTapInsetM : kTapInsetM, length * 0.25);
+    const bool held = high_voltage && (endpoint.continuation_span_id == kInvalidObjectId ||
+                                      endpoint.jumper_peer_port_id != kInvalidObjectId);
+    const double room = held ? inset - grip_inset(endpoint) : inset;
     const path_sample tap = sample_at_distance(samples, endpoint.is_start ? inset : length - inset);
-    by_node[endpoint.node_id].emplace(span_id, tap_side{&endpoint, tap, inset});
+    by_node[endpoint.node_id].emplace(span_id, tap_side{&endpoint, tap, room});
   }
   for (const auto& [node_id, taps] : by_node) {
     append_pole_decoration_curves_for_node(state, node_id, taps, model_instances, out);
@@ -1301,8 +1311,8 @@ void add_span_equipment(const CoreState &state, const std::vector<curve_endpoint
         extra.push_back(std::move(ground));
       }
     }
-    if (length < 1.0 || (ep.continuation_span_id != kInvalidObjectId && ep.jumper_peer_port_id == kInvalidObjectId) ||
-        !pole_for_saved_node(state, ep.node_id))
+    const Pole* pole = pole_for_saved_node(state, ep.node_id);
+    if (!pole || (ep.continuation_span_id != kInvalidObjectId && ep.jumper_peer_port_id == kInvalidObjectId))
       continue;
     auto points = body.samples;
     if (!ep.is_start)
@@ -1315,31 +1325,18 @@ void add_span_equipment(const CoreState &state, const std::vector<curve_endpoint
     grip.source_node_id = ep.node_id;
     grip.fittings.clear();
     grip.wire_radius_m = 0.006;
-    const auto bend = sample_at_distance(points, 0.22);
-    set_path(grip, {ep.point, bend.point});
+    const double inset = grip_inset(ep);
+    const auto bend = sample_at_distance(points, inset);
+    const auto frame = BuildPoleFrame(pole->world_transform, 0);
+    const double clearance = state.view().pole_radius_at_height_m(*pole, ep.point.z - frame.origin.z) + grip.wire_radius_m;
+    std::vector<Vec3d> support{ep.point};
+    append_lead_section(bend.point, ScaleVec(ep.point + bend.point, 0.5), frame, clearance, &support);
+    set_path(grip, std::move(support));
     extra.push_back(std::move(grip));
-    auto main = slice_path(points, 0.22, PolylineLength(points));
-    if (ep.jumper_peer_port_id != kInvalidObjectId) {
-      if (!ep.is_start)
-        std::reverse(main.begin(), main.end());
-      set_path(body, std::move(main));
-      continue;
-    }
-    auto top = bend.point - ScaleVec(bend.tangent, 0.12);
-    top.z = ep.point.z + 0.31;
-    const auto& pole = *pole_for_saved_node(state, ep.node_id);
-    const auto& origin = pole.world_transform.position;
-    const double clearance = state.view().pole_radius_at_height_m(pole, top.z - origin.z) + body.wire_radius_m + 0.035;
-    const Vec3d radial{bend.point.x - origin.x, bend.point.y - origin.y, 0};
-    const auto outward = safe_unit(radial, bend.tangent);
-    const double gap = Dot(top - origin, outward);
-    if (gap < clearance) top = top + ScaleVec(outward, clearance - gap);
-    std::vector<Vec3d> tail, controls;
-    append_patch_section(top, ScaleVec(WorldUp(), -1), bend.point, bend.tangent, true, &controls, &tail);
-    tail.insert(tail.end(), main.begin() + 1, main.end());
+    auto main = slice_path(points, inset, PolylineLength(points));
     if (!ep.is_start)
-      std::reverse(tail.begin(), tail.end());
-    set_path(body, std::move(tail));
+      std::reverse(main.begin(), main.end());
+    set_path(body, std::move(main));
   }
   cache.parts.insert(cache.parts.end(), std::make_move_iterator(extra.begin()),
                      std::make_move_iterator(extra.end()));
@@ -2220,23 +2217,40 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
     const auto *pole = pole_for_saved_node(state, endpoint.node_id);
     if (pole && bundle.category == ConnectionCategory::kHighVoltage &&
         fitting_for(state, bundle.inline_assembly_id).part) {
-      // Both thick ends turn up on the span side of the load-bearing grip.
-      const auto seat = [&](const curve_endpoint_ref &ep) {
-        const auto &path = source_curves[ep.source_curve_index].sample_points;
-        return sample_at_distance(path, ep.is_start ? 0.22 : PolylineLength(path) - 0.22).point;
+      const auto seat = [&](const curve_endpoint_ref& ep) {
+        const auto& path = source_curves[ep.source_curve_index].sample_points;
+        const double inset = grip_inset(ep);
+        auto sample = sample_at_distance(path, ep.is_start ? inset : PolylineLength(path) - inset);
+        if (!ep.is_start) sample.tangent = ScaleVec(sample.tangent, -1.0);
+        return sample; // tangent points from the grip towards the span
       };
-      jumper_part.boundary_a = seat(endpoint);
-      jumper_part.boundary_b = seat(*peer);
-      const auto frame = BuildPoleFrame(pole->world_transform, 0);
-      const auto& a = jumper_part.boundary_a;
-      const auto& b = jumper_part.boundary_b;
-      const double peak = std::max(endpoint.point.z, peer->point.z) + 0.31;
-      auto control = ScaleVec(a + b, 0.5);
-      // A single quadratic rises to the same crown even with staggered seats.
-      control.z = peak + std::sqrt(std::max(0.0, peak - a.z) * std::max(0.0, peak - b.z));
-      const double clearance = state.view().pole_radius_at_height_m(*pole, peak - frame.origin.z) + 0.08;
-      jumper_part.samples = {a};
-      append_lead_section(b, control, frame, clearance, &jumper_part.samples);
+      const auto a = seat(endpoint);
+      const auto b = seat(*peer);
+      // Both halves follow the main at their grip and share a horizontal tangent at the crown.
+      const Vec3d toward_pole = safe_unit(ScaleVec(a.tangent + b.tangent, -1), a.tangent);
+      Vec3d across = safe_unit(Cross(toward_pole, WorldUp()), WorldLateral());
+      if (Dot(across, b.point - a.point) < 0) across = ScaleVec(across, -1);
+      auto crown = ScaleVec(a.point + b.point, 0.5) + ScaleVec(toward_pole, 0.12);
+      crown.z = std::max(endpoint.point.z, peer->point.z) + 0.22;
+      const auto& origin = pole->world_transform.position;
+      const double clearance = state.view().pole_radius_at_height_m(*pole, crown.z - origin.z) + 0.12;
+      const Vec3d radial{crown.x - origin.x, crown.y - origin.y, 0};
+      if (Length(radial) < clearance)
+        crown = crown + ScaleVec(safe_unit(radial, across), clearance - Length(radial));
+
+      const auto append_bend = [&](const Vec3d& from, const Vec3d& start, const Vec3d& to, const Vec3d& end) {
+        // Concentrate samples at the grips and crest so tube segments follow the same tangents.
+        constexpr int segments = 32;
+        for (int i = jumper_part.samples.empty() ? 0 : 1; i <= segments; ++i) {
+          const double u = static_cast<double>(i) / segments;
+          const double t = u * u * (3 - 2 * u);
+          jumper_part.samples.push_back(cubic_hermite(from, start, to, end, t));
+        }
+      };
+      const double handle = std::min(0.24, std::min(grip_inset(endpoint), grip_inset(*peer)) * 0.5);
+      const Vec3d crest_tangent = ScaleVec(across, 0.54);
+      append_bend(a.point, ScaleVec(a.tangent, -3 * handle), crown, crest_tangent);
+      append_bend(crown, crest_tangent, b.point, ScaleVec(b.tangent, 3 * handle));
       set_path(jumper_part, std::move(jumper_part.samples));
     } else {
       append_patch_section(jumper_part.boundary_a, start_direction, jumper_part.boundary_b, end_direction, true,

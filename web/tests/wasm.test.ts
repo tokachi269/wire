@@ -1580,6 +1580,13 @@ describe("wire wasm smoke", () => {
             pointLineDistance([m.positionX, m.positionY, m.positionZ], samplePoint(body.samples, i),
               samplePoint(body.samples, i + 1))));
           expect(gap).toBeLessThan(1e-8);
+          const grip = scene.parts.find(p => p.info.supplementalKind === 5 &&
+            p.info.sourceSpanId === lead.info.sourceSpanId && p.info.sourceNodeId === node.id);
+          if (grip) {
+            const eye = new THREE.Vector3(...samplePoint(grip.samples, 0));
+            const seat = new THREE.Vector3(...samplePoint(grip.samples, grip.info.sampleCount - 1));
+            expect(center.clone().sub(seat).dot(seat.clone().sub(eye).normalize())).toBeGreaterThan(0.30);
+          }
         }
         const ties = fixtures.filter((m) => m.modelKey === "outlet_binding");
         expect(ties).toHaveLength(count === 1 ? 0 : 1);
@@ -2242,10 +2249,22 @@ describe("wire wasm smoke", () => {
         const jumpers = parts.filter(p => p.info.bundleTemplateId === 101 && p.info.kind === 3);
         expect(jumpers).toHaveLength(3);
         const bodies = parts.filter(p => p.info.bundleTemplateId === 101 && p.info.kind === 0);
-        const ends = bodies.flatMap(p => [startPoint(p), endPoint(p)]);
+        // The visible thick body stops at the thin grip, including the unpaired route ends.
+        const grips = parts.filter(p => p.info.supplementalKind === 5);
+        const ends = bodies.flatMap(p => [true, false].map(start => {
+          const point = start ? startPoint(p) : endPoint(p);
+          const next = samplePoint(p.samples, start ? 1 : p.info.sampleCount - 2);
+          expect(grips.some(g => g.info.sourceSpanId === p.info.sourceSpanId && distance(endPoint(g), point) < 1e-7))
+            .toBe(true);
+          return { point, away: new THREE.Vector3(...next).sub(new THREE.Vector3(...point)).normalize() };
+        }));
         const crests = jumpers.map(jumper => {
-          for (const seat of [startPoint(jumper), endPoint(jumper)]) {
-            expect(ends.some(point => distance(point, seat) < 1e-7)).toBe(true);
+          for (const start of [true, false]) {
+            const seat = start ? startPoint(jumper) : endPoint(jumper);
+            const body = ends.find(end => distance(end.point, seat) < 1e-7)!;
+            const next = samplePoint(jumper.samples, start ? 1 : jumper.info.sampleCount - 2);
+            const away = new THREE.Vector3(...next).sub(new THREE.Vector3(...seat)).normalize();
+            expect(away.dot(body.away)).toBeLessThan(-0.999);
             expect(parts.some(p => p.info.supplementalKind === 5 &&
               distance(endPoint(p), seat) < 1e-7 && p.info.wireRadius < bodies[0].info.wireRadius)).toBe(true);
           }

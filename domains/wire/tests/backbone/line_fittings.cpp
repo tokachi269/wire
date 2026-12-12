@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <limits>
 #include <set>
+#include <sstream>
 
 namespace backbone_tests {
 namespace {
@@ -60,6 +61,8 @@ bool make_hv_corner(CoreState& state) {
   auto hv = state.view().bundle_templates().at(kDefaultHighVoltageBundleTemplateId);
   hv.endpoint_fixture_assembly_id = eye_id;
   hv.inline_assembly_id = inline_id;
+  hv.inline_min_span_m = 4;
+  hv.inline_distance_m = 0.95;
   WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok, "assign grip and ground bead");
   const auto generated = state.GenerateFromBackboneSpec(spec);
   WIRE_TEST_EXPECT(generated.ok, generated.error);
@@ -130,17 +133,18 @@ bool check_inline_sockets(const Parts& pieces, std::string_view key) {
   return true;
 }
 
-bool check_grip_joints(const Parts& all) {
+bool check_grip_joints(const Parts& all, std::size_t members = 1) {
   const auto bodies = select(all, Kind::kEdgeBody);
   const auto grips = select(all, Kind::kSupplemental, Detail::kGripWire);
   const auto jumpers = select(all, Kind::kJumper);
-  WIRE_TEST_EXPECT_PRESENCE(bodies.size() == 6 && grips.size() == 12 && jumpers.size() == 3,
-                            "expected two three-phase spans, twelve grips, and three paired jumpers");
+  WIRE_TEST_EXPECT_PRESENCE(bodies.size() == 6 * members && grips.size() == 12 * members &&
+                            jumpers.size() == 3 * members, "every member needs both grips and its jumper");
   for (const auto& body : bodies) {
     WIRE_TEST_EXPECT(body.samples.size() >= 2, "missing main samples");
     for (const Vec3d seat : {body.samples.front(), body.samples.back()}) {
       WIRE_TEST_EXPECT_ORACLE(std::ranges::any_of(grips, [&](const auto& grip) {
-        return grip.source_span_id == body.source_span_id && !grip.samples.empty() &&
+        return grip.source_span_id == body.source_span_id &&
+               grip.section_key.instance_index == body.section_key.instance_index && !grip.samples.empty() &&
                grip.wire_radius_m < body.wire_radius_m && almost_equal(grip.samples.back(), seat);
       }), "thick main must end on its own thin grip");
     }
@@ -177,6 +181,15 @@ bool C897_backbone_grips_and_ground_wire_are_independent_of_bead() {
   WIRE_TEST_EXPECT(ground.size() == 4 && check_inline_sockets(ground, "bead"), "two split ground wires");
   WIRE_TEST_EXPECT(check_grip_joints(before), "initial conductor joints");
   auto hv = state.view().bundle_templates().at(kDefaultHighVoltageBundleTemplateId);
+  auto longer_spans = hv;
+  longer_spans.inline_min_span_m = 30;
+  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(longer_spans).ok, "raise the fitting minimum span");
+  const auto uncut = select(state.view().visual_curve_parts().parts, Kind::kSupplemental, Detail::kGroundWire);
+  WIRE_TEST_EXPECT_ORACLE(uncut.size() == 2, "a placement-only change must remove both beads");
+  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok, "restore fitting distances with the same assembly");
+  WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(ground, select(state.view().visual_curve_parts().parts,
+                                                          Kind::kSupplemental, Detail::kGroundWire)),
+                               "restoring the placement must restore both cuts and sockets");
   hv.inline_assembly_id = kInvalidModelAssemblyTemplateId;
   const auto edit = state.UpdateBundleTemplate(hv);
   WIRE_TEST_EXPECT(edit.ok, edit.error);
@@ -266,9 +279,18 @@ bool C898_backbone_connection_slack_changes_only_the_free_bend() {
 bool C899_backbone_optical_splice_yields_only_to_a_bound_takeoff() {
   CoreState state;
   WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(line_part(inline_id, "splice")).ok, "install optical enclosure");
-  WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(branch_clamp()).ok, "install messenger clamp");
+  auto branch_model = branch_clamp();
+  auto& sockets = branch_model.parts.front().sockets;
+  sockets.push_back({"route_start", {-1.15, 0, 0}});
+  sockets.push_back({"route_start_handle", {-0.35, 0, 0}});
+  sockets.push_back({"route_end_handle", {0, 0, 0.15}});
+  sockets.push_back({"route_end", {0, 0, 0.35}});
+  WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(branch_model).ok, "install messenger clamp");
   auto optical = state.view().bundle_templates().at(kDefaultOpticalBundleTemplateId);
   optical.inline_assembly_id = inline_id;
+  optical.inline_min_span_m = 8;
+  optical.inline_distance_m = 2.4;
+  optical.inline_clearance_m = 1.2;
   optical.support_branch_assembly_id = clamp_id;
   WIRE_TEST_EXPECT(state.UpdateBundleTemplate(optical).ok, "assign optical fittings");
   auto spec = line_req(state);
@@ -294,7 +316,8 @@ bool C899_backbone_optical_splice_yields_only_to_a_bound_takeoff() {
   WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok, "save host before adding branches");
   // A later distant branch must not restore an enclosure still obstructed by its sibling.
   const double first_branch = 12.0;
-  for (const double x : {first_branch, center.x, 16.0}) {
+  const double near_branch = 4.7;
+  for (const double x : {first_branch, near_branch, 16.0}) {
     PickResult hit{};
     hit.hit_kind = PickHitKind::kSegment;
     hit.hit_pos_world = {x, 0, 0};
@@ -335,6 +358,13 @@ bool C899_backbone_optical_splice_yields_only_to_a_bound_takeoff() {
                             "clamp belongs on the host messenger; branch messenger starts at drop socket");
     const auto leads = select(live, Kind::kLead, Detail::kNone, branch_id);
     WIRE_TEST_EXPECT_PRESENCE(leads.size() == optical.span_visual_assembly.visual_member_count, "missing optical takeoff");
+    if (x == near_branch) {
+      WIRE_TEST_EXPECT_ORACLE(Length(center - clamp.world_transform.position) > optical.inline_clearance_m &&
+                              Length(center - leads.front().attachment_point) < optical.inline_clearance_m,
+                              "expected clear clamp and near takeoff; distances " +
+                              std::to_string(Length(center - clamp.world_transform.position)) + " / " +
+                              std::to_string(Length(center - leads.front().attachment_point)));
+    }
     for (const auto& lead : leads) {
       WIRE_TEST_EXPECT_ORACLE(!lead.samples.empty() && !almost_equal(lead.samples.front(), socket_world(clamp, drop)) &&
           std::ranges::any_of(host, [&](const auto& p) {
@@ -444,6 +474,10 @@ bool C900_backbone_device_leads_follow_bound_members_and_authored_outlets() {
     return true;
   };
   WIRE_TEST_EXPECT(verify(2), "two LV outlets");
+  auto invalid = device;
+  invalid.parts.front().sockets.front().name = "connect_hv_bad";
+  WIRE_TEST_EXPECT_ORACLE(!state.UpdateModelAssemblyTemplate(invalid).ok && verify(2),
+                          "an invalid connect name must not silently disconnect a placed transformer");
   const auto main = select(state.view().visual_curve_parts().parts, Kind::kEdgeBody);
   device.parts.front().sockets.pop_back();
   const auto updated = state.UpdateModelAssemblyTemplate(device);
@@ -451,6 +485,123 @@ bool C900_backbone_device_leads_follow_bound_members_and_authored_outlets() {
   WIRE_TEST_EXPECT(verify(1), "one authored LV outlet remains after reload of the model definition");
   WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(main, select(state.view().visual_curve_parts().parts, Kind::kEdgeBody)),
                                 "device socket edit changed the carriers");
+
+  hv.tap_inset_m = 0.30; // Inside the grip, with no room for a connector.
+  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok, "edit tap distance");
+  const auto& edited = state.view().visual_curve_parts().parts;
+  std::size_t connected = 0;
+  for (const auto& lead : select(edited, Kind::kSupplemental, Detail::kLocalDecoration)) {
+    if (lead.bundle_template_id != hv.id) continue;
+    const auto bodies = select(edited, Kind::kEdgeBody, Detail::kNone, lead.source_span_id);
+    WIRE_TEST_EXPECT_ORACLE(bodies.size() == 1 && !lead.samples.empty() && on_line(lead.samples.front(), bodies.front()),
+                            "a short tap must not land on the cut-away part of the conductor");
+    ++connected;
+  }
+  WIRE_TEST_EXPECT_PRESENCE(connected == 4, "short tap setting disconnected the device");
+  return true;
+}
+
+bool C901_fitting_placement_is_atomic_and_persistent() {
+  CoreState state;
+  WIRE_TEST_EXPECT(make_hv_corner(state), "create fitted corner");
+  auto hv = state.view().bundle_templates().at(kDefaultHighVoltageBundleTemplateId);
+  std::string original;
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&original).ok, "save original");
+  std::istringstream archive(original);
+  std::string legacy;
+  for (std::string line; std::getline(archive, line);) {
+    if (line.find(".inline_min_span_m=") == std::string::npos && line.find(".inline_distance_m=") == std::string::npos &&
+        line.find(".inline_clearance_m=") == std::string::npos && line.find(".tap_inset_m=") == std::string::npos) {
+      legacy += line + '\n';
+    }
+  }
+  CoreState prior;
+  WIRE_TEST_EXPECT(prior.DeserializeAuthoritative(legacy).ok, "read v7 without the placement group");
+  const auto& defaults = prior.view().bundle_templates();
+  const auto& optical = defaults.at(kDefaultOpticalBundleTemplateId);
+  WIRE_TEST_EXPECT_ORACLE(defaults.at(hv.id).tap_inset_m == 0.95 && defaults.at(hv.id).inline_min_span_m == 4 &&
+                          optical.inline_distance_m == 2.4 && optical.inline_clearance_m == 1.2,
+                          "missing placement group must restore the registered defaults for each bundle");
+  WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(state.view().visual_curve_parts().parts, prior.view().visual_curve_parts().parts),
+                                "legacy placement differs from new geometry");
+  for (auto field : {&BundleTemplate::inline_min_span_m, &BundleTemplate::inline_distance_m,
+                     &BundleTemplate::inline_clearance_m, &BundleTemplate::tap_inset_m}) {
+    for (double value : {-1.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+      auto bad = hv;
+      bad.*field = value;
+      std::string after;
+      WIRE_TEST_EXPECT_ORACLE(!state.UpdateBundleTemplate(bad).ok && state.SerializeAuthoritative(&after).ok &&
+                              original == after, "invalid placement must not change saved state");
+    }
+  }
+  hv.inline_min_span_m = 30;
+  hv.inline_distance_m = 1.35;
+  hv.tap_inset_m = 1.2;
+  hv.inline_clearance_m = 2;
+  std::string saved;
+  CoreState loaded;
+  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok && state.SerializeAuthoritative(&saved).ok &&
+                   loaded.DeserializeAuthoritative(saved).ok, "reload placement edit");
+  const auto& restored = loaded.view().bundle_templates().at(hv.id);
+  WIRE_TEST_EXPECT_ORACLE(restored.inline_min_span_m == 30 && restored.inline_distance_m == 1.35 &&
+                          restored.tap_inset_m == 1.2 && restored.inline_clearance_m == 2, "lost placement edit");
+  WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(state.view().visual_curve_parts().parts, loaded.view().visual_curve_parts().parts),
+                                "restored assembly differs from edited geometry");
+  auto remove_field = [&](std::string name) {
+    const auto start = saved.find("authoritative.bundle_templates." + std::to_string(hv.id) + "." + name + "=");
+    if (start == std::string::npos) return false;
+    saved.erase(start, saved.find('\n', start) + 1 - start);
+    return true;
+  };
+  const auto before = saved;
+  std::string after;
+  WIRE_TEST_EXPECT_ORACLE(remove_field("tap_inset_m") && !loaded.DeserializeAuthoritative(saved).ok &&
+                          loaded.SerializeAuthoritative(&after).ok && after == before,
+                          "partial placement settings must fail before replacing state");
+  return true;
+}
+
+bool C902_support_style_follows_actual_consumers() {
+  CoreState state;
+  WIRE_TEST_EXPECT(make_hv_corner(state), "build high voltage only");
+  auto hv = state.view().bundle_templates().at(kDefaultHighVoltageBundleTemplateId);
+  hv.span_visual_assembly.support_path_enabled = false;
+  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok, "turn off messenger");
+  auto cable = state.view().cable_templates().at(kDefaultSupportWireCableTemplateId);
+  cable.outer_diameter_m = 0.018;
+  WIRE_TEST_EXPECT(state.UpdateCableTemplate(cable).ok, "change support diameter");
+  const auto& live = state.view().visual_curve_parts().parts;
+  for (auto kind : {Detail::kGroundWire, Detail::kGripWire}) {
+    const auto wires = select(live, Kind::kSupplemental, kind);
+    WIRE_TEST_EXPECT_PRESENCE(!wires.empty(), "missing wire using support material");
+    WIRE_TEST_EXPECT_ORACLE(std::ranges::all_of(wires, [](const auto& wire) {
+      return std::abs(wire.wire_radius_m - 0.009) < 1e-9;
+    }), "support radius stale until reload");
+  }
+  CoreState loaded;
+  std::string saved;
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok && loaded.DeserializeAuthoritative(saved).ok, "reload supports");
+  WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(live, loaded.view().visual_curve_parts().parts), "stale support appearance");
+  return true;
+}
+
+bool C903_display_members_retain_grips_and_joints() {
+  CoreState state;
+  WIRE_TEST_EXPECT(make_hv_corner(state), "build fitted corner");
+  auto hv = state.view().bundle_templates().at(kDefaultHighVoltageBundleTemplateId);
+  hv.span_visual_assembly.visual_member_count = 2;
+  for (double spacing : {0.06, 0.02}) {
+    hv.span_visual_assembly.visual_member_spacing_m = spacing;
+    WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok, "edit member spacing");
+    const auto& live = state.view().visual_curve_parts().parts;
+    WIRE_TEST_EXPECT(check_grip_joints(live, 2), "member expansion must preserve conductor joints");
+    WIRE_TEST_EXPECT_ORACLE(select(live, Kind::kSupplemental, Detail::kGroundWire).size() == 4,
+                            "visual members must not duplicate overhead ground wires");
+    CoreState loaded;
+    std::string saved;
+    WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok && loaded.DeserializeAuthoritative(saved).ok, "reload member edit");
+    WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(live, loaded.view().visual_curve_parts().parts), "member reload changed joints");
+  }
   return true;
 }
 

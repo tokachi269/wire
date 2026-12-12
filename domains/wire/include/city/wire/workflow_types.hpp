@@ -271,6 +271,12 @@ struct BundleTemplate {
   ModelAssemblyTemplateId outlet_binding_assembly_id = kInvalidModelAssemblyTemplateId;
   ModelAssemblyTemplateId inline_assembly_id = kInvalidModelAssemblyTemplateId;
   ModelAssemblyTemplateId support_branch_assembly_id = kInvalidModelAssemblyTemplateId;
+  // Where the inline fitting sits on the displayed line. Zero min span: none placed.
+  double inline_min_span_m = 0.0;
+  double inline_distance_m = 0.0;
+  // A takeoff this close to the fitting's seat takes the seat instead.
+  double inline_clearance_m = 0.0;
+  double tap_inset_m = 0.30;
   SpanVisualAssemblyTemplate span_visual_assembly{};
   std::vector<CablePopulationRule> population_rules{};
   std::uint64_t version = 1;

@@ -164,6 +164,10 @@ export interface ModelAssemblyBootstrapInput {
     supportBranchAssemblyId?: number;
     tapAssemblyId?: number;
     outletBindingAssemblyId?: number;
+    tapInsetM?: number;
+    inlineMinSpanM?: number;
+    inlineDistanceM?: number;
+    inlineClearanceM?: number;
   }>;
 }
 

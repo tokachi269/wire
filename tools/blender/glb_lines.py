@@ -50,6 +50,28 @@ def _assemble(document, binary):
     return out
 
 
+def keep_extras(path, names):
+    """Drop every extra the authored data did not put there.
+
+    Blender writes ID properties left behind by add-ons as glTF extras, and a
+    reader cannot tell them from ours.
+    """
+    data = Path(path).read_bytes()
+    chunks = _split(data)
+    document = json.loads(chunks[JSON_KIND].decode("utf-8"))
+    for section in ("nodes", "meshes", "materials", "scenes"):
+        for item in document.get(section, []):
+            extras = item.get("extras")
+            if not isinstance(extras, dict):
+                continue
+            kept = {k: v for k, v in extras.items() if k in names}
+            if kept:
+                item["extras"] = kept
+            else:
+                item.pop("extras")
+    Path(path).write_bytes(_assemble(document, chunks.get(BIN_KIND, b"")))
+
+
 def append_lines(path, lines, mode=LINES):
     """Add one mesh per entry of `lines` to the GLB at `path`.
 

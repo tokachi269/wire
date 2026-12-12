@@ -531,6 +531,10 @@ ValidationResult CoreState::Validate() const {
       }
       std::unordered_set<std::string> socket_names{};
       for (const ModelAssemblySocket& socket : part.sockets) {
+        if (socket.name.starts_with("connect_") && !connection_socket(socket.name)) {
+          result.issues.push_back({ValidationSeverity::kError, "ModelAssemblySocketInvalid",
+                                   "Invalid connection socket: " + socket.name, kInvalidObjectId});
+        }
         if (socket.name.empty() || !socket_names.insert(socket.name).second ||
             !finite_vec3(socket.local_position) || !finite_vec3(socket.local_direction) ||
             Length(socket.local_direction) <= kStrictLengthToleranceM) {

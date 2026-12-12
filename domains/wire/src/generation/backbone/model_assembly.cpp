@@ -10,6 +10,7 @@
 #include "../../support/instrumentation.hpp"
 
 #include "city/wire/coord_utils.hpp"
+#include "city/wire/line_fitting.hpp"
 #include "city/wire/support/numeric_tolerances.hpp"
 #include "city/wire/core_view.hpp"
 
@@ -178,48 +179,14 @@ std::uint64_t derived_content_version(const std::string& model_key,
   return hash == 0 ? 1 : hash;
 }
 
-bool is_connect_socket_name(const std::string& name) {
-  return name.rfind("connect_", 0) == 0;
-}
-
-std::optional<ConnectionCategory> connection_category_from_socket_name(const std::string& name) {
-  if (name.rfind("connect_hv_", 0) == 0) {
-    return ConnectionCategory::kHighVoltage;
-  }
-  if (name.rfind("connect_lv_", 0) == 0) {
-    return ConnectionCategory::kLowVoltage;
-  }
-  if (name.rfind("connect_comm_", 0) == 0) {
-    return ConnectionCategory::kCommunication;
-  }
-  if (name.rfind("connect_optical_", 0) == 0) {
-    return ConnectionCategory::kOptical;
-  }
-  return std::nullopt;
-}
-
-bool is_pole_decoration_candidate(const ModelAssemblyTemplate& assembly) {
-  for (const ModelAssemblyPart& part : assembly.parts) {
-    for (const ModelAssemblySocket& socket : part.sockets) {
-      if (is_connect_socket_name(socket.name)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 std::vector<ConnectionCategory> connect_socket_categories(const ModelAssemblyTemplate& assembly) {
   std::vector<ConnectionCategory> out{};
   for (const ModelAssemblyPart& part : assembly.parts) {
     for (const ModelAssemblySocket& socket : part.sockets) {
-      const std::optional<ConnectionCategory> category =
-          connection_category_from_socket_name(socket.name);
-      if (!category.has_value() ||
-          std::find(out.begin(), out.end(), *category) != out.end()) {
-        continue;
+      const auto connection = connection_socket(socket.name);
+      if (connection && std::ranges::find(out, connection->category) == out.end()) {
+        out.push_back(connection->category);
       }
-      out.push_back(*category);
     }
   }
   return out;
@@ -682,22 +649,16 @@ VisualModelInstance place_line_model(const ModelAssemblyPart& part, const Vec3d&
   return instance;
 }
 
-// Picks one pole decoration for this pole. Model instances and the drop wires
-// that land on them are built in different translation units, so both ask here:
-// a pole must not get wires from an assembly it is not wearing.
-PoleDecorationPlacement pole_decoration_for(const CoreView& view, const Pole& pole) {
+// Keep the chosen assembly and root with the instances for downstream wiring.
+static PoleDecorationPlacement pole_decoration_for(const CoreView& view, const Pole& pole) {
   std::vector<PoleDecorationPlacement> usable{};
   for (const auto& [id, assembly] : view.model_assembly_templates()) {
-    static_cast<void>(id);
-    if (!is_pole_decoration_candidate(assembly)) {
-      continue;
-    }
     const std::optional<double> yaw_deg = decoration_target_yaw_deg(view, pole, assembly);
     if (!yaw_deg.has_value()) {
       continue;
     }
     PoleDecorationPlacement placement{};
-    placement.assembly = &assembly;
+    placement.assembly_id = id;
     placement.root = pole.world_transform;
     // Turn around the physical pole axis, preserving its tilt. Replacing only
     // Euler Z would also turn the tilt direction and move the mounting datum.
@@ -710,7 +671,7 @@ PoleDecorationPlacement pole_decoration_for(const CoreView& view, const Pole& po
   }
   std::sort(usable.begin(), usable.end(),
             [](const PoleDecorationPlacement& a, const PoleDecorationPlacement& b) {
-              return a.assembly->id < b.assembly->id;
+              return a.assembly_id < b.assembly_id;
             });
   const std::uint64_t pick =
       support::hash_combine(0x706f6c65ull, static_cast<std::uint64_t>(pole.id));
@@ -1125,11 +1086,12 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
 
   for (const Pole& pole : view.poles().items()) {
     const PoleDecorationPlacement decoration = pole_decoration_for(view, pole);
-    if (decoration.assembly == nullptr) {
+    if (decoration.assembly_id == kInvalidModelAssemblyTemplateId) {
       continue;
     }
     std::string error{};
-    append_instances(state, pole, 0.0, *decoration.assembly, decoration.root, {},
+    out.value.pole_decorations.emplace(pole.id, decoration);
+    append_instances(state, pole, 0.0, view.model_assembly_templates().at(decoration.assembly_id), decoration.root, {},
                      "pole-decoration:" + std::to_string(pole.id), &out.value, &error);
     if (!error.empty()) {
       out.error = std::move(error);

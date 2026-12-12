@@ -846,7 +846,7 @@ static_assert(sizeof(CablePopulationRule) == 112, "field added: update archive v
 #endif
 
 template <typename Archive, typename Value>
-bool archive_bundle_template(Archive& ar, const std::string& p, Value& v) {
+bool archive_bundle_template(Archive& ar, const std::string& p, Value& v, bool has_placement = true) {
   if (!ar.field(p, "id", v.id) || !ar.field(p, "kind", v.kind) || !ar.string_value(child(p, "name"), v.name) ||
       !ar.field(p, "category", v.category) || !ar.field(p, "cable_template_id", v.cable_template_id) ||
       !ar.field(p, "default_layer", v.default_layer) || !ar.field(p, "related_pole_type_id", v.related_pole_type_id) ||
@@ -886,6 +886,12 @@ bool archive_bundle_template(Archive& ar, const std::string& p, Value& v) {
     }
     if (!ar.value(key, *id)) return false;
   }
+  if (has_placement) {
+    if (!ar.field(p, "inline_min_span_m", v.inline_min_span_m) ||
+        !ar.field(p, "inline_distance_m", v.inline_distance_m) ||
+        !ar.field(p, "inline_clearance_m", v.inline_clearance_m) ||
+        !ar.field(p, "tap_inset_m", v.tap_inset_m)) return false;
+  }
   std::size_t count = v.population_rules.size();
   if (!ar.count(child(p, "population_rules.count"), count)) return false;
   if constexpr (Archive::loading) v.population_rules.resize(count);
@@ -897,7 +903,7 @@ bool archive_bundle_template(Archive& ar, const std::string& p, Value& v) {
 
 
 #ifdef _MSC_VER
-static_assert(sizeof(BundleTemplate) == 248, "field added: update archive visitor and full-fat persistence fixture");
+static_assert(sizeof(BundleTemplate) == 280, "field added: update archive visitor and full-fat persistence fixture");
 #endif
 
 template <typename Archive, typename Value>
@@ -1407,7 +1413,9 @@ bool saved_support_levels_are_valid(const SavedBackboneGraph& graph) {
                       });
 }
 
-bool read_authoritative(StateReader& reader, CoreStateAuthoritativeStorage* authoritative) {
+bool read_authoritative(StateReader& reader, CoreStateAuthoritativeStorage* authoritative,
+                        const CoreStateAuthoritativeStorage& defaults) {
+  std::optional<bool> has_placement;
   if (!(read_edit_state(reader, &authoritative->edit_state) &&
          read_backbone(reader, &authoritative->backbone) &&
          read_backbone_bundle_variations(
@@ -1421,8 +1429,23 @@ bool read_authoritative(StateReader& reader, CoreStateAuthoritativeStorage* auth
                     ReadFieldArchive a(in); return archive_cable_template(a, prefix, *value);
                   }) &&
          read_map(reader, "authoritative.bundle_templates", &authoritative->bundle_templates,
-                  [](auto& in, const auto& prefix, BundleTemplate* value) {
-                    ReadFieldArchive a(in); return archive_bundle_template(a, prefix, *value);
+                  [&](auto& in, const auto& prefix, BundleTemplate* value) {
+                    // The preceding v7 format omitted the entire group on every bundle.
+                    const bool present = in.contains(child(prefix, "tap_inset_m"));
+                    if (has_placement && *has_placement != present) return false;
+                    has_placement = present;
+                    ReadFieldArchive a(in);
+                    if (!archive_bundle_template(a, prefix, *value, present)) return false;
+                    if (!present) {
+                      const auto it = defaults.bundle_templates.find(value->id);
+                      if (it != defaults.bundle_templates.end()) {
+                        value->inline_min_span_m = it->second.inline_min_span_m;
+                        value->inline_distance_m = it->second.inline_distance_m;
+                        value->inline_clearance_m = it->second.inline_clearance_m;
+                        value->tap_inset_m = it->second.tap_inset_m;
+                      }
+                    }
+                    return true;
                   }) &&
          read_map(reader, "authoritative.attachment_templates", &authoritative->attachment_templates,
                   [](auto& in, const auto& prefix, AttachmentTemplate* value) {
@@ -1504,16 +1527,16 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
     return result;
   }
 
+  CoreState trial{};
   CoreStateIdentityStorage loaded_identity{};
   CoreStateAuthoritativeStorage loaded_authoritative{};
-  if (!read_identity(reader, &loaded_identity) || !read_authoritative(reader, &loaded_authoritative) ||
+  if (!read_identity(reader, &loaded_identity) || !read_authoritative(reader, &loaded_authoritative, trial.authoritative_) ||
       !reader.finish()) {
     result.error = reader.error().empty() ? "authoritative deserialization: invalid field" : reader.error();
     result.classify_error();
     return result;
   }
 
-  CoreState trial{};
   trial.identity_ = std::move(loaded_identity);
   trial.authoritative_ = std::move(loaded_authoritative);
   trial.runtime_ = {};

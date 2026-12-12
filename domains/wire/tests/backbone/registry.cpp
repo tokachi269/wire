@@ -1465,6 +1465,15 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C899_backbone_optical_splice_yields_only_to_a_bound_takeoff",
                          "A bound takeoff updates the host enclosure and connects cable and messenger separately",
                          "Invariant", false, C899_backbone_optical_splice_yields_only_to_a_bound_takeoff);
+  test_registry::AddTest(tests, "C901_fitting_placement_is_atomic_and_persistent",
+                         "Reject invalid placement before saving and roundtrip valid edits",
+                         "Invariant", false, C901_fitting_placement_is_atomic_and_persistent);
+  test_registry::AddTest(tests, "C902_support_style_follows_actual_consumers",
+                         "Support style changes reach all live consumers without a messenger",
+                         "Invariant", false, C902_support_style_follows_actual_consumers);
+  test_registry::AddTest(tests, "C903_display_members_retain_grips_and_joints",
+                         "Display members retain tangential jumpers and grips at each spacing",
+                         "Invariant", false, C903_display_members_retain_grips_and_joints);
   test_registry::AddTest(tests, "C900_backbone_device_leads_follow_bound_members_and_authored_outlets",
                          "Device leads reach distinct conductors through their assigned support and bind shared outlets once",
                          "Invariant", false, C900_backbone_device_leads_follow_bound_members_and_authored_outlets);

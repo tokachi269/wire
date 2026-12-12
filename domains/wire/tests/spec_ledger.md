@@ -613,10 +613,13 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C865 | Behavior | Invariant | 保存済みplacementからのmember断面はderived rebuildとsave/loadで同一で、Opticalも同じlogical-span packingから3 member・support・helixを生成し、member外周を共有helix containment内へ保つ | `legacy_unclassified` | rebuild/load時reroll、Communication/Opticalの断面処理分裂、helix外へのmember離脱を防ぐ |
 | C895 | Behavior | Differential | Webで公開するDensity 5xとHeight/Lateral spreadの全域はresolverが通常specへ解決でき、既存variationへatomic Applyすると本数および各spread由来のconcrete placementが変化する | `differential` `presence` `anchor` | 選択可能なcontrolがunsupportedになり、またはdescriptorだけ変わってconcrete placementへ反映されない回帰を防ぐ |
 | C896 | Behavior | Invariant | Coreはsag済みVisualCurvePartとhelix axis/resolved radiusだけを決定し、asset catalogを知らずにrebuild/save-loadで同じcurve意味論を維持する | `oracle` `differential` `presence` | asset presentation decisionのCore逆流、helix幾何semanticの欠落、GLB導入によるlogical topology変化を防ぐ |
-| C897 | Behavior | Invariant | 玉碍子の両口で地線を置換し、外すと両柱の実際の高さに置いた支持点間が連続する。高圧本線・細い引留線・両端で本線に接するジャンパーは維持する | `oracle` `presence` `anchor` `differential` | 柱頂の取付高さのずれや、玉碍子の指定で別の線の生成・端点が変わる回帰を検出する |
+| C897 | Behavior | Invariant | 玉碍子の両口で地線を置換し、外すと両柱の実際の高さに置いた支持点間が連続する。高圧本線・細い引留線・両端で本線に接するジャンパーは維持する | `oracle` `presence` `anchor` `differential` | 柱頂の取付高さのずれや、玉碍子の指定で別の線の生成・端点が変わる回帰を検出する。部品IDを保ったまま最小径間長だけを変えた場合も着脱を検査する |
 | C898 | Behavior | Invariant | 接続部のふくらみ変更はジャンパーに作用し、本線のたるみと引留位置を保つ。剛性と曲げ半径が形に反映され、再読込で再現する。負値・NaNのふくらみは拒否し、正本と経路を保つ | `oracle` `presence` `anchor` `differential` | 設定だけが保存され形状に効かない回帰、本線への波及、継ぎ目のずれを検出する |
-| C899 | Behavior | Invariant | 光ケーブルの各線がクロージャの両口につながり支持線は連続する。遠方の分岐では保持し、近傍の分岐で外す。その後に遠方の枝を足しても復活しない。ケーブルと支持線の接続先および履歴復元を照合する | `oracle` `presence` `anchor` `differential` | クランプへの誤接続、分岐編集直後と全量再導出の不一致を検出する |
-| C900 | Behavior | Invariant | 機器の高圧端子は別相の本線上、引留より径間側の金具へ対応する支持点を経てつながる。低圧は別Bundleを識別し、共通出口には結束具を一個置く。単独出口への編集で外れる | `oracle` `presence` `anchor` `differential` | 端点への吸い付き、別相・別束の取り違え、機器編集後も残る結束具を検出する |
+| C899 | Behavior | Invariant | 光ケーブルの各線がクロージャの両口につながり支持線は連続する。遠方の分岐では保持し、金具が離れていても実際の取出しが近い場合は外す。その後に遠方の枝を足しても復活しない。ケーブルと支持線の接続先および履歴復元を照合する | `oracle` `presence` `anchor` `differential` | クランプへの誤接続、分岐編集直後と全量再導出の不一致を検出する |
+| C900 | Behavior | Invariant | 機器の高圧端子は別相の本線上、引留より径間側の金具へ対応する支持点を経てつながる。低圧は別Bundleを識別し、共通出口には結束具を一個置く。不正な接続名は配線を変えず拒否し、単独出口への編集で結束具が外れる。取出し距離を引留より短く設定しても、引下線は切詰め後の本線に接続する | `oracle` `presence` `anchor` `differential` | 端点への吸い付き、別相・別束の取り違え、機器編集後も残る結束具を検出する |
+| C901 | Behavior | Invariant | 取付距離の非有限値と負値を変更前に拒否し、編集と再読込が一致する。距離の組がないv7は標準値を使い、部分欠落は元の状態を保って拒否する | `anchor` `oracle` `differential` | 保存後に開けない値、配置値の部分欠落と設定消失を検出する |
+| C902 | Behavior | Invariant | 支持線の表示を外しても架空地線と引留線が線径更新に追従する | `anchor` `presence` `oracle` `differential` | 変更直後と再読込時の線径の差を検出する |
+| C903 | Behavior | Invariant | 表示本数と間隔の編集後も各線の引留とジャンパーの接線が連続し、地線を増やさない | `anchor` `presence` `oracle` `differential` | 断面オフセットを切詰め済みと誤認する回帰と接続区間での単線化を検出する |
 | C836 | Behavior | Invariant | 操作×状態表の各確定セルを実際の正本状態から分類し、各Observation tokenへその操作結果の独立した証拠を結び付けて実行する | `oracle` `presence` `anchor` | テストケース内の別cellやObserve自体の検証条件で未検証cellをcoverage済みにする、または接続状態だけ正しく派生frameが分裂する回帰を防ぐ |
 
 ## 廃止済み旧pipeline検査

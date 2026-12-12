@@ -22,6 +22,7 @@ WIRING = "配線案"
 EDGE_ONLY = "辺だけ出力"
 PARTS_ONLY = "部品だけ出力"
 RADIUS = "線の半径 (m)"
+AUTHORED_EXTRAS = frozenset({"wire_socket", "wire_radius_m", "wire_fitting_asset"})
 # Blender is Z-up and the export runs with export_yup, which converts every
 # node transform. Appended geometry has to be converted the same way.
 TO_YUP = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)))
@@ -58,7 +59,9 @@ def export_selection(output, objects, active):
         use_selection=True,
         export_yup=True,
         export_extras=True,
-        export_apply=False,
+        # Evaluate solid modifiers on the export copy. Fixed wiring is
+        # excluded from the selection and evaluated as edges in append_wiring.
+        export_apply=True,
         export_cameras=False,
         export_lights=False,
     )
@@ -111,6 +114,7 @@ def export_fixed_model(output, objects, active=None, *, roots=(), drafts=()):
         glb = Path(staging) / output.name
         export_selection(glb, solids, active or next(iter(solids)))
         append_wiring(glb, guides)
+        glb_lines.keep_extras(glb, AUTHORED_EXTRAS)
         glb.replace(output)
 
 
@@ -211,10 +215,17 @@ if __name__ == "__main__":
     bpy.context.window.scene = bpy.data.scenes["配線編集例"]
     destination = repo / "web/src/assets"
     product = destination / "pole_fittings.glb"
-    export_fittings(args.output or product)
-    if args.output is None:
-        (repo / "assets/wiring/pole_wiring.glb").write_bytes(product.read_bytes())
-        for scene in bpy.data.scenes:
-            key = scene.get("wire_fitting_asset")
-            if key:
-                export_line_fitting(scene, destination / (key + ".glb"))
+    if args.output is not None:
+        export_fittings(args.output)
+    else:
+        # Finish all modifier evaluations before replacing any products.
+        with TemporaryDirectory(dir=destination) as staging:
+            pending = Path(staging)
+            export_fittings(pending / product.name)
+            for scene in bpy.data.scenes:
+                key = scene.get("wire_fitting_asset")
+                if key:
+                    export_line_fitting(scene, pending / (key + ".glb"))
+            (repo / "assets/wiring/pole_wiring.glb").write_bytes((pending / product.name).read_bytes())
+            for glb in pending.glob("*.glb"):
+                glb.replace(destination / glb.name)

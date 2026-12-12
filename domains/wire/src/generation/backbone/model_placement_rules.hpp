@@ -28,13 +28,8 @@ struct ModelPlacementRule {
 };
 
 // Measured on the displayed line, from the end nearest the host pole.
-struct InlinePlacement {
-  double distance_m;
-  double drop_m;
-};
-
-[[nodiscard]] std::optional<InlinePlacement> inline_placement(VisualSupplementalKind carrier, double length_m,
-                                                              bool from_end, std::uint64_t seed);
+[[nodiscard]] std::optional<double> inline_placement(const BundleTemplate& bundle, double length_m,
+                                                     bool from_end);
 
 struct SpanAnchorFrame {
   Transformd transform{};

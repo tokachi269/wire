@@ -267,7 +267,9 @@ bool has_authored_line_settings(const city::wire::CoreState& state) {
   if (lv_it == view.bundle_templates().end() || lv_it->second.population_rules.size() < 2 ||
       !lv_it->second.span_visual_assembly.helix_enabled || lv_it->second.tap_assembly_id != 9810 ||
       lv_it->second.support_branch_assembly_id != 9810 || lv_it->second.outlet_binding_assembly_id != 9811 ||
-      lv_it->second.inline_assembly_id != 9811) return false;
+      lv_it->second.inline_assembly_id != 9811 || lv_it->second.tap_inset_m != 0.45 ||
+      lv_it->second.inline_min_span_m != 6.0 || lv_it->second.inline_distance_m != 1.7 ||
+      lv_it->second.inline_clearance_m != 0.85) return false;
   const auto cable = view.cable_templates().find(lv_it->second.cable_template_id);
   return cable != view.cable_templates().end() && cable->second.connection_slack_m == 0.12;
 }
@@ -359,6 +361,10 @@ bool make_roundtrip_source(city::wire::CoreState* state, std::string* saved, Der
   if (!state->RegisterModelAssemblyTemplate(fitting).ok) return false;
   lv.outlet_binding_assembly_id = fitting.id;
   lv.inline_assembly_id = fitting.id;
+  lv.tap_inset_m = 0.45;
+  lv.inline_min_span_m = 6.0;
+  lv.inline_distance_m = 1.7;
+  lv.inline_clearance_m = 0.85;
   lv.population_rules = {population_rule(31), population_rule(32)};
   lv.support_wire_pole_band_id = 100;
   lv.span_visual_assembly.support_path_enabled = true;

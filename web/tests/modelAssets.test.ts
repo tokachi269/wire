@@ -151,7 +151,8 @@ describe("model asset cache", () => {
       endpointAssemblyId: 9204
     });
     expect(bootstrap.bundleAssignments).toContainEqual({
-      bundleTemplateId: 105, inlineAssemblyId: 9213,
+      bundleTemplateId: 105,
+      inlineAssemblyId: 9213,
       supportBranchAssemblyId: 9211,
       rowAssemblyId: 9207,
       endpointAssemblyId: 9204
@@ -221,6 +222,20 @@ describe("model asset cache", () => {
         expect(run).toBeInstanceOf(THREE.Mesh);
         expect((run as THREE.Mesh).geometry.getIndex()!.count).toBeGreaterThan(0);
       }
+    }
+  });
+  it("exports optical cable entries at both authored sockets, including the mirrored end", async () => {
+    const scene = await readFittings("optical_splice.glb");
+    scene.updateMatrixWorld(true);
+    const solids: THREE.Box3[] = [];
+    const sockets = new Map<string, THREE.Vector3>();
+    scene.traverse((node) => {
+      if (node instanceof THREE.Mesh) solids.push(new THREE.Box3().setFromObject(node, true));
+      if (node.userData.wire_socket) sockets.set(node.userData.wire_socket, node.getWorldPosition(new THREE.Vector3()));
+    });
+    for (const name of ["line_in", "line_out"]) {
+      expect(sockets.has(name), name).toBe(true);
+      expect(Math.min(...solids.map(box => box.distanceToPoint(sockets.get(name)!))), name).toBeLessThan(0.001);
     }
   });
   it("connects both ground-wire sockets to the bead's authored wire edges", async () => {

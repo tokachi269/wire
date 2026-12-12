@@ -2213,6 +2213,33 @@ describe("wire wasm smoke", () => {
     runState.delete();
   });
 
+  it("preserves edited placement when loading with models and rejects invalid updates atomically", async () => {
+    const state = createState();
+    try {
+      const config = await productionLikeModelBootstrap();
+      const hv = config.bundleAssignments.find(a => a.bundleTemplateId === 101)!;
+      hv.inlineMinSpanM = 30;
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      expect(state.generatePlacements(new Float64Array([0, 0, 0, 18, 0, 0]), hvBundlePlacement(), 0, 1, 0, 0, []).ok).toBe(true);
+      const beads = () => state.visualScene().models.filter(m => m.modelKey === "strain_bead");
+      expect(beads()).toHaveLength(0);
+      const saved = state.saveState();
+      hv.inlineMinSpanM = 4;
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      expect(beads()).toHaveLength(1);
+      expect(state.loadStateWithModels(saved, config).ok).toBe(true);
+      expect(beads()).toHaveLength(0);
+      const before = state.saveState();
+      for (const invalid of [-1, NaN, Infinity]) {
+        hv.tapInsetM = invalid;
+        expect(state.configureModelAssemblies(config).ok).toBe(false);
+        expect(state.saveState()).toBe(before);
+      }
+    } finally {
+      state.delete();
+    }
+  });
+
   it.each([1, 2])("cuts the ground wire and optical cable at the authored sockets on pole type %i and preserves the messenger", async (poleTypeId) => {
     const state = createState();
     try {
@@ -2237,17 +2264,31 @@ describe("wire wasm smoke", () => {
             const rotation = new THREE.Euler(rad(m.rotationX), rad(m.rotationY), rad(m.rotationZ), "ZYX");
             const line = parts.filter(p => key === "strain_bead" ? p.info.supplementalKind === 4 :
               p.info.bundleTemplateId === 105 && p.info.kind === 0);
-            for (const socket of assembly.parts[0].sockets.filter(s => ["line_in", "line_out"].includes(s.name))) {
+            const sockets = assembly.parts[0].sockets.filter(s => ["line_in", "line_out"].includes(s.name));
+            expect(sockets).toHaveLength(2);
+            const members = key === "strain_bead" ? 1 :
+              Array.from({ length: state.bundleTemplateCount() }, (_, i) => state.bundleTemplate(i))
+                .find(t => t.id === 105)!.spanVisualAssembly.visualMemberCount;
+            const connected = sockets.flatMap(socket => {
               const world = new THREE.Vector3(socket.positionX, socket.positionY, socket.positionZ).applyEuler(rotation).add(center);
-              expect(line.some(p => [startPoint(p), endPoint(p)].some(end =>
-                world.distanceTo(new THREE.Vector3(...end)) < 1e-6))).toBe(true);
-            }
+              const match = line.filter(p => [startPoint(p), endPoint(p)].some(end =>
+                world.distanceTo(new THREE.Vector3(...end)) < 1e-6));
+              expect(match).toHaveLength(members);
+              return match;
+            });
+            expect(new Set(connected.map(part => part.info.sourceSpanId)).size).toBe(1);
             if (key === "optical_splice") {
-              const above = parts.filter(p => p.info.supplementalKind === 1).some(p =>
-                Array.from({ length: p.info.sampleCount - 1 }, (_, i) =>
-                  pointLineDistance([center.x, center.y, center.z], samplePoint(p.samples, i), samplePoint(p.samples, i + 1)))
-                  .some(gap => gap > 0.10 && gap < 0.5));
-              expect(above).toBe(true);
+              // The messenger (1) stays continuous. The winding (2) stops at the enclosure.
+              const support = parts.filter(p => p.info.supplementalKind === 1 &&
+                p.info.sourceSpanId === connected[0].info.sourceSpanId);
+              expect(support).toHaveLength(1);
+              const [messenger] = support;
+              const axis = new THREE.Vector3(1, 0, 0).applyEuler(rotation);
+              const projection = (point: number[]) => new THREE.Vector3(...point).sub(center).dot(axis);
+              expect(projection(startPoint(messenger)) * projection(endPoint(messenger))).toBeLessThan(0);
+              const gap = Math.min(...Array.from({ length: messenger.info.sampleCount - 1 }, (_, i) =>
+                pointLineDistance([center.x, center.y, center.z], samplePoint(messenger.samples, i), samplePoint(messenger.samples, i + 1))));
+              expect(gap).toBeGreaterThan(messenger.info.wireRadius + connected[0].info.wireRadius);
             }
           }
         }

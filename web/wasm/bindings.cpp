@@ -326,8 +326,10 @@ template <typename T> [[nodiscard]] T property(const val& object, const char* na
   return transform;
 }
 
-[[nodiscard]] city::wire::EditResult<bool> apply_model_bootstrap(CoreState& state,
-                                                                  const val& input) {
+enum class ModelBootstrap { Configure, Restore };
+
+[[nodiscard]] city::wire::EditResult<bool> apply_model_bootstrap(CoreState& state, const val& input,
+                                                                ModelBootstrap mode) {
   city::wire::EditResult<bool> result{};
   CoreState trial = state;
   const val assemblies = input["assemblies"];
@@ -451,6 +453,15 @@ template <typename T> [[nodiscard]] T property(const val& object, const char* na
     bundle_template.support_branch_assembly_id = assembly_id("supportBranchAssemblyId");
     bundle_template.tap_assembly_id = assembly_id("tapAssemblyId");
     bundle_template.outlet_binding_assembly_id = assembly_id("outletBindingAssemblyId");
+    if (mode == ModelBootstrap::Configure) {
+      const auto placement = [&](const char* key, double current) -> double {
+        return assignment[key].isUndefined() ? current : property<double>(assignment, key);
+      };
+      bundle_template.tap_inset_m = placement("tapInsetM", bundle_template.tap_inset_m);
+      bundle_template.inline_min_span_m = placement("inlineMinSpanM", bundle_template.inline_min_span_m);
+      bundle_template.inline_distance_m = placement("inlineDistanceM", bundle_template.inline_distance_m);
+      bundle_template.inline_clearance_m = placement("inlineClearanceM", bundle_template.inline_clearance_m);
+    }
     const auto updated = trial.UpdateBundleTemplate(bundle_template);
     if (!updated.ok) {
       result.error = updated.error;
@@ -919,7 +930,7 @@ private:
 public:
 
   val configure_model_assemblies(const val& input) {
-    const auto configured = apply_model_bootstrap(*state_, input);
+    const auto configured = apply_model_bootstrap(*state_, input, ModelBootstrap::Configure);
     return result_value(configured.ok, configured.error);
   }
 
@@ -1569,7 +1580,7 @@ public:
     if (!loaded.ok) {
       return result_value(false, loaded.error);
     }
-    const auto configured = apply_model_bootstrap(trial, input);
+    const auto configured = apply_model_bootstrap(trial, input, ModelBootstrap::Restore);
     if (!configured.ok) {
       return result_value(false, configured.error);
     }

@@ -383,6 +383,10 @@ std::uint32_t classify_bundle_template_changes(const BundleTemplate& before,
       before.row_fixture_assembly_id != after.row_fixture_assembly_id ||
       before.endpoint_fixture_assembly_id != after.endpoint_fixture_assembly_id ||
       before.inline_assembly_id != after.inline_assembly_id ||
+      before.inline_min_span_m != after.inline_min_span_m ||
+      before.inline_distance_m != after.inline_distance_m ||
+      before.inline_clearance_m != after.inline_clearance_m ||
+      before.tap_inset_m != after.tap_inset_m ||
       before.support_branch_assembly_id != after.support_branch_assembly_id ||
       before.tap_assembly_id != after.tap_assembly_id ||
       before.outlet_binding_assembly_id != after.outlet_binding_assembly_id ||
@@ -562,20 +566,12 @@ EditResult<bool> TemplateMutationService::UpdateCableTemplate(CoreState& state, 
     }
   }
   if (normalized.id == kDefaultSupportWireCableTemplateId) {
-    for (const auto& [bundle_id, span_ids] : state.runtime_.relation_index.spans_by_bundle) {
-      const Bundle* bundle = state.authoritative_.edit_state.bundles.find(bundle_id);
-      if (bundle == nullptr) {
-        continue;
-      }
-      const BundleTemplate* bundle_template = state.find_bundle_template(bundle->bundle_template_id);
-      if (bundle_template == nullptr || !bundle_template->span_visual_assembly.support_path_enabled) {
-        continue;
-      }
-      for (ObjectId span_id : span_ids) {
-        if (target_span_ids.insert(span_id).second) {
-          ordered_target_span_ids.push_back(span_id);
-        }
-      }
+    // Use actual consumers, including ground and grip wires on spans without a messenger.
+    for (const auto& part : state.view().visual_curve_parts().parts) {
+      if (part.supplemental_kind != VisualSupplementalKind::kSupportPath &&
+          part.supplemental_kind != VisualSupplementalKind::kGroundWire &&
+          part.supplemental_kind != VisualSupplementalKind::kGripWire) continue;
+      if (target_span_ids.insert(part.source_span_id).second) ordered_target_span_ids.push_back(part.source_span_id);
     }
   }
   if (decision_change && !ordered_target_span_ids.empty()) {

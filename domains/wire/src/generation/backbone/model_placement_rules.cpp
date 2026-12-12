@@ -34,15 +34,9 @@ std::vector<ModelPlacementRule> placement_rules_from_bundle_template(const Bundl
   return out;
 }
 
-std::optional<InlinePlacement> inline_placement(VisualSupplementalKind carrier, double length_m,
-                                              bool from_end, std::uint64_t seed) {
-  if (carrier == VisualSupplementalKind::kGroundWire) {
-    if (length_m < 4.0) return std::nullopt;
-    return InlinePlacement{0.95, 0.0};
-  }
-  if (carrier == VisualSupplementalKind::kNone && length_m >= 8.0)
-    return InlinePlacement{from_end ? length_m - 2.4 : 2.4, 0.17 + (seed % 120) * 0.001};
-  return std::nullopt;
+std::optional<double> inline_placement(const BundleTemplate& bundle, double length_m, bool from_end) {
+  if (bundle.inline_min_span_m <= 0.0 || length_m < bundle.inline_min_span_m) return std::nullopt;
+  return from_end ? length_m - bundle.inline_distance_m : bundle.inline_distance_m;
 }
 
 std::vector<SpanAnchorFrame> interval_anchor_frames(const Vec3d& start,

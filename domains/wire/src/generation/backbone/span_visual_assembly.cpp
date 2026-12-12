@@ -394,19 +394,11 @@ std::optional<VisualCurvePart> make_support_path(
   support.bundle_template_id = bundle_template.id;
   support.lane_index = member.lane_index;
   support.samples = support_curve.value.sample_points;
-  const auto support_cable_it = state.view().cable_templates().find(kDefaultSupportWireCableTemplateId);
-  if (support_cable_it != state.view().cable_templates().end()) {
-    const CableTemplate& support_cable = support_cable_it->second;
-    support.wire_radius_m = support_cable.outer_diameter_m * 0.5;
-    support.color_rgba = support_cable.color_rgba;
-    support.material_style = support_cable.material_style;
-    support.source_version = std::max(member.source_version, support_cable.version);
-  } else {
-    support.wire_radius_m = member.wire_radius_m;
-    support.color_rgba = member.color_rgba;
-    support.material_style = member.material_style;
-    support.source_version = member.source_version;
-  }
+  support.wire_radius_m = member.wire_radius_m;
+  support.color_rgba = member.color_rgba;
+  support.material_style = member.material_style;
+  support.source_version = member.source_version;
+  apply_support_wire_appearance(state, &support);
   if (bundle_template.support_wire_pole_band_id == 0) {
     separate_support_from_member(&support, settings);
   }
@@ -420,6 +412,23 @@ std::optional<VisualCurvePart> make_support_path(
 }
 
 } // namespace
+
+// The ground wire and the grip that holds a conductor are support-grade wire,
+// not the conductor they run beside.
+void apply_support_wire_appearance(const CoreState& state, VisualCurvePart* part) {
+  const auto it = state.view().cable_templates().find(kDefaultSupportWireCableTemplateId);
+  if (it == state.view().cable_templates().end()) return;
+  part->wire_radius_m = it->second.outer_diameter_m * 0.5;
+  part->color_rgba = it->second.color_rgba;
+  part->material_style = it->second.material_style;
+  part->source_version = std::max(part->source_version, it->second.version);
+}
+
+void append_connection_members(const SpanVisualAssemblyTemplate& settings, const VisualCurvePart& center,
+                               std::vector<VisualCurvePart>* parts) {
+  for (auto& member : make_visual_members(settings, center))
+    parts->push_back(std::move(member));
+}
 
 void apply_span_visual_assemblies(const CoreState& state,
                                   const SpanVisualAssemblyEndpointMap& member_endpoints,
@@ -491,15 +500,13 @@ void apply_span_visual_assemblies(const CoreState& state,
   for (std::size_t part_index = 0; part_index < part_count; ++part_index) {
     VisualCurvePart& part = cache->parts[part_index];
     if (part.kind != VisualCurvePartKind::kNodePatch &&
-        part.kind != VisualCurvePartKind::kLead &&
-        part.kind != VisualCurvePartKind::kJumper) {
+        part.kind != VisualCurvePartKind::kLead) {
       continue;
     }
     const Bundle* bundle = state.view().bundles().find(part.source_bundle_id);
     const auto template_it = bundle == nullptr ? state.view().bundle_templates().end() :
         state.view().bundle_templates().find(bundle->bundle_template_id);
-    if (template_it == state.view().bundle_templates().end() ||
-        template_it->second.category == ConnectionCategory::kHighVoltage) {
+    if (template_it == state.view().bundle_templates().end()) {
       continue;
     }
     const SpanVisualAssemblyTemplate& settings = template_it->second.span_visual_assembly;

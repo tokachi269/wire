@@ -3,7 +3,34 @@
 #include "city/wire/coord_utils.hpp"
 #include "city/wire/workflow_types.hpp"
 
+#include <charconv>
+#include <optional>
+#include <string_view>
+
 namespace city::wire {
+
+struct ConnectionSocket {
+  ConnectionCategory category;
+  std::size_t index;
+};
+
+inline std::optional<ConnectionSocket> connection_socket(std::string_view name) {
+  if (!name.starts_with("connect_")) return std::nullopt;
+  name.remove_prefix(8);
+  const auto split = name.find('_');
+  if (split == name.npos) return std::nullopt;
+  const auto kind = name.substr(0, split);
+  name.remove_prefix(split + 1);
+  std::size_t index{};
+  const auto end = name.data() + name.size();
+  const auto result = std::from_chars(name.data(), end, index);
+  if (result.ec != std::errc{} || result.ptr != end) return std::nullopt;
+  if (kind == "hv") return ConnectionSocket{ConnectionCategory::kHighVoltage, index};
+  if (kind == "lv") return ConnectionSocket{ConnectionCategory::kLowVoltage, index};
+  if (kind == "comm") return ConnectionSocket{ConnectionCategory::kCommunication, index};
+  if (kind == "optical") return ConnectionSocket{ConnectionCategory::kOptical, index};
+  return std::nullopt;
+}
 
 // A single rigid asset in its authored local frame. The line passes through
 // its origin along X. The optional wire socket is where a branch leaves it.
@@ -46,6 +73,10 @@ inline LineFitting line_fitting(const ModelAssemblyTemplate& assembly) {
 
 template<class Assemblies>
 inline const char* lead_fitting_error(const BundleTemplate& bundle, const Assemblies& assemblies) {
+  for (double distance : {bundle.tap_inset_m, bundle.inline_min_span_m, bundle.inline_distance_m,
+                          bundle.inline_clearance_m}) {
+    if (!std::isfinite(distance) || distance < 0.0) return "Fitting distances must be finite and non-negative";
+  }
   for (auto id : {bundle.inline_assembly_id, bundle.tap_assembly_id, bundle.outlet_binding_assembly_id, bundle.support_branch_assembly_id}) {
     if (id == kInvalidModelAssemblyTemplateId) continue;
     const auto it = assemblies.find(id);

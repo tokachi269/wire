@@ -236,8 +236,14 @@ struct VisualCurvePartCache {
   VisualCurvePartStats stats{};
 };
 
+struct PoleDecorationPlacement {
+  ModelAssemblyTemplateId assembly_id = kInvalidModelAssemblyTemplateId;
+  Transformd root{};
+};
+
 struct VisualModelInstanceCache {
   std::vector<VisualModelInstance> instances{};
+  std::unordered_map<ObjectId, PoleDecorationPlacement> pole_decorations{};
 };
 
 struct VisualSettings {

@@ -22,7 +22,7 @@ build-vs18-coretests\domains\wire\Debug\wire_core_tests.exe backbone
 
 Coreの観測可能な動作を変えるときは、変更した挙動ごとに、公開APIから結果を直接検査するケースと[仕様台帳](../../domains/wire/tests/spec_ledger.md)のC番号を照合する。既存ケースで扱う入力・期待結果・検証種別が変わる場合は、同じ変更で該当行を更新する。既存の検証で足りる場合は、そのC番号と確認できる結果をレビューで示す。実モデルの読込やWASMの変換はWeb側で確認する。
 
-登録と台帳の両方から抜けた挙動や、目的欄と実際の検査のずれは、ID照合だけでは分からない。`python tools/architecture_observation.py delta --base <変更前のcommit>` は、Wire Coreに差分があり台帳に差分がない場合に `wire_core_proof_review` を表示する。関連するテストが変更されていても、例えば保存後の値を調べるケースで、設定変更直後の曲線まで検査できるかを確認する。
+登録と台帳の両方から抜けた挙動や、目的欄と実際の検査のずれは、ID照合だけでは分からない。変更前のコミットを指定して `python tools/architecture_observation.py delta --base <commit>` を実行すると、Wire Coreに差分があり台帳に差分がない場合に `wire_core_proof_review` を表示する。関連するテストが変更されていても、例えば保存後の値を調べるケースで、設定変更直後の曲線まで検査できるかを確認する。
 
 `wire_core_tests` は全登録IDと台帳の対応を確認してから、実行したケースのFamilyと実行時の検証種別を照合する。絞り込みで該当が0件なら失敗する。操作×状態の全体照合は全件実行時に行う。
 

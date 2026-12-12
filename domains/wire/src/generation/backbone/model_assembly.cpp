@@ -344,14 +344,18 @@ EditResult<Transformd> resolve_model_part_world_transform(const CoreState& state
   EditResult<Transformd> out{};
   Transformd fitted = part.local_transform;
   Transformd part_root = owner_root;
-  if (part.fit_mode == ModelFitMode::kPoleHeight) {
-    const auto pole_type_it = state.view().pole_types().find(pole.pole_type_id);
-    if (pole_type_it == state.view().pole_types().end() || pole_type_it->second.default_height_m <= kLengthToleranceM) {
-      out.error = "model assembly unsupported: pole height fit requires a valid PoleType default height";
-      return out;
+  if (part.fit_mode == ModelFitMode::kPoleHeight || part.fit_mode == ModelFitMode::kUnitPoleHeight) {
+    double height_scale = pole.height_m;
+    if (part.fit_mode == ModelFitMode::kPoleHeight) {
+      const auto pole_type = state.view().pole_types().find(pole.pole_type_id);
+      if (pole_type == state.view().pole_types().end() || pole_type->second.default_height_m <= kLengthToleranceM) {
+        out.error = "model assembly unsupported: pole height fit requires a valid PoleType default height";
+        return out;
+      }
+      height_scale /= pole_type->second.default_height_m;
     }
-    fitted.position.z *= pole.height_m / pole_type_it->second.default_height_m;
-    fitted.scale.z *= pole.height_m / pole_type_it->second.default_height_m;
+    fitted.position.z *= height_scale;
+    fitted.scale.z *= height_scale;
   } else if (part.fit_mode == ModelFitMode::kPoleRadial) {
     const double radius = state.view().pole_radius_at_height_m(pole, placement_height_m);
     part_root.position = LocalPointToWorld(frame, {0.0, 0.0, placement_height_m});

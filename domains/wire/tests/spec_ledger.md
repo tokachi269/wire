@@ -137,7 +137,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C309 | Behavior | Symptom | CommunicationPoleのcommunication / optical既定bandは中央sideを保つ | `legacy_unclassified` | CommunicationPoleの既定bandが再びleft/rightに戻り、光ケーブルや通信ケーブルがpole配置で左右へ逃げる回帰防止 |
 | C310 | Behavior | Symptom | defaultテンプレートはoptical-with-supportの分岐typeを登録しない | `legacy_unclassified` | opticalだけ支持線有無でbundle typeが分かれてviewer上のtypeが増える回帰防止 |
 | C313 | Behavior | Symptom | CommunicationPoleの高圧・低圧・引込・通信・光の中心高は順に11.15・8.87・6.75・6.10・5.80 m。各段の横中心と広がりも検査する | `presence` `oracle` | 種別ごとにCoreの既定配置を照合する |
-| C783 | Behavior | Authority | Core初期状態でたるみが有効、CommunicationPoleは11.35 m、高圧・低圧・通信・光・引込の外径は順に24・20・16・12・16 mm | `presence` `oracle` | viewerを介さず既定値を検査する。Web起動時の書き換えの有無はこのテストの対象外 |
+| C783 | Behavior | Authority | Core初期状態でたるみが有効、両標準柱の高さは12.35 m、高圧・低圧・通信・光・引込の外径は順に24・20・16・12・16 mm | `presence` `oracle` | viewerを介さず既定値を検査する。Web起動時の書き換えの有無はこのテストの対象外 |
 | C784 | SourceGuard | Boundary | fixture placement planは操作単位で完全構築し、対象外memberを0 offsetで補わない | `source_guard` | fixture plan構築がaffected span数やendpoint port数に比例して全キャッシュ走査を繰り返す、または操作対象外memberを0 offsetで黙って平均へ混ぜる回帰防止 |
 | C357 | Behavior | Invariant | cable decision更新はbackbone出力をregenerateする | `legacy_unclassified` | decision変更をstale成功や未再導出にしない |
 | C368 | Behavior | Invariant | backbone milestone 1は単純line sliceを生成する | `anchor` `oracle` `presence` | v2が入口で最小縦スライスを通せない回帰防止 |
@@ -613,7 +613,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C865 | Behavior | Invariant | 保存済みplacementからのmember断面はderived rebuildとsave/loadで同一で、Opticalも同じlogical-span packingから3 member・support・helixを生成し、member外周を共有helix containment内へ保つ | `legacy_unclassified` | rebuild/load時reroll、Communication/Opticalの断面処理分裂、helix外へのmember離脱を防ぐ |
 | C895 | Behavior | Differential | Webで公開するDensity 5xとHeight/Lateral spreadの全域はresolverが通常specへ解決でき、既存variationへatomic Applyすると本数および各spread由来のconcrete placementが変化する | `differential` `presence` `anchor` | 選択可能なcontrolがunsupportedになり、またはdescriptorだけ変わってconcrete placementへ反映されない回帰を防ぐ |
 | C896 | Behavior | Invariant | Coreはsag済みVisualCurvePartとhelix axis/resolved radiusだけを決定し、asset catalogを知らずにrebuild/save-loadで同じcurve意味論を維持する | `oracle` `differential` `presence` | asset presentation decisionのCore逆流、helix幾何semanticの欠落、GLB導入によるlogical topology変化を防ぐ |
-| C897 | Behavior | Invariant | 玉碍子の両口で地線を置換し、外すと同じ支持点間が連続する。高圧本線・細い引留線・両端で本線に接するジャンパーは維持する | `oracle` `presence` `anchor` `differential` | 玉碍子の指定で別の線の生成や端点まで変わる回帰を検出する |
+| C897 | Behavior | Invariant | 玉碍子の両口で地線を置換し、外すと両柱の実際の高さに置いた支持点間が連続する。高圧本線・細い引留線・両端で本線に接するジャンパーは維持する | `oracle` `presence` `anchor` `differential` | 柱頂の取付高さのずれや、玉碍子の指定で別の線の生成・端点が変わる回帰を検出する |
 | C898 | Behavior | Invariant | 接続部のふくらみ変更はジャンパーに作用し、本線のたるみと引留位置を保つ。剛性と曲げ半径が形に反映され、再読込で再現する。負値・NaNのふくらみは拒否し、正本と経路を保つ | `oracle` `presence` `anchor` `differential` | 設定だけが保存され形状に効かない回帰、本線への波及、継ぎ目のずれを検出する |
 | C899 | Behavior | Invariant | 光ケーブルの各線がクロージャの両口につながり支持線は連続する。遠方の分岐では保持し、近傍の分岐で外す。その後に遠方の枝を足しても復活しない。ケーブルと支持線の接続先および履歴復元を照合する | `oracle` `presence` `anchor` `differential` | クランプへの誤接続、分岐編集直後と全量再導出の不一致を検出する |
 | C900 | Behavior | Invariant | 機器の高圧端子は別相の本線上、引留より径間側の金具へ対応する支持点を経てつながる。低圧は別Bundleを識別し、共通出口には結束具を一個置く。単独出口への編集で外れる | `oracle` `presence` `anchor` `differential` | 端点への吸い付き、別相・別束の取り違え、機器編集後も残る結束具を検出する |

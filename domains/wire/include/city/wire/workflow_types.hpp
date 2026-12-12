@@ -88,6 +88,8 @@ enum class ModelFitMode : std::uint8_t {
   kPoleRadial = 2,
   // Place the part root on the pole surface toward the endpoint fixture root.
   kPoleSurface = 3,
+  // Local Z is authored for one metre of visible pole height.
+  kUnitPoleHeight = 4,
 };
 
 struct ModelAssemblySocket {

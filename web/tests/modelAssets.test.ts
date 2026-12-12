@@ -131,14 +131,13 @@ describe("model asset cache", () => {
         radiusBaseM: pole.radialReferenceM, radiusTopM: pole.radialTopM
       },
       {
-        poleTypeId: 2, assemblyId: 9205,
+        poleTypeId: 2, assemblyId: 9201,
         radiusBaseM: pole.radialReferenceM, radiusTopM: pole.radialTopM
       }
     ]);
     const distributionPole = bootstrap.assemblies.find((assembly) => assembly.id === 9201)!;
-    const communicationPole = bootstrap.assemblies.find((assembly) => assembly.id === 9205)!;
-    expect(distributionPole.parts[0].localTransform.scaleZ).toBeCloseTo(1.235, 12);
-    expect(communicationPole.parts[0].localTransform.scaleZ).toBeCloseTo(1.135, 12);
+    expect(distributionPole.parts.map((p) => p.modelKey)).toEqual(["pole_body", "ground_peak"]);
+    expect(distributionPole.parts[0].localTransform.scaleZ * pole.adapter.visibleLengthM!).toBeCloseTo(1, 12);
     expect(bootstrap.bundleAssignments).toContainEqual({
       bundleTemplateId: 102,
       rowAssemblyId: 9207,

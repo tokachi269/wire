@@ -581,10 +581,9 @@ export function buildDefaultModelBootstrap(
       poleGroundRadius <= 0 || poleTopRadius <= 0 || poleTopRadius > poleGroundRadius) {
     throw new Error("Pole adapter requires a valid measured radial profile");
   }
-  const distributionPoleTransform = identityTransform();
-  distributionPoleTransform.scaleZ = 12.35 / poleVisibleLength;
-  const communicationPoleTransform = identityTransform();
-  communicationPoleTransform.scaleZ = 11.35 / poleVisibleLength;
+  const unitPoleHeight = 4;
+  const poleTransform = identityTransform();
+  poleTransform.scaleZ = 1 / poleVisibleLength;
   const beltInnerRadius = belt.radialReferenceM;
   if (beltInnerRadius === null || !Number.isFinite(beltInnerRadius) || beltInnerRadius <= 0) {
     throw new Error("Belt adapter requires a positive measured inner radius");
@@ -623,12 +622,13 @@ export function buildDefaultModelBootstrap(
   transformerTransform.positionZ = TRANSFORMER_MOUNT_HEIGHT_M;
 
   const peakTransform = identityTransform();
-  peakTransform.positionZ = 12.35;
+  peakTransform.positionZ = 1;
+  // The peak GLB has its authored vertical size on the standard 12.35 m pole.
+  peakTransform.scaleZ = 1 / 12.35;
   const poleAssemblyId = 9201;
   const hvRowAssemblyId = 9202;
   const hvEndpointAssemblyId = 9203;
   const communicationEndpointAssemblyId = 9204;
-  const communicationPoleAssemblyId = 9205;
   const lowVoltageEndpointAssemblyId = 9206;
   const beltRowAssemblyId = 9207;
   const poleTransformerAssemblyId = 9208;
@@ -656,7 +656,10 @@ export function buildDefaultModelBootstrap(
       },
       {
         id: poleAssemblyId,
-        parts: [part(pole, 1, 1, distributionPoleTransform), part(assets.groundPeak, 2, 1, peakTransform, assets.groundPeak.sockets)],
+        parts: [
+          part(pole, 1, unitPoleHeight, poleTransform),
+          part(assets.groundPeak, 2, unitPoleHeight, peakTransform, assets.groundPeak.sockets)
+        ],
         wireSocket: null
       },
       {
@@ -685,11 +688,6 @@ export function buildDefaultModelBootstrap(
         wireSocket: { partId: 1, socketName: "wire" }
       },
       {
-        id: communicationPoleAssemblyId,
-        parts: [part(pole, 1, 1, communicationPoleTransform)],
-        wireSocket: null
-      },
-      {
         id: lowVoltageEndpointAssemblyId,
         parts: [
           part(
@@ -712,16 +710,10 @@ export function buildDefaultModelBootstrap(
         wireSocket: null
       }
     ],
-    poleAssignments: [
-      {
-        poleTypeId: 1, assemblyId: poleAssemblyId,
-        radiusBaseM: poleGroundRadius, radiusTopM: poleTopRadius
-      },
-      {
-        poleTypeId: 2, assemblyId: communicationPoleAssemblyId,
-        radiusBaseM: poleGroundRadius, radiusTopM: poleTopRadius
-      }
-    ],
+    poleAssignments: [1, 2].map(poleTypeId => ({
+      poleTypeId, assemblyId: poleAssemblyId,
+      radiusBaseM: poleGroundRadius, radiusTopM: poleTopRadius
+    })),
     bundleAssignments: [
       {
         bundleTemplateId: 101,

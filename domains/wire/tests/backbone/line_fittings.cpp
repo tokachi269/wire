@@ -50,8 +50,10 @@ bool make_hv_corner(CoreState& state) {
   eye.wire_socket = AssemblySocketRef{1, "wire"};
   WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(eye).ok, "install HV endpoint");
   WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(line_part(inline_id, "bead")).ok, "install ground bead");
-  WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(rigid_part(support_id, "peak", {{"peak_tip", {0, 0, 12}}})).ok,
-                   "install ground wire support");
+  auto peak = rigid_part(support_id, "peak", {{"peak_tip", {0, 0, 0}}});
+  peak.parts.front().fit_mode = ModelFitMode::kUnitPoleHeight;
+  peak.parts.front().local_transform.position.z = 1;
+  WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(peak).ok, "install ground wire support");
   auto pole = state.view().pole_types().at(spec.pole_type_id);
   pole.pole_visual_assembly_id = support_id;
   WIRE_TEST_EXPECT(state.UpdatePoleTypeDefinition(pole).ok, "assign peak to pole");
@@ -181,6 +183,13 @@ bool C897_backbone_grips_and_ground_wire_are_independent_of_bead() {
   const auto& after = state.view().visual_curve_parts().parts;
   const auto continuous = select(after, Kind::kSupplemental, Detail::kGroundWire);
   WIRE_TEST_EXPECT_PRESENCE(continuous.size() == 2, "each edge keeps one unbroken ground wire without the bead");
+  const auto& poles = state.view().edit_state().poles.items();
+  const auto at_pole_top = [&](const Vec3d& point) {
+    return std::ranges::any_of(poles, [&](const Pole& pole) {
+      const auto frame = BuildPoleFrame(pole.world_transform, 0);
+      return almost_equal(point, LocalPointToWorld(frame, {0, 0, pole.height_m}));
+    });
+  };
   for (const auto& wire : continuous) {
     auto split = select(ground, Kind::kSupplemental, Detail::kGroundWire, wire.source_span_id);
     std::ranges::sort(split, {}, &VisualCurvePart::piece_index);
@@ -188,6 +197,8 @@ bool C897_backbone_grips_and_ground_wire_are_independent_of_bead() {
                             almost_equal(wire.samples.front(), split.front().samples.front()) &&
                             almost_equal(wire.samples.back(), split.back().samples.back()),
                             "removing the bead must preserve both ground supports");
+    WIRE_TEST_EXPECT_ORACLE(at_pole_top(wire.samples.front()) && at_pole_top(wire.samples.back()),
+                            "ground wire supports must follow the actual pole tops");
   }
   WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(select(before, Kind::kEdgeBody), select(after, Kind::kEdgeBody)) &&
       same_routes(select(before, Kind::kJumper), select(after, Kind::kJumper)) &&

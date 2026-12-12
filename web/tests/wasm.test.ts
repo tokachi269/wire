@@ -2213,7 +2213,7 @@ describe("wire wasm smoke", () => {
     runState.delete();
   });
 
-  it("cuts the ground wire and optical cable at the authored sockets and preserves the messenger", async () => {
+  it.each([1, 2])("cuts the ground wire and optical cable at the authored sockets on pole type %i and preserves the messenger", async (poleTypeId) => {
     const state = createState();
     try {
       const config = await productionLikeModelBootstrap();
@@ -2222,7 +2222,7 @@ describe("wire wasm smoke", () => {
         { id: 1, bundleTemplateId: 101, count: 3, explicit: true, height: 11.15, offset: 0, spacing: 0.62 },
         { id: 2, bundleTemplateId: 105, count: 1, explicit: true, height: 7.4, offset: -0.22, spacing: 0.2 }
       ];
-      expect(state.generatePlacements(new Float64Array([0, 0, 0, 18, 0, 0, 8, 5, 0]), rows, 0, 1, 0, 0, []).ok).toBe(true);
+      expect(state.generatePlacements(new Float64Array([0, 0, 0, 18, 0, 0, 8, 5, 0]), rows, 0, poleTypeId, 0, 0, []).ok).toBe(true);
       const verify = () => {
         const parts = visualParts(state);
         const models = state.visualScene().models;
@@ -2297,6 +2297,40 @@ describe("wire wasm smoke", () => {
       }
     } finally {
       state.delete();
+    }
+  });
+
+  it("restores a saved communication profile at its own height with the current pole top", async () => {
+    const saved = createState(), restored = createState();
+    try {
+      const config = await productionLikeModelBootstrap();
+      const older = structuredClone(config);
+      // Older saves assigned the same fittings but carried no placement distances.
+      const { bundleTemplateId, rowAssemblyId, endpointAssemblyId, inlineAssemblyId, tapAssemblyId } =
+        older.bundleAssignments.find(row => row.bundleTemplateId === 101)!;
+      older.bundleAssignments = [{ bundleTemplateId, rowAssemblyId, endpointAssemblyId, inlineAssemblyId, tapAssemblyId }];
+      const comm = older.poleAssignments.find(p => p.poleTypeId === 2)!;
+      const body = structuredClone(older.assemblies.find(a => a.id === comm.assemblyId)!.parts[0]);
+      body.fitMode = 1;
+      body.localTransform.scaleZ = 11.35 / 10;
+      comm.assemblyId = 9205;
+      older.assemblies.push({ id: comm.assemblyId, parts: [body], wireSocket: null });
+      const profile = Array.from({ length: saved.poleTemplateCount() }, (_, i) => saved.poleTemplate(i))
+        .find(p => p.id === 2)!;
+      expect(saved.updatePoleTemplate({ ...profile, defaultHeight: 11.35 }).ok).toBe(true);
+      expect(saved.configureModelAssemblies(older).ok).toBe(true);
+      expect(saved.generate(new Float64Array([0, 0, 0, 20, 0, 0]), [101], 0, 2, [0], 0, 0, []).ok).toBe(true);
+      expect(saved.visualScene().models.some(m => m.modelKey === "ground_peak")).toBe(false);
+      const result = restored.loadStateWithModels(saved.saveState(), config);
+      expect(result.ok, result.error).toBe(true);
+      const peaks = restored.visualScene().models.filter(m => m.modelKey === "ground_peak");
+      expect(peaks).toHaveLength(2);
+      for (const peak of peaks) expect(peak.positionZ).toBeCloseTo(11.35, 8);
+      expect(restored.pole(0).height).toBeCloseTo(11.35, 8);
+      expect(restored.visualScene().models.some(m => m.modelKey === "strain_bead")).toBe(true);
+    } finally {
+      saved.delete();
+      restored.delete();
     }
   });
 

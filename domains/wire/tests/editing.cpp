@@ -410,7 +410,10 @@ bool test_core_defaults_own_viewer_startup_semantics() {
                           almost_equal(comm->outer_diameter_m, 0.016, 1e-12) &&
                           almost_equal(optical->outer_diameter_m, 0.012, 1e-12) &&
                           almost_equal(drop->outer_diameter_m, 0.016, 1e-12), "default cable diameters");
-  WIRE_TEST_EXPECT_ORACLE(almost_equal(pole_type->default_height_m, 11.35, 1e-12), "CommunicationPole height");
+  const auto distribution = find_pole_type_by_name(state, "DistributionPole");
+  WIRE_TEST_EXPECT_PRESENCE(distribution.has_value(), "missing DistributionPole profile");
+  WIRE_TEST_EXPECT_ORACLE(almost_equal(pole_type->default_height_m, 12.35, 1e-12) &&
+                          almost_equal(distribution->default_height_m, 12.35, 1e-12), "standard pole heights");
   return true;
 }
 

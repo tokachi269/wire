@@ -95,7 +95,7 @@ void CoreState::register_default_pole_types() {
   comm.id = kCommunicationPoleType;
   comm.name = "CommunicationPole";
   comm.description = "Communication-first pole";
-  comm.default_height_m = 11.35;
+  comm.default_height_m = dist.default_height_m;
   comm.port_bands = {
       make_band(600, ConnectionCategory::kCommunication, -0.55, 6.10, 2, SlotSide::kCenter, SlotRole::kTrunkPreferred, 34,
                 0.26, false, 0.0, 0.5, BandOverflowPolicy::kConstrainedFallback),

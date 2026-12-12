@@ -147,7 +147,7 @@ preflightを増やしたことを理由に本状態直接変更へ戻すこと�
 
 差分別のmigration操作は作らず、対応範囲はシナリオ単位で拡張する。操作固有のsupported/unsupportedと識別情報保持は[`backbone_operation_semantics.md`](backbone_operation_semantics.md)を正本とする。
 
-`DeriveGeneratedSpanOutputs()`は保存済みrules / layout source / `SavedBackboneGraph` bindingからlayout、geom、drawを再導出する入口である。topology、continuity、port識別情報を再判断してはいけない。
+`DeriveGeneratedSpanOutputs()`は保存済みrules / layout source / `SavedBackboneGraph` bindingからlayout、geom、drawを再導出する入口である。topology、continuity、port識別情報を再判断してはいけない。単一径間の再導出にも既存の径間更新経路を使う。手動Attachmentの追加を反映したときは、同じ更新で区間の表示・非表示と自動配置を再評価する。
 
 row/fixture/patch/jumperは保存表現を読まず、continuityと現在幾何から再導出する。
 

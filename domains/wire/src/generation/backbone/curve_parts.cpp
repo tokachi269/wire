@@ -1133,13 +1133,23 @@ void set_path(VisualCurvePart &part, std::vector<Vec3d> points) {
 // cut back far enough for the join to meet them squarely.
 constexpr double kInlineJoinM = 0.025;
 
+// A displayed member may already be trimmed or offset. Compare on its bound
+// source curve, in the same arc-length coordinates as the saved intervals.
+bool overlaps_hidden_interval(const DetailCurve& source, const LineFitting& fit, const Vec3d& point) {
+  if (source.hidden_intervals.empty()) return false;
+  const auto cut = attachment_interval(source.Length(), distance_on_path(source.sample_points, point),
+                                       fit.entry->local_position, fit.exit->local_position);
+  return std::ranges::any_of(source.hidden_intervals, [&](const auto& used) {
+    return attachment_intervals_overlap(used, cut);
+  });
+}
+
 // Place one derived Attachment on its displayed carrier. The messenger stays
 // continuous. All optical members enter the same enclosure below it.
-void insert_inline_attachment(const LineFitting &fit, const std::vector<VisualCurvePart *> &members, double at,
+void insert_inline_attachment(const LineFitting &fit, const std::vector<VisualCurvePart *> &members, const path_sample& axis,
                               const CableTemplate& cable, ModelAssemblyTemplateId template_id,
                               std::vector<VisualCurvePart> &extra) {
   auto &carrier = *members.front();
-  auto axis = sample_at_distance(carrier.samples, at);
   auto pose =
       place_line_model(*fit.part, axis.point, axis.tangent, WorldUp(),
                        "inline:" + std::to_string(carrier.source_span_id) + ":" + std::to_string(template_id));
@@ -1188,7 +1198,8 @@ void insert_inline_attachment(const LineFitting &fit, const std::vector<VisualCu
 using GripSeats = std::unordered_map<ObjectId, std::vector<path_sample>>;
 
 GripSeats add_span_equipment(const CoreState& state, const std::vector<curve_endpoint_ref>& endpoints,
-                             const Takeoffs& takeoffs, VisualCurvePartCache& cache) {
+                             const std::vector<DetailCurve>& source_curves, const Takeoffs& takeoffs,
+                             VisualCurvePartCache& cache) {
   GripSeats seats;
   std::unordered_set<ObjectId> suspended;
   std::map<ObjectId, std::vector<VisualCurvePart *>> carriers;
@@ -1234,15 +1245,18 @@ GripSeats add_span_equipment(const CoreState& state, const std::vector<curve_end
       const auto& carrier = *members.front();
       const auto place = inline_placement(tpl, PolylineLength(carrier.samples), from_end);
       if (!place) return;
+      const auto anchor = sample_at_distance(carrier.samples, *place);
+      // The ground wire shares the span ID, but not the conductor's cuts.
+      if (carrier.kind == VisualCurvePartKind::kEdgeBody &&
+          overlaps_hidden_interval(source_curves.at(ep.source_curve_index), fit, anchor.point)) return;
       const auto nearby = takeoffs.find(carrier.source_span_id);
       const double clear = tpl.inline_clearance_m;
       if (clear > 0 && nearby != takeoffs.end()) {
-        const auto anchor = sample_at_distance(carrier.samples, *place);
         if (std::ranges::any_of(nearby->second, [&](const Vec3d& p) {
               return DistanceSquared(p, anchor.point) < clear * clear;
             })) return;
       }
-      insert_inline_attachment(fit, members, *place, state.view().cable_templates().at(tpl.cable_template_id),
+      insert_inline_attachment(fit, members, anchor, state.view().cable_templates().at(tpl.cable_template_id),
                                tpl.inline_assembly_id, extra);
     };
     if (tpl.category != ConnectionCategory::kHighVoltage) {
@@ -2168,7 +2182,7 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
       made.model_instances.instances.empty() ? state.view().visual_model_instances()
                                              : made.model_instances,
       &out);
-  const auto seats = add_span_equipment(state, endpoints, takeoffs, out);
+  const auto seats = add_span_equipment(state, endpoints, source_curves, takeoffs, out);
   std::vector<ObjectId> emitted_jumper_ports{};
   for (const curve_endpoint_ref& endpoint : endpoints) {
     if (endpoint.port_id == kInvalidObjectId || endpoint.jumper_peer_port_id == kInvalidObjectId ||

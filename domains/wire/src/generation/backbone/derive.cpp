@@ -18,105 +18,15 @@
 namespace city::wire {
 
 EditResult<bool> CoreState::DeriveGeneratedSpanOutputs(ObjectId span_id) {
-  EditResult<bool> out{};
-  const Span* span = authoritative_.edit_state.spans.find(span_id);
-  if (span == nullptr) {
-    out.error = "backbone internal: backbone derive: span not found";
-    return out;
+  // Use the same layout, curve and display refresh as a span edit. An attachment
+  // can change the visible cuts even when neither endpoint has moved.
+  const auto plan = make_update_plan({UpdateKind::kReposition, UpdateTargetKind::kSpan, span_id});
+  if (!plan.ok) {
+    EditResult<bool> result{};
+    result.error = plan.error;
+    return result;
   }
-  const SpanLayoutRulesView rule_view = runtime_.cache_state.span_layout_cache.rules_view(span_id);
-  if (!rule_view.has_rule()) {
-    out.error = "backbone internal: backbone derive: span layout rule not found";
-    return out;
-  }
-  SpanLayoutRule rule = *rule_view.rule;
-  auto hydrate_grouped_endpoint = [&](EndpointLayoutRule* endpoint) {
-    if (endpoint == nullptr || !UsesAuthoritativeGroupedLoweredSupport(endpoint->semantic)) {
-      return;
-    }
-    const LoweredSupportGroupKey key = LoweredSupportGroupKeyFromDecision(endpoint->semantic);
-    const auto group_it = runtime_.cache_state.span_layout_cache.support_groups.decision.by_key.find(key);
-    if (group_it == runtime_.cache_state.span_layout_cache.support_groups.decision.by_key.end()) {
-      return;
-    }
-    const SupportGroupDecision& group = group_it->second;
-    CopyLayoutSemantic(endpoint->semantic, group);
-    endpoint->side = group.side;
-    endpoint->origin = group.origin;
-    endpoint->order_decision_policy = group.order_decision_policy;
-    endpoint->order_decision_choice = group.order_decision_choice;
-    endpoint->order_decision_choice_reason = group.order_decision_choice_reason;
-    endpoint->chosen_side = group.chosen_side;
-    endpoint->used_junction_pair_side_assignment = group.used_junction_pair_side_assignment;
-  };
-  hydrate_grouped_endpoint(&rule.start);
-  hydrate_grouped_endpoint(&rule.end);
-  const SpanRuntimeState* runtime = find_span_runtime_state(span_id);
-  std::vector<SpanLayoutRule> plan_rules{};
-  plan_rules.reserve(runtime_.cache_state.span_layout_cache.records_by_span.size());
-  bool found_plan_rule = false;
-  std::vector<ObjectId> cached_span_ids{};
-  cached_span_ids.reserve(runtime_.cache_state.span_layout_cache.records_by_span.size());
-  for (const auto& [cached_span_id, record] : runtime_.cache_state.span_layout_cache.records_by_span) {
-    const SpanLayoutRule* cached_rule = record.span_layout_rule();
-    if (cached_rule == nullptr) {
-      continue;
-    }
-    cached_span_ids.push_back(cached_span_id);
-  }
-  std::sort(cached_span_ids.begin(), cached_span_ids.end());
-  for (ObjectId cached_span_id : cached_span_ids) {
-    const auto record_it = runtime_.cache_state.span_layout_cache.records_by_span.find(cached_span_id);
-    if (record_it == runtime_.cache_state.span_layout_cache.records_by_span.end()) {
-      continue;
-    }
-    const SpanLayoutRule* cached_rule = record_it->second.span_layout_rule();
-    if (cached_rule == nullptr) {
-      continue;
-    }
-    SpanLayoutRule plan_rule = cached_span_id == span_id ? rule : *cached_rule;
-    hydrate_grouped_endpoint(&plan_rule.start);
-    hydrate_grouped_endpoint(&plan_rule.end);
-    found_plan_rule = found_plan_rule || cached_span_id == span_id;
-    plan_rules.push_back(std::move(plan_rule));
-  }
-  if (!found_plan_rule) {
-    plan_rules.push_back(rule);
-  }
-  EditResult<generation::backbone::FixturePlacementPlanByPort> fixture_plan =
-      generation::backbone::fixture_placement_plan_from_rules(*this, plan_rules);
-  if (!fixture_plan.ok) {
-    out.error = fixture_plan.error;
-    return out;
-  }
-  const auto endpoint_resolver = [&](const EndpointLayoutRule& endpoint) {
-    return generation::backbone::resolve_span_layout_endpoint(
-        *this, authoritative_.edit_state, endpoint, &fixture_plan.value);
-  };
-  EditResult<SpanLayoutEntry> layout = generation::backbone::derive_span_layout(
-      rule, endpoint_resolver, (runtime == nullptr) ? 0 : runtime->data_version);
-  if (!layout.ok) {
-    out.error = layout.error;
-    return out;
-  }
-
-  EditResult<DetailCurve> curve = generation::backbone::make_curve(*this, span_id, layout.value);
-  if (!curve.ok) {
-    out.error = curve.error;
-    return out;
-  }
-  BoundsCacheEntry bounds = generation::backbone::bounds(curve.value, layout.value.source_version);
-  SpanVisualCacheEntry visual = generation::backbone::visual(authoritative_.visual_settings, layout.value);
-  SpanRenderCacheEntry render = generation::backbone::render(*this, span_id, curve.value);
-
-  cache_span_layout(std::move(layout.value));
-  cache_span_curve(span_id, std::move(curve.value));
-  cache_span_bounds(span_id, std::move(bounds));
-  cache_span_visual(span_id, std::move(visual));
-  cache_span_render(span_id, std::move(render));
-  out.value = true;
-  out.ok = true;
-  return out;
+  return execute_update_plan(plan.value);
 }
 
 EditResult<bool> CoreState::derive_generated_span_shape_outputs(ObjectId span_id) {

@@ -488,6 +488,7 @@ bool C899_backbone_optical_splice_yields_only_to_a_bound_takeoff();
 bool C901_fitting_placement_is_atomic_and_persistent();
 bool C902_support_style_follows_actual_consumers();
 bool C903_display_members_retain_grips_and_joints();
+bool C904_saved_line_intervals_take_priority_over_automatic_fittings();
 bool C900_backbone_device_leads_follow_bound_members_and_authored_outlets();
 bool C803_model_mount_graph_resolves_depth_four_chain();
 bool C804_model_placement_rules_adapt_legacy_fields_and_interval_anchors();

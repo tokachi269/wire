@@ -306,7 +306,8 @@ EditResult<UpdatePlan> CoreState::make_update_plan(UpdateRequest request) const 
     break;
   }
   case UpdateTargetKind::kSpan:
-    add_unique(&plan.affected.spans, request.target_id);
+    // The requested span is mandatory. Keep even an invalid ID for the validation below.
+    plan.affected.spans.push_back(request.target_id);
     if (const auto edge_bundle_it = runtime_.backbone_index.span_edge_bundle.find(request.target_id);
         edge_bundle_it != runtime_.backbone_index.span_edge_bundle.end()) {
       const ObjectId edge_bundle_id = edge_bundle_it->second;

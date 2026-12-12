@@ -2291,7 +2291,9 @@ bool C793_backbone_derive_uses_canonical_rule_order_and_lookup() {
       !function_body(cpp, "EditResult<bool> CoreState::execute_update_plan", &update_body)) {
     return false;
   }
-  return contains_text(direct_body, "std::sort(cached_span_ids.begin(), cached_span_ids.end())") &&
+  return contains_text(direct_body, "UpdateKind::kReposition, UpdateTargetKind::kSpan, span_id") &&
+         contains_text(direct_body, "return execute_update_plan(") &&
+         !contains_text(direct_body, "fixture_placement_plan_from_rules") &&
          contains_text(update_body, "std::sort(cached_span_ids.begin(), cached_span_ids.end())") &&
          contains_text(update_body, "reposition_rules_by_span.emplace(rule.span_id, &rule)") &&
          contains_text(update_body, "reposition_rules_by_span.find(span_id)") &&

@@ -2,6 +2,7 @@
 
 #include "city/wire/span_layout_types.hpp"
 #include "city/wire/detail_curve.hpp"
+#include "city/wire/support/numeric_tolerances.hpp"
 #include <algorithm>
 
 namespace city::wire {
@@ -12,6 +13,10 @@ inline CurveLengthInterval attachment_interval(double length, double center_m, c
   const double center = std::clamp(center_m, 0.0, length);
   return {std::clamp(center + std::min(a.x, b.x), 0.0, length),
           std::clamp(center + std::max(a.x, b.x), 0.0, length)};
+}
+
+inline bool attachment_intervals_overlap(const CurveLengthInterval& a, const CurveLengthInterval& b) {
+  return std::min(a.end_m, b.end_m) - std::max(a.start_m, b.start_m) > kGeometryToleranceM;
 }
 
 struct Bundle;

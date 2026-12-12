@@ -924,7 +924,9 @@ ValidationResult CoreState::Validate() const {
     if (port_a == nullptr || port_b == nullptr) {
       continue;
     }
-    const double span_length_m = Length(port_b->world_position - port_a->world_position);
+    // Only spans that have not been derived yet lack an arc-length table.
+    const auto* curve = find_curve_cache(span_id);
+    const double span_length_m = curve ? curve->detail.Length() : Length(port_b->world_position - port_a->world_position);
     std::vector<std::pair<CurveLengthInterval, ObjectId>> intervals{};
     for (ObjectId attachment_id : attachment_ids) {
       const Attachment* attachment = edit_state.attachments.find(attachment_id);
@@ -944,7 +946,7 @@ ValidationResult CoreState::Validate() const {
       return a.first.start_m < b.first.start_m;
     });
     for (std::size_t i = 1; i < intervals.size(); ++i) {
-      if (intervals[i].first.start_m < intervals[i - 1].first.end_m - kGeometryToleranceM) {
+      if (attachment_intervals_overlap(intervals[i - 1].first, intervals[i].first)) {
         result.issues.push_back({ValidationSeverity::kError, "AttachmentReplacementIntervalOverlap",
                                  "Replacement attachment intervals on one span must not overlap",
                                  intervals[i].second});

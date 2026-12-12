@@ -383,7 +383,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C606 | Behavior | Boundary | SavedBackboneResultはsaved ownerless nodeを説明する | `legacy_unclassified` | backbone saved ownerless topologyがpublic queryから見えず旧観測API経由の実用確認ができない回帰防止 |
 | C609 | Behavior | Boundary | 通常のbendはlowering intentを作らない | `legacy_unclassified` | route bendをbranch/cross conflictと誤認してloweringする回帰防止 |
 | C610 | Behavior | Boundary | row conflictは許可されたbundleのjunction endpointだけをoffsetする | `legacy_unclassified` | pair idをrow idとして扱う、またはmulti-row nodeの全bundle/全endpointを下げる回帰防止 |
-| C611 | Behavior | Boundary | backbone direct deriveはsaved ruleからspan outputsを復元する | `legacy_unclassified` | post-edit/rederiveが`Commit(run_recalc)`やsupport-layout materializationに戻る回帰防止 |
+| C611 | Behavior | Boundary | 単一径間の再導出は無効IDを拒否し、指定した径間の出力を保存済みの規則から復元する | `oracle` | post-edit/rederiveが`Commit(run_recalc)`やsupport-layout materializationに戻る回帰防止 |
 | C612 | SourceGuard | Boundary | backbone direct deriveはrecalc/materialization経路を呼ばない | `source_guard` | direct derive entrypointが名前だけで内部はrecalc wrapperになる回帰防止 |
 | C613 | Behavior | Boundary | backbone port editはCommitなしでgenerated span outputsを再導出する | `legacy_unclassified` | viewer normal pathがport edit後の表示更新を`Commit(run_recalc)`に依存する回帰防止 |
 | C614 | Behavior | Boundary | backbone update planは4分類だけを使う | `legacy_unclassified` | setterやderive側が操作名別dirty enumを増やす回帰防止 |
@@ -509,7 +509,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C679 | Behavior | Invariant | 使用中AttachmentTemplateの幾何差分はcurveを再導出する | `legacy_unclassified` | モデル再読込のsocket位置変更が全拒否され、手動で置いたattachmentの曲線がstaleになる回帰を防ぐ |
 | C680 | Behavior | Boundary | 使用中AttachmentTemplateの構造差分は状態変更前に拒否する | `legacy_unclassified` | socket識別情報変更を幾何更新として通し、既存attachmentの接続意味を壊す回帰を防ぐ |
 | C681 | Behavior | Invariant | path無しReplaceはhidden intervalのみ生成する | `legacy_unclassified` | モデル本体が区間を埋める前提のattachmentをinternal path必須に戻す回帰を防ぐ |
-| C682 | Behavior | Boundary | 同一spanのreplaced interval重複はErrorとする | `legacy_unclassified` | 置換区間同士が重なって線の可視区間が曖昧になる回帰を防ぐ |
+| C682 | Behavior | Boundary | 同一spanの保存済み置換区間が弧長上で重なる場合はErrorとし、端で接するだけなら許容する | `oracle` | 置換区間同士が重なって線の可視区間が曖昧になる回帰を防ぐ |
 | C683 | Behavior | Invariant | ModelDescriptorからpath無しAttachmentTemplateを生成する | `legacy_unclassified` | DCC marker descriptorを状態やviewerに依存せずcoreテンプレートへ変換できることを固定する |
 | C684 | Behavior | Invariant | 端子函descriptorのdrop socketは補助socketとして保持する | `legacy_unclassified` | 追加socketをtopologyやline pathと誤解して補完生成する回帰を防ぐ |
 | C685 | Behavior | Invariant | descriptor-builtテンプレートは既存更新経路で使用中spanを更新する | `legacy_unclassified` | モデル再読込専用経路を作らず、通常テンプレート更新経路で使用中attachmentを更新する契約を固定する |
@@ -559,7 +559,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C804 | SourceGuard | Boundary | 旧row/endpoint fixtureフィールドは入力adapterだけでPlacementRule化し、MountRef 3種とinterval anchor純関数を文書化する | `source_guard` | 新しい配置種ごとにBundleTemplate専用フィールドやmodel_assembly分岐を増やす、またはビットフラグ組合せで意味を曖昧にする回帰を防ぐ |
 | C805 | Behavior | Invariant | route/orderはactive route link内だけの継続補助で、保存済みcontext edgeはsaved pair/row continuityを正本にする | `legacy_unclassified` | 世代違いの保存済みcontext edgeが同じroute/orderを持つだけで継続候補になり、restore時にroute continuity ambiguityを発生させる回帰を防ぐ |
 | C807 | SourceGuard | Boundary | pipeline/regenerate/updateはpair/open/row continuityをroute/orderから推測しない | `source_guard` | K完了後にH2の暫定same_route限定やregenerate/updateのroute/order判定が戻り、継続性テーブルと並走する回帰を防ぐ |
-| C793 | SourceGuard | Boundary | derive/updateはcached ruleをcanonical span順でplan化し、affected spanはspan_id lookupで解決する | `source_guard` | unordered_map列挙順やaffected spanごとの線形rules探索、support group代表の偶然順序依存が戻る回帰を防ぐ |
+| C793 | SourceGuard | Boundary | 単一径間の再導出は共通の更新経路を使い、そこでcached ruleをcanonical span順でplan化し、affected spanはspan_id lookupで解決する | `source_guard` | unordered_map列挙順やaffected spanごとの線形rules探索、support group代表の偶然順序依存が戻る回帰を防ぐ |
 | C794 | SourceGuard | Boundary | ViewerActionContextのtimer/cancel/interaction/persistence/factory状態はprivateで、action moduleはmethod経由で操作する | `source_guard` | 役割分割後に巨大共有contextへpublic mutable状態が戻り、action module間でtimerやcancel状態を自由変更する回帰を防ぐ |
 | C838 | Behavior | Invariant | span bindingだけからedge_bundle_spans / span_edge_bundle / binding indexを再構築する | `legacy_unclassified` | SavedBackboneEdgeBundle::span_idsを再び所属正本として復活させる回帰を防ぐ |
 | C839 | Behavior | Invariant | span bindingのlane→span対応はsave/load後も一致し、span_idsは保存しない | `legacy_unclassified` | lane順をvector挿入順やedge bundle内span一覧から復元する回帰を防ぐ |
@@ -613,13 +613,14 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C865 | Behavior | Invariant | 保存済みplacementからのmember断面はderived rebuildとsave/loadで同一で、Opticalも同じlogical-span packingから3 member・support・helixを生成し、member外周を共有helix containment内へ保つ | `legacy_unclassified` | rebuild/load時reroll、Communication/Opticalの断面処理分裂、helix外へのmember離脱を防ぐ |
 | C895 | Behavior | Differential | Webで公開するDensity 5xとHeight/Lateral spreadの全域はresolverが通常specへ解決でき、既存variationへatomic Applyすると本数および各spread由来のconcrete placementが変化する | `differential` `presence` `anchor` | 選択可能なcontrolがunsupportedになり、またはdescriptorだけ変わってconcrete placementへ反映されない回帰を防ぐ |
 | C896 | Behavior | Invariant | Coreはsag済みVisualCurvePartとhelix axis/resolved radiusだけを決定し、asset catalogを知らずにrebuild/save-loadで同じcurve意味論を維持する | `oracle` `differential` `presence` | asset presentation decisionのCore逆流、helix幾何semanticの欠落、GLB導入によるlogical topology変化を防ぐ |
-| C897 | Behavior | Invariant | 玉碍子の両口で地線を置換し、外すと両柱の実際の高さに置いた支持点間が連続する。高圧本線・細い引留線・両端で本線に接するジャンパーは維持する | `oracle` `presence` `anchor` `differential` | 柱頂の取付高さのずれや、玉碍子の指定で別の線の生成・端点が変わる回帰を検出する。部品IDを保ったまま最小径間長だけを変えた場合も着脱を検査する |
+| C897 | Behavior | Invariant | 被覆本線の非表示区間は架空地線に影響しない。玉碍子の両口で地線を置換し、外すと両柱の実際の高さに置いた支持点間が連続する。高圧本線・細い引留線・両端で本線に接するジャンパーは維持する | `oracle` `presence` `anchor` `differential` | 柱頂の取付高さのずれや、玉碍子の指定で別の線の生成・端点が変わる回帰を検出する。部品IDを保ったまま最小径間長だけを変えた場合も着脱を検査する |
 | C898 | Behavior | Invariant | 接続部のふくらみ変更はジャンパーに作用し、本線のたるみと引留位置を保つ。剛性と曲げ半径が形に反映され、再読込で再現する。負値・NaNのふくらみは拒否し、正本と経路を保つ | `oracle` `presence` `anchor` `differential` | 設定だけが保存され形状に効かない回帰、本線への波及、継ぎ目のずれを検出する |
 | C899 | Behavior | Invariant | 光ケーブルの各線がクロージャの両口につながり支持線は連続する。遠方の分岐では保持し、金具が離れていても実際の取出しが近い場合は外す。その後に遠方の枝を足しても復活しない。ケーブルと支持線の接続先および履歴復元を照合する | `oracle` `presence` `anchor` `differential` | クランプへの誤接続、分岐編集直後と全量再導出の不一致を検出する |
 | C900 | Behavior | Invariant | 機器の高圧端子は別相の本線上、引留より径間側の金具へ対応する支持点を経てつながる。低圧は別Bundleを識別し、共通出口には結束具を一個置く。不正な接続名は配線を変えず拒否し、単独出口への編集で結束具が外れる。取出し距離を引留より短く設定しても、引下線は切詰め後の本線に接続する | `oracle` `presence` `anchor` `differential` | 端点への吸い付き、別相・別束の取り違え、機器編集後も残る結束具を検出する |
 | C901 | Behavior | Invariant | 取付距離の非有限値と負値を変更前に拒否し、編集と再読込が一致する。距離の組がないv7は標準値を使い、部分欠落は元の状態を保って拒否する | `anchor` `oracle` `differential` | 保存後に開けない値、配置値の部分欠落と設定消失を検出する |
 | C902 | Behavior | Invariant | 支持線の表示を外しても架空地線と引留線が線径更新に追従する | `anchor` `presence` `oracle` `differential` | 変更直後と再読込時の線径の差を検出する |
 | C903 | Behavior | Invariant | 表示本数と間隔の編集後も各線の引留とジャンパーの接線が連続し、地線を増やさない | `anchor` `presence` `oracle` `differential` | 断面オフセットを切詰め済みと誤認する回帰と接続区間での単線化を検出する |
+| C904 | Behavior | Invariant | 同じ線で非表示・置換した区間と一部でも重なる自動金具とその切断を除外し、空けば再配置する。通過・追加経路、支持線を巻き込まない | `oracle` `presence` `differential` | 中心点だけの判定、内部経路なしの置換漏れ、部分更新と再読込のずれを検出する |
 | C836 | Behavior | Invariant | 操作×状態表の各確定セルを実際の正本状態から分類し、各Observation tokenへその操作結果の独立した証拠を結び付けて実行する | `oracle` `presence` `anchor` | テストケース内の別cellやObserve自体の検証条件で未検証cellをcoverage済みにする、または接続状態だけ正しく派生frameが分裂する回帰を防ぐ |
 
 ## 廃止済み旧pipeline検査

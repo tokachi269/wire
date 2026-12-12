@@ -181,6 +181,14 @@ bool C897_backbone_grips_and_ground_wire_are_independent_of_bead() {
   WIRE_TEST_EXPECT(ground.size() == 4 && check_inline_sockets(ground, "bead"), "two split ground wires");
   WIRE_TEST_EXPECT(check_grip_joints(before), "initial conductor joints");
   auto hv = state.view().bundle_templates().at(kDefaultHighVoltageBundleTemplateId);
+  const auto span = ground.front().source_span_id;
+  const auto* source = state.find_curve_cache(span);
+  WIRE_TEST_EXPECT(source && source->detail.Length() > 0, "missing source conductor");
+  const auto hidden = state.AddAttachment(span, hv.inline_distance_m / source->detail.Length(), AttachmentKind::kMarker);
+  WIRE_TEST_EXPECT(hidden.ok && state.DeriveGeneratedSpanOutputs(span).ok, "hide a section on the conductor");
+  WIRE_TEST_EXPECT_DIFFERENTIAL(!state.find_curve_cache(span)->detail.hidden_intervals.empty() &&
+      same_routes(ground, select(state.view().visual_curve_parts().parts, Kind::kSupplemental, Detail::kGroundWire)),
+      "a cut on the conductor must not evict the bead from the separate ground wire");
   auto longer_spans = hv;
   longer_spans.inline_min_span_m = 30;
   WIRE_TEST_EXPECT(state.UpdateBundleTemplate(longer_spans).ok, "raise the fitting minimum span");
@@ -602,6 +610,79 @@ bool C903_display_members_retain_grips_and_joints() {
     WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok && loaded.DeserializeAuthoritative(saved).ok, "reload member edit");
     WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(live, loaded.view().visual_curve_parts().parts), "member reload changed joints");
   }
+  return true;
+}
+
+bool C904_saved_line_intervals_take_priority_over_automatic_fittings() {
+  using Mode = AttachmentLineInteractionMode;
+  CoreState state;
+  WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(line_part(inline_id, "splice")).ok, "install line model");
+  auto optical = state.view().bundle_templates().at(kDefaultOpticalBundleTemplateId);
+  optical.inline_assembly_id = inline_id;
+  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(optical).ok, "enable inline placement");
+  auto spec = line_req(state);
+  spec.path.polyline = {{0, 0, 0}, {21, 0, 0}};
+  spec.bundles.clear();
+  add_backbone_bundle(spec, BundleKind::kOptical);
+  const auto trunk = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(trunk.ok && trunk.value.generated_span_ids.size() == 1, "expected one carrier");
+  const auto span = trunk.value.generated_span_ids.front();
+  const auto initial = state.view().visual_curve_parts().parts;
+  WIRE_TEST_EXPECT(check_inline_sockets(select(initial, Kind::kEdgeBody), "splice"), "initial inline model");
+  const auto supports = select(initial, Kind::kSupplemental, Detail::kSupportPath);
+  const auto* source = state.find_curve_cache(span);
+  WIRE_TEST_EXPECT(source && source->detail.Length() > 0, "missing original curve");
+  const double length = source->detail.Length();
+  const auto templates = state.view().attachment_templates();
+  const auto pick = [&](Mode mode) {
+    return std::ranges::find_if(templates, [=](const auto& item) { return item.second.line_interaction_mode == mode; });
+  };
+  const auto verify = [&](Mode mode, bool pathless) {
+    const auto it = pick(mode);
+    WIRE_TEST_EXPECT(it != templates.end() && it->second.sockets.size() >= 2, "missing attachment sockets");
+    auto manual = it->second;
+    if (pathless) manual.internal_paths.clear();
+    // Only the ends of the intervals overlap. Neither center is in the other interval.
+    manual.sockets[0].local_position.x = -0.12;
+    manual.sockets[1].local_position.x = 0.10;
+    WIRE_TEST_EXPECT(state.UpdateAttachmentTemplate(manual).ok, "prepare saved socket extents");
+    const auto placed = state.AddAttachment(span, (optical.inline_distance_m + 0.18) / length, manual.kind, 0, manual.id);
+    WIRE_TEST_EXPECT(placed.ok && state.DeriveGeneratedSpanOutputs(span).ok, "derive saved attachment");
+    const auto& detail = state.find_curve_cache(span)->detail;
+    const auto& parts = state.view().visual_curve_parts().parts;
+    if (mode == Mode::kAddInternalPath || mode == Mode::kPassThrough) {
+      WIRE_TEST_EXPECT_DIFFERENTIAL(detail.hidden_intervals.empty() && same_routes(initial, parts),
+                                    "a non-cutting attachment must not evict a fitting");
+      return true;
+    }
+    WIRE_TEST_EXPECT_ORACLE(detail.hidden_intervals.size() == 1 &&
+                            detail.replacement_paths.size() == (mode == Mode::kReplaceWithInternalPath && !pathless ? 1u : 0u),
+                            "lost the saved cut or its internal path");
+    const auto body = select(parts, Kind::kEdgeBody);
+    WIRE_TEST_EXPECT_ORACLE(body.size() == optical.span_visual_assembly.visual_member_count &&
+                            std::ranges::all_of(body, [](const auto& p) { return p.fittings.empty(); }) &&
+                            select(parts, Kind::kSupplemental, Detail::kHelix).size() == 1,
+                            "a saved interval must release the automatic fitting and all its cuts");
+    WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(supports, select(parts, Kind::kSupplemental, Detail::kSupportPath)),
+                                  "manual cable edit changed the messenger");
+    CoreState loaded;
+    std::string saved;
+    WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok && loaded.DeserializeAuthoritative(saved).ok, "reload occupied span");
+    WIRE_TEST_EXPECT_DIFFERENTIAL(loaded.view().attachments().find(placed.value) && same_routes(parts, loaded.view().visual_curve_parts().parts),
+                                  "conflict resolution changed on reload");
+    manual.sockets[0].local_position.x = -0.02;
+    WIRE_TEST_EXPECT(state.UpdateAttachmentTemplate(manual).ok, "shorten saved interval");
+    WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(initial, state.view().visual_curve_parts().parts),
+                                  "the fitting should return when the saved interval clears its seat");
+    return true;
+  };
+  std::string empty;
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&empty).ok, "save unoccupied carrier");
+  for (auto mode : {Mode::kReplaceWithInternalPath, Mode::kHideSegment, Mode::kPassThrough, Mode::kAddInternalPath}) {
+    WIRE_TEST_EXPECT(verify(mode, false), "check saved interaction mode");
+    WIRE_TEST_EXPECT(state.DeserializeAuthoritative(empty).ok, "restore unoccupied carrier");
+  }
+  WIRE_TEST_EXPECT(verify(Mode::kReplaceWithInternalPath, true), "pathless replacement");
   return true;
 }
 

@@ -711,10 +711,13 @@ bool C611_backbone_direct_derive_restores_saved_span_outputs() {
       state.find_span_render_cache(span_id) != nullptr) {
     return false;
   }
+  WIRE_TEST_EXPECT_ORACLE(!state.DeriveGeneratedSpanOutputs(city::wire::kInvalidObjectId).ok &&
+                          !state.span_layout(span_id).has_layout(), "an invalid span must not trigger a full refresh");
   const auto derived = state.DeriveGeneratedSpanOutputs(span_id);
-  return derived.ok && state.span_layout(span_id).has_layout() && state.find_curve_cache(span_id) != nullptr &&
-         state.find_bounds_cache(span_id) != nullptr && state.find_span_visual_cache(span_id) != nullptr &&
-         state.find_span_render_cache(span_id) != nullptr;
+  WIRE_TEST_EXPECT_ORACLE(derived.ok && state.span_layout(span_id).has_layout() && state.find_curve_cache(span_id) &&
+                          state.find_bounds_cache(span_id) && state.find_span_visual_cache(span_id) &&
+                          state.find_span_render_cache(span_id), "rebuild the span from its saved rules");
+  return true;
 }
 
 bool C613_backbone_port_edit_rederives_generated_span_without_recalc() {

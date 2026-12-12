@@ -298,12 +298,22 @@ bool C682_replaced_intervals_overlap_is_validation_error() {
   if (!made.ok || made.value.spans.empty() || attachment_template == nullptr) {
     return false;
   }
-  const auto first = state.AddAttachment(made.value.spans.front(), 0.50, attachment_template->kind, 0.0, template_id);
-  const auto second = state.AddAttachment(made.value.spans.front(), 0.51, attachment_template->kind, 0.0, template_id);
-  if (!first.ok || !second.ok) {
-    return false;
-  }
-  return has_validation_issue(city::wire::CoreStateTestHook::validate(state), "AttachmentReplacementIntervalOverlap");
+  const auto span = made.value.spans.front();
+  const auto* curve = state.find_curve_cache(span);
+  WIRE_TEST_EXPECT(curve && curve->detail.Length() > 0 && attachment_template->sockets.size() == 2, "missing carrier");
+  const auto& sockets = attachment_template->sockets;
+  const double width = std::abs(sockets[1].local_position.x - sockets[0].local_position.x);
+  const double touching = 0.50 + width / curve->detail.Length();
+  const auto kind = attachment_template->kind;
+  const auto overlaps = [&] {
+    return has_validation_issue(city::wire::CoreStateTestHook::validate(state), "AttachmentReplacementIntervalOverlap");
+  };
+  WIRE_TEST_EXPECT(state.AddAttachment(span, 0.50, kind, 0.0, template_id).ok &&
+                   state.AddAttachment(span, touching, kind, 0.0, template_id).ok, "place adjacent intervals");
+  WIRE_TEST_EXPECT_ORACLE(!overlaps(), "intervals touching on the sagged carrier must not overlap");
+  WIRE_TEST_EXPECT(state.AddAttachment(span, 0.51, kind, 0.0, template_id).ok, "place overlapping interval");
+  WIRE_TEST_EXPECT_ORACLE(overlaps(), "overlapping replacements must still be reported");
+  return true;
 }
 
 city::wire::ModelDescriptor make_ball_insulator_descriptor() {

@@ -1474,6 +1474,9 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C903_display_members_retain_grips_and_joints",
                          "Display members retain tangential jumpers and grips at each spacing",
                          "Invariant", false, C903_display_members_retain_grips_and_joints);
+  test_registry::AddTest(tests, "C904_saved_line_intervals_take_priority_over_automatic_fittings",
+                         "Hidden or replaced cable intervals exclude overlapping derived models on the same carrier",
+                         "Invariant", false, C904_saved_line_intervals_take_priority_over_automatic_fittings);
   test_registry::AddTest(tests, "C900_backbone_device_leads_follow_bound_members_and_authored_outlets",
                          "Device leads reach distinct conductors through their assigned support and bind shared outlets once",
                          "Invariant", false, C900_backbone_device_leads_follow_bound_members_and_authored_outlets);

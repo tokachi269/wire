@@ -248,6 +248,7 @@ Coreは金具の位置・姿勢をリードと一緒に再生成する。viewer�
   元curveの`replaced_interval`をhiddenにし、socket間をつなぎ直す。
 - `internal_path`が無い置換は合法。モデル本体が区間を埋める前提として、元curveの区間だけをhiddenにする。
 - 玉碍子: socket 2つ + 区間置換。線はsocket Aで終端し、碍子長ぶんhidden、socket Bから再開。
+- 玉碍子に沿って回る巻付線はモデル内部の固定配線。辺と半径の制作・書き出しは[固定配線の規約](pole_fittings.md#パターン内部の固定配線)に従う。Spanの置換範囲は両口のsocketで決める。
 - 端子函: in/out socketで幹線を函へ落として出す。引込線用socketを追加すれば降り線の接続点になる。
 - socket位置はmodel descriptorのmarkerから供給する(上記3層構造と同一の経路)。
 - descriptorから`AttachmentTemplate`へはpure functionで変換する。`line_in` / `line_out` markerを

@@ -6,8 +6,11 @@ Use -- --output path/to/file.glb for a separate verification export.
 """
 
 import argparse
+from contextlib import contextmanager
+from math import isfinite
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import bpy
 from mathutils import Matrix
@@ -32,13 +35,8 @@ def export_fittings(output):
     roots = [obj for obj in objects if obj.parent not in objects]
     if not roots or any(obj.type != "EMPTY" or not obj.name.endswith("_ROOT") for obj in roots):
         raise ValueError("Each pattern must have one top-level *_ROOT Empty")
-    export_selection(output, objects, roots[0])
     wiring = bpy.data.collections.get(WIRING)
-    guides = [o for o in wiring.all_objects if o.visible_get()] if wiring else []
-    count = glb_lines.append_lines(output, collect_wiring(roots, guides))
-    print(f"appended {count} wire polylines as LINES")
-    made = glb_lines.append_lines(output, collect_parts(roots, guides), glb_lines.TRIANGLES)
-    print(f"appended {made} faced part meshes as TRIANGLES")
+    export_fixed_model(output, objects, roots[0], roots=roots, drafts=wiring.all_objects if wiring else ())
 
 
 def export_selection(output, objects, active):
@@ -54,8 +52,6 @@ def export_selection(output, objects, active):
         if obj.name in view_layer.objects:
             obj.select_set(True)
     view_layer.objects.active = active
-    output = Path(output).resolve()
-    output.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.export_scene.gltf(
         filepath=str(output),
         export_format="GLB",
@@ -89,85 +85,94 @@ def socket_value(modifier, name, value=None):
     return entry["value"]
 
 
-def collect_wiring(roots, guides):
-    """Read the wiring drafts as polylines in their own pattern root's frame."""
-    restore = []
-    for obj in guides:
-        for modifier in obj.modifiers:
-            if modifier.type == "NODES" and modifier.node_group:
-                before = socket_value(modifier, EDGE_ONLY)
-                if before is False:
-                    socket_value(modifier, EDGE_ONLY, True)
-                    restore.append((modifier, before))
-        obj.update_tag()
-
-    lines = []
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    depsgraph.update()
-    for obj in sorted(guides, key=lambda o: o.name):
-        root = owning_root(obj, roots)
-        if root is None:
-            raise ValueError(f"{obj.name} hangs under no pattern root")
-        evaluated = obj.evaluated_get(depsgraph)
-        mesh = evaluated.to_mesh()
-        matrix = TO_YUP @ root.matrix_world.inverted() @ obj.matrix_world
-        if mesh.polygons:
-            raise ValueError(f"{obj.name} still exports faces; {EDGE_ONLY} did not apply")
-        radius = next((socket_value(m, RADIUS) for m in obj.modifiers
-                       if m.type == "NODES" and m.node_group), None)
-        lines.append({
-            "name": obj.name,
-            "points": [tuple(matrix @ v.co) for v in mesh.vertices],
-            "edges": [tuple(e.vertices) for e in mesh.edges],
-            "parent": root.name,
-            "extras": {"wire_radius_m": radius} if radius is not None else None,
-        })
-        evaluated.to_mesh_clear()
-
-    for modifier, before in restore:
-        socket_value(modifier, EDGE_ONLY, before)
-    return lines
+def wiring_modifier(obj):
+    return next((m for m in obj.modifiers if m.type == "NODES" and m.node_group
+                 and socket_value(m, EDGE_ONLY) is not None), None)
 
 
-def collect_parts(roots, guides):
-    """Read the faced parts of the wiring: sheath tubes, clips and covers."""
-    touched = []
-    for obj in guides:
-        for modifier in obj.modifiers:
-            if modifier.type != "NODES" or not modifier.node_group:
-                continue
-            if socket_value(modifier, PARTS_ONLY) is None:
-                continue
-            socket_value(modifier, PARTS_ONLY, True)
-            socket_value(modifier, EDGE_ONLY, False)
-            touched.append(modifier)
-        obj.update_tag()
+def export_fixed_model(output, objects, active=None, *, roots=(), drafts=()):
+    wiring = set(drafts)
+    wiring.update(obj for obj in objects if obj.type in {"MESH", "CURVE"} and
+                  ("wire_radius_m" in obj or wiring_modifier(obj) is not None or
+                   (obj.type == "MESH" and obj.data.edges and not obj.data.polygons)))
+    solids = objects.difference(wiring)
+    guides = {}
+    for obj in wiring:
+        if obj.visible_get():
+            if obj.type != "MESH" or obj.data.polygons:
+                raise ValueError(f"{obj.name}: author fixed wiring with mesh edges only")
+            parent = owning_root(obj.parent, roots or solids)
+            if roots and parent is None:
+                raise ValueError(f"{obj.name} hangs under no pattern root")
+            guides[obj] = parent
+    output = Path(output).resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as staging:
+        glb = Path(staging) / output.name
+        export_selection(glb, solids, active or next(iter(solids)))
+        append_wiring(glb, guides)
+        glb.replace(output)
 
-    meshes = []
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    depsgraph.update()
-    for obj in sorted(guides, key=lambda o: o.name):
-        root = owning_root(obj, roots)
-        if root is None:
-            raise ValueError(f"{obj.name} hangs under no pattern root")
-        evaluated = obj.evaluated_get(depsgraph)
-        mesh = evaluated.to_mesh()
-        # A wire with no clip and no sheath evaluates to nothing in this mode.
-        if mesh is not None and mesh.polygons:
-            mesh.calc_loop_triangles()
-            matrix = TO_YUP @ root.matrix_world.inverted() @ obj.matrix_world
-            meshes.append({
-                "name": f"{obj.name} 部品",
-                "points": [tuple(matrix @ v.co) for v in mesh.vertices],
-                "edges": [tuple(t.vertices) for t in mesh.loop_triangles],
-                "parent": root.name,
-                "extras": None,
-            })
-        evaluated.to_mesh_clear()
 
-    for modifier in touched:
-        socket_value(modifier, PARTS_ONLY, False)
-    return meshes
+@contextmanager
+def wiring_output(obj, modifier, parts):
+    restore = {}
+    try:
+        if modifier:
+            for name, value in ((EDGE_ONLY, not parts), (PARTS_ONLY, parts)):
+                before = socket_value(modifier, name)
+                if before is not None and before != value:
+                    restore[name] = before
+                    socket_value(modifier, name, value)
+            obj.update_tag()
+        evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        try:
+            yield evaluated.to_mesh()
+        finally:
+            evaluated.to_mesh_clear()
+    finally:
+        for name, value in restore.items():
+            socket_value(modifier, name, value)
+        if restore:
+            obj.update_tag()
+
+
+def append_wiring(output, guides):
+    lines, parts = [], []
+    for obj, parent in sorted(guides.items(), key=lambda pair: pair[0].name):
+        modifier = wiring_modifier(obj)
+        radius = socket_value(modifier, RADIUS) if modifier else obj.get("wire_radius_m")
+        matrix = obj.matrix_world
+        if parent is not None:
+            matrix = parent.matrix_world.inverted() @ matrix
+        matrix = TO_YUP @ matrix
+        with wiring_output(obj, modifier, parts=False) as mesh:
+            if mesh.polygons:
+                raise ValueError(f"{obj.name}: fixed wiring must export edges without faces")
+            if mesh.edges:
+                if not isinstance(radius, (float, int)) or not isfinite(radius) or radius <= 0:
+                    raise ValueError(f"{obj.name}: fixed wiring requires a positive wire_radius_m")
+                lines.append({
+                    "name": obj.name,
+                    "parent": parent.name if parent else None,
+                    "points": [tuple(matrix @ v.co) for v in mesh.vertices],
+                    "edges": [tuple(e.vertices) for e in mesh.edges],
+                    "extras": {"wire_radius_m": radius},
+                })
+        if modifier and socket_value(modifier, PARTS_ONLY) is not None:
+            with wiring_output(obj, modifier, parts=True) as mesh:
+                if mesh.polygons:
+                    mesh.calc_loop_triangles()
+                    parts.append({
+                        "name": f"{obj.name} 部品",
+                        "parent": parent.name if parent else None,
+                        "points": [tuple(matrix @ v.co) for v in mesh.vertices],
+                        "edges": [tuple(t.vertices) for t in mesh.loop_triangles],
+                    })
+    if lines:
+        glb_lines.append_lines(output, lines)
+    if parts:
+        glb_lines.append_lines(output, parts, glb_lines.TRIANGLES)
 
 
 def export_line_fitting(scene, output):
@@ -191,7 +196,7 @@ def export_line_fitting(scene, output):
                 obj.location = guide.matrix_world @ point
                 markers.append(obj)
                 objects.add(obj)
-        export_selection(output, objects, next(iter(objects)))
+        export_fixed_model(output, objects)
     finally:
         for obj in markers:
             bpy.data.objects.remove(obj, do_unlink=True)

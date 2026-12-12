@@ -24,12 +24,12 @@ function fixtureScene(): THREE.Group {
   return source;
 }
 
-async function readFittings(): Promise<THREE.Group> {
+async function readFittings(filename = "pole_fittings.glb"): Promise<THREE.Group> {
   // Node has no image decoder; geometry, materials and their shared identities
   // are real GLB data. This test does not verify texture appearance.
   vi.stubGlobal("self", globalThis);
   vi.stubGlobal("createImageBitmap", async () => ({ width: 1, height: 1, close() {} }));
-  const bytes = await fs.readFile(fileURLToPath(new URL("../src/assets/pole_fittings.glb", import.meta.url)));
+  const bytes = await fs.readFile(fileURLToPath(new URL(`../src/assets/${filename}`, import.meta.url)));
   return (await new GLTFLoader().parseAsync(
     bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), ""
   )).scene;
@@ -200,12 +200,21 @@ describe("model asset cache", () => {
     expect(lowVoltage.parts[0].sockets[0].positionZ).toBeCloseTo(0, 12);
     expect(lowVoltage.wireSocket).toEqual({ partId: 1, socketName: "wire" });
   });
-  it("turns the shipped fixed-wire lines into meshes under the transformer", async () => {
-    const cache = new ModelAssetCache(async () => readFittings());
-    const asset = await cache.load("poleTransformerM01");
+  it.each([
+    ["poleTransformerM01", "pole_fittings.glb"],
+    ["strainBead", "strain_bead.glb"]
+  ] as const)("renders authored fixed-wire edges on %s", async (kind, filename) => {
+    const scene = await readFittings(filename);
+    const asset = await new ModelAssetCache(async () => scene).load(kind);
+    const pattern = asset.adapter.rootNode ? scene.getObjectByName(asset.adapter.rootNode)! : scene;
+    const authored: THREE.LineSegments[] = [];
+    pattern.traverse((node) => {
+      if (node instanceof THREE.LineSegments && node.userData.wire_radius_m > 0) authored.push(node);
+    });
+    expect(authored.length).toBeGreaterThan(0);
     const wires: THREE.Object3D[] = [];
     asset.source.traverse((node) => { if (node.userData.wire_radius_m !== undefined) wires.push(node); });
-    expect(wires.length).toBeGreaterThan(0);
+    expect(wires.length).toBe(authored.length);
     for (const wire of wires) {
       expect(wire).toBeInstanceOf(THREE.Group);
       expect(wire.children.length).toBeGreaterThan(0);
@@ -213,6 +222,25 @@ describe("model asset cache", () => {
         expect(run).toBeInstanceOf(THREE.Mesh);
         expect((run as THREE.Mesh).geometry.getIndex()!.count).toBeGreaterThan(0);
       }
+    }
+  });
+  it("connects both ground-wire sockets to the bead's authored wire edges", async () => {
+    const scene = await readFittings("strain_bead.glb");
+    scene.updateMatrixWorld(true);
+    const vertices: THREE.Vector3[] = [];
+    const sockets = new Map<string, THREE.Vector3>();
+    scene.traverse((node) => {
+      if (node.userData.wire_socket) sockets.set(node.userData.wire_socket, node.getWorldPosition(new THREE.Vector3()));
+      if (!(node instanceof THREE.LineSegments) || !(node.userData.wire_radius_m > 0)) return;
+      const positions = node.geometry.getAttribute("position");
+      for (let i = 0; i < positions.count; i++) {
+        vertices.push(node.localToWorld(new THREE.Vector3().fromBufferAttribute(positions, i)));
+      }
+    });
+    for (const name of ["line_in", "line_out"]) {
+      const socket = sockets.get(name);
+      expect(socket, name).toBeDefined();
+      expect(vertices.some((v) => v.distanceTo(socket!) < 1e-5), name).toBe(true);
     }
   });
   it("reads the transformer's wire sockets out of the shipped GLB", async () => {

@@ -1,8 +1,7 @@
 """Append polylines to a finished GLB as glTF LINES primitives.
 
-Blender's glTF exporter has no option for lines and silently drops a mesh that
-has no faces, so wire centerlines cannot pass through it. They are written
-here instead, into the same file the exporter produced.
+The fittings exporter writes the visible solids first. This pass adds the
+evaluated wire centerlines and their radius to the same file.
 """
 
 import json
@@ -116,11 +115,12 @@ def append_lines(path, lines, mode=LINES):
         document["nodes"].append(node)
         child = len(document["nodes"]) - 1
 
-        parent = index_of.get(line.get("parent"))
+        parent = line.get("parent")
         if parent is None:
-            document["scenes"][0].setdefault("nodes", []).append(child)
+            scene = document["scenes"][document.get("scene", 0)]
+            scene.setdefault("nodes", []).append(child)
         else:
-            document["nodes"][parent].setdefault("children", []).append(child)
+            document["nodes"][index_of[parent]].setdefault("children", []).append(child)
         added += 1
 
     buffers[0]["byteLength"] = len(_pad(bytes(binary)))

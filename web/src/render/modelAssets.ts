@@ -430,7 +430,6 @@ export class ModelAssetCache {
         // Root TRS belongs to the side-by-side display in Blender. Descendant
         // transforms remain untouched and are shared by meshes and sockets.
         const root = roots[0].clone(true);
-        materializeFixedWiring(root);
         root.position.set(0, 0, 0);
         root.quaternion.identity();
         root.scale.set(1, 1, 1);
@@ -439,6 +438,7 @@ export class ModelAssetCache {
       } else {
         rawSource = scene.clone(true);
       }
+      materializeFixedWiring(rawSource);
       rawSource.updateMatrixWorld(true);
       const bounds = new THREE.Box3().setFromObject(rawSource, true);
       if (bounds.isEmpty()) throw new Error(`GLB has no visible bounds: ${kind}`);

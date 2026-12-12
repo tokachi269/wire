@@ -33,6 +33,40 @@ function makeSampledTubeBuffers(pointCount: number): SampledTubeBuffers {
   };
 }
 
+// The ring is built from the tangent alone, with no running frame. Curve parts
+// are meshed one at a time, so a frame carried along a part would reach a
+// shared endpoint rotated differently from its neighbour's and leave a visible
+// step there. Projecting a fixed world axis onto the ring plane also survives
+// the two parts meeting nose to nose with opposite tangents: the projection is
+// unchanged by the flip, and a three-fold ring lands on the same three points
+// whichever way its binormal then points.
+const RING_REFERENCE = new THREE.Vector3(0, 0, 1);
+const RING_REFERENCE_FALLBACK = new THREE.Vector3(1, 0, 0);
+
+function ringNormal(tangent: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
+  out.copy(RING_REFERENCE).addScaledVector(tangent, -RING_REFERENCE.dot(tangent));
+  if (out.lengthSq() <= 1e-12) {
+    out.copy(RING_REFERENCE_FALLBACK)
+      .addScaledVector(tangent, -RING_REFERENCE_FALLBACK.dot(tangent));
+  }
+  return out.normalize();
+}
+
+function segmentDirections(centers: THREE.Vector3[]): THREE.Vector3[] {
+  const directions: THREE.Vector3[] = [];
+  let last: THREE.Vector3 | null = null;
+  for (let index = 0; index + 1 < centers.length; index += 1) {
+    const step = centers[index + 1].clone().sub(centers[index]);
+    if (step.lengthSq() > 1e-18) last = step.normalize();
+    directions.push(last ?? new THREE.Vector3(1, 0, 0));
+  }
+  for (let index = directions.length - 1; index >= 0; index -= 1) {
+    if (directions[index].lengthSq() > 1e-18) continue;
+    directions[index].copy(directions[index + 1] ?? new THREE.Vector3(1, 0, 0));
+  }
+  return directions;
+}
+
 export function writeSampledTubeBuffers(samples: Float64Array, radius: number, buffers: SampledTubeBuffers): void {
   const pointCount = Math.floor(samples.length / 3);
   const radialSegments = WIRE_RADIAL_SEGMENTS;
@@ -45,38 +79,25 @@ export function writeSampledTubeBuffers(samples: Float64Array, radius: number, b
     ));
   }
 
+  const directions = segmentDirections(centers);
+  // Averaging the two neighbouring segment directions keeps the tangent facing
+  // the way the curve travels. A difference across the point would face
+  // backwards where the curve doubles back, and turn that ring inside out.
   const tangentAt = (index: number): THREE.Vector3 => {
-    const prev = centers[Math.max(0, index - 1)];
-    const next = centers[Math.min(pointCount - 1, index + 1)];
-    const tangent = next.clone().sub(prev);
-    if (tangent.lengthSq() <= 1e-18 && index + 1 < pointCount) {
-      tangent.copy(centers[index + 1]).sub(centers[index]);
-    }
-    if (tangent.lengthSq() <= 1e-18 && index > 0) {
-      tangent.copy(centers[index]).sub(centers[index - 1]);
-    }
-    return tangent.lengthSq() <= 1e-18
-      ? new THREE.Vector3(1, 0, 0)
-      : tangent.normalize();
+    if (directions.length === 0) return new THREE.Vector3(1, 0, 0);
+    if (index === 0) return directions[0].clone();
+    if (index >= directions.length) return directions[directions.length - 1].clone();
+    const blended = directions[index - 1].clone().add(directions[index]);
+    return blended.lengthSq() <= 1e-12 ? directions[index].clone() : blended.normalize();
   };
 
-  let tangent = tangentAt(0);
-  const reference = Math.abs(tangent.z) < 0.9
-    ? new THREE.Vector3(0, 0, 1)
-    : new THREE.Vector3(0, 1, 0);
-  let normal = reference.clone().cross(tangent).normalize();
-  let binormal = tangent.clone().cross(normal).normalize();
-  const nextTangent = new THREE.Vector3();
-  const rotation = new THREE.Quaternion();
+  const normal = new THREE.Vector3();
+  const binormal = new THREE.Vector3();
   const radial = new THREE.Vector3();
   for (let pointIndex = 0; pointIndex < pointCount; pointIndex += 1) {
-    if (pointIndex > 0) {
-      nextTangent.copy(tangentAt(pointIndex));
-      rotation.setFromUnitVectors(tangent, nextTangent);
-      normal.applyQuaternion(rotation).normalize();
-      binormal.copy(nextTangent).cross(normal).normalize();
-      tangent = nextTangent.clone();
-    }
+    const tangent = tangentAt(pointIndex);
+    ringNormal(tangent, normal);
+    binormal.copy(tangent).cross(normal).normalize();
     const center = centers[pointIndex];
     for (let radialIndex = 0; radialIndex < radialSegments; radialIndex += 1) {
       const angle = (radialIndex / radialSegments) * Math.PI * 2;
@@ -100,11 +121,11 @@ export function writeSampledTubeBuffers(samples: Float64Array, radius: number, b
     for (let radialIndex = 0; radialIndex < radialSegments; radialIndex += 1) {
       const nextRadial = (radialIndex + 1) % radialSegments;
       buffers.indices[indexOffset++] = row + radialIndex;
-      buffers.indices[indexOffset++] = nextRow + radialIndex;
       buffers.indices[indexOffset++] = row + nextRadial;
-      buffers.indices[indexOffset++] = row + nextRadial;
-      buffers.indices[indexOffset++] = nextRow + radialIndex;
       buffers.indices[indexOffset++] = nextRow + nextRadial;
+      buffers.indices[indexOffset++] = row + radialIndex;
+      buffers.indices[indexOffset++] = nextRow + nextRadial;
+      buffers.indices[indexOffset++] = nextRow + radialIndex;
     }
   }
 }

@@ -1335,7 +1335,7 @@ describe("viewport tool routing", () => {
     const rules = resolveRouteBundleVariation.mock.calls[0][0];
     expect(rules[0]).toMatchObject({ bundleTemplateId: 101, minInstances: 1, maxInstances: 1 });
     expect(rules[1]).toMatchObject({
-      bundleTemplateId: 102, minInstances: 1, maxInstances: 2
+      bundleTemplateId: 102, minInstances: 2, maxInstances: 3
     });
     expect(rules[1].heightMax - rules[1].heightMin).toBeCloseTo(0.35, 12);
     const seed = current(store).wireRouteSeed;

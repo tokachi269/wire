@@ -3,7 +3,6 @@
 
 #include "../generation/backbone/curve_parts.hpp"
 #include "../generation/backbone/emit_shared.hpp"
-#include "../generation/backbone/route_support.hpp"
 #include "../generation/backbone/span_visual_assembly.hpp"
 #include "../support/hash_mix.hpp"
 #include "route_bundle_variation_validation.hpp"
@@ -33,34 +32,66 @@ std::uint64_t rule_seed(std::uint64_t route_seed, std::size_t rule_ordinal,
   return support::hash_combine(seed, static_cast<std::uint64_t>(instance_ordinal));
 }
 
-double sample_range(std::uint64_t seed, std::uint64_t salt, double minimum, double maximum) {
-  if (minimum == maximum) {
-    return minimum;
-  }
-  return minimum + (maximum - minimum) * unit_value(support::hash_combine(seed, salt));
-}
-
 int sample_count(std::uint64_t seed, int minimum, int maximum) {
   const int range = maximum - minimum + 1;
   return minimum + static_cast<int>(support::splitmix64(seed) % static_cast<std::uint64_t>(range));
 }
 
-double sample_lateral_magnitude(std::uint64_t seed, double minimum, double maximum,
-                                ConnectionCategory category) {
-  const double raw = sample_range(seed, 0x4c41544552414cull, minimum, maximum);
-  if (generation::backbone::route_support::is_high_voltage(category) ||
-      raw <= generation::backbone::route_support::kDirectReachM) {
-    return raw;
+// Every randomly placed Bundle takes one cell of a lattice shared by the whole
+// route, so two of them can never land closer than the cell step and overlap is
+// impossible without a separate clearance pass.
+struct SeatLattice {
+  double step_m = 0.0;
+  std::set<std::pair<int, int>> taken{};
+
+  [[nodiscard]] int cell_of(double value) const {
+    return static_cast<int>(std::lround(value / step_m));
   }
-  const double slot_offset =
-      (raw - generation::backbone::route_support::kSupportedSlotStartM) /
-      generation::backbone::route_support::kSupportedSlotSpacingM;
-  const double slot = generation::backbone::route_support::kSupportedSlotStartM +
-      std::round(slot_offset) * generation::backbone::route_support::kSupportedSlotSpacingM;
-  const double jitter = sample_range(seed, 0x534c4f544a495454ull,
-                                     -generation::backbone::route_support::kSupportedSlotJitterM,
-                                     generation::backbone::route_support::kSupportedSlotJitterM);
-  return std::clamp(slot + jitter, minimum, maximum);
+  [[nodiscard]] double position_of(int cell) const {
+    return static_cast<double>(cell) * step_m;
+  }
+  // Cells whose position falls inside the authored span, or the single nearest
+  // cell when the span is narrower than one step.
+  [[nodiscard]] std::vector<int> cells_in(double minimum, double maximum) const {
+    std::vector<int> cells{};
+    for (int cell = cell_of(minimum); position_of(cell) <= maximum + kLengthToleranceM; ++cell) {
+      if (position_of(cell) + kLengthToleranceM >= minimum) cells.push_back(cell);
+    }
+    if (cells.empty()) cells.push_back(cell_of((minimum + maximum) * 0.5));
+    return cells;
+  }
+  [[nodiscard]] bool crowded(int column, int row) const {
+    return taken.contains({column - 1, row}) || taken.contains({column + 1, row}) ||
+           taken.contains({column, row - 1}) || taken.contains({column, row + 1});
+  }
+};
+
+// Reach grows outward one cell at a time once the authored lateral span is full,
+// which is what lengthens the shared support arm on a crowded pole.
+std::pair<int, int> take_seat(SeatLattice* lattice, std::uint64_t seed,
+                              const std::vector<int>& rows, std::vector<int> columns) {
+  std::vector<std::pair<int, int>> free{};
+  std::vector<std::pair<int, int>> beside{};
+  while (true) {
+    for (const int column : columns) {
+      for (const int row : rows) {
+        if (lattice->taken.contains({column, row})) continue;
+        free.emplace_back(column, row);
+        if (lattice->crowded(column, row)) beside.emplace_back(column, row);
+      }
+    }
+    if (!free.empty()) break;
+    columns.push_back(columns.back() + 1);
+  }
+  // Keeping to an already occupied neighbour most of the time leaves the rest of
+  // the lattice sparse, so a pole reads as clustered rather than evenly ruled.
+  const std::vector<std::pair<int, int>>& pool =
+      (!beside.empty() && unit_value(support::hash_combine(seed, 0x43524f5744ull)) < 0.7) ? beside
+                                                                                         : free;
+  const auto seat = pool[support::splitmix64(support::hash_combine(seed, 0x534541545ull)) %
+                         pool.size()];
+  lattice->taken.insert(seat);
+  return seat;
 }
 
 } // namespace
@@ -220,6 +251,30 @@ CoreState::ResolveRouteBundleVariation(const RouteBundleVariationInput& input) c
     }
   }
 
+  // One lattice step for the whole route: the widest clearance asked by the bands
+  // of the Bundles that draw a seat. A Bundle the rule pinned to one point only
+  // reserves its cell, so its own band must not widen everyone else's spacing.
+  const auto draws_seat = [](const RandomBackboneBundleRule& rule) {
+    return rule.height_max_m - rule.height_min_m > kLengthToleranceM ||
+           rule.lateral_abs_max_m - rule.lateral_abs_min_m > kLengthToleranceM;
+  };
+  SeatLattice lattice{};
+  for (bool drawing_only : {true, false}) {
+    if (lattice.step_m > 0.0) break;
+    for (const RandomBackboneBundleRule& rule : input.rules) {
+      const BundleTemplate* bundle_template = find_bundle_template(rule.bundle_template_id);
+      if (bundle_template == nullptr || (drawing_only && !draws_seat(rule))) continue;
+      const int lane_count = rule.conductor_count > 0 ? rule.conductor_count
+                                                      : bundle_template->default_count;
+      const auto bands = generation::backbone::SelectPortPlacementBands(
+          *pole_type, bundle_template->category, bundle_template->default_layer, lane_count);
+      if (!bands.ok) continue;
+      for (const PortPlacementBand& band : bands.value) {
+        lattice.step_m = std::max(lattice.step_m, band.min_spacing_m);
+      }
+    }
+  }
+
   std::vector<BackboneBundleSpec> resolved{};
   std::unordered_set<std::uint64_t> placement_keys{};
   for (std::size_t rule_ordinal = 0; rule_ordinal < input.rules.size(); ++rule_ordinal) {
@@ -245,16 +300,21 @@ CoreState::ResolveRouteBundleVariation(const RouteBundleVariationInput& input) c
         result.error = bands.error;
         return result;
       }
-      // Each concrete Bundle owns an independent point in the authored
-      // envelope. The resolver does not invent a cross-Bundle clearance
-      // policy or reject a density selected by its caller.
       const std::uint64_t placement_seed = support::hash_combine(base_seed, 0);
-      const double height_m = sample_range(
-          placement_seed, 0x484549474854ull,
-          rule.height_min_m, rule.height_max_m);
-      const double magnitude = sample_lateral_magnitude(
-          placement_seed, rule.lateral_abs_min_m, rule.lateral_abs_max_m,
-          bundle_template->category);
+      // An axis the rule pinned to one value keeps that value exactly and only
+      // reserves its cell; the free axis is what the seat chooses.
+      const bool height_free = rule.height_max_m - rule.height_min_m > kLengthToleranceM;
+      const bool lateral_free =
+          rule.lateral_abs_max_m - rule.lateral_abs_min_m > kLengthToleranceM;
+      const auto [column, row] = take_seat(
+          &lattice, placement_seed,
+          height_free ? lattice.cells_in(rule.height_min_m, rule.height_max_m)
+                      : std::vector<int>{lattice.cell_of(rule.height_min_m)},
+          lateral_free ? lattice.cells_in(rule.lateral_abs_min_m, rule.lateral_abs_max_m)
+                       : std::vector<int>{lattice.cell_of(rule.lateral_abs_min_m)});
+      const double height_m = height_free ? lattice.position_of(row) : rule.height_min_m;
+      const double magnitude =
+          lateral_free ? lattice.position_of(column) : rule.lateral_abs_min_m;
       const double lateral_m = static_cast<double>(side_sign) * magnitude;
 
       std::uint64_t placement_key = support::hash_combine(base_seed, 0x504c4143454d454eull) &

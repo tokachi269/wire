@@ -1506,7 +1506,7 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "route bundle variation is stable for one seed and differs for representative seeds",
                          "Invariant", false, C856_route_bundle_variation_is_seed_stable_and_seed_sensitive);
   test_registry::AddTest(tests, "C857_route_bundle_variation_obeys_side_envelopes",
-                         "route bundle variation stays on one side and obeys authored envelopes without inventing cross-Bundle clearance",
+                         "route bundle variation stays on one side inside its height envelope and seats every Bundle clear of the others",
                          "Invariant", false, C857_route_bundle_variation_obeys_side_envelopes);
   test_registry::AddTest(tests, "C858_route_bundle_variation_creates_only_requested_authoritative_topology",
                          "communication-only variation creates ordinary topology for only requested templates",

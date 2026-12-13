@@ -6,12 +6,13 @@ import {
 } from "../src/profile/defaultBundlePreset";
 
 describe("default route bundle variation controls", () => {
-  it("changes non-HV density while leaving the fixed HV rule unchanged", () => {
+  it("answers density per line type while leaving the fixed HV rule unchanged", () => {
     const rules = routeBundleRules({ density: 0.5, heightSpread: 1, lateralSpread: 1 });
 
     expect(rules[0]).toEqual(DEFAULT_BUNDLE_RULES[0]);
+    // Communication follows density fully, optical nearly, low voltage barely.
     expect(rules.slice(1).map(({ minInstances, maxInstances }) =>
-      [minInstances, maxInstances])).toEqual([[1, 2], [1, 2], [1, 1]]);
+      [minInstances, maxInstances])).toEqual([[2, 3], [1, 2], [1, 1]]);
   });
 
   it("scales each height envelope around its authored center", () => {

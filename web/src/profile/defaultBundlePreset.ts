@@ -25,6 +25,16 @@ export const DEFAULT_BUNDLE_RULES: ReadonlyArray<RandomBundleRule> = [
   }
 ];
 
+// How strongly each line type answers the one density control. A city pole
+// differs from a rural one mostly in communication and optical count; the
+// high-voltage set stays three conductors and low voltage rarely doubles.
+const DENSITY_RESPONSE: ReadonlyMap<number, number> = new Map([
+  [101, 0],
+  [102, 0.35],
+  [104, 1],
+  [105, 0.8]
+]);
+
 export const DEFAULT_PREFERRED_SIDE_SIGN = -1;
 
 export const DEFAULT_ROUTE_VARIATION_CONTROLS: RouteVariationControls = {
@@ -55,10 +65,12 @@ export function adjustRouteBundleRules(
     const lateralCenter = (rule.lateralAbsMin + rule.lateralAbsMax) * 0.5;
     const lateralHalfRange = (rule.lateralAbsMax - rule.lateralAbsMin) *
       0.5 * controls.lateralSpread;
-    const minInstances = Math.max(1, Math.round(rule.minInstances * controls.density));
+    const response = DENSITY_RESPONSE.get(rule.bundleTemplateId) ?? 1;
+    const scale = 1 + (controls.density - 1) * response;
+    const minInstances = Math.max(1, Math.round(rule.minInstances * scale));
     const maxInstances = Math.max(
       minInstances,
-      Math.round(rule.maxInstances * controls.density)
+      Math.round(rule.maxInstances * scale)
     );
     return {
       ...rule,

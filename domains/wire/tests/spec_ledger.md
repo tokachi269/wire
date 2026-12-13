@@ -603,7 +603,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C854 | SourceGuard | Boundary | productionのrow height経路にrow-height offset、stable slot、bundle update時の保存offsetを残さず、row ordering角度はatan2直後にdegreeへ正規化する | `source_guard` | 別経路のno-op故障を他経路が補償する構造とradian/degree混在が再導入される回帰を防ぐ |
 | C855 | Behavior | Invariant | 非Autoのmain spanも単一のsag_factorをspan全体へ1回適用し、`chord length * ratio`の物理sag量と独立式`4u(1-u)`のparabolic profileを使う | `oracle` `presence` | continuity policyによるprofile分岐、sag ratio二重加算、長さ・pass・剛性による隠れ倍率を防ぐ |
 | C856 | Behavior | Invariant | 同じroute seedとruleはBundle数・placement_key・height・lateralを完全同一に解決し、代表的な別seedは異なる結果になる | `legacy_unclassified` | redrawでrerollする、またはseedを無視して常に同じ配置になる回帰を防ぐ |
-| C857 | Behavior | Invariant | route bundle variationは全Bundleを指定sideとrule envelope内に保ち、横位置にもvariationを持つ。resolverはBundle間のclearance policyを推測しない | `legacy_unclassified` | 高さだけの縦積み、左右反転、または入力にない配置制約の再導入を防ぐ |
+| C857 | Behavior | Invariant | route bundle variationは全Bundleを指定sideとruleの高さenvelope内に保ち、横位置にもvariationを持つ。各Bundleはseat latticeの1セルを占め、互いに近接しない。席が尽きたときだけ横方向へ外側に伸びる | `legacy_unclassified` | 高さだけの縦積み、左右反転、同一位置への重複配置を防ぐ |
 | C858 | Behavior | Boundary | Communication/Opticalだけのruleは指定テンプレートだけを通常Bundle・Port・Span・saved bindingとして生成する | `legacy_unclassified` | category推測でHV/LVを追加する、またはvisual-only線へ戻る回帰を防ぐ |
 | C860 | Behavior | Invariant | acute cornerを通るrandomized multi-bundle routeはbackbone不変条件を満たし、save/load後もconcrete placementを維持する | `anchor` | load時rerollとlane/continuity twist再発を防ぐ |
 | C861 | Behavior | Invariant | incremental extensionは同じresolved placementとsource Bundleを使い、既存spanとconnection出力を保つ | `anchor` | extension時rerollと既存visual update scope欠落を防ぐ |

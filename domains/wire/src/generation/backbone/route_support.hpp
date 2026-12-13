@@ -10,9 +10,6 @@ namespace city::wire::generation::backbone::route_support {
 // Initial visual-evaluation values. They describe the derived non-HV support
 // representation and are not engineering-standard dimensions.
 constexpr double kDirectReachM = 0.18;
-constexpr double kSupportedSlotStartM = 0.28;
-constexpr double kSupportedSlotSpacingM = 0.12;
-constexpr double kSupportedSlotJitterM = 0.012;
 constexpr double kRowMergeDistanceM = 0.32;
 constexpr double kMinimumSupportReachM = 0.34;
 constexpr double kSupportReachMarginM = 0.08;

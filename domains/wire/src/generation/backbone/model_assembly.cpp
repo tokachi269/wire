@@ -809,9 +809,22 @@ EditResult<Vec3d> resolve_model_assembly_wire_socket(const CoreState& state, con
 
 namespace {
 
+// Only a cable carried on a support line can hang below its support point; one
+// bolted straight to the pole stays at its fitting. A support group keeps the
+// deepest drop among its members, so without this one lowered cable takes the
+// whole row down with it.
 template <typename Endpoint>
-double endpoint_down_offset_of(const Endpoint& endpoint) {
+double endpoint_down_offset_of(const CoreView& view, const Endpoint& endpoint) {
   if (!endpoint.default_lower_required && !endpoint.semantic.lower_required) {
+    return 0.0;
+  }
+  const SavedBackbonePortBinding* binding =
+      view.backbone_port_binding_for_port(endpoint.port_id);
+  const auto bundle_template =
+      binding == nullptr ? view.bundle_templates().end()
+                         : view.bundle_templates().find(binding->bundle_template_id);
+  if (bundle_template == view.bundle_templates().end() ||
+      !bundle_template->second.span_visual_assembly.support_path_enabled) {
     return 0.0;
   }
   if (endpoint.branch_down_offset_m > 0.0) {
@@ -828,8 +841,8 @@ double endpoint_down_offset_of(const Endpoint& endpoint) {
 
 } // namespace
 
-double endpoint_down_offset(const EndpointLayoutRule& endpoint) {
-  return endpoint_down_offset_of(endpoint);
+double endpoint_down_offset(const CoreView& view, const EndpointLayoutRule& endpoint) {
+  return endpoint_down_offset_of(view, endpoint);
 }
 
 namespace {
@@ -840,8 +853,7 @@ void append_fixture_placement_plan(EditResult<FixturePlacementPlanByPort>* out,
   if (out == nullptr || !out->ok || endpoint.port_id == kInvalidObjectId) {
     return;
   }
-  static_cast<void>(state);
-  const double down_offset = endpoint_down_offset(endpoint);
+  const double down_offset = endpoint_down_offset(state.view(), endpoint);
   FixturePlacementPlan plan{};
   plan.down_offset_m = down_offset;
   const auto [it, inserted] = out->value.emplace(endpoint.port_id, plan);

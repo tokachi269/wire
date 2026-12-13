@@ -37,7 +37,7 @@ struct FixturePlacementPlan {
 
 using FixturePlacementPlanByPort = std::unordered_map<ObjectId, FixturePlacementPlan>;
 
-[[nodiscard]] double endpoint_down_offset(const EndpointLayoutRule& endpoint);
+[[nodiscard]] double endpoint_down_offset(const CoreView& view, const EndpointLayoutRule& endpoint);
 
 
 // Resolves the endpoint-fixture root and its exported wire point from one

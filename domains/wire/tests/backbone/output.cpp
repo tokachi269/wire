@@ -122,7 +122,7 @@ bool C510_backbone_layout_consumes_group_offset() {
          !contains_text(body, "dst.endpoint_world.z += endpoint_offset") &&
          contains_text(cpp, "const FixturePlacementPlanByPort* fixture_plan") &&
          contains_text(cpp, "plan_it->second.wire_endpoint") &&
-         contains_text(cpp, "endpoint_down_offset(rule)") &&
+         contains_text(cpp, "endpoint_down_offset(state.view(), rule)") &&
          contains_text(plan_h, "RowFixturePlacementPlan row_fixture") &&
          !contains_text(body, "kLowerOffsetM");
 }

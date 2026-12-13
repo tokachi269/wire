@@ -381,7 +381,11 @@ std::uint32_t classify_bundle_template_changes(const BundleTemplate& before,
     changes |= kDraw;
   }
   if (before.row_fixture_assembly_id != after.row_fixture_assembly_id ||
-      before.endpoint_fixture_assembly_id != after.endpoint_fixture_assembly_id) {
+      before.endpoint_fixture_assembly_id != after.endpoint_fixture_assembly_id ||
+      // Hanging from a support line is what lets a cable be lowered, so turning
+      // it off moves fixtures and is not a drawing change.
+      before.span_visual_assembly.support_path_enabled !=
+          after.span_visual_assembly.support_path_enabled) {
     changes |= kPlacement;
   }
   if (before.support_wire_pole_band_id != after.support_wire_pole_band_id ||

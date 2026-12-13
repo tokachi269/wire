@@ -76,6 +76,10 @@ supportの有無、grouping、高さ、reachはCore derived placementが所有�
 
 endpoint fixtureはlogical cableごとに必要な数だけ生成し、visual member数では増やさない。
 
+非HVの取付では、同じ柱・互換な方向と側・取付帯の要求を既存のfixture placementでまとめ、柱への直付けまたは腕上の取付座を先に決める。全員の許容高さの共通範囲内で平均に最も近い高さを使い、横位置は内側から順に金具の間隔を確保する。直付けが同じ場所に集中する場合も一つの腕に逃がせる。腕と柱の表面補正を二重に適用しない。取付座から金具とそのwire socketを一緒に解決し、共有で座が移動した既存の線も更新する。これは表示上の導出で、保存した配置や接続の同一性を変えない。
+
+違う向きの腕には別のrow識別情報を使う。直付けで柱を巻く同じバンドは同一高さで一つにする。支持段を別に取った高圧の引留や独立した接続は統合しない。
+
 ## Identity mapping
 
 `preserve_conductor_identity=false`かつ`order_decision_policy=kPermutableHomogeneous`のmulti-lane rowは、XY上で横一列に並ぶ配置だけをsupportedとする。両端の`last lane - first lane`のXY方向を比較し、dotが負の場合だけ片端のlane対応を全体反転する。

@@ -4758,7 +4758,22 @@ EditResult<layout> pipeline::make(const rules& made) const {
   const auto endpoint_resolver = [&](const EndpointLayoutRule& endpoint) {
     return resolve_span_layout_endpoint(state_, edit, endpoint, &fixture_plan.value);
   };
-  for (const SpanLayoutRule& rule : made.data.spans) {
+  std::vector<const SpanLayoutRule*> pending;
+  pending.reserve(made.data.spans.size());
+  for (const auto& rule : made.data.spans) pending.push_back(&rule);
+  const auto moved = moved_fixture_spans(state_.view(), fixture_plan.value);
+  if (!moved.empty()) {
+    std::unordered_set<ObjectId> emitted;
+    for (const auto* rule : pending) emitted.insert(rule->span_id);
+    const auto& cache = state_.view().cache_state().span_layout_cache;
+    for (ObjectId id : moved) {
+      if (!emitted.contains(id) && edit.spans.find(id)) {
+        pending.push_back(cache.records_by_span.at(id).span_layout_rule());
+      }
+    }
+  }
+  for (const auto* pending_rule : pending) {
+    const SpanLayoutRule& rule = *pending_rule;
     const Span* span = edit.spans.find(rule.span_id);
     if (span == nullptr) {
       out.error = "backbone internal: backbone layout: span not found";

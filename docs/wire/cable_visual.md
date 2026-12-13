@@ -22,9 +22,9 @@ span-local attachment blend方式は採用しない。continuousな本線接続�
 
 branch追加後もmulti-incident全体を丸めず、continuityが明示するthrough 2-edgeだけを維持する。
 
-node / bundleテンプレート / lane / 保存済みplacement band単位でpatchを分離し、位置近似やband再探索で接続を推測しない。main cable patchはattachmentを通過せず、incoming/outgoing境界間をturn内側で単調に結ぶ1区間filletとする。
+node / bundleテンプレート / lane / 保存済みplacement band単位でpatchを分離し、位置近似やband再探索で接続を推測しない。通常のpatchはattachmentを参照し、incoming/outgoing境界間をturn内側で単調に結ぶ1区間filletとする。柱上の両端が同じ明示fixtureのwire socketに着座する場合は、そこで共通の接線をもつ2本の3次曲線で結ぶ。表示線が複数なら断面の中心が取付口を通る。
 
-境界では`EdgeBodyCurve`のparabolic sag実接線とG1接続する。attachmentは参照として保持し、insulator/clampへの接続は別`LeadCurve`が所有する。
+境界では`EdgeBodyCurve`のparabolic sag実接線とG1接続する。取付口を共有しない独立した引出しの接続は`LeadCurve`が所有する。
 
 高圧の引留柱でジャンパ線が続く場合は、引留位置における被覆本線の接線を両端で引き継ぐ。行先のない終端は引留位置で止める。変圧器の取り出し口は引留位置より径間側の本線上に置く。
 

@@ -798,6 +798,80 @@ bool C863_non_hv_support_rows_are_shared_and_direct_attachment_stays_direct() {
     return false;
   }
 
+  // The unshifted fixture in this test has its origin at the mounting face.
+  // Check the actual arm coordinate system, independently of the placement plan.
+  for (const auto& clamp : supported.view().visual_model_instances().instances) {
+    if (clamp.model_key != "test_non_hv_clamp") continue;
+    const auto& at = clamp.world_transform.position;
+    WIRE_TEST_EXPECT(std::ranges::any_of(rows, [&](const auto* arm) {
+      const auto& center = arm->world_transform.position;
+      return std::abs(at.x - center.x) < 1e-8 && std::abs(at.z - center.z) < 1e-8 &&
+             std::abs(at.y - center.y) <= arm->world_transform.scale.y * 0.5;
+    }), "clamp base must land on the shared arm without a second pole-radius offset");
+  }
+
+  // Moving the outer cable off the arm changes the remaining pair's mounting height.
+  WIRE_TEST_EXPECT(supported.UpdateBackboneBundlePlacement(generated.value.bundle_ids.back(),
+                                                          true, 6.1, -0.50, 0.20).ok,
+                   "move the outer cable to a new level");
+  for (std::size_t i = 0; i < 2; ++i) {
+    const auto* curve = supported.find_curve_cache(generated.value.generated_span_ids.at(i));
+    WIRE_TEST_EXPECT(curve && !curve->detail.sample_points.empty() &&
+                     std::abs(curve->detail.sample_points.front().z - 5.175) < 1e-8 &&
+                     std::abs(curve->detail.sample_points.back().z - 5.175) < 1e-8,
+                     "the two unedited cable ends must follow the relocated arm");
+  }
+
+  CoreState corner;
+  WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&corner), "configure sharp corner");
+  auto near = support_fixture_specs();
+  near[1].lateral_m = near[0].lateral_m;
+  near[2].lateral_m = -0.14;
+  near[2].height_m = 6.30;
+  const auto turn = corner.GenerateFromBackboneSpec(
+      request_with(corner, near, {{0, 0, 0}, {25, 0, 0}, {4, 11, 0}}));
+  WIRE_TEST_EXPECT(turn.ok, "generate two independent directions on a shared pole");
+  std::set<std::string> keys;
+  std::vector<Vec3d> bases;
+  int arms = 0, belts = 0;
+  for (const auto& model : corner.view().visual_model_instances().instances) {
+    const auto& at = model.world_transform.position;
+    if (std::abs(at.x - 25) > 1) continue;
+    WIRE_TEST_EXPECT(keys.insert(model.stable_key).second, "distinct directions must have distinct model keys");
+    arms += model.model_key == "non_hv_support_row_proxy";
+    belts += model.model_key == "test_non_hv_belt";
+    if (model.model_key != "test_non_hv_clamp") continue;
+    WIRE_TEST_EXPECT(std::ranges::none_of(bases, [&](const auto& p) { return Length(p - at) < 0.08; }),
+                     "coincident slot requests need separate seats");
+    bases.push_back(at);
+  }
+  WIRE_TEST_EXPECT(arms == 2 && belts == 1 && bases.size() == 6,
+                   "retain two directional arms but only one radial belt at the corner");
+
+  CoreState through;
+  WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&through), "configure through clamp");
+  auto one = through.view().bundle_templates().at(kDefaultCommunicationBundleTemplateId);
+  one.span_visual_assembly.visual_member_count = 1;
+  WIRE_TEST_EXPECT(through.UpdateBundleTemplate(one).ok, "use a single through cable");
+  const auto held = through.GenerateFromBackboneSpec(
+      request_with(through, {near.front()}, {{0, 0, 0}, {25, 0, 0}, {25, 25, 0}}));
+  WIRE_TEST_EXPECT(held.ok, "generate supported right angle");
+  const auto& models = through.view().visual_model_instances().instances;
+  const auto clamp = std::ranges::find_if(models, [](const auto& m) {
+    const auto& pos = m.world_transform.position;
+    return m.model_key == "test_non_hv_clamp" && std::abs(pos.x - 25) < 1 && std::abs(pos.y) < 1;
+  });
+  WIRE_TEST_EXPECT(clamp != models.end(), "missing clamp on the middle pole");
+  const auto& root = clamp->world_transform;
+  const auto socket = root.position + RotateEulerXYZDeg({0, 0.18, 0}, root.rotation_euler_deg);
+  const auto& parts = through.view().visual_curve_parts().parts;
+  const auto patch = std::ranges::find_if(parts, [](const auto& part) {
+    return part.kind == VisualCurvePartKind::kNodePatch;
+  });
+  WIRE_TEST_EXPECT(patch != parts.end() && std::ranges::any_of(patch->samples, [&](const auto& point) {
+    return Length(point - socket) < 1e-7;
+  }), "through cable must meet the installed clamp even on a turn");
+
   CoreState direct;
   if (!configure_non_hv_model_fixtures(&direct)) return false;
   BackboneBundleSpec direct_spec{kDefaultCommunicationBundleTemplateId, 2001,

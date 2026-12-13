@@ -89,7 +89,8 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
   const auto started = std::chrono::steady_clock::now();
   UpdateTiming timing{};
   timing.kind = plan.kind;
-  timing.affected_span_count = plan.affected.spans.size();
+  auto affected = plan.affected.spans;
+  timing.affected_span_count = affected.size();
   timing.plan_ms = plan.plan_ms;
   EditResult<bool> out{};
   if (plan.kind == UpdateKind::kRegenerate) {
@@ -203,6 +204,13 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
       out.error = context.error;
       return out;
     }
+    const auto moved = generation::backbone::moved_fixture_spans(view(), reposition_fixture_plan);
+    if (!moved.empty()) {
+      affected.insert(affected.end(), moved.begin(), moved.end());
+      std::sort(affected.begin(), affected.end());
+      affected.erase(std::unique(affected.begin(), affected.end()), affected.end());
+      timing.affected_span_count = affected.size();
+    }
     reposition_rules_by_span.reserve(reposition_rules.size());
     for (const SpanLayoutRule& rule : reposition_rules) {
       reposition_rules_by_span.emplace(rule.span_id, &rule);
@@ -251,7 +259,7 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
     return derived;
   };
 
-  for (ObjectId span_id : plan.affected.spans) {
+  for (ObjectId span_id : affected) {
     if (span_id == kInvalidObjectId) {
       continue;
     }
@@ -383,7 +391,7 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
     generation::backbone::layout placed_models{};
     placed_models.model_instances = model_instances.value;
     EditResult<VisualCurvePartCache> visual_curves =
-        generation::backbone::make_visual_curve_parts(*this, placed_models, plan.affected.spans);
+        generation::backbone::make_visual_curve_parts(*this, placed_models, affected);
     if (!visual_curves.ok) {
       timing.total_ms =
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();

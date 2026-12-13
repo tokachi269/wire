@@ -123,7 +123,7 @@ export const modelAssetAdapters = {
   nonHvSupportRowProxy: {
     modelKey: "non_hv_support_row_proxy",
     url: "primitive:non_hv_support_row_proxy",
-    mountRule: "center"
+    mountRule: "origin"
   },
   poleTransformer20kvaProxy: {
     modelKey: "pole_transformer_20kva_proxy",
@@ -312,7 +312,7 @@ function makeTransformerSupportBracketProxy(): THREE.Group {
 
 function makeNonHvSupportRowProxy(): THREE.Group {
   const group = new THREE.Group();
-  addMesh(group, new THREE.BoxGeometry(0.040, 1.0, 0.040), 0x969d9f, [0, 0, 0], [0, 0, 0], 0.35);
+  addMesh(group, new THREE.BoxGeometry(0.040, 1.0, 0.040), 0x969d9f, [0, 0, -0.020], [0, 0, 0], 0.35);
   return group;
 }
 
@@ -541,9 +541,10 @@ function insertionFixture(asset: LoadedModelAsset): {
   }
   const transform = identityTransform();
   transform.positionY = length * 0.5;
+  // The arm's top and the clamp's bottom share the mounting plane.
+  transform.positionZ = asset.size.y * 0.5;
   transform.rotationZ = 180;
-  const socketInsetRatio = asset.kind === "communicationClampLong" ? 0.5 : 0;
-  const socketLocalY = -length * (0.5 - socketInsetRatio);
+  const socketLocalY = -length * 0.5;
   const socketLocalZ = 0;
   return {
     transform,
@@ -567,7 +568,6 @@ export function buildDefaultModelBootstrap(
   const belt = assets.belt;
   const insulator = assets.hvInsulator;
   const communicationClamp = assets.communicationClamp;
-  const communicationClampLong = assets.communicationClampLong;
   const transformer = assets.poleTransformerM01;
   const leadSupport = assets.leadSupportH01;
   const poleVisibleLength = pole.adapter.visibleLengthM;
@@ -617,7 +617,6 @@ export function buildDefaultModelBootstrap(
   };
 
   const communicationInsertion = insertionFixture(communicationClamp);
-  const lowVoltageInsertion = insertionFixture(communicationClampLong);
   const transformerTransform = identityTransform();
   transformerTransform.positionZ = TRANSFORMER_MOUNT_HEIGHT_M;
 
@@ -629,7 +628,6 @@ export function buildDefaultModelBootstrap(
   const hvRowAssemblyId = 9202;
   const hvEndpointAssemblyId = 9203;
   const communicationEndpointAssemblyId = 9204;
-  const lowVoltageEndpointAssemblyId = 9206;
   const beltRowAssemblyId = 9207;
   const poleTransformerAssemblyId = 9208;
   const tapAssemblyId = 9209;
@@ -688,16 +686,6 @@ export function buildDefaultModelBootstrap(
         wireSocket: { partId: 1, socketName: "wire" }
       },
       {
-        id: lowVoltageEndpointAssemblyId,
-        parts: [
-          part(
-            communicationClampLong, 1, 0,
-            lowVoltageInsertion.transform, lowVoltageInsertion.wireSocket
-          )
-        ],
-        wireSocket: { partId: 1, socketName: "wire" }
-      },
-      {
         id: beltRowAssemblyId,
         parts: [part(belt, 1, 2, beltTransform)],
         wireSocket: null
@@ -724,7 +712,7 @@ export function buildDefaultModelBootstrap(
       {
         bundleTemplateId: 102,
         rowAssemblyId: beltRowAssemblyId,
-        endpointAssemblyId: lowVoltageEndpointAssemblyId,
+        endpointAssemblyId: communicationEndpointAssemblyId,
         outletBindingAssemblyId,
         supportBranchAssemblyId
       },

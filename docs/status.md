@@ -9,6 +9,10 @@ merge前のゲートは[merge_readiness.md](merge_readiness.md)にある。こ�
 - `javascript:S3403`: Node.jsでの`FileReader`存在確認を`typeof`形式へ変更した。この環境でも、生成する12個のGLBが変更前後でSHA-256一致となった。再解析で指摘が解消するかを確認する。
 - `pythonsecurity:S8707`の4件: レポートでは、`tools/backbone_semantics.py`の入力・出力と、`tools/architecture_observation.py`のmanifest・出力へのCLI引数が対象となっている。信頼されたローカルCLIとして使う前提では誤検出候補だが、別の自動化から未検証の引数を渡す場合の権限境界は未確認である。CMakeはソースツリー外への出力を使うため、一律のリポジトリ内制限は追加していない。呼出し側の権限モデルを確認した上で、SonarCloud上の判定を確定する。
 
+## 支持腕と通信線の取付
+
+標準モデル・25 m直線の始点（seed 1〜20）で、通信・光の腕は延べ31本から25本、直付けバンドは24個から2個になった。クランプ83個の頂点から求めた外接範囲は腕またはバンドに接し、クランプ同士の範囲の重複は7例から0例になった。全形状の干渉判定は行っていない。鋭角でも別方向の腕のキーは重複しない。直線と角での中間柱は、取付口を通る曲線で接続する。標準設定の10柱（seed 12345）を通常視点と拡大で比較した。[配置規約](wire/generation.md)と[Core C863](../domains/wire/tests/spec_ledger.md)を参照。
+
 ## 残blocker
 
 ### 柱上機材の制作移行

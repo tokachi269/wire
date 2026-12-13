@@ -116,7 +116,7 @@ describe("model asset cache", () => {
     const cache = new ModelAssetCache(load);
     const assets = await loadModelAssets(cache);
     const { poleBody: pole, crossarmHv: crossarm, belt } = assets;
-    const { communicationClamp: clamp, communicationClampLong: clampLong } = assets;
+    const { communicationClamp: clamp } = assets;
     expect(cache.loadCount("poleBody")).toBe(1);
     expect(cache.loadCount("crossarmHv")).toBe(1);
     expect(cache.loadCount("belt")).toBe(1);
@@ -141,7 +141,7 @@ describe("model asset cache", () => {
     expect(bootstrap.bundleAssignments).toContainEqual({
       bundleTemplateId: 102,
       rowAssemblyId: 9207,
-      endpointAssemblyId: 9206,
+      endpointAssemblyId: 9204,
       outletBindingAssemblyId: 9210,
       supportBranchAssemblyId: 9211
     });
@@ -191,14 +191,10 @@ describe("model asset cache", () => {
     const leadSupport = highVoltage.parts.find((part) => part.modelKey === "lead_support_h_01")!;
     expect(leadSupport.fitMode).toBe(0);
     expect(leadSupport.localTransform.positionZ).toBe(0);
-    const lowVoltage = bootstrap.assemblies.find((assembly) => assembly.id === 9206)!;
-    expect(lowVoltage.parts.map((part) => part.modelKey)).toEqual(["communication_clamp_long"]);
-    expect(lowVoltage.parts[0].fitMode).toBe(0);
-    expect(lowVoltage.parts[0].localTransform.rotationZ).toBe(180);
-    expect(lowVoltage.parts[0].localTransform.positionY).toBeCloseTo(clampLong.size.z * 0.5, 12);
-    expect(lowVoltage.parts[0].sockets[0].positionY).toBeCloseTo(0, 12);
-    expect(lowVoltage.parts[0].sockets[0].positionZ).toBeCloseTo(0, 12);
-    expect(lowVoltage.wireSocket).toEqual({ partId: 1, socketName: "wire" });
+    const arm = new THREE.Box3().setFromObject(assets.nonHvSupportRowProxy.source, true);
+    const bottom = clampPart.localTransform.positionZ - clamp.size.y * 0.5;
+    expect(bottom).toBeCloseTo(arm.max.z, 8);
+    expect(arm.max.z).toBeCloseTo(0, 8);
   });
   it.each([
     ["poleTransformerM01", "pole_fittings.glb"],

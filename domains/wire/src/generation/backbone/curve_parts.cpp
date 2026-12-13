@@ -2146,7 +2146,10 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
     patch.tangent_b = b_boundary.tangent;
     patch.attachment_point = spec.attachment_point;
     patch.has_attachment_point = true;
-    patch.passes_attachment_point = false;
+    const auto& tpl = state.view().bundle_templates().at(spec.key.bundle_template_id);
+    patch.passes_attachment_point = tpl.endpoint_fixture_assembly_id != kInvalidModelAssemblyTemplateId &&
+        pole_for_saved_node(state, spec.key.node_id) &&
+        Length(spec.a.point - spec.b.point) <= kGeometryToleranceM;
     patch.section_count = 1;
     const CableRunId a_run_id = run_id_for_section(cable_runs, spec.a.section_key);
     const CableRunId b_run_id = run_id_for_section(cable_runs, spec.b.section_key);
@@ -2159,8 +2162,17 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
     copy_span_appearance(state, spec.a.section_key.logical_span_id, &patch);
     patch.source_version = std::max(span_source_version(state, spec.a.section_key.logical_span_id),
                                     span_source_version(state, spec.b.section_key.logical_span_id));
-    append_patch_section(a_boundary.point, incoming, b_boundary.point, outgoing, true,
-                         &patch.bezier_control_points, &patch.samples);
+    if (patch.passes_attachment_point) {
+      // Keep the two span tangents and a common tangent at the installed socket.
+      const Vec3d through = safe_unit(incoming + outgoing, b_boundary.point - a_boundary.point);
+      append_patch_section(a_boundary.point, incoming, patch.attachment_point, through, true,
+                           &patch.bezier_control_points, &patch.samples);
+      append_patch_section(patch.attachment_point, through, b_boundary.point, outgoing, false,
+                           &patch.bezier_control_points, &patch.samples);
+    } else {
+      append_patch_section(a_boundary.point, incoming, b_boundary.point, outgoing, true,
+                           &patch.bezier_control_points, &patch.samples);
+    }
     patch.bounds = curve_part_bounds(patch.samples);
     out.parts.push_back(std::move(patch));
   }

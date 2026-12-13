@@ -175,6 +175,7 @@ private:
   EditResult<bool> derive_generated_span_shape_outputs(ObjectId span_id);
   EditResult<bool> derive_generated_span_draw_outputs(ObjectId span_id);
   [[nodiscard]] EditResult<UpdatePlan> make_update_plan(UpdateRequest request) const;
+  [[nodiscard]] EditResult<UpdatePlan> complete_update_plan(UpdatePlan plan) const;
   EditResult<bool> execute_update_plan(const UpdatePlan& plan);
   [[nodiscard]] std::vector<ObjectId> collect_topology_related_spans_for_ports(const std::vector<ObjectId>& port_ids,
                                                                                 ObjectId exclude_span_id) const;

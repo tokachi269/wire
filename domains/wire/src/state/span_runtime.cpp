@@ -332,6 +332,13 @@ EditResult<UpdatePlan> CoreState::make_update_plan(UpdateRequest request) const 
     return out;
   }
 
+  plan.plan_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+  return complete_update_plan(std::move(plan));
+}
+
+EditResult<UpdatePlan> CoreState::complete_update_plan(UpdatePlan plan) const {
+  const auto started = std::chrono::steady_clock::now();
+  EditResult<UpdatePlan> out{};
   // A port edit can affect one lane without marking the whole edge. Follow the
   // saved span bindings so each projected endpoint gets the rebuilt carrier.
   std::unordered_multimap<ObjectId, ObjectId> branches;
@@ -351,7 +358,7 @@ EditResult<UpdatePlan> CoreState::make_update_plan(UpdateRequest request) const 
   for (std::size_t i = 0; i < plan.affected.spans.size(); ++i) {
     const auto [first, last] = branches.equal_range(plan.affected.spans[i]);
     for (auto it = first; it != last; ++it) {
-      add_unique(&plan.affected.spans, it->second);
+      add_unique_id(plan.affected.spans, it->second);
       if (plan.kind == UpdateKind::kReshape) plan.kind = UpdateKind::kReposition;
     }
   }
@@ -380,7 +387,7 @@ EditResult<UpdatePlan> CoreState::make_update_plan(UpdateRequest request) const 
       return out;
     }
   }
-  plan.plan_ms =
+  plan.plan_ms +=
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
   out.value = std::move(plan);
   out.ok = true;

@@ -365,6 +365,7 @@ enum BundleTemplateChange : std::uint8_t {
   kDetail = 1u << 3,
   kCount = 1u << 4,
   kTopology = 1u << 5,
+  kPlacement = 1u << 6,
 };
 
 std::uint32_t classify_bundle_template_changes(const BundleTemplate& before,
@@ -379,9 +380,11 @@ std::uint32_t classify_bundle_template_changes(const BundleTemplate& before,
   if (before.cable_template_id != after.cable_template_id) {
     changes |= kDraw;
   }
+  if (before.row_fixture_assembly_id != after.row_fixture_assembly_id ||
+      before.endpoint_fixture_assembly_id != after.endpoint_fixture_assembly_id) {
+    changes |= kPlacement;
+  }
   if (before.support_wire_pole_band_id != after.support_wire_pole_band_id ||
-      before.row_fixture_assembly_id != after.row_fixture_assembly_id ||
-      before.endpoint_fixture_assembly_id != after.endpoint_fixture_assembly_id ||
       before.inline_assembly_id != after.inline_assembly_id ||
       before.inline_min_span_m != after.inline_min_span_m ||
       before.inline_distance_m != after.inline_distance_m ||
@@ -938,7 +941,17 @@ EditResult<bool> TemplateMutationService::UpdateBundleTemplate(CoreState& state,
     }
   }
   std::vector<UpdatePlan> plans{};
-  if ((changes & (kDraw | kDetail)) != 0) {
+  if ((changes & kPlacement) != 0 && !affected_spans.empty()) {
+    UpdatePlan placement{};
+    placement.kind = UpdateKind::kReposition;
+    placement.affected.spans = affected_spans;
+    auto plan = state.complete_update_plan(std::move(placement));
+    if (!plan.ok) {
+      result.error = plan.error;
+      return result;
+    }
+    plans.push_back(std::move(plan.value));
+  } else if ((changes & (kDraw | kDetail)) != 0) {
     const UpdateKind kind = (changes & kDetail) != 0 ? UpdateKind::kReshape : UpdateKind::kRedraw;
     plans.reserve(affected_spans.size());
     for (ObjectId span_id : affected_spans) {

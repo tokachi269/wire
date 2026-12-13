@@ -308,8 +308,7 @@ EditResult<Transformd> resolve_model_part_world_transform(const CoreState& state
                                                           double placement_height_m,
                                                           const Transformd& owner_root,
                                                           const Vec3d& owner_offset_world,
-                                                          const ModelAssemblyPart& part,
-                                                          const RowFixturePlacementPlan* mount = nullptr) {
+                                                          const ModelAssemblyPart& part) {
   EditResult<Transformd> out{};
   Transformd fitted = part.local_transform;
   Transformd part_root = owner_root;
@@ -330,8 +329,7 @@ EditResult<Transformd> resolve_model_part_world_transform(const CoreState& state
     part_root.position = LocalPointToWorld(frame, {0.0, 0.0, placement_height_m});
     fitted.scale.x *= radius;
     fitted.scale.y *= radius;
-  } else if (part.fit_mode == ModelFitMode::kPoleSurface &&
-             (!mount || mount->mount == RowMount::kAssembly)) {
+  } else if (part.fit_mode == ModelFitMode::kPoleSurface) {
     part_root.position = owner_root.position + owner_offset_world +
                          ScaleVec(frame.forward, state.view().pole_radius_at_height_m(pole, placement_height_m));
   } else {
@@ -386,11 +384,11 @@ void append_instances(const CoreState& state, const Pole& pole, double placement
                       const ModelAssemblyTemplate& assembly, const Transformd& root,
                       const Vec3d& rigid_offset_world,
                       const std::string& key_prefix, VisualModelInstanceCache* cache,
-                      std::string* error, const RowFixturePlacementPlan* mount = nullptr) {
+                      std::string* error) {
   for (const ModelAssemblyPart& part : assembly.parts) {
     const PoleFrame frame = BuildPoleFrame(pole.world_transform, root.rotation_euler_deg.z);
     const EditResult<Transformd> world =
-        resolve_model_part_world_transform(state, pole, frame, placement_height_m, root, rigid_offset_world, part, mount);
+        resolve_model_part_world_transform(state, pole, frame, placement_height_m, root, rigid_offset_world, part);
     if (!world.ok) {
       *error = world.error;
       return;
@@ -706,17 +704,8 @@ EditResult<ResolvedEndpointPlacement> resolve_endpoint_placement(
   const double placement_height_m = WorldPointToLocal(frame, final_anchor).z;
   Transformd fixture_root = transform_from_frame(frame, final_anchor);
 
-  if (row_fixture && row_fixture->mount != RowMount::kAssembly) {
-    // The plan already resolved the surface. Point the insertion axis outwards.
-    fixture_root = row_fixture->root;
-    fixture_root.position = fixture_root.position + row_fixture->rigid_offset_world;
-    if (WorldPointToLocal(frame, fixture_root.position).y < 0.0) {
-      Transformd turn{};
-      turn.rotation_euler_deg.z = 180.0;
-      fixture_root = compose_mount_transform(fixture_root, turn);
-    }
-  } else if (context.value.row_assembly != nullptr &&
-             context.value.row_assembly->endpoint_mount_socket.has_value()) {
+  if (context.value.row_assembly != nullptr &&
+      context.value.row_assembly->endpoint_mount_socket.has_value()) {
     const ModelAssemblyPart* mount_part = nullptr;
     const ModelAssemblySocket* mount = socket_for(
         *context.value.row_assembly, *context.value.row_assembly->endpoint_mount_socket,
@@ -761,7 +750,7 @@ EditResult<ResolvedEndpointPlacement> resolve_endpoint_placement(
       return out;
     }
     const EditResult<Transformd> world = resolve_model_part_world_transform(
-        state, *context.value.pole, frame, placement_height_m, fixture_root, {}, *socket_part, row_fixture);
+        state, *context.value.pole, frame, placement_height_m, fixture_root, {}, *socket_part);
     if (!world.ok) {
       out.error = world.error;
       return out;
@@ -852,122 +841,34 @@ void append_fixture_placement_plan(EditResult<FixturePlacementPlanByPort>* out,
   }
 }
 
-struct SupportSeat {
-  const RowFixtureContext* row;
-  const RowFixtureContext::Member* member;
-  int family;
-  int side;
-  double height;
-  double distance;
-};
-
-void plan_support_seats(const CoreView& view, std::vector<SupportSeat>& ordered,
-                        FixturePlacementPlanByPort& plans) {
-  using namespace route_support;
-  const auto group = [](const SupportSeat& s) {
-    return std::tie(s.row->pole->id, s.row->assembly_id, s.family, s.side);
-  };
-  std::sort(ordered.begin(), ordered.end(), [&](const auto& a, const auto& b) {
-    if (group(a) != group(b)) return group(a) < group(b);
-    return std::tie(a.row->layout_yaw_deg, a.height, a.member->port_id) <
-           std::tie(b.row->layout_yaw_deg, b.height, b.member->port_id);
-  });
-  std::set<std::tuple<ObjectId, ModelAssemblyTemplateId, double>> bands;
-  for (auto begin = ordered.begin(); begin != ordered.end();) {
-    const SupportSeat& first = *begin;
-    const auto& pole = *first.row->pole;
-    const double yaw = first.row->layout_yaw_deg;
-    auto end = begin + 1;
-    double sum = first.height;
-    bool arm = first.distance > kDirectReachM;
-    while (end != ordered.end()) {
-      const SupportSeat& next = *end;
-      if (group(first) != group(next) ||
-          std::abs(next.row->layout_yaw_deg - yaw) > kStrictAngleToleranceDeg) break;
-      // A single direct mount stays on the pole. Crowded mounts can share an arm.
-      // A common height must be within reach of both extreme requests.
-      const double range = arm || next.distance > kDirectReachM
-          ? 2.0 * kRowMergeDistanceM : kSupportedSlotSpacingM;
-      if (next.height - first.height > range) break;
-      arm = true;
-      sum += next.height;
-      ++end;
-    }
-    const double highest = first.height + kRowMergeDistanceM;
-    const double lowest = std::min(highest, (end - 1)->height - kRowMergeDistanceM);
-    const double height = std::clamp(sum / static_cast<double>(end - begin), lowest, highest);
-    const PoleFrame frame = BuildPoleFrame(pole.world_transform, yaw);
-    std::sort(begin, end, [](const auto& a, const auto& b) {
-      return std::tie(a.distance, a.row->bundle_id, a.member->lane_index) <
-             std::tie(b.distance, b.row->bundle_id, b.member->lane_index);
-    });
-    double outer = 0.0;
-    const double radius = view.pole_radius_at_height_m(pole, height);
-    const bool emit_band = !arm && bands.emplace(pole.id, first.row->assembly_id, height).second;
-    for (auto it = begin; it != end; ++it) {
-      const SupportSeat& seat = *it;
-      outer = arm ? std::max({seat.distance, radius + kSupportedSlotSpacingM, outer + kSupportedSlotSpacingM})
-                  : radius;
-      const bool owner = it + 1 == end;
-      RowFixturePlacementPlan plan{};
-      plan.available = true;
-      plan.placement_height_m = height;
-      plan.root = transform_from_frame(frame, LocalPointToWorld(frame, {0.0, 0.0, height}));
-      plan.rigid_offset_world = ScaleVec(frame.lateral, seat.side * outer);
-      plan.mount = emit_band ? RowMount::kDirect : RowMount::kShared;
-      if (owner && arm) {
-        plan.mount = RowMount::kArm;
-        plan.arm_reach_m = seat.side * support_reach(outer);
-      }
-      for (ObjectId id : seat.member->port_ids) {
-        if (auto p = plans.find(id); p != plans.end()) p->second.row_fixture = plan;
-      }
-    }
-    begin = end;
-  }
-}
-
 void attach_row_fixture_placement_plans(EditResult<FixturePlacementPlanByPort>* out,
                                         const CoreState& state) {
-  if (out == nullptr || !out->ok) return;
+  if (out == nullptr || !out->ok) {
+    return;
+  }
   EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state);
   if (!contexts.ok) {
     out->ok = false;
     out->error = contexts.error;
     return;
   }
-  const auto view = state.view();
-  std::vector<SupportSeat> seats;
   for (const RowFixtureContext& row : contexts.value.rows) {
-    const auto placed = row_fixture_placement_plan(state, row, out->value);
-    if (!placed.ok) {
+    EditResult<RowFixturePlacementPlan> row_plan =
+        row_fixture_placement_plan(state, row, out->value);
+    if (!row_plan.ok) {
       out->ok = false;
-      out->error = placed.error;
+      out->error = row_plan.error;
       return;
     }
-    if (!placed.value.available) continue;
-    const auto assembly = view.model_assembly_templates().find(row.assembly_id);
-    if (assembly == view.model_assembly_templates().end()) {
-      out->ok = false;
-      out->error = "model assembly unsupported: row fixture assembly is missing";
-      return;
-    }
-    const auto category = view.bundle_templates().at(row.bundle_template_id).category;
-    const auto frame = BuildPoleFrame(row.pole->world_transform, row.layout_yaw_deg);
-    for (const auto& member : row.members) {
-      if (!route_support::is_high_voltage(category) && !assembly->second.endpoint_mount_socket) {
-        const Port* port = view.ports().find(member.port_id);
-        const double lateral = WorldPointToLocal(frame, port->world_position).y;
-        seats.push_back({&row, &member, route_support::compatibility_family(category),
-                         lateral < 0.0 ? -1 : 1, placed.value.placement_height_m, std::abs(lateral)});
-        continue;
-      }
-      for (ObjectId id : member.port_ids) {
-        if (auto it = out->value.find(id); it != out->value.end()) it->second.row_fixture = placed.value;
+    for (const RowFixtureContext::Member& member : row.members) {
+      for (ObjectId port_id : member.port_ids) {
+        const auto plan_it = out->value.find(port_id);
+        if (plan_it != out->value.end()) {
+          plan_it->second.row_fixture = row_plan.value;
+        }
       }
     }
   }
-  plan_support_seats(view, seats, out->value);
 }
 
 void resolve_endpoint_fixture_placements(EditResult<FixturePlacementPlanByPort>* out,
@@ -1157,22 +1058,6 @@ EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache_with_ru
   return fixture_placement_plan_from_rules(state, merged_rules);
 }
 
-std::vector<ObjectId> moved_fixture_spans(const CoreView& view, const FixturePlacementPlanByPort& plans) {
-  const auto moved = [&](const LayoutEndpoint& endpoint) {
-    const auto it = plans.find(endpoint.port_id);
-    return it != plans.end() && it->second.row_fixture.mount != RowMount::kAssembly &&
-           !endpoint.source_projection.valid() &&
-           Length(it->second.wire_endpoint - endpoint.endpoint_world) > kLengthToleranceM;
-  };
-  std::vector<ObjectId> ids;
-  view.cache_state().span_layout_cache.for_each_layout_record(
-      [&](ObjectId id, const SpanLayoutCacheRecord& record, const SpanLayoutEntry& entry) {
-        if (record.has_rule() && (moved(entry.start) || moved(entry.end))) ids.push_back(id);
-      });
-  std::sort(ids.begin(), ids.end());
-  return ids;
-}
-
 EditResult<VisualModelInstanceCache> materialize_model_assemblies(
     const CoreState& state, const FixturePlacementPlanByPort& fixture_plan) {
   instrumentation::count_model_emit();
@@ -1221,36 +1106,144 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
     return out;
   }
 
-  for (const auto& row : contexts.value.rows) {
-    for (const auto& member : row.members) {
-      const auto it = fixture_plan.find(member.port_id);
-      if (it == fixture_plan.end()) continue;
-      const auto& plan = it->second.row_fixture;
-      if (!plan.available || plan.mount == RowMount::kShared) continue;
-      const auto key = std::to_string(row.pole->id) + ":" + row_key_text(row.row_key) + ":" +
-                       std::to_string(row.bundle_id);
-      if (plan.mount == RowMount::kArm) {
-        VisualModelInstance instance{};
-        instance.stable_key = "non-hv-support:" + key + ":" + std::to_string(member.lane_index);
-        instance.model_key = "non_hv_support_row_proxy";
-        instance.world_transform = plan.root;
-        instance.world_transform.position = plan.root.position + RotateEulerXYZDeg(
-            {0.0, plan.arm_reach_m * 0.5, 0.0}, plan.root.rotation_euler_deg);
-        instance.world_transform.scale.y = std::abs(plan.arm_reach_m);
-        instance.content_version = derived_content_version(instance.model_key, instance.world_transform);
-        out.value.instances.push_back(std::move(instance));
-        continue;
-      }
-      const auto& assembly = view.model_assembly_templates().at(row.assembly_id);
-      std::string error{};
-      append_instances(state, *row.pole, plan.placement_height_m, assembly, plan.root,
-                       plan.rigid_offset_world, "row:" + key, &out.value, &error);
-      if (!error.empty()) {
-        out.error = std::move(error);
-        return out;
-      }
-      if (plan.mount == RowMount::kAssembly) break;
+  struct SupportCandidate {
+    const RowFixtureContext* row = nullptr;
+    const RowFixturePlacementPlan* plan = nullptr;
+    int family = 0;
+    int side = 0;
+    double lateral_m = 0.0;
+  };
+  std::vector<SupportCandidate> support_candidates{};
+
+  for (const RowFixtureContext& row : contexts.value.rows) {
+    const auto assembly_it = view.model_assembly_templates().find(row.assembly_id);
+    if (assembly_it == view.model_assembly_templates().end() || row.members.empty()) {
+      out.error = "model assembly unsupported: row fixture assembly is missing";
+      return out;
     }
+    const RowFixturePlacementPlan* row_plan = nullptr;
+    for (const RowFixtureContext::Member& member : row.members) {
+      const auto plan_it = fixture_plan.find(member.port_id);
+      if (plan_it != fixture_plan.end() && plan_it->second.row_fixture.available) {
+        row_plan = &plan_it->second.row_fixture;
+        break;
+      }
+    }
+    if (row_plan == nullptr) {
+      continue;
+    }
+    const auto bundle_template_it = view.bundle_templates().find(row.bundle_template_id);
+    if (bundle_template_it == view.bundle_templates().end() ||
+        route_support::is_high_voltage(bundle_template_it->second.category)) {
+      continue;
+    }
+    const EditResult<double> lateral = row_lateral_position(state, row);
+    if (!lateral.ok) {
+      out.error = lateral.error;
+      return out;
+    }
+    if (route_support::is_supported(bundle_template_it->second.category, lateral.value)) {
+      support_candidates.push_back({&row, row_plan,
+                                    route_support::compatibility_family(bundle_template_it->second.category),
+                                    lateral.value < 0.0 ? -1 : 1, lateral.value});
+    }
+  }
+
+  std::sort(support_candidates.begin(), support_candidates.end(),
+            [](const SupportCandidate& a, const SupportCandidate& b) {
+              return std::tie(a.row->pole->id, a.family, a.side, a.row->layout_yaw_deg,
+                              a.plan->placement_height_m, a.row->bundle_id) <
+                     std::tie(b.row->pole->id, b.family, b.side, b.row->layout_yaw_deg,
+                              b.plan->placement_height_m, b.row->bundle_id);
+            });
+  struct SupportRow {
+    const Pole* pole = nullptr;
+    ModelAssemblyTemplateId assembly_id = kInvalidModelAssemblyTemplateId;
+    int family = 0;
+    int side = 0;
+    double layout_yaw_deg = 0.0;
+    double height_sum_m = 0.0;
+    std::size_t member_count = 0;
+    double reach_m = 0.0;
+    const RowFixtureContext* first = nullptr;
+  };
+  std::vector<SupportRow> support_rows{};
+  for (const SupportCandidate& candidate : support_candidates) {
+    const double height_m = candidate.plan->placement_height_m;
+    auto row = std::find_if(support_rows.begin(), support_rows.end(), [&](const SupportRow& existing) {
+      const double mean_height = existing.height_sum_m / static_cast<double>(existing.member_count);
+      return existing.pole->id == candidate.row->pole->id &&
+             existing.assembly_id == candidate.row->assembly_id &&
+             existing.family == candidate.family && existing.side == candidate.side &&
+             std::abs(existing.layout_yaw_deg - candidate.row->layout_yaw_deg) <= kStrictAngleToleranceDeg &&
+             std::abs(mean_height - height_m) <= route_support::kRowMergeDistanceM;
+    });
+    if (row == support_rows.end()) {
+      support_rows.push_back({candidate.row->pole, candidate.row->assembly_id,
+                              candidate.family, candidate.side,
+                              candidate.row->layout_yaw_deg, height_m, 1,
+                              route_support::support_reach(candidate.lateral_m),
+                              candidate.row});
+    } else {
+      row->height_sum_m += height_m;
+      row->member_count += 1;
+      row->reach_m = std::max(row->reach_m, route_support::support_reach(candidate.lateral_m));
+      if (candidate.row->bundle_id < row->first->bundle_id) row->first = candidate.row;
+    }
+  }
+
+  std::set<std::tuple<ObjectId, ModelAssemblyTemplateId, double>> bands;
+  for (const RowFixtureContext& row : contexts.value.rows) {
+    const bool owned_by_shared_support = std::ranges::any_of(
+        support_candidates, [&](const SupportCandidate& candidate) {
+          return candidate.row == &row;
+        });
+    if (owned_by_shared_support) continue;
+    const auto assembly_it = view.model_assembly_templates().find(row.assembly_id);
+    if (assembly_it == view.model_assembly_templates().end()) {
+      out.error = "model assembly unsupported: row fixture assembly is missing";
+      return out;
+    }
+    const RowFixturePlacementPlan* row_plan = nullptr;
+    for (const RowFixtureContext::Member& member : row.members) {
+      const auto plan_it = fixture_plan.find(member.port_id);
+      if (plan_it != fixture_plan.end() && plan_it->second.row_fixture.available) {
+        row_plan = &plan_it->second.row_fixture;
+        break;
+      }
+    }
+    if (row_plan == nullptr) continue;
+    // Only a complete radial band is independent of the direction of the row.
+    const auto& parts = assembly_it->second.parts;
+    if (parts.size() == 1 && parts.front().fit_mode == ModelFitMode::kPoleRadial &&
+        !bands.emplace(row.pole->id, row.assembly_id, row_plan->placement_height_m).second) continue;
+    std::string error{};
+    append_instances(
+        state, *row.pole, row_plan->placement_height_m, assembly_it->second, row_plan->root,
+        row_plan->rigid_offset_world,
+        "row:" + std::to_string(row.pole->id) + ":" + row_key_text(row.row_key) + ":" +
+            std::to_string(row.bundle_id),
+        &out.value, &error);
+    if (!error.empty()) {
+      out.error = std::move(error);
+      return out;
+    }
+  }
+
+  for (const SupportRow& row : support_rows) {
+    const double height_m = row.height_sum_m / static_cast<double>(row.member_count);
+    const PoleFrame frame = BuildPoleFrame(row.pole->world_transform, row.layout_yaw_deg);
+    VisualModelInstance instance{};
+    instance.stable_key = "non-hv-support:" + std::to_string(row.pole->id) + ":" +
+                          std::to_string(row.family) + ":" + std::to_string(row.side) + ":" +
+                          std::to_string(row.first->bundle_id) + ":" + row_key_text(row.first->row_key);
+    instance.model_key = "non_hv_support_row_proxy";
+    instance.world_transform = transform_from_frame(
+        frame, LocalPointToWorld(frame, {0.0, static_cast<double>(row.side) * row.reach_m * 0.5,
+                                         height_m}));
+    instance.world_transform.scale.y = row.reach_m;
+    instance.content_version = derived_content_version(instance.model_key, instance.world_transform);
+    out.value.instances.push_back(std::move(instance));
   }
 
   for (const RowFixtureContexts::Endpoint& endpoint : contexts.value.endpoints) {
@@ -1281,7 +1274,7 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
     append_instances(state, *context.value.pole, height_m, *context.value.assembly,
                      placement.fixture_root, {},
                      "port:" + std::to_string(port->id),
-                     &out.value, &error, &plan_it->second.row_fixture);
+                     &out.value, &error);
     if (!error.empty()) {
       out.error = std::move(error);
       return out;

@@ -6,9 +6,7 @@
 #include "internal_services.hpp"
 #include "port_placement.hpp"
 #include "../generation/support_policy.hpp"
-#include "../generation/backbone/curve_parts.hpp"
 #include "../generation/backbone/emit_shared.hpp"
-#include "../generation/backbone/model_assembly.hpp"
 #include "../generation/backbone/row_representation.hpp"
 
 #include <algorithm>
@@ -2191,60 +2189,35 @@ EditResult<bool> CoreState::UpdateModelAssemblyTemplate(
     }
   }
 
-  std::vector<ObjectId> affected_span_ids{};
+  // Model updates may move the endpoint itself. Resolve the saved placement
+  // rules first, then use the same update path as other geometry edits.
+  UpdatePlan plan{};
+  plan.kind = UpdateKind::kReshape;
   for (const Bundle& bundle : trial.authoritative_.edit_state.bundles.items()) {
-    const auto bundle_template = trial.authoritative_.bundle_templates.find(
-        bundle.bundle_template_id);
-    if (bundle_template == trial.authoritative_.bundle_templates.end() ||
-        (bundle_template->second.row_fixture_assembly_id != model_assembly_template.id &&
-         bundle_template->second.endpoint_fixture_assembly_id != model_assembly_template.id &&
-         bundle_template->second.inline_assembly_id != model_assembly_template.id &&
-         bundle_template->second.support_branch_assembly_id != model_assembly_template.id &&
-         bundle_template->second.tap_assembly_id != model_assembly_template.id &&
-         bundle_template->second.outlet_binding_assembly_id != model_assembly_template.id)) {
-      continue;
-    }
-    const auto spans = trial.runtime_.relation_index.spans_by_bundle.find(bundle.id);
-    if (spans == trial.runtime_.relation_index.spans_by_bundle.end()) continue;
-    for (ObjectId span_id : spans->second) add_unique_id(affected_span_ids, span_id);
+    const auto* tpl = trial.find_bundle_template(bundle.bundle_template_id);
+    if (!tpl) continue;
+    const auto id = model_assembly_template.id;
+    const bool fixture = tpl->row_fixture_assembly_id == id || tpl->endpoint_fixture_assembly_id == id;
+    if (!fixture && tpl->inline_assembly_id != id && tpl->support_branch_assembly_id != id &&
+        tpl->tap_assembly_id != id && tpl->outlet_binding_assembly_id != id) continue;
+    const auto& index = trial.runtime_.relation_index.spans_by_bundle;
+    const auto spans = index.find(bundle.id);
+    if (spans == index.end()) continue;
+    if (fixture) plan.kind = UpdateKind::kReposition;
+    for (ObjectId span_id : spans->second) add_unique_id(plan.affected.spans, span_id);
   }
-  std::sort(affected_span_ids.begin(), affected_span_ids.end());
-  for (ObjectId span_id : affected_span_ids) {
-    const EditResult<bool> derived = trial.derive_generated_span_shape_outputs(span_id);
-    if (!derived.ok) {
-      result.error = derived.error;
-      return result;
-    }
-  }
-  // Visuals also depend on pole assemblies and the decoration catalog. An
-  // empty row/endpoint span set still requires a visual refresh; an empty
-  // curve scope rebuilds those catalog-dependent outputs through the same path.
-  EditResult<generation::backbone::FixturePlacementPlanByPort> fixture_plan =
-      generation::backbone::fixture_placement_plan_from_cache(trial);
-  if (!fixture_plan.ok) {
-    result.error = fixture_plan.error;
+  // With no direct spans the decoration catalog still needs a visual refresh.
+  auto scoped = trial.complete_update_plan(std::move(plan));
+  if (!scoped.ok) {
+    result.error = scoped.error;
     return result;
   }
-  EditResult<VisualModelInstanceCache> model_instances =
-      generation::backbone::materialize_model_assemblies(trial, fixture_plan.value);
-  if (!model_instances.ok) {
-    result.error = model_instances.error;
-    return result;
-  }
-  generation::backbone::layout placed_models{};
-  placed_models.model_instances = model_instances.value;
-  EditResult<VisualCurvePartCache> visual_curves =
-      generation::backbone::make_visual_curve_parts(trial, placed_models, affected_span_ids);
-  if (!visual_curves.ok) {
-    result.error = visual_curves.error;
-    return result;
-  }
-  trial.cache_visual_curve_parts(std::move(visual_curves.value));
-  trial.cache_visual_model_instances(std::move(model_instances.value));
+  const auto updated = trial.execute_update_plan(scoped.value);
+  if (!updated.ok) return updated;
   *this = std::move(trial);
   result.ok = true;
   result.value = true;
-  result.change_set.updated_ids = std::move(affected_span_ids);
+  result.change_set.updated_ids = std::move(scoped.value.affected.spans);
   return result;
 }
 

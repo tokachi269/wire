@@ -44,7 +44,7 @@ kindで探すAPIはgrouping/filterとして複数idを返し、`BundleKind`か�
 
 ## 再読込
 
-model assembly更新時は、既存の更新操作がmodel instanceとvisual curve cacheを更新する。row/endpointを参照するSpanだけでなく、柱上機材の部品・socket変更やpole visualの変更も表示へ反映する。柱上機材の候補はカタログ全体から電柱ごとに選ぶため、row/endpoint対象Spanが空でもモデル更新を省略しない。adapter専用の再読込経路や、特定assembly id向けの更新処理は追加しない。
+model assembly更新時は、既存の更新操作がmodel instanceとvisual curve cacheを更新する。row/endpointの定義または割当が変わる場合は既存の配置規則から端点を再解決してから曲線を更新する。row/endpointを参照するSpanだけでなく、柱上機材の部品・socket変更やpole visualの変更も表示へ反映する。柱上機材の候補はカタログ全体から電柱ごとに選ぶため、row/endpoint対象Spanが空でもモデル更新を省略しない。adapter専用の再読込経路や、特定assembly id向けの更新処理は追加しない。
 
 - 再抽出は測定レイヤだけを置き換える。overrideは残す。
 - 差分report(marker消失、寸法変化)を出す。消えたmarkerを参照するoverrideは補完せずconflictとして報告する。
@@ -225,8 +225,6 @@ M01では、本線の取り出し口と機器側の共通出口に金具を置�
 - どちらも一個のrigid partを実寸で用いる。モデル原点を線上に置き、ローカルX軸上の `line_in` と `line_out` で取付に必要な長さを示す。枝口のあるモデルは+Z側を枝側、+Xをその方向への本線軸とする。使える長さが足りない場合は配線だけを描く。[制作元のblend](../../assets/wiring/pole_wiring.blend)
 
 Coreは金具の位置・姿勢をリードと一緒に再生成する。viewerはその結果で同じメッシュを配置する。玉碍子で隠す区間は既存のSpan Attachment、柱間分岐の支持線と分岐先は保存済みの接続関係で扱う。[装柱と接続部の確認結果](../status.md#m01の接続金具)
-
-標準の低圧・通信・光は短いクランプを共用し、長い横材は共有腕で表現する。非高圧の支持腕は上面を、クランプは底面の柱側を取付基準にする。取付座は[Coreの配置計画](generation.md)で決め、腕への取付に柱半径を再加算しない。旧モデルの登録は既存の参照用に残す。
 
 現行の`at_row`と`at_endpoint`は支持部の配置に使える。`interval`は両端を結ぶ直線を基準にしており、柱際では[表示される本線の曲線が切り替わる](cable_visual.md#visual-curve-parts)。下記の`Attachment`はSpan上の位置・socket・線の区間置換を扱う。`AttachmentTemplate`に表示モデルの参照はなく、短い引下線は表示用の`VisualCurvePart`として生成される。固定配線には結束を描き込める。機器の共通出口を外れた短い線の任意位置や繰り返し配置は未対応。
 

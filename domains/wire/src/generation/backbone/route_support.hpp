@@ -21,6 +21,10 @@ inline bool is_high_voltage(ConnectionCategory category) {
   return category == ConnectionCategory::kHighVoltage;
 }
 
+inline bool is_supported(ConnectionCategory category, double lateral_m) {
+  return !is_high_voltage(category) && std::abs(lateral_m) > kDirectReachM;
+}
+
 inline int compatibility_family(ConnectionCategory category) {
   switch (category) {
   case ConnectionCategory::kLowVoltage:

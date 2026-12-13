@@ -798,30 +798,6 @@ bool C863_non_hv_support_rows_are_shared_and_direct_attachment_stays_direct() {
     return false;
   }
 
-  // The unshifted fixture in this test has its origin at the mounting face.
-  // Check the actual arm coordinate system, independently of the placement plan.
-  for (const auto& clamp : supported.view().visual_model_instances().instances) {
-    if (clamp.model_key != "test_non_hv_clamp") continue;
-    const auto& at = clamp.world_transform.position;
-    WIRE_TEST_EXPECT(std::ranges::any_of(rows, [&](const auto* arm) {
-      const auto& center = arm->world_transform.position;
-      return std::abs(at.x - center.x) < 1e-8 && std::abs(at.z - center.z) < 1e-8 &&
-             std::abs(at.y - center.y) <= arm->world_transform.scale.y * 0.5;
-    }), "clamp base must land on the shared arm without a second pole-radius offset");
-  }
-
-  // Moving the outer cable off the arm changes the remaining pair's mounting height.
-  WIRE_TEST_EXPECT(supported.UpdateBackboneBundlePlacement(generated.value.bundle_ids.back(),
-                                                          true, 6.1, -0.50, 0.20).ok,
-                   "move the outer cable to a new level");
-  for (std::size_t i = 0; i < 2; ++i) {
-    const auto* curve = supported.find_curve_cache(generated.value.generated_span_ids.at(i));
-    WIRE_TEST_EXPECT(curve && !curve->detail.sample_points.empty() &&
-                     std::abs(curve->detail.sample_points.front().z - 5.175) < 1e-8 &&
-                     std::abs(curve->detail.sample_points.back().z - 5.175) < 1e-8,
-                     "the two unedited cable ends must follow the relocated arm");
-  }
-
   CoreState corner;
   WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&corner), "configure sharp corner");
   auto near = support_fixture_specs();
@@ -847,30 +823,6 @@ bool C863_non_hv_support_rows_are_shared_and_direct_attachment_stays_direct() {
   }
   WIRE_TEST_EXPECT(arms == 2 && belts == 1 && bases.size() == 6,
                    "retain two directional arms but only one radial belt at the corner");
-
-  CoreState through;
-  WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&through), "configure through clamp");
-  auto one = through.view().bundle_templates().at(kDefaultCommunicationBundleTemplateId);
-  one.span_visual_assembly.visual_member_count = 1;
-  WIRE_TEST_EXPECT(through.UpdateBundleTemplate(one).ok, "use a single through cable");
-  const auto held = through.GenerateFromBackboneSpec(
-      request_with(through, {near.front()}, {{0, 0, 0}, {25, 0, 0}, {25, 25, 0}}));
-  WIRE_TEST_EXPECT(held.ok, "generate supported right angle");
-  const auto& models = through.view().visual_model_instances().instances;
-  const auto clamp = std::ranges::find_if(models, [](const auto& m) {
-    const auto& pos = m.world_transform.position;
-    return m.model_key == "test_non_hv_clamp" && std::abs(pos.x - 25) < 1 && std::abs(pos.y) < 1;
-  });
-  WIRE_TEST_EXPECT(clamp != models.end(), "missing clamp on the middle pole");
-  const auto& root = clamp->world_transform;
-  const auto socket = root.position + RotateEulerXYZDeg({0, 0.18, 0}, root.rotation_euler_deg);
-  const auto& parts = through.view().visual_curve_parts().parts;
-  const auto patch = std::ranges::find_if(parts, [](const auto& part) {
-    return part.kind == VisualCurvePartKind::kNodePatch;
-  });
-  WIRE_TEST_EXPECT(patch != parts.end() && std::ranges::any_of(patch->samples, [&](const auto& point) {
-    return Length(point - socket) < 1e-7;
-  }), "through cable must meet the installed clamp even on a turn");
 
   CoreState direct;
   if (!configure_non_hv_model_fixtures(&direct)) return false;
@@ -929,13 +881,76 @@ bool C863_non_hv_support_rows_are_shared_and_direct_attachment_stays_direct() {
          edge_bodies(single_member, kDefaultCommunicationBundleTemplateId).size() * 4;
 }
 
+bool C906_shared_support_preserves_vertical_placements() {
+  using namespace city::wire;
+  for (const auto id : {kDefaultLowVoltageBundleTemplateId, kDefaultCommunicationBundleTemplateId}) {
+    CoreState state;
+    WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&state), "configure stacked attachments");
+    const auto tpl = state.view().bundle_templates().at(id);
+    const double base = id == kDefaultLowVoltageBundleTemplateId ? 8.60 : 5.80;
+    std::vector<BackboneBundleSpec> stack;
+    for (std::uint64_t i = 0; i < 3; ++i)
+      stack.push_back({id, 1001 + i, tpl.default_layer, 1, true, base + 0.25 * i, -0.30, 0.20});
+
+    const auto made = state.GenerateFromBackboneSpec(request_with(state, stack, {{0, 0, 0}, {25, 0, 0}}));
+    WIRE_TEST_EXPECT(made.ok, made.error);
+    const auto check = [&](const CoreState& scene, double mount_shift = 0.0) {
+      std::vector<Vec3d> sockets;
+      for (const auto& m : scene.view().visual_model_instances().instances) {
+        if (m.model_key != "test_non_hv_clamp" || m.world_transform.position.x > 1.0) continue;
+        sockets.push_back(m.world_transform.position +
+                          RotateEulerXYZDeg({0, 0.18, 0}, m.world_transform.rotation_euler_deg));
+      }
+      WIRE_TEST_EXPECT_PRESENCE(sockets.size() == stack.size(), "missing terminal fixtures");
+      std::ranges::sort(sockets, {}, &Vec3d::z);
+      for (std::size_t i = 0; i < stack.size(); ++i) {
+        WIRE_TEST_EXPECT_ORACLE(std::abs(sockets[i].z - (stack[i].height_m + mount_shift)) < 1e-8 &&
+                                std::abs(sockets[i].y - sockets.front().y) < 1e-8,
+                                "shared hardware flattened or spread an explicit vertical stack");
+        Vec3d center{};
+        int count = 0;
+        for (const auto* part : edge_bodies(scene, id)) {
+          if (part->source_bundle_id != made.value.bundle_ids.at(i)) continue;
+          WIRE_TEST_EXPECT_PRESENCE(!part->samples.empty(), "missing terminal samples");
+          center = center + part->samples.front();
+          ++count;
+        }
+        WIRE_TEST_EXPECT_ORACLE(count == tpl.span_visual_assembly.visual_member_count,
+                                "manual cable lost its template count");
+        WIRE_TEST_EXPECT_DIFFERENTIAL(Length(ScaleVec(center, 1.0 / count) - sockets[i]) < 1e-8,
+                                      "wire center missed the fixture socket");
+      }
+      return true;
+    };
+    WIRE_TEST_EXPECT(check(state), "initial vertical placement");
+    CoreState loaded;
+    std::string saved;
+    WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok && configure_non_hv_model_fixtures(&loaded) &&
+                     loaded.DeserializeAuthoritative(saved).ok, "reload vertical placement");
+    WIRE_TEST_EXPECT(check(loaded), "restored vertical placement");
+
+    // A catalog refresh can replace an assembly in place or reassign a bundle.
+    // In both cases the model and the actual line must use the new socket.
+    auto fixture = loaded.view().model_assembly_templates().at(tpl.endpoint_fixture_assembly_id);
+    fixture.parts.front().local_transform.position.z += 0.04;
+    if (id == kDefaultCommunicationBundleTemplateId) {
+      WIRE_TEST_EXPECT(loaded.UpdateModelAssemblyTemplate(fixture).ok, "replace fixture in place");
+    } else {
+      fixture.id = 9893;
+      WIRE_TEST_EXPECT(loaded.RegisterModelAssemblyTemplate(fixture).ok, "register replacement fixture");
+      auto reassigned = loaded.view().bundle_templates().at(id);
+      reassigned.endpoint_fixture_assembly_id = fixture.id;
+      WIRE_TEST_EXPECT(loaded.UpdateBundleTemplate(reassigned).ok, "reassign endpoint fixture");
+    }
+    WIRE_TEST_EXPECT(check(loaded, 0.04), "fixture and wire diverged after changing the model");
+  }
+  return true;
+}
+
 bool C905_route_population_follows_the_saved_bundle() {
   using namespace city::wire;
   CoreState state;
   WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&state), "configure population supports");
-  auto variation = state.view().variation_settings();
-  variation.local_jitter_scale = 0.0;
-  WIRE_TEST_EXPECT(state.UpdateVariationSettings(variation).ok, "isolate bundle sag from local jitter");
   RouteBundleVariationInput recipe{};
   recipe.pole_type_id = 2;
   recipe.route_seed = 12345;
@@ -967,15 +982,31 @@ bool C905_route_population_follows_the_saved_bundle() {
     return true;
   };
   WIRE_TEST_EXPECT(check(state, 6, 2), "initial cross-sections");
-  std::map<ObjectId, double> sags;
-  std::set<double> levels;
-  for (const auto* body : edge_bodies(state, kDefaultCommunicationBundleTemplateId)) {
-    const double first = sags.emplace(body->source_bundle_id, body->sag_m).first->second;
-    WIRE_TEST_EXPECT_DIFFERENTIAL(std::abs(first - body->sag_m) < 1e-9,
-                                  "equal spans of one cable changed sag with local variation off");
-    levels.insert(first);
+  // The same concrete spec, outside a generated route, keeps its authored
+  // section. Population must not move its endpoints or alter the sag model.
+  CoreState manual;
+  WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&manual), "configure manual controls");
+  const auto specs = manual.ResolveRouteBundleVariation(recipe);
+  WIRE_TEST_EXPECT(specs.ok, specs.error);
+  const auto fixed = manual.GenerateFromBackboneSpec(
+      request_with(manual, specs.value, {{0, 0, 0}, {25, 0, 0}, {50, 0, 0}}));
+  WIRE_TEST_EXPECT(fixed.ok, fixed.error);
+  const auto& section = manual.view().bundle_templates().at(kDefaultCommunicationBundleTemplateId)
+                            .span_visual_assembly;
+  for (const auto* part : edge_bodies(manual, kDefaultCommunicationBundleTemplateId)) {
+    WIRE_TEST_EXPECT_ORACLE(part->section_count == static_cast<std::size_t>(section.visual_member_count),
+                            "manual placement key was mistaken for automatic route membership");
   }
-  WIRE_TEST_EXPECT_ORACLE(levels.size() > 1, "independent cables shared the same sag");
+  const auto& actual = made.value.generation.generated_span_ids;
+  const auto& expected = fixed.value.generated_span_ids;
+  WIRE_TEST_EXPECT_PRESENCE(actual.size() == expected.size(), "population changed logical span count");
+  for (std::size_t i = 0; i < actual.size(); ++i) {
+    const auto* left = state.find_curve_cache(actual[i]);
+    const auto* right = manual.find_curve_cache(expected[i]);
+    WIRE_TEST_EXPECT_DIFFERENTIAL(left && right && !left->detail.sample_points.empty() &&
+                                   same_samples(left->detail.sample_points, right->detail.sample_points),
+                                   "population changed the cable centerline");
+  }
 
   std::set<double> diameters;
   std::set<std::size_t> counts;

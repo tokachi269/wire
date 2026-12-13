@@ -608,7 +608,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C860 | Behavior | Invariant | acute cornerを通るrandomized multi-bundle routeはbackbone不変条件を満たし、save/load後もconcrete placementを維持する | `anchor` | load時rerollとlane/continuity twist再発を防ぐ |
 | C861 | Behavior | Invariant | incremental extensionは同じresolved placementとsource Bundleを使い、既存spanとconnection出力を保つ | `anchor` | extension時rerollと既存visual update scope欠落を防ぐ |
 | C862 | Behavior | Invariant | 固定seed群でLV・Communication・OpticalのBundle構成または配置が実際に変わり、Communicationは1 conductor Bundleを複数生成する一方、HV 3相配置は不変 | `legacy_unclassified` | 見た目の束をtopology laneで増やす、またはHVまでrandom化する回帰を防ぐ |
-| C863 | Behavior | Invariant | 近いCommunication/Opticalの金具は1本の共有腕に離して着座し、鋭角の別方向の腕は別キー、同じ高さの直付けバンドは共有する。中間柱では通過線が金具の取付口に達し、共有相手の移動時に残る線端も腕に追従し、visual member数を増やしてもSpan・Port・endpoint fixture・support数は増えない | `legacy_unclassified` | Bundleごとの横棒・belt乱造、visual memberによるattachment増殖、direct fixtureの浮遊を防ぐ |
+| C863 | Behavior | Invariant | 近いCommunication/Opticalは1本のsupport rowを共有しper-Bundle row fixtureを残さず、visual member数を増やしてもSpan・Port・endpoint fixture・support数は増えない。鋭角でも支持腕は別キー、同じ位置の環状バンドは1個に保つ | `legacy_unclassified` | Bundleごとの横棒・belt乱造、visual memberによるattachment増殖、direct fixtureの浮遊を防ぐ |
 | C864 | Behavior | Invariant | 非HV logical centerlineは通常のsag curveを維持する。3-member visual bundleは線径由来のcompactな三角断面を全長とendpointで保ち、NodePatchを含む接続曲線にも同じ固定断面を引き継ぐ。非HV sagだけが明示spread内で変化する | `legacy_unclassified` | random wander/phase/twistの復活、endpointで一点へ収束する扇形、接続部だけcenter 1本へ戻る回帰、横一列、member衝突・離脱、HV形状変化を防ぐ |
 | C865 | Behavior | Invariant | 保存済みplacementからのmember断面はderived rebuildとsave/loadで同一で、Opticalも同じlogical-span packingから3 member・support・helixを生成し、member外周を共有helix containment内へ保つ | `legacy_unclassified` | rebuild/load時reroll、Communication/Opticalの断面処理分裂、helix外へのmember離脱を防ぐ |
 | C895 | Behavior | Differential | Webで公開するDensity 5xとHeight/Lateral spreadの全域はresolverが通常specへ解決でき、既存variationへatomic Applyすると本数および各spread由来のconcrete placementが変化する | `differential` `presence` `anchor` | 選択可能なcontrolがunsupportedになり、またはdescriptorだけ変わってconcrete placementへ反映されない回帰を防ぐ |
@@ -621,7 +621,8 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C902 | Behavior | Invariant | 支持線の表示を外しても架空地線と引留線が線径更新に追従する | `anchor` `presence` `oracle` `differential` | 変更直後と再読込時の線径の差を検出する |
 | C903 | Behavior | Invariant | 表示本数と間隔の編集後も各線の引留とジャンパーの接線が連続し、地線を増やさない | `anchor` `presence` `oracle` `differential` | 断面オフセットを切詰め済みと誤認する回帰と接続区間での単線化を検出する |
 | C904 | Behavior | Invariant | 同じ線で非表示・置換した区間と一部でも重なる自動金具とその切断を除外し、空けば再配置する。通過・追加経路、支持線を巻き込まない | `oracle` `presence` `differential` | 中心点だけの判定、内部経路なしの置換漏れ、部分更新と再読込のずれを検出する |
-| C905 | Behavior | Invariant | 自動路線の独立した束は単線・複数線と異なる線径を混在させ、各Bundleの本数・線径を本線と柱の接続、延長、密度変更、保存復元、空中分岐で保つ | `oracle` `differential` `presence` | 固定断面の複製、同一束でのたるみの傾向や断面の再抽選、更新直後だけ旧断面を描く回帰を防ぐ |
+| C905 | Behavior | Invariant | 自動路線の独立した束は単線・複数線と異なる線径を混在させ、各Bundleの本数・線径を本線と柱の接続、延長、密度変更、保存復元、空中分岐で保つ | `oracle` `differential` `presence` | 固定断面の複製、断面の再抽選、同一指定の手動線まで変える回帰や中心経路への影響を検出する |
+| C906 | Behavior | Invariant | 手動指定した低圧・通信の縦配置を守り、生成・再読込・金具の定義更新・割当変更後も線の断面中心が実際の金具の取付口に一致する | `oracle` `differential` `presence` | 支持物の共有による高さの平均化、横への移動、復元時の線と金具の分離を検出する |
 | C836 | Behavior | Invariant | 操作×状態表の各確定セルを実際の正本状態から分類し、各Observation tokenへその操作結果の独立した証拠を結び付けて実行する | `oracle` `presence` `anchor` | テストケース内の別cellやObserve自体の検証条件で未検証cellをcoverage済みにする、または接続状態だけ正しく派生frameが分裂する回帰を防ぐ |
 
 ## 廃止済み旧pipeline検査

@@ -21,12 +21,7 @@ struct ResolvedEndpointPlacement {
   Vec3d wire_endpoint{};
 };
 
-// One member emits each shared support. All members keep their own mount.
-enum class RowMount { kAssembly, kDirect, kArm, kShared };
-
 struct RowFixturePlacementPlan {
-  RowMount mount = RowMount::kAssembly;
-  double arm_reach_m = 0.0;
   bool available = false;
   double placement_height_m = 0.0;
   Transformd root{};
@@ -73,10 +68,6 @@ using FixturePlacementPlanByPort = std::unordered_map<ObjectId, FixturePlacement
 
 [[nodiscard]] EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache(
     const CoreState& state);
-
-// An edit can move seats on retained spans outside its original scope.
-[[nodiscard]] std::vector<ObjectId> moved_fixture_spans(
-    const CoreView& view, const FixturePlacementPlanByPort& plans);
 
 // Produces generic model instances from Pole, saved row, and Port ownership.
 // The result is derived runtime output and never creates topology objects.

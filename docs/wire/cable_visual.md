@@ -22,9 +22,9 @@ span-local attachment blend方式は採用しない。continuousな本線接続�
 
 branch追加後もmulti-incident全体を丸めず、continuityが明示するthrough 2-edgeだけを維持する。
 
-node / bundleテンプレート / lane / 保存済みplacement band単位でpatchを分離し、位置近似やband再探索で接続を推測しない。通常のpatchはattachmentを参照し、incoming/outgoing境界間をturn内側で単調に結ぶ1区間filletとする。柱上の両端が同じ明示fixtureのwire socketに着座する場合は、そこで共通の接線をもつ2本の3次曲線で結ぶ。表示線が複数なら断面の中心が取付口を通る。
+node / bundleテンプレート / lane / 保存済みplacement band単位でpatchを分離し、位置近似やband再探索で接続を推測しない。main cable patchはattachmentを通過せず、incoming/outgoing境界間をturn内側で単調に結ぶ1区間filletとする。
 
-境界では`EdgeBodyCurve`のparabolic sag実接線とG1接続する。取付口を共有しない独立した引出しの接続は`LeadCurve`が所有する。
+境界では`EdgeBodyCurve`のparabolic sag実接線とG1接続する。attachmentは参照として保持し、insulator/clampへの接続は別`LeadCurve`が所有する。
 
 高圧の引留柱でジャンパ線が続く場合は、引留位置における被覆本線の接線を両端で引き継ぐ。行先のない終端は引留位置で止める。変圧器の取り出し口は引留位置より径間側の本線上に置く。
 
@@ -60,13 +60,11 @@ span visual assemblyは表示用の派生出力であり、authoritative topolog
 
 1 logical spanは設定により1本または複数の近接visual memberとして描画できるが、Span、Port、Bundle、attachment、CableRun識別情報は増やさない。
 
-membersはbase sectionと、そのlogical cableをつなぐNodePatch / Lead / Jumperから派生する表示用の構成要素である。`SpanVisualAssemblyTemplate`が基準本数と間隔を所有する。手動の束では指定本数を維持する。
+membersはbase sectionと、そのlogical cableをつなぐNodePatch / Lead / Jumperから派生する表示用の構成要素である。線種ごとの`SpanVisualAssemblyTemplate`が固定member数と基準間隔を所有する。
 
-Route Variationで生成した独立した束は、保存済みのBundleとplacement keyから1組の断面を導出する。基準が複数本のときは基準の前後に本数を散らし（標準の通信は1〜5本）、線径と間隔は同じ比率で変える。高圧・単線指定・吊架付きは本数を保つ。表示上の変化は本線、柱を回る接続、分岐、ジャンパーで共通とし、延長・同じseedでの密度変更・保存復元で存続する束の断面を引き直さない。
+Route Variationで生成した独立した束だけは、保存済みの所属とplacement keyから表示断面を決める。複数本を基準とする場合は本数を基準の前後に散らし、表示線径と間隔を同じ比率で変える。手動配置・高圧・単線指定・吊架付きはテンプレートの本数と線径を保つ。手動で同じplacement keyを使ってもRoute Variationの対象にしない。
 
-標準の新規路線では通信の高さの範囲に光の上側だけが重なるようにし、同じ腕に収まる場合と二段になる場合を作る。高さの入力範囲は[標準プリセット](../../web/src/profile/defaultBundlePreset.ts)、取付段の判定は[支持物の配置](generation.md)を参照。既存路線の高さと密度の変更基準は保存済みの指定を保つ。
-
-たるみの路線方向の傾向はBundleとlaneに結びつけ、径間ごとの小さな差だけを両端の位置から決める。この2つの重みの比で既存のたるみ変化幅を配分する。どちらもゼロなら変化を加えない。高さや横位置の編集で線の性格を変えず、既存のたるみ倍率の範囲を守る。
+表示断面は本線、柱を回る接続、分岐、ジャンパーで共通とし、延長・同じseedでの密度変更・保存復元で存続する束の断面を引き直さない。変化するのは断面内の各線で、線の中心経路・金具・たるみの計算は元の定義に従う。
 
 logical cable centerlineは通常のsag curveを維持し、束全体または個別memberへ見た目だけのrandom wander、phase、twistを加えない。
 
@@ -82,7 +80,7 @@ Communication、Optical、support path、helixは同じlogical-span assembly pip
 
 main spanのsagは`ResolvedSpanCurveInputs.effective_sag_ratio`を最終curveまで一貫して使う。非HVは既存のhierarchical variationから小さな差を導出し、HVはvariation multiplierを適用せず従来値を維持する。
 
-`BundleTemplate.span_visual_assembly`は基準visual member数・間隔、support、helixを含むassemblyの正本設定である。visual member数は正本のconductor数と区別する。表示用memberを増やしても、Span、Port、Bundle、fixtureは増やさない。
+`BundleTemplate.span_visual_assembly`は固定visual member数・間隔、support、helixを含むassemblyの正本設定である。visual member数は正本のconductor数と区別する。表示用memberを増やしても、Span、Port、Bundle、fixtureは増やさない。
 
 radiusが0の場合はsupport pathからのmember offset、member wire radius、helix wire radius、clearanceを含む最小半径をderived側で求める。contained memberはsupport pathのnormalized arc-length位置へ対応付け、helix内周から出ないように断面offsetをclampする。
 

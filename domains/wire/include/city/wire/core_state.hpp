@@ -155,6 +155,7 @@ public:
 private:
   [[nodiscard]] const SavedBackboneBundleVariation* backbone_bundle_variation_for_bundle(
       ObjectId bundle_id) const;
+  [[nodiscard]] EditResult<bool> finalize_bundle_variation(const SavedBackboneBundleVariation& route);
   void rebuild_backbone_index();
   void cleanup_orphan_backbone_skeleton(ChangeSet* change_set);
 #if defined(WIRE_INTERNAL) || defined(WIRE_TESTING)

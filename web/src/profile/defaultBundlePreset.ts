@@ -21,7 +21,7 @@ export const DEFAULT_BUNDLE_RULES: ReadonlyArray<RandomBundleRule> = [
   {
     bundleTemplateId: 105, minInstances: 1, maxInstances: 2,
     conductorCount: 1,
-    heightMin: 5.40, heightMax: 6.20, lateralAbsMin: 0.12, lateralAbsMax: 0.50
+    heightMin: 5.30, heightMax: 6.10, lateralAbsMin: 0.12, lateralAbsMax: 0.50
   }
 ];
 

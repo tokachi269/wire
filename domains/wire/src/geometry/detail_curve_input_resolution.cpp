@@ -183,14 +183,13 @@ ResolvedSpanCurveInputs resolve_span_curve_inputs(const CoreState& state, const 
   VariationContext sag_variation_context{};
   // Sag variation belongs to the saved Bundle/lane and route support geometry.
   // Rebuilding a Span must not reroll it through transient Span ids or Port placement.
-  sag_variation_context.world_position = {};
-  sag_variation_context.pole_id = kInvalidObjectId;
-  sag_variation_context.secondary_pole_id = kInvalidObjectId;
   std::uint64_t local_key = bundle == nullptr
       ? static_cast<std::uint64_t>(span.layer)
       : (bundle->placement_key == 0
              ? static_cast<std::uint64_t>(bundle->bundle_template_id)
              : bundle->placement_key);
+  // Route bias survives a pole move. Only the local jitter follows the span.
+  std::uint64_t flow_key = local_key;
   if (pole_a != nullptr && pole_b != nullptr) {
     Vec3d first = pole_a->world_transform.position;
     Vec3d second = pole_b->world_transform.position;
@@ -204,12 +203,21 @@ ResolvedSpanCurveInputs resolve_span_curve_inputs(const CoreState& state, const 
   const auto span_binding = std::ranges::find_if(view.backbone().span_bindings,
       [&](const SavedBackboneSpanBinding& binding) { return binding.span_id == span.id; });
   if (span_binding != view.backbone().span_bindings.end()) {
-    local_key = support::hash_combine(local_key,
-                                      static_cast<std::uint64_t>(span_binding->lane_index));
+    flow_key = support::hash_combine(flow_key, span_binding->lane_index);
+    local_key = support::hash_combine(local_key, span_binding->lane_index);
   }
-  sag_variation_context.flow_key = local_key;
+  sag_variation_context.flow_key = flow_key;
   sag_variation_context.local_key = local_key;
-  inputs.sag_variation = EvaluateHierarchicalVariation(view.variation_settings(), sag_variation_context);
+  // Sag uses only the bundle and span axes. Split the requested variation
+  // range between them instead of sampling the same world origin everywhere.
+  auto weights = view.variation_settings();
+  weights.world_bias_scale = weights.pole_delta_scale = 0.0;
+  const double total = weights.flow_bias_scale + weights.local_jitter_scale;
+  if (total > 0.0) {
+    weights.flow_bias_scale /= total;
+    weights.local_jitter_scale /= total;
+  }
+  inputs.sag_variation = EvaluateHierarchicalVariation(weights, sag_variation_context);
   const double sag_multiplier = bundle_template != nullptr &&
           bundle_template->category != ConnectionCategory::kHighVoltage
       ? std::max(0.0, 1.0 + inputs.sag_variation.final_value *

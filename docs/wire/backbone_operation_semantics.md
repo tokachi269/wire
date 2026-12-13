@@ -97,6 +97,8 @@ ruleのconductor countはtopology上の導体数であり、見た目の束を�
 
 相互のclearanceが必要な機能では、物理配置のdecision ownerと入力を別途決める。random resolverに暗黙の制約を持たせない。HVの3相配置はrandomizationの対象外とする。非HVで対応するplacementは、連続座標をそのまま使わず、同じroute-wide sideにある有限のsupport slotへ寄せる。
 
+生成・延長・Applyの結果には、確定したvariationの所属に基づく[表示断面](cable_visual.md)を反映する。表示線の増減はBundleやSpanの追加・削除を伴わない。
+
 load、regenerate、通常updateは保存済みconcrete placementを使い、rerollしない。同一BundleのplacementをPoleごとに変えず、同一route内でsideを反転しない。road-facing sideは外部から与える単純なsignであり、WireはRoadドメインや道路の意味を解釈しない。
 
 1 -> 0ではconcrete Bundleを完全退役し、live `SavedBackboneEdgeBundle`に所有されなくなったedge/nodeも同じtrialで回収する。hidden skeleton、membership snapshot、row-continuity replay recordは保存しない。

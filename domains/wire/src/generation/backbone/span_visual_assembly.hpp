@@ -2,6 +2,7 @@
 
 #include "city/wire/core_state.hpp"
 
+#include <optional>
 #include <unordered_map>
 
 namespace city::wire::generation::backbone {
@@ -22,14 +23,20 @@ struct SpanVisualAssemblyEndpoints {
 using SpanVisualAssemblyEndpointMap =
     std::unordered_map<ObjectId, SpanVisualAssemblyEndpoints>;
 
+// Resolved once per visual build. A bundle keeps its section on all incident parts.
+using RouteMemberCounts = std::unordered_map<ObjectId, int>;
+// Only returns an override when a generated bundle differs from its template.
+[[nodiscard]] std::optional<int> route_member_count(const CoreView& view, ObjectId bundle_id);
+
 void apply_support_wire_appearance(const CoreState& state, VisualCurvePart* part);
-void append_connection_members(const SpanVisualAssemblyTemplate& settings, const VisualCurvePart& center,
+void append_connection_members(const RouteMemberCounts& counts, const SpanVisualAssemblyTemplate& settings,
+                               const VisualCurvePart& center,
                                std::vector<VisualCurvePart>* parts);
 
 // Resolves center-path variation and visual members from each source logical span.
 // Endpoint input comes from the same placed layout consumed by body construction.
 // It does not create or modify authoritative objects.
-void apply_span_visual_assemblies(const CoreState& state,
+void apply_span_visual_assemblies(const CoreState& state, const RouteMemberCounts& counts,
                                   const SpanVisualAssemblyEndpointMap& member_endpoints,
                                   VisualCurvePartCache* cache);
 

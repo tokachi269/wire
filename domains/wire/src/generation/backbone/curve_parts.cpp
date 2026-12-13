@@ -2186,7 +2186,15 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
         tpl.endpoint_fixture_assembly_id != kInvalidModelAssemblyTemplateId && pole_for_saved_node(state, ep.node_id))
       ep.grip_distance_m = std::min(0.48, ep.span_length_m * 0.12);
   }
-  apply_span_visual_assemblies(state, assembly_endpoints, &out);
+  RouteMemberCounts member_counts;
+  const auto current = state.view();
+  for (const auto& route : current.backbone_bundle_variations()) {
+    for (const auto& instance : route.instances) {
+      if (auto count = route_member_count(current, instance.bundle_id))
+        member_counts.emplace(instance.bundle_id, *count);
+    }
+  }
+  apply_span_visual_assemblies(state, member_counts, assembly_endpoints, &out);
   const auto takeoffs = fit_midspan_branches(state, source_lead_specs, out);
   // This run's models when it placed any, else the ones already on screen.
   append_pole_decoration_curves(
@@ -2261,7 +2269,7 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
                            &jumper_part.bezier_control_points, &jumper_part.samples);
       if (jumper_part.samples.size() < 2 || !finite_point(jumper_part.samples.front()) ||
           !finite_point(jumper_part.samples.back())) continue;
-      append_connection_members(bundle.span_visual_assembly, jumper_part, &out.parts);
+      append_connection_members(member_counts, bundle.span_visual_assembly, jumper_part, &out.parts);
     }
     emitted_jumper_ports.push_back(endpoint.port_id);
     emitted_jumper_ports.push_back(peer->port_id);

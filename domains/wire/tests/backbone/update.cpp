@@ -2812,7 +2812,7 @@ bool C759_span_visual_assembly_has_one_geometry_owner() {
          contains_text(assembly, "compact_cross_section") && contains_text(assembly, "apply_span_visual_assemblies") &&
          !contains_text(assembly, "find_nearest") && !contains_text(assembly, "SavedBackbone") &&
          !contains_text(assembly, "AddSpan") && !contains_text(assembly, "AddBundle") &&
-         !contains_text(assembly, "AddPort") && contains_text(curve_parts, "apply_span_visual_assemblies(state, assembly_endpoints, &out)") &&
+         !contains_text(assembly, "AddPort") && contains_text(curve_parts, "apply_span_visual_assemblies(state, member_counts, assembly_endpoints, &out)") &&
          !contains_text(curve_parts, "make_primary_curve_between") &&
          !contains_text(curve_parts, "member_wander_ratio") && !contains_text(curve_parts, "helix_turns_per_meter") &&
          contains_text(native_overlay, "part.supplemental_kind == city::wire::VisualSupplementalKind::kHelix");

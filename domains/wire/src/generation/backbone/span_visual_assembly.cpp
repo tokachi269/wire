@@ -4,6 +4,7 @@
 #include "city/wire/support/numeric_tolerances.hpp"
 #include "city/wire/coord_utils.hpp"
 #include "../../geometry/detail_curve_postprocess.hpp"
+#include "../../support/hash_mix.hpp"
 #include "out.hpp"
 
 #include <algorithm>
@@ -12,6 +13,24 @@
 #include <unordered_map>
 
 namespace city::wire::generation::backbone {
+std::optional<int> route_member_count(const CoreView& view, ObjectId bundle_id) {
+  const auto* bundle = view.bundles().find(bundle_id);
+  if (!bundle) return std::nullopt;
+  const auto found = view.bundle_templates().find(bundle->bundle_template_id);
+  if (found == view.bundle_templates().end()) return std::nullopt;
+  const auto& tpl = found->second;
+  const auto& section = tpl.span_visual_assembly;
+  // Suspended members have one-to-one branch connections. Keep that count.
+  const int base = section.visual_member_count;
+  if (tpl.category == ConnectionCategory::kHighVoltage || section.support_path_enabled || base <= 1)
+    return std::nullopt;
+  const int spread = std::min(2, base - 1);
+  const auto draw = support::splitmix64(bundle->placement_key) % (2 * spread + 1);
+  const int count = base - spread + static_cast<int>(draw);
+  if (count == base) return std::nullopt;
+  return count;
+}
+
 namespace {
 
 constexpr double kTwoPi = 6.28318530717958647692;
@@ -218,19 +237,24 @@ std::vector<cross_section_offset> compact_cross_section(int count, double spacin
 }
 
 std::vector<VisualCurvePart> make_visual_members(
-    const SpanVisualAssemblyTemplate& settings,
+    const RouteMemberCounts& counts, const SpanVisualAssemblyTemplate& settings,
     const VisualCurvePart& center) {
-  const int count = settings.visual_member_count;
-  const double cable_diameter = center.wire_radius_m * 2.0;
+  const auto it = counts.find(center.source_bundle_id);
+  const int count = it == counts.end() ? settings.visual_member_count : it->second;
+  // Change gauge and pitch together, keeping the compact section's clearance.
+  const double scale = std::clamp(std::sqrt(static_cast<double>(count) / settings.visual_member_count),
+                                  0.75, 1.25);
+  const double cable_diameter = center.wire_radius_m * scale * 2.0;
   const double spacing = count < 2 ? 0.0 :
       std::max(cable_diameter + kLengthToleranceM,
-               settings.visual_member_spacing_m);
+               settings.visual_member_spacing_m * scale);
   std::vector<VisualCurvePart> members(
       static_cast<std::size_t>(count), center);
   const std::vector<cross_section_offset> offsets =
       compact_cross_section(count, spacing);
   for (int member_index = 0; member_index < count; ++member_index) {
     VisualCurvePart& member = members[static_cast<std::size_t>(member_index)];
+    member.wire_radius_m = cable_diameter * 0.5;
     member.section_count = static_cast<std::size_t>(count);
     member.section_key.instance_index = static_cast<std::size_t>(member_index);
   }
@@ -424,13 +448,14 @@ void apply_support_wire_appearance(const CoreState& state, VisualCurvePart* part
   part->source_version = std::max(part->source_version, it->second.version);
 }
 
-void append_connection_members(const SpanVisualAssemblyTemplate& settings, const VisualCurvePart& center,
+void append_connection_members(const RouteMemberCounts& counts, const SpanVisualAssemblyTemplate& settings,
+                               const VisualCurvePart& center,
                                std::vector<VisualCurvePart>* parts) {
-  for (auto& member : make_visual_members(settings, center))
+  for (auto& member : make_visual_members(counts, settings, center))
     parts->push_back(std::move(member));
 }
 
-void apply_span_visual_assemblies(const CoreState& state,
+void apply_span_visual_assemblies(const CoreState& state, const RouteMemberCounts& counts,
                                   const SpanVisualAssemblyEndpointMap& member_endpoints,
                                   VisualCurvePartCache* cache) {
   if (cache == nullptr) return;
@@ -455,7 +480,7 @@ void apply_span_visual_assemblies(const CoreState& state,
 
     VisualCurvePart center = **base;
     std::vector<VisualCurvePart> visual_members = make_visual_members(
-        settings, center);
+        counts, settings, center);
     std::vector<VisualCurvePart*> visual_member_ptrs{};
     visual_member_ptrs.reserve(visual_members.size());
     for (VisualCurvePart& member : visual_members) visual_member_ptrs.push_back(&member);
@@ -511,7 +536,7 @@ void apply_span_visual_assemblies(const CoreState& state,
     }
     const SpanVisualAssemblyTemplate& settings = template_it->second.span_visual_assembly;
     std::vector<VisualCurvePart> visual_members = make_visual_members(
-        settings, part);
+        counts, settings, part);
     part = std::move(visual_members.front());
     for (std::size_t member_index = 1; member_index < visual_members.size(); ++member_index) {
       connection_members.push_back(std::move(visual_members[member_index]));

@@ -1,8 +1,10 @@
 #include "city/wire/core_state.hpp"
 #include "city/wire/core_view.hpp"
 
+#include "../generation/backbone/curve_parts.hpp"
 #include "../generation/backbone/emit_shared.hpp"
 #include "../generation/backbone/route_support.hpp"
+#include "../generation/backbone/span_visual_assembly.hpp"
 #include "../support/hash_mix.hpp"
 #include "route_bundle_variation_validation.hpp"
 
@@ -282,6 +284,36 @@ CoreState::ResolveRouteBundleVariation(const RouteBundleVariationInput& input) c
   return result;
 }
 
+EditResult<bool> CoreState::finalize_bundle_variation(const SavedBackboneBundleVariation& route) {
+  // Topology edits temporarily release recipe ownership. Rebuild the affected
+  // sections once their exact scope is known, before publishing the trial.
+  EditResult<bool> result{};
+  const auto current = view();
+  const auto& index = runtime_.relation_index.spans_by_bundle;
+  std::vector<ObjectId> spans;
+  for (const auto& instance : route.instances) {
+    if (!generation::backbone::route_member_count(current, instance.bundle_id)) continue;
+    if (auto it = index.find(instance.bundle_id); it != index.end())
+      spans.insert(spans.end(), it->second.begin(), it->second.end());
+  }
+  if (!spans.empty()) {
+    auto visuals = generation::backbone::make_visual_curve_parts(*this, {}, spans);
+    if (!visuals.ok) {
+      result.error = std::move(visuals.error);
+      return result;
+    }
+    cache_visual_curve_parts(std::move(visuals.value));
+  }
+  for (const auto& issue : Validate().issues) {
+    if (issue.severity == ValidationSeverity::kError) {
+      result.error = "backbone invalid input: variation validation failed: " + issue.code + ": " + issue.message;
+      return result;
+    }
+  }
+  result.ok = result.value = true;
+  return result;
+}
+
 EditResult<GenerateBackboneBundleVariationResult>
 CoreState::GenerateBackboneBundleVariation(
     const BackboneSpec& spec,
@@ -334,14 +366,8 @@ CoreState::GenerateBackboneBundleVariation(
               return a.placement_key < b.placement_key;
             });
   trial.authoritative_.backbone_bundle_variations.push_back(variation);
-  const ValidationResult validation = trial.Validate();
-  for (const ValidationIssue& issue : validation.issues) {
-    if (issue.severity == ValidationSeverity::kError) {
-      return reject("backbone invalid input: variation generation validation failed: " +
-                    issue.code + ": " + issue.message);
-    }
-  }
-
+  const auto finalized = trial.finalize_bundle_variation(variation);
+  if (!finalized.ok) return reject(finalized.error);
   *this = std::move(trial);
   result.ok = true;
   result.value.variation_id = variation.variation_id;
@@ -436,14 +462,8 @@ CoreState::ExtendBackboneBundleVariation(
         "backbone internal: variation extension ownership scope is missing");
   }
   *placeholder = std::move(updated);
-  const ValidationResult validation = trial.Validate();
-  for (const ValidationIssue& issue : validation.issues) {
-    if (issue.severity == ValidationSeverity::kError) {
-      return reject(
-          "backbone invalid input: variation extension validation failed: " +
-          issue.code + ": " + issue.message);
-    }
-  }
+  const auto finalized = trial.finalize_bundle_variation(*placeholder);
+  if (!finalized.ok) return reject(finalized.error);
   *this = std::move(trial);
   return generated;
 }
@@ -586,14 +606,8 @@ EditResult<bool> CoreState::ApplyBackboneBundleVariation(
         "backbone internal: variation Apply ownership scope is missing");
   }
   *placeholder = std::move(updated);
-  const ValidationResult validation = trial.Validate();
-  for (const ValidationIssue& issue : validation.issues) {
-    if (issue.severity == ValidationSeverity::kError) {
-      return reject(
-          "backbone invalid input: variation Apply validation failed: " +
-          issue.code + ": " + issue.message);
-    }
-  }
+  const auto finalized = trial.finalize_bundle_variation(*placeholder);
+  if (!finalized.ok) return reject(finalized.error);
   *this = std::move(trial);
   result.ok = true;
   result.value = reconciled.value || !reconciled.change_set.deleted_ids.empty();

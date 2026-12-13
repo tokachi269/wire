@@ -517,7 +517,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C756 | SourceGuard | Boundary | write/readは型別wrapperを持たず同じarchive visitorから導出する | `source_guard` | フィールド列挙一元化後にwrite/read二重familyが再発することを防ぐ |
 | C757 | Behavior | Invariant | 保存前後で正本のフィールドを比較し、読込後にも金具4種の参照と接続部のふくらみ0.12 mを含む既定外の入力値を直接検査する | `presence` `oracle` `differential` | 共通のフィールド列挙から抜けると往復比較だけでは見逃す値を検出する |
 | C758 | Behavior | Invariant | enabled assemblyはlogical spanごとにsupport pathとhelixを1本ずつ派生する | `legacy_unclassified` | Bundle全laneを一体化したりauthoritative topologyを増やす回帰を防ぐ |
-| C759 | SourceGuard | Boundary | support primary curve・helix・containment・wander・twistはspan visual assemblyだけが決定する | `source_guard` | category別support実装やvisual assemblyをtopology／curve_partsへ分散させる回帰を防ぐ |
+| C759 | SourceGuard | Boundary | 変動本数と端点を同じspan visual assemblyへ渡し、support primary curve・helix・containmentをそこで決定する | `source_guard` | category別support実装やvisual assemblyをtopology／curve_partsへ分散させる回帰を防ぐ |
 | C764 | Behavior | Invariant | straight HVはPoleとderived row/lane単位でモデルを派生しwire socketをcurve端点にする | `anchor` `oracle` `presence` | Port単位fixture二重化、Web後合わせ、laneごとの腕金重複、belt基準混同、post-edit時のstaleモデルを防ぐ |
 | C765 | Behavior | Invariant | branch loweringはfixture placementへ一度だけ適用し、最終モデルsocketをcurve endpointにする | `legacy_unclassified` | モデルを元高さに残して線端だけ下げる、またはedge endpoint Portごとにfixtureを二重生成する回帰を防ぐ |
 | C766 | Behavior | Invariant | row mount・endpoint fixture・接続線は一つのendpoint placementを共有し、band lateral変更へ追従する。beltは柱軸に残る | `legacy_unclassified` | 腕金のモデルoffsetだけが碍子・線へ伝わらない、腕金だけがband offsetへ追従しない、またはbeltまで柱から外れる回帰を防ぐ |
@@ -621,6 +621,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C902 | Behavior | Invariant | 支持線の表示を外しても架空地線と引留線が線径更新に追従する | `anchor` `presence` `oracle` `differential` | 変更直後と再読込時の線径の差を検出する |
 | C903 | Behavior | Invariant | 表示本数と間隔の編集後も各線の引留とジャンパーの接線が連続し、地線を増やさない | `anchor` `presence` `oracle` `differential` | 断面オフセットを切詰め済みと誤認する回帰と接続区間での単線化を検出する |
 | C904 | Behavior | Invariant | 同じ線で非表示・置換した区間と一部でも重なる自動金具とその切断を除外し、空けば再配置する。通過・追加経路、支持線を巻き込まない | `oracle` `presence` `differential` | 中心点だけの判定、内部経路なしの置換漏れ、部分更新と再読込のずれを検出する |
+| C905 | Behavior | Invariant | 自動路線の独立した束は単線・複数線と異なる線径を混在させ、各Bundleの本数・線径を本線と柱の接続、延長、密度変更、保存復元、空中分岐で保つ | `oracle` `differential` `presence` | 固定断面の複製、同一束でのたるみの傾向や断面の再抽選、更新直後だけ旧断面を描く回帰を防ぐ |
 | C836 | Behavior | Invariant | 操作×状態表の各確定セルを実際の正本状態から分類し、各Observation tokenへその操作結果の独立した証拠を結び付けて実行する | `oracle` `presence` `anchor` | テストケース内の別cellやObserve自体の検証条件で未検証cellをcoverage済みにする、または接続状態だけ正しく派生frameが分裂する回帰を防ぐ |
 
 ## 廃止済み旧pipeline検査

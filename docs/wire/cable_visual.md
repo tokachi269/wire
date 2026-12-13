@@ -60,13 +60,19 @@ span visual assemblyは表示用の派生出力であり、authoritative topolog
 
 1 logical spanは設定により1本または複数の近接visual memberとして描画できるが、Span、Port、Bundle、attachment、CableRun識別情報は増やさない。
 
-membersはbase sectionと、そのlogical cableをつなぐNodePatch / Lead / Jumperから派生する表示用の構成要素である。線種ごとの`SpanVisualAssemblyTemplate`が固定member数と基準間隔を所有する。
+membersはbase sectionと、そのlogical cableをつなぐNodePatch / Lead / Jumperから派生する表示用の構成要素である。`SpanVisualAssemblyTemplate`が基準本数と間隔を所有する。手動の束では指定本数を維持する。
+
+Route Variationで生成した独立した束は、保存済みのBundleとplacement keyから1組の断面を導出する。基準が複数本のときは基準の前後に本数を散らし（標準の通信は1〜5本）、線径と間隔は同じ比率で変える。高圧・単線指定・吊架付きは本数を保つ。表示上の変化は本線、柱を回る接続、分岐、ジャンパーで共通とし、延長・同じseedでの密度変更・保存復元で存続する束の断面を引き直さない。
+
+標準の新規路線では通信の高さの範囲に光の上側だけが重なるようにし、同じ腕に収まる場合と二段になる場合を作る。高さの入力範囲は[標準プリセット](../../web/src/profile/defaultBundlePreset.ts)、取付段の判定は[支持物の配置](generation.md)を参照。既存路線の高さと密度の変更基準は保存済みの指定を保つ。
+
+たるみの路線方向の傾向はBundleとlaneに結びつけ、径間ごとの小さな差だけを両端の位置から決める。この2つの重みの比で既存のたるみ変化幅を配分する。どちらもゼロなら変化を加えない。高さや横位置の編集で線の性格を変えず、既存のたるみ倍率の範囲を守る。
 
 logical cable centerlineは通常のsag curveを維持し、束全体または個別memberへ見た目だけのrandom wander、phase、twistを加えない。
 
 main spanのsupport pathとmembersはhelixの内側に置き、support pathは内周上部に接し、membersは下側に配置する。helixはendpoint trim区間だけ生成し、電柱やattachmentへ接続しない。
 
-visual memberの断面はcenter curveに直交するlateral/up 2次元平面へcompactに配置する。1本はcenter、2本は対向、3本は三角形、4本は正方形相当、5本以上は小さな決定的円形配置とし、packing solverは持たない。`visual_member_spacing_m`はmember中心間隔であり、実際の間隔はCableTemplateの外径以上にclampする。
+visual memberの断面はcenter curveに直交するlateral/up 2次元平面へcompactに配置する。1本はcenter、2本は対向、3本は三角形、4本は正方形相当、5本以上は小さな決定的円形配置とし、packing solverは持たない。`visual_member_spacing_m`はmember中心間隔であり、実際の間隔は表示線径以上にclampする。
 
 初期テンプレートでは線径に小さなclearanceを加えた密な配置とする。
 
@@ -76,7 +82,7 @@ Communication、Optical、support path、helixは同じlogical-span assembly pip
 
 main spanのsagは`ResolvedSpanCurveInputs.effective_sag_ratio`を最終curveまで一貫して使う。非HVは既存のhierarchical variationから小さな差を導出し、HVはvariation multiplierを適用せず従来値を維持する。
 
-`BundleTemplate.span_visual_assembly`は固定visual member数・間隔、support、helixを含むassemblyの正本設定である。visual member数は正本のconductor数と区別する。表示用memberを増やしても、Span、Port、Bundle、fixtureは増やさない。
+`BundleTemplate.span_visual_assembly`は基準visual member数・間隔、support、helixを含むassemblyの正本設定である。visual member数は正本のconductor数と区別する。表示用memberを増やしても、Span、Port、Bundle、fixtureは増やさない。
 
 radiusが0の場合はsupport pathからのmember offset、member wire radius、helix wire radius、clearanceを含む最小半径をderived側で求める。contained memberはsupport pathのnormalized arc-length位置へ対応付け、helix内周から出ないように断面offsetをclampする。
 

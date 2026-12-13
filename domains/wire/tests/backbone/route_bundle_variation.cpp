@@ -929,6 +929,108 @@ bool C863_non_hv_support_rows_are_shared_and_direct_attachment_stays_direct() {
          edge_bodies(single_member, kDefaultCommunicationBundleTemplateId).size() * 4;
 }
 
+bool C905_route_population_follows_the_saved_bundle() {
+  using namespace city::wire;
+  CoreState state;
+  WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&state), "configure population supports");
+  auto variation = state.view().variation_settings();
+  variation.local_jitter_scale = 0.0;
+  WIRE_TEST_EXPECT(state.UpdateVariationSettings(variation).ok, "isolate bundle sag from local jitter");
+  RouteBundleVariationInput recipe{};
+  recipe.pole_type_id = 2;
+  recipe.route_seed = 12345;
+  recipe.preferred_side_sign = -1;
+  recipe.rules = {{kDefaultCommunicationBundleTemplateId, 6, 6, 1, 5.7, 6.5, 0.2, 0.5}};
+  const auto made = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0, 0, 0}, {25, 0, 0}, {50, 0, 0}}), recipe);
+  WIRE_TEST_EXPECT(made.ok && state.view().spans().size() == 12, "expected six independent cables on two spans");
+  using Profile = std::pair<std::size_t, double>;
+  std::map<ObjectId, Profile> profiles;
+  const auto check = [&](const CoreState& scene, std::size_t count, std::size_t spans) {
+    using Kind = VisualCurvePartKind;
+    std::map<ObjectId, std::size_t> bodies, joints;
+    for (const auto& part : scene.view().visual_curve_parts().parts) {
+      if (part.kind != Kind::kEdgeBody && part.kind != Kind::kNodePatch) continue;
+      const auto id = part.source_bundle_id;
+      const Profile shape{part.section_count, part.wire_radius_m};
+      WIRE_TEST_EXPECT_DIFFERENTIAL(profiles.emplace(id, shape).first->second == shape,
+                                    "bundle changed diameter or count along its route");
+      ++(part.kind == Kind::kEdgeBody ? bodies : joints)[id];
+    }
+    WIRE_TEST_EXPECT_PRESENCE(bodies.size() == count && profiles.size() == count,
+                              "a logical cable disappeared or lost its identity");
+    for (const auto& [id, n] : bodies) {
+      const auto members = profiles.at(id).first;
+      WIRE_TEST_EXPECT_ORACLE(n == members * spans && joints[id] == members * (spans - 1),
+                              "a through connection must carry the full section");
+    }
+    return true;
+  };
+  WIRE_TEST_EXPECT(check(state, 6, 2), "initial cross-sections");
+  std::map<ObjectId, double> sags;
+  std::set<double> levels;
+  for (const auto* body : edge_bodies(state, kDefaultCommunicationBundleTemplateId)) {
+    const double first = sags.emplace(body->source_bundle_id, body->sag_m).first->second;
+    WIRE_TEST_EXPECT_DIFFERENTIAL(std::abs(first - body->sag_m) < 1e-9,
+                                  "equal spans of one cable changed sag with local variation off");
+    levels.insert(first);
+  }
+  WIRE_TEST_EXPECT_ORACLE(levels.size() > 1, "independent cables shared the same sag");
+
+  std::set<double> diameters;
+  std::set<std::size_t> counts;
+  for (const auto& [id, shape] : profiles) {
+    diameters.insert(shape.second);
+    counts.insert(shape.first);
+  }
+  WIRE_TEST_EXPECT_ORACLE(counts.contains(1) && *counts.rbegin() > 1 && diameters.size() > 1,
+                          "route still duplicates one uniform cross-section");
+  const auto id = made.value.variation_id;
+  auto tail = request_with(state, {}, {{50, 0, 0}, {75, 0, 0}});
+  tail.path.node_specs = {pole_spec(0, made.value.generation.generated_pole_ids.back())};
+  const auto extended = state.ExtendBackboneBundleVariation(id, tail);
+  WIRE_TEST_EXPECT(extended.ok && check(state, 6, 3), "extension lost the original profiles");
+  recipe.rules.front().min_instances = recipe.rules.front().max_instances = 7;
+  const auto grown = state.ApplyBackboneBundleVariation(id, recipe);
+  WIRE_TEST_EXPECT(grown.ok && check(state, 7, 3), "density edit changed existing profiles");
+  CoreState loaded;
+  std::string saved;
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok && loaded.DeserializeAuthoritative(saved).ok &&
+                   check(loaded, 7, 3), "reloaded population changed");
+
+  const auto& span = loaded.view().spans().items().front();
+  PickResult pick{};
+  pick.hit_kind = PickHitKind::kSegment;
+  pick.hit_id = span.id;
+  const auto* a = loaded.view().ports().find(span.port_a_id);
+  const auto* b = loaded.view().ports().find(span.port_b_id);
+  WIRE_TEST_EXPECT_PRESENCE(a && b, "missing branch source endpoints");
+  pick.hit_pos_world = ScaleVec(a->world_position + b->world_position, 0.5);
+  const auto resolved = loaded.ResolveBackboneBundleVariationBranchPick(id, pick);
+  WIRE_TEST_EXPECT(resolved.ok, resolved.error);
+  const auto start = resolved.value.position;
+  auto branch = request_with(loaded, {}, {start, {start.x, -16, 0}});
+  BackboneInputSpec::NodeSpec takeoff{};
+  takeoff.point_index = 0;
+  takeoff.support_kind = resolved.value.support_kind;
+  takeoff.node_id = resolved.value.resolved_node_id;
+  branch.path.node_specs = {takeoff};
+  const auto branched = loaded.ExtendBackboneBundleVariation(id, branch);
+  WIRE_TEST_EXPECT(branched.ok, branched.error);
+  std::map<ObjectId, std::size_t> leads;
+  for (const auto& part : loaded.view().visual_curve_parts().parts) {
+    if (part.kind != VisualCurvePartKind::kLead) continue;
+    const auto profile = profiles.find(part.source_bundle_id);
+    WIRE_TEST_EXPECT_ORACLE(profile != profiles.end() && profile->second.second == part.wire_radius_m,
+                            "branch lost its source cable gauge");
+    ++leads[part.source_bundle_id];
+  }
+  for (const auto& [bundle, shape] : profiles) {
+    WIRE_TEST_EXPECT_ORACLE(leads[bundle] == shape.first, "midair lead dropped members of its bundle");
+  }
+  return true;
+}
+
 bool C864_non_hv_span_visual_variation_preserves_attachment_contracts() {
   using namespace city::wire;
   auto generate = [](CoreState* state, BundleTemplateId template_id, int count,

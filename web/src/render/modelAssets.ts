@@ -542,8 +542,10 @@ function insertionFixture(asset: LoadedModelAsset): {
   const transform = identityTransform();
   transform.positionY = length * 0.5;
   transform.rotationZ = 180;
-  const socketInsetRatio = asset.kind === "communicationClampLong" ? 0.5 : 0;
-  const socketLocalY = -length * (0.5 - socketInsetRatio);
+  // The clamp reaches from the pole out to its seat, so the cable it holds is
+  // at its far end. Deriving the socket from the near end put the cable back
+  // against the shaft, inside it once the clamp was longer than the radius.
+  const socketLocalY = length * 0.5;
   const socketLocalZ = 0;
   return {
     transform,

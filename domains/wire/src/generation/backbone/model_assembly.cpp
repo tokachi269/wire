@@ -330,8 +330,18 @@ EditResult<Transformd> resolve_model_part_world_transform(const CoreState& state
     fitted.scale.x *= radius;
     fitted.scale.y *= radius;
   } else if (part.fit_mode == ModelFitMode::kPoleSurface) {
-    part_root.position = owner_root.position + owner_offset_world +
-                         ScaleVec(frame.forward, state.view().pole_radius_at_height_m(pole, placement_height_m));
+    // On the pole surface, which is a place, not a distance to add to wherever
+    // the fixture already sits. Adding a radius along the forward axis slid the
+    // part down the route, away from the cable it holds. A fixture already
+    // clear of the shaft is on the surface it mounts to and does not move.
+    const Vec3d seat = owner_root.position + owner_offset_world;
+    Vec3d outward = seat - LocalPointToWorld(frame, {0.0, 0.0, placement_height_m});
+    outward.z = 0.0;
+    const double reach = std::sqrt(outward.x * outward.x + outward.y * outward.y);
+    const double radius = state.view().pole_radius_at_height_m(pole, placement_height_m);
+    part_root.position = reach > kLengthToleranceM
+        ? seat + ScaleVec(outward, std::max(0.0, radius - reach) / reach)
+        : seat + ScaleVec(frame.forward, radius);
   } else {
     part_root.position = part_root.position + owner_offset_world;
   }

@@ -285,7 +285,7 @@ void CoreState::register_default_bundle_templates() {
   optical.branch_endpoint_offset_m = 0.0;
   optical.order_decision_policy = OrderDecisionPolicyKind::kFixedOrder;
   optical.inline_min_span_m = 8.0;
-  optical.inline_fraction = 0.30;
+  optical.inline_distance_m = 1.8;
   optical.inline_clearance_m = 1.2;
   optical.support_wire_pole_band_id = 0;
   optical.span_visual_assembly.support_path_enabled = true;

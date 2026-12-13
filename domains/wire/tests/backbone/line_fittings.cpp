@@ -302,7 +302,7 @@ bool C899_backbone_optical_splice_yields_only_to_a_bound_takeoff() {
   auto optical = state.view().bundle_templates().at(kDefaultOpticalBundleTemplateId);
   optical.inline_assembly_id = inline_id;
   optical.inline_min_span_m = 8;
-  optical.inline_fraction = 0.30;
+  optical.inline_distance_m = 2.4;
   optical.inline_clearance_m = 1.2;
   optical.support_branch_assembly_id = clamp_id;
   WIRE_TEST_EXPECT(state.UpdateBundleTemplate(optical).ok, "assign optical fittings");
@@ -329,7 +329,7 @@ bool C899_backbone_optical_splice_yields_only_to_a_bound_takeoff() {
   WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok, "save host before adding branches");
   // A later distant branch must not restore an enclosure still obstructed by its sibling.
   const double first_branch = 12.0;
-  const double near_branch = 8.6;
+  const double near_branch = 4.7;
   for (const double x : {first_branch, near_branch, 16.0}) {
     PickResult hit{};
     hit.hit_kind = PickHitKind::kSegment;
@@ -523,7 +523,8 @@ bool C901_fitting_placement_is_atomic_and_persistent() {
   std::istringstream archive(original);
   std::string legacy;
   for (std::string line; std::getline(archive, line);) {
-    if (line.find(".inline_min_span_m=") == std::string::npos && line.find(".inline_fraction=") == std::string::npos &&
+    if (line.find(".inline_min_span_m=") == std::string::npos && line.find(".inline_distance_m=") == std::string::npos &&
+        line.find(".inline_fraction=") == std::string::npos &&
         line.find(".inline_clearance_m=") == std::string::npos && line.find(".tap_inset_m=") == std::string::npos) {
       legacy += line + '\n';
     }
@@ -533,11 +534,11 @@ bool C901_fitting_placement_is_atomic_and_persistent() {
   const auto& defaults = prior.view().bundle_templates();
   const auto& optical = defaults.at(kDefaultOpticalBundleTemplateId);
   WIRE_TEST_EXPECT_ORACLE(defaults.at(hv.id).tap_inset_m == 0.95 && defaults.at(hv.id).inline_min_span_m == 4 &&
-                          optical.inline_fraction == 0.30 && optical.inline_clearance_m == 1.2,
+                          optical.inline_distance_m == 1.8 && optical.inline_clearance_m == 1.2,
                           "missing placement group must restore the registered defaults for each bundle");
   WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(state.view().visual_curve_parts().parts, prior.view().visual_curve_parts().parts),
                                 "legacy placement differs from new geometry");
-  for (auto field : {&BundleTemplate::inline_min_span_m, &BundleTemplate::inline_fraction,
+  for (auto field : {&BundleTemplate::inline_min_span_m, &BundleTemplate::inline_distance_m,
                      &BundleTemplate::inline_clearance_m, &BundleTemplate::tap_inset_m}) {
     for (double value : {-1.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
       auto bad = hv;
@@ -629,6 +630,7 @@ bool C904_saved_line_intervals_take_priority_over_automatic_fittings() {
   WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(line_part(inline_id, "splice")).ok, "install line model");
   auto optical = state.view().bundle_templates().at(kDefaultOpticalBundleTemplateId);
   optical.inline_assembly_id = inline_id;
+  optical.inline_distance_m = 2.4;
   WIRE_TEST_EXPECT(state.UpdateBundleTemplate(optical).ok, "enable inline placement");
   auto spec = line_req(state);
   spec.path.polyline = {{0, 0, 0}, {21, 0, 0}};
@@ -656,7 +658,7 @@ bool C904_saved_line_intervals_take_priority_over_automatic_fittings() {
     manual.sockets[0].local_position.x = -0.12;
     manual.sockets[1].local_position.x = 0.10;
     WIRE_TEST_EXPECT(state.UpdateAttachmentTemplate(manual).ok, "prepare saved socket extents");
-    const auto placed = state.AddAttachment(span, optical.inline_fraction + 0.18 / length, manual.kind, 0, manual.id);
+    const auto placed = state.AddAttachment(span, (optical.inline_distance_m + 0.18) / length, manual.kind, 0, manual.id);
     WIRE_TEST_EXPECT(placed.ok && state.DeriveGeneratedSpanOutputs(span).ok, "derive saved attachment");
     const auto& detail = state.find_curve_cache(span)->detail;
     const auto& parts = state.view().visual_curve_parts().parts;

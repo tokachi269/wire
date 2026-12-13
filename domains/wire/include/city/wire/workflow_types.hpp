@@ -273,9 +273,12 @@ struct BundleTemplate {
   ModelAssemblyTemplateId support_branch_assembly_id = kInvalidModelAssemblyTemplateId;
   // Where the inline fitting sits on the displayed line. Zero min span: none placed.
   double inline_min_span_m = 0.0;
-  // Where along the span the fitting sits, as a fraction of it. A fraction
-  // rather than a length so a long span carries it out in the open instead of
-  // pinned beside the pole, and so no arc length has to be walked to author it.
+  // How far from the pole the fitting sits. For one that belongs to the pole it
+  // serves and must stay beside it however long the span runs.
+  double inline_distance_m = 0.0;
+  // Where along the span the fitting sits, as a fraction of it, for one that
+  // belongs to the span rather than to either pole. Used when no distance is
+  // set.
   double inline_fraction = 0.0;
   // A takeoff this close to the fitting's seat takes the seat instead.
   double inline_clearance_m = 0.0;

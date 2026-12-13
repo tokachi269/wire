@@ -73,7 +73,7 @@ inline LineFitting line_fitting(const ModelAssemblyTemplate& assembly) {
 
 template<class Assemblies>
 inline const char* lead_fitting_error(const BundleTemplate& bundle, const Assemblies& assemblies) {
-  for (double distance : {bundle.tap_inset_m, bundle.inline_min_span_m,
+  for (double distance : {bundle.tap_inset_m, bundle.inline_min_span_m, bundle.inline_distance_m,
                           bundle.inline_clearance_m}) {
     if (!std::isfinite(distance) || distance < 0.0) return "Fitting distances must be finite and non-negative";
   }

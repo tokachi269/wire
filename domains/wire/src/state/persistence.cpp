@@ -888,7 +888,7 @@ bool archive_bundle_template(Archive& ar, const std::string& p, Value& v, bool h
   }
   if (has_placement) {
     if (!ar.field(p, "inline_min_span_m", v.inline_min_span_m) ||
-        !ar.field(p, "inline_distance_m", v.inline_distance_m) ||
+        !ar.field(p, "inline_fraction", v.inline_fraction) ||
         !ar.field(p, "inline_clearance_m", v.inline_clearance_m) ||
         !ar.field(p, "tap_inset_m", v.tap_inset_m)) return false;
   }
@@ -1444,7 +1444,7 @@ bool read_authoritative(StateReader& reader, CoreStateAuthoritativeStorage* auth
                       const auto it = defaults.bundle_templates.find(value->id);
                       if (it != defaults.bundle_templates.end()) {
                         value->inline_min_span_m = it->second.inline_min_span_m;
-                        value->inline_distance_m = it->second.inline_distance_m;
+                        value->inline_fraction = it->second.inline_fraction;
                         value->inline_clearance_m = it->second.inline_clearance_m;
                         value->tap_inset_m = it->second.tap_inset_m;
                       }

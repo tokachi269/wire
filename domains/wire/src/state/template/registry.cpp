@@ -176,7 +176,7 @@ void CoreState::register_default_bundle_templates() {
   hv.row_layout_axis_mode = RowLayoutAxisMode::kSupportAxis;
   hv.tap_inset_m = 0.95;
   hv.inline_min_span_m = 4.0;
-  hv.inline_distance_m = 0.95;
+  hv.inline_fraction = 0.35;
   hv.span_visual_assembly.support_path_enabled = true;
   hv.span_visual_assembly.endpoint_trim_m = 0.35;
   authoritative_.bundle_templates[hv.id] = hv;
@@ -285,7 +285,7 @@ void CoreState::register_default_bundle_templates() {
   optical.branch_endpoint_offset_m = 0.0;
   optical.order_decision_policy = OrderDecisionPolicyKind::kFixedOrder;
   optical.inline_min_span_m = 8.0;
-  optical.inline_distance_m = 2.4;
+  optical.inline_fraction = 0.30;
   optical.inline_clearance_m = 1.2;
   optical.support_wire_pole_band_id = 0;
   optical.span_visual_assembly.support_path_enabled = true;

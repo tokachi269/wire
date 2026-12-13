@@ -391,7 +391,7 @@ std::uint32_t classify_bundle_template_changes(const BundleTemplate& before,
   if (before.support_wire_pole_band_id != after.support_wire_pole_band_id ||
       before.inline_assembly_id != after.inline_assembly_id ||
       before.inline_min_span_m != after.inline_min_span_m ||
-      before.inline_distance_m != after.inline_distance_m ||
+      before.inline_fraction != after.inline_fraction ||
       before.inline_clearance_m != after.inline_clearance_m ||
       before.tap_inset_m != after.tap_inset_m ||
       before.support_branch_assembly_id != after.support_branch_assembly_id ||

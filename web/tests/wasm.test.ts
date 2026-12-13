@@ -2407,9 +2407,10 @@ describe("wire wasm smoke", () => {
       expect(state.generatePlacements(new Float64Array([0, 0, 0, 21, 0, 0]), rows, 0, 1, 0, 0, []).ok).toBe(true);
       const onHost = () => state.visualScene().models.filter(m => m.modelKey === "optical_splice" && Math.abs(m.positionY) < 1);
       expect(onHost()).toHaveLength(1);
+      const spliceX = onHost()[0].positionX;
       const original = state.saveState();
       const edge = state.backboneEdge(0), a = state.supportNode(0), b = state.supportNode(1);
-      for (const x of [2.5, 12]) {
+      for (const x of [spliceX, spliceX + 9.5]) {
         const pick = state.resolveBranchPick({
           hitKind: 2, hitId: "0", hitX: x, hitY: 0, hitZ: 0, hasSegmentEndpoints: true,
           segmentNodeAId: edge.nodeAId, segmentNodeBId: edge.nodeBId,

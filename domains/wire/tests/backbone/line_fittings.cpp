@@ -62,7 +62,7 @@ bool make_hv_corner(CoreState& state) {
   hv.endpoint_fixture_assembly_id = eye_id;
   hv.inline_assembly_id = inline_id;
   hv.inline_min_span_m = 4;
-  hv.inline_distance_m = 0.95;
+  hv.inline_fraction = 0.35;
   WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok, "assign grip and ground bead");
   const auto generated = state.GenerateFromBackboneSpec(spec);
   WIRE_TEST_EXPECT(generated.ok, generated.error);
@@ -184,7 +184,7 @@ bool C897_backbone_grips_and_ground_wire_are_independent_of_bead() {
   const auto span = ground.front().source_span_id;
   const auto* source = state.find_curve_cache(span);
   WIRE_TEST_EXPECT(source && source->detail.Length() > 0, "missing source conductor");
-  const auto hidden = state.AddAttachment(span, hv.inline_distance_m / source->detail.Length(), AttachmentKind::kMarker);
+  const auto hidden = state.AddAttachment(span, hv.inline_fraction, AttachmentKind::kMarker);
   WIRE_TEST_EXPECT(hidden.ok && state.DeriveGeneratedSpanOutputs(span).ok, "hide a section on the conductor");
   WIRE_TEST_EXPECT_DIFFERENTIAL(!state.find_curve_cache(span)->detail.hidden_intervals.empty() &&
       same_routes(ground, select(state.view().visual_curve_parts().parts, Kind::kSupplemental, Detail::kGroundWire)),
@@ -286,6 +286,11 @@ bool C898_backbone_connection_slack_changes_only_the_free_bend() {
 
 bool C899_backbone_optical_splice_yields_only_to_a_bound_takeoff() {
   CoreState state;
+  {
+    auto settings = state.view().variation_settings();
+    settings.enabled = false;
+    WIRE_TEST_EXPECT(state.UpdateVariationSettings(settings).ok, "pin the inline fitting");
+  }
   WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(line_part(inline_id, "splice")).ok, "install optical enclosure");
   auto branch_model = branch_clamp();
   auto& sockets = branch_model.parts.front().sockets;
@@ -297,7 +302,7 @@ bool C899_backbone_optical_splice_yields_only_to_a_bound_takeoff() {
   auto optical = state.view().bundle_templates().at(kDefaultOpticalBundleTemplateId);
   optical.inline_assembly_id = inline_id;
   optical.inline_min_span_m = 8;
-  optical.inline_distance_m = 2.4;
+  optical.inline_fraction = 0.30;
   optical.inline_clearance_m = 1.2;
   optical.support_branch_assembly_id = clamp_id;
   WIRE_TEST_EXPECT(state.UpdateBundleTemplate(optical).ok, "assign optical fittings");
@@ -324,7 +329,7 @@ bool C899_backbone_optical_splice_yields_only_to_a_bound_takeoff() {
   WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok, "save host before adding branches");
   // A later distant branch must not restore an enclosure still obstructed by its sibling.
   const double first_branch = 12.0;
-  const double near_branch = 4.7;
+  const double near_branch = 8.6;
   for (const double x : {first_branch, near_branch, 16.0}) {
     PickResult hit{};
     hit.hit_kind = PickHitKind::kSegment;
@@ -518,7 +523,7 @@ bool C901_fitting_placement_is_atomic_and_persistent() {
   std::istringstream archive(original);
   std::string legacy;
   for (std::string line; std::getline(archive, line);) {
-    if (line.find(".inline_min_span_m=") == std::string::npos && line.find(".inline_distance_m=") == std::string::npos &&
+    if (line.find(".inline_min_span_m=") == std::string::npos && line.find(".inline_fraction=") == std::string::npos &&
         line.find(".inline_clearance_m=") == std::string::npos && line.find(".tap_inset_m=") == std::string::npos) {
       legacy += line + '\n';
     }
@@ -528,11 +533,11 @@ bool C901_fitting_placement_is_atomic_and_persistent() {
   const auto& defaults = prior.view().bundle_templates();
   const auto& optical = defaults.at(kDefaultOpticalBundleTemplateId);
   WIRE_TEST_EXPECT_ORACLE(defaults.at(hv.id).tap_inset_m == 0.95 && defaults.at(hv.id).inline_min_span_m == 4 &&
-                          optical.inline_distance_m == 2.4 && optical.inline_clearance_m == 1.2,
+                          optical.inline_fraction == 0.30 && optical.inline_clearance_m == 1.2,
                           "missing placement group must restore the registered defaults for each bundle");
   WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(state.view().visual_curve_parts().parts, prior.view().visual_curve_parts().parts),
                                 "legacy placement differs from new geometry");
-  for (auto field : {&BundleTemplate::inline_min_span_m, &BundleTemplate::inline_distance_m,
+  for (auto field : {&BundleTemplate::inline_min_span_m, &BundleTemplate::inline_fraction,
                      &BundleTemplate::inline_clearance_m, &BundleTemplate::tap_inset_m}) {
     for (double value : {-1.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
       auto bad = hv;
@@ -543,7 +548,7 @@ bool C901_fitting_placement_is_atomic_and_persistent() {
     }
   }
   hv.inline_min_span_m = 30;
-  hv.inline_distance_m = 1.35;
+  hv.inline_fraction = 0.18;
   hv.tap_inset_m = 1.2;
   hv.inline_clearance_m = 2;
   std::string saved;
@@ -551,7 +556,7 @@ bool C901_fitting_placement_is_atomic_and_persistent() {
   WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok && state.SerializeAuthoritative(&saved).ok &&
                    loaded.DeserializeAuthoritative(saved).ok, "reload placement edit");
   const auto& restored = loaded.view().bundle_templates().at(hv.id);
-  WIRE_TEST_EXPECT_ORACLE(restored.inline_min_span_m == 30 && restored.inline_distance_m == 1.35 &&
+  WIRE_TEST_EXPECT_ORACLE(restored.inline_min_span_m == 30 && restored.inline_fraction == 0.18 &&
                           restored.tap_inset_m == 1.2 && restored.inline_clearance_m == 2, "lost placement edit");
   WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(state.view().visual_curve_parts().parts, loaded.view().visual_curve_parts().parts),
                                 "restored assembly differs from edited geometry");
@@ -616,6 +621,11 @@ bool C903_display_members_retain_grips_and_joints() {
 bool C904_saved_line_intervals_take_priority_over_automatic_fittings() {
   using Mode = AttachmentLineInteractionMode;
   CoreState state;
+  {
+    auto settings = state.view().variation_settings();
+    settings.enabled = false;
+    WIRE_TEST_EXPECT(state.UpdateVariationSettings(settings).ok, "pin the inline fitting");
+  }
   WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(line_part(inline_id, "splice")).ok, "install line model");
   auto optical = state.view().bundle_templates().at(kDefaultOpticalBundleTemplateId);
   optical.inline_assembly_id = inline_id;
@@ -646,7 +656,7 @@ bool C904_saved_line_intervals_take_priority_over_automatic_fittings() {
     manual.sockets[0].local_position.x = -0.12;
     manual.sockets[1].local_position.x = 0.10;
     WIRE_TEST_EXPECT(state.UpdateAttachmentTemplate(manual).ok, "prepare saved socket extents");
-    const auto placed = state.AddAttachment(span, (optical.inline_distance_m + 0.18) / length, manual.kind, 0, manual.id);
+    const auto placed = state.AddAttachment(span, optical.inline_fraction + 0.18 / length, manual.kind, 0, manual.id);
     WIRE_TEST_EXPECT(placed.ok && state.DeriveGeneratedSpanOutputs(span).ok, "derive saved attachment");
     const auto& detail = state.find_curve_cache(span)->detail;
     const auto& parts = state.view().visual_curve_parts().parts;

@@ -1282,12 +1282,27 @@ GripSeats add_span_equipment(const CoreState& state, const std::vector<curve_end
     const auto *edge = state.view().backbone_edge(ep.edge_id);
     if (!edge)
       continue;
-    const auto place_inline = [&](const std::vector<VisualCurvePart*>& members, bool from_end) {
+    const auto place_inline = [&](const std::vector<VisualCurvePart*>& members) {
       if (!fit.part) return;
       const auto& carrier = *members.front();
-      const auto place = inline_placement(tpl, PolylineLength(carrier.samples), from_end);
-      if (!place) return;
-      const auto anchor = sample_at_distance(carrier.samples, *place);
+      if (carrier.samples.size() < 2) return;
+      // Keyed on where the span runs, never on an id, so a rebuild puts the
+      // fitting back in the same place. The world layer makes one stretch of
+      // road carry its closures differently from the next.
+      VariationContext context{};
+      context.world_position = ScaleVec(carrier.samples.front() + carrier.samples.back(), 0.5);
+      context.flow_key = static_cast<std::uint64_t>(tpl.id);
+      context.local_key = context.flow_key;
+      for (const double component : {context.world_position.x, context.world_position.y,
+                                     context.world_position.z}) {
+        context.local_key = support::hash_combine(context.local_key,
+                                                  std::bit_cast<std::uint64_t>(component));
+      }
+      const double draw =
+          EvaluateHierarchicalVariation(state.view().variation_settings(), context).final_value;
+      const auto along = inline_placement(tpl, PolylineLength(carrier.samples), draw);
+      if (!along) return;
+      const auto anchor = sample_at_distance(carrier.samples, *along);
       // The ground wire shares the span ID, but not the conductor's cuts.
       if (carrier.kind == VisualCurvePartKind::kEdgeBody &&
           overlaps_hidden_interval(source_curves.at(ep.source_curve_index), fit, anchor.point)) return;
@@ -1303,7 +1318,7 @@ GripSeats add_span_equipment(const CoreState& state, const std::vector<curve_end
     };
     if (tpl.category != ConnectionCategory::kHighVoltage) {
       if (ep.is_start && suspended.contains(body.source_span_id))
-        place_inline(it->second, ep.source_projection.valid());
+        place_inline(it->second);
       continue;
     }
     if (ep.is_start && ep.lane_index == 0 && first_high_voltage_row(ep)) {
@@ -1325,7 +1340,7 @@ GripSeats add_span_equipment(const CoreState& state, const std::vector<curve_end
           points.push_back(*a + ScaleVec(*b - *a, t) - ScaleVec(WorldUp(), 4 * t * (1 - t) * sag));
         }
         set_path(ground, std::move(points));
-        place_inline({&ground}, false);
+        place_inline({&ground});
         extra.push_back(std::move(ground));
       }
     }

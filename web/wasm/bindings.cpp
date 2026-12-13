@@ -459,7 +459,7 @@ enum class ModelBootstrap { Configure, Restore };
       };
       bundle_template.tap_inset_m = placement("tapInsetM", bundle_template.tap_inset_m);
       bundle_template.inline_min_span_m = placement("inlineMinSpanM", bundle_template.inline_min_span_m);
-      bundle_template.inline_distance_m = placement("inlineDistanceM", bundle_template.inline_distance_m);
+      bundle_template.inline_fraction = placement("inlineFraction", bundle_template.inline_fraction);
       bundle_template.inline_clearance_m = placement("inlineClearanceM", bundle_template.inline_clearance_m);
     }
     const auto updated = trial.UpdateBundleTemplate(bundle_template);

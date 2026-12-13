@@ -34,9 +34,12 @@ std::vector<ModelPlacementRule> placement_rules_from_bundle_template(const Bundl
   return out;
 }
 
-std::optional<double> inline_placement(const BundleTemplate& bundle, double length_m, bool from_end) {
+std::optional<double> inline_placement(const BundleTemplate& bundle, double length_m, double draw) {
   if (bundle.inline_min_span_m <= 0.0 || length_m < bundle.inline_min_span_m) return std::nullopt;
-  return from_end ? length_m - bundle.inline_distance_m : bundle.inline_distance_m;
+  const double t = std::clamp(bundle.inline_fraction, 0.0, 1.0);
+  // The draw only moves it within the room it has to the nearer end, so it can
+  // never leave the span however far the draw goes.
+  return (t + std::clamp(draw, -1.0, 1.0) * std::min(t, 1.0 - t) * 0.5) * length_m;
 }
 
 std::vector<SpanAnchorFrame> interval_anchor_frames(const Vec3d& start,

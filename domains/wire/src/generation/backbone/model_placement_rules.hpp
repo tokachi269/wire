@@ -27,9 +27,10 @@ struct ModelPlacementRule {
   ModelPlacementOrientationPolicy orientation = ModelPlacementOrientationPolicy::kWorldUp;
 };
 
-// Measured on the displayed line, from the end nearest the host pole.
+// Distance along the displayed line, or nothing when the span is too short to
+// carry the fitting at all.
 [[nodiscard]] std::optional<double> inline_placement(const BundleTemplate& bundle, double length_m,
-                                                     bool from_end);
+                                                     double draw);
 
 struct SpanAnchorFrame {
   Transformd transform{};

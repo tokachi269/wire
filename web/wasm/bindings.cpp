@@ -1528,6 +1528,10 @@ public:
     output.set("sagVariationScale", settings.sag_variation_scale);
     output.set("branchDownOffsetVariationScale",
                settings.branch_down_offset_variation_scale);
+    output.set("cableGaugeVariationScale", settings.cable_gauge_variation_scale);
+    output.set("sectionSpreadVariationScale", settings.section_spread_variation_scale);
+    output.set("sectionTwistVariationScale", settings.section_twist_variation_scale);
+    output.set("connectionSlackVariationScale", settings.connection_slack_variation_scale);
     return output;
   }
 
@@ -1543,6 +1547,10 @@ public:
     settings.sag_variation_scale = property<double>(input, "sagVariationScale");
     settings.branch_down_offset_variation_scale =
         property<double>(input, "branchDownOffsetVariationScale");
+    settings.cable_gauge_variation_scale = property<double>(input, "cableGaugeVariationScale");
+    settings.section_spread_variation_scale = property<double>(input, "sectionSpreadVariationScale");
+    settings.section_twist_variation_scale = property<double>(input, "sectionTwistVariationScale");
+    settings.connection_slack_variation_scale = property<double>(input, "connectionSlackVariationScale");
     const auto updated = state_->UpdateVariationSettings(settings, true);
     return result_value(updated.ok, updated.error);
   }

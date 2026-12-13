@@ -886,8 +886,10 @@ describe("wire wasm smoke", () => {
     const anchorChordZ = start[2] + (end[2] - start[2]) * anchorU;
     const resolvedSag = (anchorChordZ - body.samples[5]) /
       (4 * anchorU * (1 - anchorU));
-    expect(resolvedSag).toBeGreaterThanOrEqual(0.44);
-    expect(resolvedSag).toBeLessThanOrEqual(0.56);
+    // Sag varies per cable and per span; the band is whatever the settings allow.
+    const sagBand = runState.variationSettings().sagVariationScale;
+    expect(resolvedSag).toBeGreaterThanOrEqual(0.5 * (1 - sagBand));
+    expect(resolvedSag).toBeLessThanOrEqual(0.5 * (1 + sagBand));
     for (let index = 0; index < pointCount; index += 1) {
       const u = index / (pointCount - 1);
       const chordZ = start[2] + (end[2] - start[2]) * u;

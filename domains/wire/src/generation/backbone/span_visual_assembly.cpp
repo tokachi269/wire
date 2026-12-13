@@ -1,6 +1,7 @@
 #include "span_visual_assembly.hpp"
 
 #include "city/wire/core_view.hpp"
+#include "city/wire/variation.hpp"
 #include "city/wire/support/numeric_tolerances.hpp"
 #include "city/wire/coord_utils.hpp"
 #include "../../geometry/detail_curve_postprocess.hpp"
@@ -13,27 +14,49 @@
 #include <unordered_map>
 
 namespace city::wire::generation::backbone {
-std::optional<int> route_member_count(const CoreView& view, ObjectId bundle_id) {
+std::optional<RouteSection> route_member_count(const CoreView& view, ObjectId bundle_id) {
   const auto* bundle = view.bundles().find(bundle_id);
   if (!bundle) return std::nullopt;
   const auto found = view.bundle_templates().find(bundle->bundle_template_id);
   if (found == view.bundle_templates().end()) return std::nullopt;
   const auto& tpl = found->second;
   const auto& section = tpl.span_visual_assembly;
-  // Suspended members have one-to-one branch connections. Keep that count.
   const int base = section.visual_member_count;
-  if (tpl.category == ConnectionCategory::kHighVoltage || section.support_path_enabled || base <= 1)
-    return std::nullopt;
-  const int spread = std::min(2, base - 1);
-  const auto draw = support::splitmix64(bundle->placement_key) % (2 * spread + 1);
-  const int count = base - spread + static_cast<int>(draw);
-  if (count == base) return std::nullopt;
-  return count;
+  // High voltage is standardised: same conductor, same three positions.
+  if (tpl.category == ConnectionCategory::kHighVoltage) return std::nullopt;
+
+  RouteSection out{};
+  out.key = bundle->placement_key;
+  out.member_count = base;
+  // Suspended members have one-to-one branch connections. Keep that count.
+  if (!section.support_path_enabled && base > 1) {
+    const int spread = std::min(2, base - 1);
+    const auto draw = support::splitmix64(out.key) % (2 * spread + 1);
+    out.member_count = base - spread + static_cast<int>(draw);
+  }
+
+  const VariationSettings& settings = view.variation_settings();
+  VariationContext context{};
+  // No pole and no world position: this is what must survive crossing a span.
+  context.flow_key = out.key;
+  context.local_key = support::hash_combine(out.key, 0x47415547ull);
+  const double draw = EvaluateHierarchicalVariation(settings, context).final_value;
+  out.gauge_scale = std::max(0.4, 1.0 + draw * settings.cable_gauge_variation_scale);
+  // Members only ever move away from the section centre, so a looser bundle can
+  // never close the clearance its spacing already guarantees.
+  out.spread_scale = std::abs(draw) * settings.section_spread_variation_scale;
+  out.twist_rad = draw * settings.section_twist_variation_scale;
+  return out;
 }
 
 namespace {
 
 constexpr double kTwoPi = 6.28318530717958647692;
+
+// 0..1 from a hash, for pushes that only ever go one way.
+double unit_fraction(std::uint64_t seed) {
+  return static_cast<double>(support::splitmix64(seed) >> 11) * (1.0 / 9007199254740992.0);
+}
 
 Vec3d unit_or(const Vec3d& value, const Vec3d& fallback) {
   // R5 fallback: legitimate degenerate visual sampling. Support/helix visuals keep finite frames for clamped samples.
@@ -240,23 +263,33 @@ std::vector<VisualCurvePart> make_visual_members(
     const RouteMemberCounts& counts, const SpanVisualAssemblyTemplate& settings,
     const VisualCurvePart& center) {
   const auto it = counts.find(center.source_bundle_id);
-  const int count = it == counts.end() ? settings.visual_member_count : it->second;
+  const RouteSection section = it == counts.end()
+      ? RouteSection{settings.visual_member_count, 1.0, 0.0, 0.0, 0}
+      : it->second;
+  const int count = section.member_count;
   // Change gauge and pitch together, keeping the compact section's clearance.
   const double scale = std::clamp(std::sqrt(static_cast<double>(count) / settings.visual_member_count),
                                   0.75, 1.25);
-  const double cable_diameter = center.wire_radius_m * scale * 2.0;
+  const double cable_diameter = center.wire_radius_m * scale * section.gauge_scale * 2.0;
   const double spacing = count < 2 ? 0.0 :
       std::max(cable_diameter + kLengthToleranceM,
                settings.visual_member_spacing_m * scale);
   std::vector<VisualCurvePart> members(
       static_cast<std::size_t>(count), center);
-  const std::vector<cross_section_offset> offsets =
-      compact_cross_section(count, spacing);
+  std::vector<cross_section_offset> offsets = compact_cross_section(count, spacing);
   for (int member_index = 0; member_index < count; ++member_index) {
     VisualCurvePart& member = members[static_cast<std::size_t>(member_index)];
     member.wire_radius_m = cable_diameter * 0.5;
     member.section_count = static_cast<std::size_t>(count);
     member.section_key.instance_index = static_cast<std::size_t>(member_index);
+    cross_section_offset& offset = offsets[static_cast<std::size_t>(member_index)];
+    const double reach = std::hypot(offset.lateral, offset.up);
+    if (reach <= kLengthToleranceM || section.spread_scale <= 0.0) continue;
+    const double push = 1.0 + section.spread_scale *
+        unit_fraction(support::hash_combine(section.key,
+                                            static_cast<std::uint64_t>(member_index)));
+    offset.lateral *= push;
+    offset.up *= push;
   }
 
   for (std::size_t sample_index = 0; sample_index < center.samples.size();
@@ -269,6 +302,15 @@ std::vector<VisualCurvePart> make_visual_members(
     Vec3d lateral{};
     Vec3d up{};
     frame_for(tangent, &lateral, &up);
+    if (section.twist_rad != 0.0 && center.samples.size() > 1) {
+      // Zero at both ends so the members still arrive at their fitting square on.
+      const double t = static_cast<double>(sample_index) /
+                       static_cast<double>(center.samples.size() - 1);
+      const double angle = section.twist_rad * std::sin(3.14159265358979323846 * t);
+      const Vec3d turned_lateral = ScaleVec(lateral, std::cos(angle)) + ScaleVec(up, std::sin(angle));
+      up = ScaleVec(up, std::cos(angle)) - ScaleVec(lateral, std::sin(angle));
+      lateral = turned_lateral;
+    }
     for (int member_index = 0; member_index < count; ++member_index) {
       const cross_section_offset& offset =
           offsets[static_cast<std::size_t>(member_index)];

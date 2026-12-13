@@ -8,6 +8,9 @@
 #include "city/wire/support/numeric_tolerances.hpp"
 #include "city/wire/coord_utils.hpp"
 
+#include "city/wire/variation.hpp"
+
+#include <bit>
 #include "../../support/hash_mix.hpp"
 #include "out.hpp"
 #include "model_assembly.hpp"
@@ -625,6 +628,45 @@ void append_patch_section(const Vec3d& a, const Vec3d& start_direction, const Ve
   const Vec3d start_tangent = ScaleVec(safe_unit(start_direction, b - a), control_distance * 3.0);
   const Vec3d end_tangent = ScaleVec(safe_unit(end_direction, b - a), control_distance * 3.0);
   append_cubic_section(a, start_tangent, b, end_tangent, include_start, controls, samples);
+}
+
+// The crossing is where a cable is left long, not pulled tight. The offset and
+// its slope both vanish at the two joins, so the spans either side keep their
+// position and their direction.
+void apply_connection_slack(const CoreState& state, BundleTemplateId template_id,
+                            ObjectId bundle_id, std::vector<Vec3d>* samples) {
+  if (samples == nullptr || samples->size() < 3) return;
+  const auto found = state.view().bundle_templates().find(template_id);
+  if (found == state.view().bundle_templates().end() ||
+      found->second.category == ConnectionCategory::kHighVoltage) {
+    return;
+  }
+  const VariationSettings& settings = state.view().variation_settings();
+  const double chord = Length(samples->back() - samples->front());
+  if (chord <= kLengthToleranceM || settings.connection_slack_variation_scale <= 0.0) return;
+
+  const Bundle* bundle = state.view().bundles().find(bundle_id);
+  VariationContext context{};
+  // Keyed on where the crossing is, never on an id, so a rebuild finds the same
+  // slack. The world layer makes one stretch of road loop more than the next.
+  context.world_position = ScaleVec(samples->front() + samples->back(), 0.5);
+  context.flow_key = bundle == nullptr ? static_cast<std::uint64_t>(template_id)
+                                       : bundle->placement_key;
+  context.local_key = context.flow_key;
+  for (const double component : {context.world_position.x, context.world_position.y,
+                                 context.world_position.z}) {
+    context.local_key = support::hash_combine(context.local_key,
+                                              std::bit_cast<std::uint64_t>(component));
+  }
+  const double draw = EvaluateHierarchicalVariation(settings, context).final_value;
+  const double slack = chord * settings.connection_slack_variation_scale * (0.5 + 0.5 * draw);
+  if (slack <= kLengthToleranceM) return;
+  const double last = static_cast<double>(samples->size() - 1);
+  for (std::size_t index = 1; index + 1 < samples->size(); ++index) {
+    const double t = static_cast<double>(index) / last;
+    const double shape = std::sin(3.14159265358979323846 * t);
+    (*samples)[index] = (*samples)[index] - ScaleVec(WorldUp(), slack * shape * shape);
+  }
 }
 
 void copy_span_appearance(const CoreState& state, ObjectId span_id, VisualCurvePart* part) {
@@ -2161,6 +2203,7 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
                                     span_source_version(state, spec.b.section_key.logical_span_id));
     append_patch_section(a_boundary.point, incoming, b_boundary.point, outgoing, true,
                          &patch.bezier_control_points, &patch.samples);
+    apply_connection_slack(state, spec.key.bundle_template_id, spec.a.bundle_id, &patch.samples);
     patch.bounds = curve_part_bounds(patch.samples);
     out.parts.push_back(std::move(patch));
   }

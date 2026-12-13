@@ -436,6 +436,10 @@ export interface VariationSettings {
   localJitterScale: number;
   sagVariationScale: number;
   branchDownOffsetVariationScale: number;
+  cableGaugeVariationScale: number;
+  sectionSpreadVariationScale: number;
+  sectionTwistVariationScale: number;
+  connectionSlackVariationScale: number;
 }
 
 export interface RouteVariationControls {

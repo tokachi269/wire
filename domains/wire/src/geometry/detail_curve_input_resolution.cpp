@@ -200,6 +200,10 @@ ResolvedSpanCurveInputs resolve_span_curve_inputs(const CoreState& state, const 
     for (double component : {first.x, first.y, first.z, second.x, second.y, second.z}) {
       local_key = support::hash_combine(local_key, std::bit_cast<std::uint64_t>(component));
     }
+    // The poles carry the world layer, so neighbouring spans sag alike and
+    // distant stretches differ. Port placement must not reach it: a lateral
+    // offset moves the cable, not the stretch of road it belongs to.
+    sag_variation_context.world_position = ScaleVec(first + second, 0.5);
   }
   const auto span_binding = std::ranges::find_if(view.backbone().span_bindings,
       [&](const SavedBackboneSpanBinding& binding) { return binding.span_id == span.id; });

@@ -1111,7 +1111,11 @@ bool archive_variation_settings(Archive& archive, const std::string& prefix, Val
   return archive.field(prefix, "enabled", value.enabled) && archive.field(prefix, "global_seed", value.global_seed) && archive.field(prefix, "world_cell_size_m", value.world_cell_size_m) &&
          archive.field(prefix, "world_bias_scale", value.world_bias_scale) && archive.field(prefix, "flow_bias_scale", value.flow_bias_scale) &&
          archive.field(prefix, "pole_delta_scale", value.pole_delta_scale) && archive.field(prefix, "local_jitter_scale", value.local_jitter_scale) &&
-         archive.field(prefix, "sag_variation_scale", value.sag_variation_scale) && archive.field(prefix, "branch_down_offset_variation_scale", value.branch_down_offset_variation_scale);
+         archive.field(prefix, "sag_variation_scale", value.sag_variation_scale) && archive.field(prefix, "branch_down_offset_variation_scale", value.branch_down_offset_variation_scale) &&
+         archive.field(prefix, "cable_gauge_variation_scale", value.cable_gauge_variation_scale) &&
+         archive.field(prefix, "section_spread_variation_scale", value.section_spread_variation_scale) &&
+         archive.field(prefix, "section_twist_variation_scale", value.section_twist_variation_scale) &&
+         archive.field(prefix, "connection_slack_variation_scale", value.connection_slack_variation_scale);
 }
 
 // Independent of WriteFieldArchive/ReadFieldArchive so a field omitted by both
@@ -1147,7 +1151,7 @@ private:
 };
 
 #ifdef _MSC_VER
-static_assert(sizeof(VariationSettings) == 72, "field added: update archive visitor and full-fat persistence fixture");
+static_assert(sizeof(VariationSettings) == 104, "field added: update archive visitor and full-fat persistence fixture");
 #endif
 
 template <typename FieldArchive>

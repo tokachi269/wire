@@ -192,8 +192,12 @@ export function createViewerSnapshot(): ViewerSnapshot {
       flowBiasScale: 0.4,
       poleDeltaScale: 0.18,
       localJitterScale: 0.07,
-      sagVariationScale: 0.12,
-      branchDownOffsetVariationScale: 0
+      sagVariationScale: 0.3,
+      branchDownOffsetVariationScale: 0,
+      cableGaugeVariationScale: 0.18,
+      sectionSpreadVariationScale: 0.35,
+      sectionTwistVariationScale: 0.3,
+      connectionSlackVariationScale: 0.12
     },
     interaction: null,
     logs: [],

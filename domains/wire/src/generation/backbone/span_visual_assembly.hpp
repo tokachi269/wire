@@ -23,10 +23,18 @@ struct SpanVisualAssemblyEndpoints {
 using SpanVisualAssemblyEndpointMap =
     std::unordered_map<ObjectId, SpanVisualAssemblyEndpoints>;
 
-// Resolved once per visual build. A bundle keeps its section on all incident parts.
-using RouteMemberCounts = std::unordered_map<ObjectId, int>;
+// Resolved once per visual build from the Bundle itself, never from a Span, so a
+// cable keeps the same gauge and section on every span it crosses.
+struct RouteSection {
+  int member_count = 1;
+  double gauge_scale = 1.0;
+  double spread_scale = 0.0;
+  double twist_rad = 0.0;
+  std::uint64_t key = 0;
+};
+using RouteMemberCounts = std::unordered_map<ObjectId, RouteSection>;
 // Only returns an override when a generated bundle differs from its template.
-[[nodiscard]] std::optional<int> route_member_count(const CoreView& view, ObjectId bundle_id);
+[[nodiscard]] std::optional<RouteSection> route_member_count(const CoreView& view, ObjectId bundle_id);
 
 void apply_support_wire_appearance(const CoreState& state, VisualCurvePart* part);
 void append_connection_members(const RouteMemberCounts& counts, const SpanVisualAssemblyTemplate& settings,

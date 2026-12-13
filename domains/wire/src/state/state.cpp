@@ -1881,6 +1881,10 @@ EditResult<bool> CoreState::UpdateVariationSettings(const VariationSettings& set
   normalized.local_jitter_scale = std::max(0.0, normalized.local_jitter_scale);
   normalized.sag_variation_scale = std::max(0.0, normalized.sag_variation_scale);
   normalized.branch_down_offset_variation_scale = std::max(0.0, normalized.branch_down_offset_variation_scale);
+  normalized.cable_gauge_variation_scale = std::max(0.0, normalized.cable_gauge_variation_scale);
+  normalized.section_spread_variation_scale = std::max(0.0, normalized.section_spread_variation_scale);
+  normalized.section_twist_variation_scale = std::max(0.0, normalized.section_twist_variation_scale);
+  normalized.connection_slack_variation_scale = std::max(0.0, normalized.connection_slack_variation_scale);
 
   const VariationSettings& current = authoritative_.variation_settings;
   const bool changed =
@@ -1891,7 +1895,11 @@ EditResult<bool> CoreState::UpdateVariationSettings(const VariationSettings& set
       std::abs(normalized.pole_delta_scale - current.pole_delta_scale) > kStrictLengthToleranceM ||
       std::abs(normalized.local_jitter_scale - current.local_jitter_scale) > kStrictLengthToleranceM ||
       std::abs(normalized.sag_variation_scale - current.sag_variation_scale) > kStrictLengthToleranceM ||
-      std::abs(normalized.branch_down_offset_variation_scale - current.branch_down_offset_variation_scale) > kStrictLengthToleranceM;
+      std::abs(normalized.branch_down_offset_variation_scale - current.branch_down_offset_variation_scale) > kStrictLengthToleranceM ||
+      std::abs(normalized.cable_gauge_variation_scale - current.cable_gauge_variation_scale) > kStrictLengthToleranceM ||
+      std::abs(normalized.section_spread_variation_scale - current.section_spread_variation_scale) > kStrictLengthToleranceM ||
+      std::abs(normalized.section_twist_variation_scale - current.section_twist_variation_scale) > kStrictLengthToleranceM ||
+      std::abs(normalized.connection_slack_variation_scale - current.connection_slack_variation_scale) > kStrictLengthToleranceM;
 
   EditResult<UpdatePlan> plan{};
   if (changed) {

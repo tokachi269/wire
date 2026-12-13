@@ -15,8 +15,18 @@ struct VariationSettings {
   double flow_bias_scale = 0.40;
   double pole_delta_scale = 0.18;
   double local_jitter_scale = 0.07;
-  double sag_variation_scale = 0.12;
+  double sag_variation_scale = 0.30;
   double branch_down_offset_variation_scale = 0.0;
+  // A cable draws these once and keeps them for its whole route: gauge, how far
+  // its members sit out from the section centre, and how far the section turns
+  // between supports.
+  double cable_gauge_variation_scale = 0.18;
+  double section_spread_variation_scale = 0.35;
+  double section_twist_variation_scale = 0.30;
+  // Slack left where a cable crosses a pole, as a fraction of the crossing it
+  // spans. Drawn per crossing, so one pole's cables loop and the next pole's sit
+  // tight.
+  double connection_slack_variation_scale = 0.12;
 };
 
 struct VariationContext {

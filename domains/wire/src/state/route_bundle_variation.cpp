@@ -21,10 +21,6 @@ namespace {
 
 constexpr std::uint64_t kJavascriptExactIntegerMask = (std::uint64_t{1} << 53) - 1;
 
-double unit_value(std::uint64_t bits) {
-  return static_cast<double>(bits >> 11) * (1.0 / 9007199254740992.0);
-}
-
 std::uint64_t rule_seed(std::uint64_t route_seed, std::size_t rule_ordinal,
                         BundleTemplateId template_id, int instance_ordinal) {
   std::uint64_t seed = support::hash_combine(route_seed, static_cast<std::uint64_t>(rule_ordinal));
@@ -60,36 +56,29 @@ struct SeatLattice {
     if (cells.empty()) cells.push_back(cell_of((minimum + maximum) * 0.5));
     return cells;
   }
-  [[nodiscard]] bool crowded(int column, int row) const {
-    return taken.contains({column - 1, row}) || taken.contains({column + 1, row}) ||
-           taken.contains({column, row - 1}) || taken.contains({column, row + 1});
-  }
 };
 
-// Reach grows outward one cell at a time once the authored lateral span is full,
-// which is what lengthens the shared support arm on a crowded pole.
-std::pair<int, int> take_seat(SeatLattice* lattice, std::uint64_t seed,
-                              const std::vector<int>& rows, std::vector<int> columns) {
+// Cables bunch against the pole and fill one height at a time before the row
+// reaches any further out, and never further than the pole's own bands put a
+// support arm. Past that the row gains another height instead, so a crowded
+// pole grows a taller bundle rather than a longer arm.
+std::pair<int, int> take_seat(SeatLattice* lattice, std::uint64_t seed, std::vector<int> rows,
+                              std::vector<int> columns, int reach_cell) {
   std::vector<std::pair<int, int>> free{};
-  std::vector<std::pair<int, int>> beside{};
-  while (true) {
-    for (const int column : columns) {
-      for (const int row : rows) {
-        if (lattice->taken.contains({column, row})) continue;
-        free.emplace_back(column, row);
-        if (lattice->crowded(column, row)) beside.emplace_back(column, row);
-      }
+  std::size_t index = 0;
+  while (free.empty()) {
+    if (index == columns.size()) {
+      if (columns.back() < reach_cell) columns.push_back(columns.back() + 1);
+      else rows.push_back(rows.back() + 1);
+      index = 0;
     }
-    if (!free.empty()) break;
-    columns.push_back(columns.back() + 1);
+    for (const int row : rows) {
+      if (!lattice->taken.contains({columns[index], row})) free.emplace_back(columns[index], row);
+    }
+    ++index;
   }
-  // Keeping to an already occupied neighbour most of the time leaves the rest of
-  // the lattice sparse, so a pole reads as clustered rather than evenly ruled.
-  const std::vector<std::pair<int, int>>& pool =
-      (!beside.empty() && unit_value(support::hash_combine(seed, 0x43524f5744ull)) < 0.7) ? beside
-                                                                                         : free;
-  const auto seat = pool[support::splitmix64(support::hash_combine(seed, 0x534541545ull)) %
-                         pool.size()];
+  const auto seat = free[support::splitmix64(support::hash_combine(seed, 0x534541545ull)) %
+                         free.size()];
   lattice->taken.insert(seat);
   return seat;
 }
@@ -300,6 +289,12 @@ CoreState::ResolveRouteBundleVariation(const RouteBundleVariationInput& input) c
         result.error = bands.error;
         return result;
       }
+      // How far this category's arm reaches on this pole. The rule asks for a
+      // place within it; the pole decides the limit.
+      double reach_m = 0.0;
+      for (const PortPlacementBand& band : bands.value) {
+        reach_m = std::max({reach_m, std::abs(band.lateral_min_m), std::abs(band.lateral_max_m)});
+      }
       const std::uint64_t placement_seed = support::hash_combine(base_seed, 0);
       // An axis the rule pinned to one value keeps that value exactly and only
       // reserves its cell; the free axis is what the seat chooses.
@@ -310,8 +305,10 @@ CoreState::ResolveRouteBundleVariation(const RouteBundleVariationInput& input) c
           &lattice, placement_seed,
           height_free ? lattice.cells_in(rule.height_min_m, rule.height_max_m)
                       : std::vector<int>{lattice.cell_of(rule.height_min_m)},
-          lateral_free ? lattice.cells_in(rule.lateral_abs_min_m, rule.lateral_abs_max_m)
-                       : std::vector<int>{lattice.cell_of(rule.lateral_abs_min_m)});
+          lateral_free ? lattice.cells_in(rule.lateral_abs_min_m,
+                                          std::min(rule.lateral_abs_max_m, reach_m))
+                       : std::vector<int>{lattice.cell_of(rule.lateral_abs_min_m)},
+          lattice.cell_of(reach_m));
       const double height_m = height_free ? lattice.position_of(row) : rule.height_min_m;
       const double magnitude =
           lateral_free ? lattice.position_of(column) : rule.lateral_abs_min_m;

@@ -238,6 +238,7 @@ describe("workspace cache", () => {
 
 function timing(totalMs: number): GenerationTiming {
   return {
+    stateCopyMs: 0.1,
     prepareMs: 0.1,
     checkMs: 0.1,
     pairsMs: 0.1,

@@ -266,6 +266,7 @@ std::optional<city::road::MarkingRole> road_marking_role(
 
 [[nodiscard]] val generation_timing_value(const GenerationTiming& timing) {
   val result = val::object();
+  result.set("stateCopyMs", timing.state_copy_ms);
   result.set("prepareMs", timing.prepare_ms);
   result.set("checkMs", timing.check_ms);
   result.set("pairsMs", timing.pairs_ms);

@@ -49,6 +49,7 @@
     | null = null;
 
   const generationTimingRows: Array<[string, keyof GenerationTiming]> = [
+    ["state copy", "stateCopyMs"],
     ["prepare", "prepareMs"],
     ["check", "checkMs"],
     ["pairs", "pairsMs"],

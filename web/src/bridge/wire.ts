@@ -610,6 +610,7 @@ function emptyWireIntervalResult(
     generatedSpanCount: 0,
     totalMs: 0,
     timing: {
+      stateCopyMs: 0,
       prepareMs: 0,
       checkMs: 0,
       pairsMs: 0,

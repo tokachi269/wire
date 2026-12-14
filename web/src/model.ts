@@ -1,4 +1,5 @@
 export interface GenerationTiming {
+  stateCopyMs: number;
   prepareMs: number;
   checkMs: number;
   pairsMs: number;

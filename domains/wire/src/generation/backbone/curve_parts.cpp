@@ -800,6 +800,7 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
                                             ObjectId node_id,
                                             const node_taps& taps,
                                             const VisualModelInstanceCache& model_instances,
+                                            RowLeadSupportScratch* scratch,
                                             VisualCurvePartCache* out) {
   if (out == nullptr) {
     return;
@@ -890,7 +891,8 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
     const Port* target_port = state.view().ports().find(target.port_id);
     if (target_port != nullptr) {
       const EditResult<std::optional<Vec3d>> resolved =
-          resolve_row_lead_support(state, *target_port, socket_ref.socket->name, model_instances);
+          resolve_row_lead_support(state, *target_port, socket_ref.socket->name, model_instances,
+                                   *scratch);
       if (!resolved.ok) {
         out->diagnostics.push_back({node_id, target.port_id, target.bundle_template_id,
                                     socket_ref.index, resolved.error});
@@ -958,6 +960,7 @@ void append_pole_decoration_curves(const CoreState& state,
                                    const std::unordered_set<ObjectId>& scoped_nodes,
                                    const VisualModelInstanceCache& model_instances,
                                    VisualCurvePartCache* out) {
+  RowLeadSupportScratch scratch{};
   std::unordered_map<ObjectId, std::size_t> bodies;
   for (std::size_t i = 0; i < out->parts.size(); ++i) {
     const VisualCurvePart& part = out->parts[i];
@@ -982,7 +985,7 @@ void append_pole_decoration_curves(const CoreState& state,
     by_node[endpoint.node_id].emplace(span_id, tap_side{&endpoint, tap, room});
   }
   for (const auto& [node_id, taps] : by_node) {
-    append_pole_decoration_curves_for_node(state, node_id, taps, model_instances, out);
+    append_pole_decoration_curves_for_node(state, node_id, taps, model_instances, &scratch, out);
   }
 }
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "row_representation.hpp"
+
 #include "city/wire/core_state.hpp"
 #include "city/wire/core_view.hpp"
 
@@ -19,6 +21,45 @@ namespace city::wire::generation::backbone {
 struct ResolvedEndpointPlacement {
   Transformd fixture_root{};
   Vec3d wire_endpoint{};
+};
+
+struct RowFixtureContext {
+  const Pole* pole = nullptr;
+  DerivedBackboneRowKey row_key{};
+  ObjectId bundle_id = kInvalidObjectId;
+  BundleTemplateId bundle_template_id = kInvalidBundleTemplateId;
+  ModelAssemblyTemplateId assembly_id = kInvalidModelAssemblyTemplateId;
+  double layout_yaw_deg = 0.0;
+  struct Member {
+    ObjectId port_id = kInvalidObjectId;
+    std::vector<ObjectId> port_ids{};
+    std::size_t lane_index = 0;
+    int placement_band_id = 0;
+    double edge_lateral_offset_m = 0.0;
+    bool placement_explicit = false;
+    double bundle_lateral_m = 0.0;
+    double phase_spacing_m = 0.0;
+  };
+  std::vector<Member> members{};
+};
+
+struct RowFixtureContexts {
+  struct Endpoint {
+    ObjectId port_id = kInvalidObjectId;
+    DerivedBackboneRowKey row_key{};
+    ObjectId bundle_id = kInvalidObjectId;
+    std::size_t lane_index = 0;
+  };
+  std::vector<RowFixtureContext> rows{};
+  std::vector<Endpoint> endpoints{};
+};
+
+// One pass resolves many drop wires. Building the rows and indexing the placed
+// instances once keeps the pass from walking the whole world per wire.
+struct RowLeadSupportScratch {
+  bool built = false;
+  RowFixtureContexts contexts{};
+  std::unordered_map<std::string, const VisualModelInstance*> instance_by_key{};
 };
 
 struct RowFixturePlacementPlan {
@@ -58,7 +99,7 @@ using FixturePlacementPlanByPort = std::unordered_map<ObjectId, FixturePlacement
 // they have to ask here. An absent socket is not an error: most rows carry none.
 [[nodiscard]] EditResult<std::optional<Vec3d>> resolve_row_lead_support(
     const CoreState& state, const Port& port, const std::string& connect_socket_name,
-    const VisualModelInstanceCache& model_instances);
+    const VisualModelInstanceCache& model_instances, RowLeadSupportScratch& scratch);
 
 [[nodiscard]] EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rules(
     const CoreState& state, const std::vector<SpanLayoutRule>& rules);

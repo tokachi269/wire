@@ -18,12 +18,14 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_set>
 #include <vector>
 
 namespace city::wire::generation::backbone {
@@ -40,37 +42,6 @@ struct PortFixtureContext {
   const ModelAssemblyTemplate* assembly = nullptr;
   const ModelAssemblyTemplate* row_assembly = nullptr;
   double layout_yaw_deg = 0.0;
-};
-
-struct RowFixtureContext {
-  const Pole* pole = nullptr;
-  DerivedBackboneRowKey row_key{};
-  ObjectId bundle_id = kInvalidObjectId;
-  BundleTemplateId bundle_template_id = kInvalidBundleTemplateId;
-  ModelAssemblyTemplateId assembly_id = kInvalidModelAssemblyTemplateId;
-  double layout_yaw_deg = 0.0;
-  struct Member {
-    ObjectId port_id = kInvalidObjectId;
-    std::vector<ObjectId> port_ids{};
-    std::size_t lane_index = 0;
-    int placement_band_id = 0;
-    double edge_lateral_offset_m = 0.0;
-    bool placement_explicit = false;
-    double bundle_lateral_m = 0.0;
-    double phase_spacing_m = 0.0;
-  };
-  std::vector<Member> members{};
-};
-
-struct RowFixtureContexts {
-  struct Endpoint {
-    ObjectId port_id = kInvalidObjectId;
-    DerivedBackboneRowKey row_key{};
-    ObjectId bundle_id = kInvalidObjectId;
-    std::size_t lane_index = 0;
-  };
-  std::vector<RowFixtureContext> rows{};
-  std::vector<Endpoint> endpoints{};
 };
 
 Matrix3 matrix_from_euler(const Vec3d& euler_deg) {
@@ -460,6 +431,12 @@ std::string row_key_text(const DerivedBackboneRowKey& row_key) {
 EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state) {
   EditResult<RowFixtureContexts> out{};
   const CoreView view = state.view();
+  // Every binding looked for its row and its endpoint by scanning the ones
+  // already built, which costs the square of the world's rows.
+  using endpoint_key = std::tuple<ObjectId, ObjectId, ObjectId, ObjectId, std::size_t>;
+  using row_key = std::tuple<ObjectId, ObjectId, ObjectId, ObjectId, ObjectId>;
+  std::map<endpoint_key, std::size_t> endpoint_index{};
+  std::map<row_key, std::size_t> row_index{};
   for (const SavedBackbonePortBinding& binding : view.backbone().port_bindings) {
     const Port* port = view.ports().find(binding.port_id);
     const Pole* pole = port == nullptr ? nullptr : view.poles().find(port->owner_pole_id);
@@ -483,14 +460,10 @@ EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state) {
       out.error = representation.error;
       return out;
     }
-    const bool endpoint_exists = std::any_of(
-        out.value.endpoints.begin(), out.value.endpoints.end(),
-        [&](const RowFixtureContexts::Endpoint& endpoint) {
-          return endpoint.row_key == representation.value.row_key &&
-                 endpoint.bundle_id == edge_bundle->bundle_id &&
-                 endpoint.lane_index == binding.lane_index;
-        });
-    if (!endpoint_exists) {
+    const DerivedBackboneRowKey& derived_row = representation.value.row_key;
+    const endpoint_key endpoint_at{derived_row.node_id, derived_row.edge_a, derived_row.edge_b,
+                                   edge_bundle->bundle_id, binding.lane_index};
+    if (endpoint_index.emplace(endpoint_at, out.value.endpoints.size()).second) {
       out.value.endpoints.push_back(
           {port->id, representation.value.row_key, edge_bundle->bundle_id,
            binding.lane_index});
@@ -505,12 +478,11 @@ EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state) {
     if (row_assembly_id == kInvalidModelAssemblyTemplateId) {
       continue;
     }
-    auto row_it = std::find_if(out.value.rows.begin(), out.value.rows.end(), [&](const RowFixtureContext& row) {
-      return row.pole->id == pole->id &&
-             row.row_key == representation.value.row_key &&
-             row.bundle_id == edge_bundle->bundle_id;
-    });
-    if (row_it == out.value.rows.end()) {
+    const row_key row_at{pole->id, derived_row.node_id, derived_row.edge_a, derived_row.edge_b,
+                         edge_bundle->bundle_id};
+    const auto found_row = row_index.find(row_at);
+    if (found_row == row_index.end()) {
+      row_index.emplace(row_at, out.value.rows.size());
       out.value.rows.push_back({pole, representation.value.row_key,
                                 edge_bundle->bundle_id,
                                 binding.bundle_template_id, row_assembly_id,
@@ -520,6 +492,7 @@ EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state) {
                                   bundle->lateral_m,
                                   bundle->phase_spacing_m}}});
     } else {
+      RowFixtureContext* row_it = &out.value.rows[found_row->second];
       if (row_it->assembly_id != row_assembly_id ||
           std::abs(row_it->layout_yaw_deg -
                    binding.layout_yaw_deg) > kStrictAngleToleranceDeg) {
@@ -924,24 +897,38 @@ void resolve_endpoint_fixture_placements(EditResult<FixturePlacementPlanByPort>*
 
 } // namespace
 
-EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rules(
-    const CoreState& state, const std::vector<SpanLayoutRule>& rules) {
+namespace {
+
+EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rule_pointers(
+    const CoreState& state, const std::vector<const SpanLayoutRule*>& rules) {
   instrumentation::count_fixture_plan_build();
   instrumentation::set_fixture_rule_count(rules.size());
   EditResult<FixturePlacementPlanByPort> out{};
   out.ok = true;
-  for (const SpanLayoutRule& rule : rules) {
-    append_fixture_placement_plan(&out, state, rule.start);
-    append_fixture_placement_plan(&out, state, rule.end);
+  for (const SpanLayoutRule* rule : rules) {
+    append_fixture_placement_plan(&out, state, rule->start);
+    append_fixture_placement_plan(&out, state, rule->end);
   }
   attach_row_fixture_placement_plans(&out, state);
   resolve_endpoint_fixture_placements(&out, state);
   return out;
 }
 
+} // namespace
+
+EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rules(
+    const CoreState& state, const std::vector<SpanLayoutRule>& rules) {
+  std::vector<const SpanLayoutRule*> pointers{};
+  pointers.reserve(rules.size());
+  for (const SpanLayoutRule& rule : rules) {
+    pointers.push_back(&rule);
+  }
+  return fixture_placement_plan_from_rule_pointers(state, pointers);
+}
+
 EditResult<std::optional<Vec3d>> resolve_row_lead_support(
     const CoreState& state, const Port& port, const std::string& connect_socket_name,
-    const VisualModelInstanceCache& model_instances) {
+    const VisualModelInstanceCache& model_instances, RowLeadSupportScratch& scratch) {
   EditResult<std::optional<Vec3d>> out{};
   out.ok = true;
   static constexpr std::string_view kConnectPrefix = "connect_";
@@ -973,15 +960,22 @@ EditResult<std::optional<Vec3d>> resolve_row_lead_support(
     return out;
   }
 
-  EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state);
-  if (!contexts.ok) {
-    out.ok = false;
-    out.error = contexts.error;
-    return out;
+  if (!scratch.built) {
+    EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state);
+    if (!contexts.ok) {
+      out.ok = false;
+      out.error = contexts.error;
+      return out;
+    }
+    scratch.contexts = std::move(contexts.value);
+    for (const VisualModelInstance& instance : model_instances.instances) {
+      scratch.instance_by_key.emplace(instance.stable_key, &instance);
+    }
+    scratch.built = true;
   }
   // The wire reads the fitting that was actually placed, so it cannot drift
   // from it when the row moves or the row placement is resolved elsewhere.
-  for (const RowFixtureContext& row : contexts.value.rows) {
+  for (const RowFixtureContext& row : scratch.contexts.rows) {
     const bool holds_port = std::any_of(
         row.members.begin(), row.members.end(),
         [&](const RowFixtureContext::Member& member) {
@@ -995,14 +989,12 @@ EditResult<std::optional<Vec3d>> resolve_row_lead_support(
                             row_key_text(row.row_key) + ":" + std::to_string(row.bundle_id) +
                             ":" + std::to_string(context.value.row_assembly->id) + ":" +
                             std::to_string(support_part->part_id);
-    const auto instance = std::find_if(
-        model_instances.instances.begin(), model_instances.instances.end(),
-        [&](const VisualModelInstance& candidate) { return candidate.stable_key == key; });
-    if (instance == model_instances.instances.end()) {
+    const auto instance = scratch.instance_by_key.find(key);
+    if (instance == scratch.instance_by_key.end()) {
       continue;
     }
     const EditResult<Vec3d> socket_world =
-        resolve_part_socket_world(instance->world_transform, *support_socket);
+        resolve_part_socket_world(instance->second->world_transform, *support_socket);
     if (!socket_world.ok) {
       out.ok = false;
       out.error = socket_world.error;
@@ -1055,29 +1047,30 @@ EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache(const C
 EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache_with_rules(
     const CoreState& state, const std::vector<SpanLayoutRule>& rules) {
   instrumentation::count_fixture_rule_merge();
-  std::unordered_map<ObjectId, SpanLayoutRule> rule_by_span{};
+  // The cached rules are only read here, so the merge keeps pointers: a rule
+  // owns a hash map, and copying every one of them cost more than the plan.
+  std::unordered_map<ObjectId, const SpanLayoutRule*> rule_by_span{};
   state.view().cache_state().span_layout_cache.for_each_layout_record(
       [&](ObjectId span_id, const SpanLayoutCacheRecord& record, const SpanLayoutEntry&) {
         const SpanLayoutRule* cached_rule = record.span_layout_rule();
         if (cached_rule != nullptr) {
-          rule_by_span[span_id] = *cached_rule;
+          rule_by_span[span_id] = cached_rule;
         }
       });
   for (const SpanLayoutRule& rule : rules) {
     if (rule.span_id != kInvalidObjectId) {
-      rule_by_span[rule.span_id] = rule;
+      rule_by_span[rule.span_id] = &rule;
     }
   }
-  std::vector<SpanLayoutRule> merged_rules{};
+  std::vector<const SpanLayoutRule*> merged_rules{};
   merged_rules.reserve(rule_by_span.size());
-  for (auto& [span_id, rule] : rule_by_span) {
+  for (const auto& [span_id, rule] : rule_by_span) {
     static_cast<void>(span_id);
-    merged_rules.push_back(std::move(rule));
+    merged_rules.push_back(rule);
   }
-  std::sort(merged_rules.begin(), merged_rules.end(), [](const SpanLayoutRule& a, const SpanLayoutRule& b) {
-    return a.span_id < b.span_id;
-  });
-  return fixture_placement_plan_from_rules(state, merged_rules);
+  std::sort(merged_rules.begin(), merged_rules.end(),
+            [](const SpanLayoutRule* a, const SpanLayoutRule* b) { return a->span_id < b->span_id; });
+  return fixture_placement_plan_from_rule_pointers(state, merged_rules);
 }
 
 EditResult<VisualModelInstanceCache> materialize_model_assemblies(
@@ -1215,12 +1208,13 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
   }
 
   std::set<std::tuple<ObjectId, ModelAssemblyTemplateId, double>> bands;
+  std::unordered_set<const RowFixtureContext*> shared_support_rows{};
+  shared_support_rows.reserve(support_candidates.size());
+  for (const SupportCandidate& candidate : support_candidates) {
+    shared_support_rows.insert(candidate.row);
+  }
   for (const RowFixtureContext& row : contexts.value.rows) {
-    const bool owned_by_shared_support = std::ranges::any_of(
-        support_candidates, [&](const SupportCandidate& candidate) {
-          return candidate.row == &row;
-        });
-    if (owned_by_shared_support) continue;
+    if (shared_support_rows.contains(&row)) continue;
     const auto assembly_it = view.model_assembly_templates().find(row.assembly_id);
     if (assembly_it == view.model_assembly_templates().end()) {
       out.error = "model assembly unsupported: row fixture assembly is missing";

@@ -105,6 +105,21 @@ EditResult<bool> validate_backbone_spec_external_input(const BackboneSpec& spec)
   return out;
 }
 
+std::string bundle_label(const CoreState& state, BundleTemplateId template_id) {
+  const auto found = state.view().bundle_templates().find(template_id);
+  if (found == state.view().bundle_templates().end()) {
+    return "that line type";
+  }
+  switch (found->second.category) {
+    case ConnectionCategory::kHighVoltage: return "a high voltage line";
+    case ConnectionCategory::kLowVoltage: return "a low voltage line";
+    case ConnectionCategory::kCommunication: return "a communication line";
+    case ConnectionCategory::kOptical: return "an optical line";
+    case ConnectionCategory::kDrop: return "a drop line";
+  }
+  return "that line type";
+}
+
 ObjectId source_edge_bundle_for(const CoreState& state, ObjectId edge_id,
                                 const BackboneBundleSpec& bundle_spec);
 
@@ -1001,23 +1016,30 @@ ObjectId source_edge_bundle_for(const CoreState& state, ObjectId edge_id,
   if (edge_bundles_it == state.view().backbone_index().edge_bundles.end()) {
     return kInvalidObjectId;
   }
-  ObjectId matched = kInvalidObjectId;
+  ObjectId keyed = kInvalidObjectId;
+  ObjectId of_kind = kInvalidObjectId;
   for (ObjectId edge_bundle_id : edge_bundles_it->second) {
     const SavedBackboneEdgeBundle* edge_bundle = state.view().backbone_edge_bundle(edge_bundle_id);
     const Bundle* bundle = edge_bundle == nullptr ? nullptr : state.view().bundles().find(edge_bundle->bundle_id);
     if (bundle == nullptr || bundle->bundle_template_id != bundle_spec.bundle_template_id) {
       continue;
     }
+    if (of_kind == kInvalidObjectId || edge_bundle_id < of_kind) {
+      of_kind = edge_bundle_id;
+    }
     if (bundle_spec.placement_key != 0 && bundle->placement_key != 0 &&
         bundle->placement_key != bundle_spec.placement_key) {
       continue;
     }
-    if (matched != kInvalidObjectId) {
-      return kInvalidObjectId;
+    if (keyed == kInvalidObjectId || edge_bundle_id < keyed) {
+      keyed = edge_bundle_id;
     }
-    matched = edge_bundle_id;
   }
-  return matched;
+  // The placement key only says which of several lines of one kind to prefer.
+  // A wire drawn fresh carries a key the source line has never seen, and a line
+  // holding two cables of one kind is ordinary, so the branch takes the first
+  // line of that kind instead of refusing to attach at all.
+  return keyed != kInvalidObjectId ? keyed : of_kind;
 }
 
 SourceEdgeProjectionRef source_projection_for(const CoreState& state, const node& source,
@@ -2585,7 +2607,8 @@ EditResult<bool> pipeline::check(const pairs& ps) const {
         const SourceEdgeProjectionRef ref =
             source_projection_for(state_, source, spec_.bundles[spec_index], static_cast<std::size_t>(lane));
         if (source_span_binding_for(state_, ref) == nullptr) {
-          return unsupported("source edge attachment is missing");
+          return unsupported("the line branched from does not carry " +
+                             bundle_label(state_, bundle_spec.bundle_template_id));
         }
       }
     }
@@ -2681,7 +2704,8 @@ EditResult<bool> pipeline::check(const pairs& ps) const {
           const SourceEdgeProjectionRef ref = source_projection_for(
               state_, g_.nodes[r.node], bundle_spec, static_cast<std::size_t>(lane));
           if (source_span_binding_for(state_, ref) == nullptr) {
-            return unsupported("source edge attachment is missing");
+            return unsupported("the line branched from does not carry " +
+                               bundle_label(state_, bundle_spec.bundle_template_id));
           }
         }
       }
@@ -3660,7 +3684,8 @@ EditResult<bool> pipeline::emit_ports(topo* made, const pairs& ps,
             const SourceEdgeProjectionRef ref = source_projection_for(
                 state_, g_.nodes[r.node], bundle_spec, static_cast<std::size_t>(lane));
             if (source_span_binding_for(state_, ref) == nullptr) {
-              out.error = "backbone unsupported: source edge attachment is missing";
+              out.error = "backbone unsupported: the line branched from does not carry " +
+                          bundle_label(state_, bundle_spec.bundle_template_id);
               return out;
             }
             p = g_.nodes[r.node].pos;

@@ -24,6 +24,7 @@ except ImportError:
 
 WIRING = "配線案"
 EDITING_SCENE = "配線編集例"
+FITTING_KEY = "wire_fitting_asset"
 EDGE_ONLY = "辺だけ出力"
 PARTS_ONLY = "部品だけ出力"
 RADIUS = "線の半径 (m)"
@@ -184,28 +185,65 @@ def append_wiring(output, guides):
         glb_lines.append_lines(output, parts, glb_lines.TRIANGLES)
 
 
-def export_line_fitting(scene, output):
+def fitting_scene(collection):
+    """Scenes no longer divide the products, so the export follows whichever
+    scene the group is linked into instead of owning that choice."""
+    return next((scene for scene in bpy.data.scenes
+                 if collection in set(scene.collection.children_recursive)), None)
+
+
+def fitting_root(collection):
+    roots = [obj for obj in collection.all_objects
+             if obj.type == "EMPTY" and obj.name.endswith("_ROOT")]
+    if len(roots) > 1:
+        raise ValueError(f"{collection.name}: a group carries at most one *_ROOT Empty")
+    return roots[0] if roots else None
+
+
+@contextmanager
+def group_at_origin(root):
+    """The ROOT holds wherever the author moved the group to keep the groups
+    apart in one scene, so the product is written without that offset."""
+    if root is None:
+        yield
+        return
+    before = root.matrix_basis.copy()
+    root.matrix_basis = Matrix.Identity(4)
+    bpy.context.view_layer.update()
+    try:
+        yield
+    finally:
+        root.matrix_basis = before
+        bpy.context.view_layer.update()
+
+
+def export_line_fitting(collection, output):
+    scene = fitting_scene(collection)
+    if scene is None:
+        raise ValueError(f"{collection.name}: link the group into a scene to export it")
     bpy.context.window.scene = scene
-    objects = set(scene.objects)
+    root = fitting_root(collection)
+    objects = {obj for obj in collection.all_objects if obj is not root}
     markers = []
     try:
-        for guide in scene.objects[:]:
-            if not guide.get("wire_branch_curve"):
-                continue
-            objects.remove(guide)
-            splines = guide.data.splines
-            if len(splines) != 1 or splines[0].type != "BEZIER" or len(splines[0].bezier_points) != 2:
-                raise ValueError(f"{guide.name}: the branch bend needs two Bézier points")
-            start, end = splines[0].bezier_points
-            for name, point in (("route_start", start.co), ("route_start_handle", start.handle_right),
-                                ("route_end_handle", end.handle_left), ("route_end", end.co)):
-                obj = bpy.data.objects.new(name, None)
-                scene.collection.objects.link(obj)
-                obj["wire_socket"] = name
-                obj.location = guide.matrix_world @ point
-                markers.append(obj)
-                objects.add(obj)
-        export_fixed_model(output, objects)
+        with group_at_origin(root):
+            for guide in list(objects):
+                if not guide.get("wire_branch_curve"):
+                    continue
+                objects.remove(guide)
+                splines = guide.data.splines
+                if len(splines) != 1 or splines[0].type != "BEZIER" or len(splines[0].bezier_points) != 2:
+                    raise ValueError(f"{guide.name}: the branch bend needs two Bézier points")
+                start, end = splines[0].bezier_points
+                for name, point in (("route_start", start.co), ("route_start_handle", start.handle_right),
+                                    ("route_end_handle", end.handle_left), ("route_end", end.co)):
+                    obj = bpy.data.objects.new(name, None)
+                    scene.collection.objects.link(obj)
+                    obj["wire_socket"] = name
+                    obj.location = guide.matrix_world @ point
+                    markers.append(obj)
+                    objects.add(obj)
+            export_fixed_model(output, objects)
     finally:
         for obj in markers:
             bpy.data.objects.remove(obj, do_unlink=True)
@@ -240,10 +278,14 @@ def export_products(repo):
         with TemporaryDirectory(dir=destination) as staging:
             pending = Path(staging)
             export_fittings(pending / product.name)
-            for scene in bpy.data.scenes:
-                key = scene.get("wire_fitting_asset")
+            stale = sorted(scene.name for scene in bpy.data.scenes if scene.get(FITTING_KEY))
+            if stale:
+                raise ValueError(f"{', '.join(stale)}: move {FITTING_KEY} from the scene "
+                                 "to the collection that holds the parts")
+            for collection in bpy.data.collections:
+                key = collection.get(FITTING_KEY)
                 if key:
-                    export_line_fitting(scene, pending / (key + ".glb"))
+                    export_line_fitting(collection, pending / (key + ".glb"))
             (repo / "assets/wiring/pole_wiring.glb").write_bytes((pending / product.name).read_bytes())
             for glb in pending.glob("*.glb"):
                 glb.replace(destination / glb.name)

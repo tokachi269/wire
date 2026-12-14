@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "wire_wiring_editor"
-version = "1.2.0"
+version = "1.3.0"
 name = "配線エディター"
 tagline = "配線ガイドを3Dビューで編集し、製品モデルを書き出す"
 maintainer = "Wire contributors"

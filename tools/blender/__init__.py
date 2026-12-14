@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import bmesh
 import bpy
 from bpy.props import FloatProperty, IntProperty
@@ -365,6 +367,66 @@ class WIRE_OT_select_wobble(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def repository():
+    """The add-on is installed outside the repository, so the open file is what
+    says where the products belong."""
+    path = Path(bpy.data.filepath)
+    if path.name != "pole_wiring.blend":
+        return None
+    repo = path.resolve().parents[2]
+    return repo if (repo / "web/src/assets").is_dir() else None
+
+
+def export_blocker(ctx):
+    if repository() is None:
+        return "リポジトリ内の pole_wiring.blend を開いてください"
+    if ctx.mode != "OBJECT":
+        return "オブジェクトモードで実行してください"
+    return ""
+
+
+class WIRE_OT_export(bpy.types.Operator):
+    bl_idname = "wm.wire_export_fittings"
+    bl_label = "製品モデルを書き出す"
+    bl_description = "Fittings と固定配線、各金具シーンを web/src/assets へ出力する"
+
+    def execute(self, ctx):
+        blocked = export_blocker(ctx)
+        if blocked:
+            self.report({"ERROR"}, blocked)
+            return {"CANCELLED"}
+        from .export_fittings import export_products
+        repo = repository()
+        try:
+            export_products(repo)
+        except ValueError as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"{repo / 'web/src/assets'} へ書き出しました")
+        return {"FINISHED"}
+
+
+class WIRE_PT_export(bpy.types.Panel):
+    bl_idname = "WIRE_PT_export"
+    bl_label = "書き出し"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "配線"
+
+    @classmethod
+    def poll(cls, ctx):
+        return bpy.data.collections.get("Fittings") is not None
+
+    def draw(self, ctx):
+        layout = self.layout
+        blocked = export_blocker(ctx)
+        if blocked:
+            layout.label(text=blocked, icon="ERROR")
+        row = layout.row()
+        row.enabled = not blocked
+        row.operator(WIRE_OT_export.bl_idname, text="製品モデルを書き出す", icon="EXPORT")
+
+
 class WIRE_PT_edit(bpy.types.Panel):
     bl_idname = "WIRE_PT_edit"
     bl_label = "配線編集"
@@ -449,7 +511,7 @@ class WIRE_PT_edit(bpy.types.Panel):
             row.operator(WIRE_OT_wobble.bl_idname, text="全体に戻す").offset = 0
 
 
-classes = (WIRE_OT_section, WIRE_OT_main_edge, WIRE_OT_wobble, WIRE_OT_select_wobble, WIRE_OT_extrude_guides, WIRE_OT_extrude_move, WIRE_PT_edit)
+classes = (WIRE_OT_section, WIRE_OT_main_edge, WIRE_OT_wobble, WIRE_OT_select_wobble, WIRE_OT_extrude_guides, WIRE_OT_extrude_move, WIRE_OT_export, WIRE_PT_edit, WIRE_PT_export)
 keymaps = []
 
 
@@ -458,9 +520,10 @@ def register():
     # an open session. Refresh the graph builder if the old version used it.
     import importlib
     import sys
-    builder = sys.modules.get(__package__ + ".update_wiring_study")
-    if builder is not None:
-        importlib.reload(builder)
+    for name in ("glb_lines", "export_fittings", "update_wiring_study"):
+        module = sys.modules.get(__package__ + "." + name)
+        if module is not None:
+            importlib.reload(module)
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.WindowManager.wire_bundle_count = IntProperty(name="束の本数", default=3, min=1, max=12)

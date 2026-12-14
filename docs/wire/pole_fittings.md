@@ -44,7 +44,9 @@ M01の固定部品は`assets/wiring/pole_wiring.blend`にまとめ、電柱軸�
 | 空中で曲がって出るケーブル | 同シーンの「分岐ケーブル　曲がりを編集」を編集モードにする。始点を本線方向（X）に動かすと取り出し位置、終点を枝方向（Z）に動かすと曲げ終わるまでの長さが変わる。二点の内側ハンドルで途中の曲がりを形作る。Wireは両端をその場の線に合わせる。 |
 | 高圧のコネクタ、低圧の結束具 | シーン「分岐コネクタ」「出口の結束」で形とsocketを編集する。 |
 
-保存後、リポジトリのルートで次を実行してviewerを再読込する。変圧器、各金具シーン、確認用の [pole_wiring.glb](../../assets/wiring/pole_wiring.glb) を同じ制作元から出力する。
+出力はサイドバー「配線」の「書き出し」から行う。オブジェクトモードで「製品モデルを書き出す」を押すと、変圧器、各金具シーン、確認用の [pole_wiring.glb](../../assets/wiring/pole_wiring.glb) を同じ制作元から出力する。出力先はアドオンではなく開いているファイルの位置が決めるので、リポジトリ内の `pole_wiring.blend` を開いている必要がある。
+
+リポジトリのルートで次を実行しても同じものを出力する。
 
 ```sh
 blender --background --factory-startup assets/wiring/pole_wiring.blend --python-exit-code 1 --python tools/blender/export_fittings.py

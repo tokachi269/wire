@@ -15,10 +15,15 @@ from tempfile import TemporaryDirectory
 import bpy
 from mathutils import Matrix
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import glb_lines
+try:
+    from . import glb_lines
+except ImportError:
+    # Run as a plain script by Blender, so there is no package to import from.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import glb_lines
 
 WIRING = "配線案"
+EDITING_SCENE = "配線編集例"
 EDGE_ONLY = "辺だけ出力"
 PARTS_ONLY = "部品だけ出力"
 RADIUS = "線の半径 (m)"
@@ -206,18 +211,31 @@ def export_line_fitting(scene, output):
             bpy.data.objects.remove(obj, do_unlink=True)
 
 
-if __name__ == "__main__":
-    repo = Path(__file__).resolve().parents[2]
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, help="Export the M01 asset alone to this path")
-    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
-    # The editing view layer owns which fixed wires are used on the transformer.
-    bpy.context.window.scene = bpy.data.scenes["配線編集例"]
+@contextmanager
+def editing_view():
+    """The export switches scenes and rewrites the selection of every view
+    layer, so a run from the add-on has to put the session back where it was.
+    The editing view layer owns which fixed wires are used on the transformer.
+    """
+    window = bpy.context.window
+    scene = window.scene
+    layer = bpy.context.view_layer
+    selected = [obj for obj in layer.objects if obj.select_get()]
+    active = layer.objects.active
+    window.scene = bpy.data.scenes[EDITING_SCENE]
+    try:
+        yield
+    finally:
+        window.scene = scene
+        for obj in layer.objects:
+            obj.select_set(obj in selected, view_layer=layer)
+        layer.objects.active = active
+
+
+def export_products(repo):
     destination = repo / "web/src/assets"
     product = destination / "pole_fittings.glb"
-    if args.output is not None:
-        export_fittings(args.output)
-    else:
+    with editing_view():
         # Finish all modifier evaluations before replacing any products.
         with TemporaryDirectory(dir=destination) as staging:
             pending = Path(staging)
@@ -229,3 +247,14 @@ if __name__ == "__main__":
             (repo / "assets/wiring/pole_wiring.glb").write_bytes((pending / product.name).read_bytes())
             for glb in pending.glob("*.glb"):
                 glb.replace(destination / glb.name)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, help="Export the M01 asset alone to this path")
+    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
+    if args.output is not None:
+        with editing_view():
+            export_fittings(args.output)
+    else:
+        export_products(Path(__file__).resolve().parents[2])

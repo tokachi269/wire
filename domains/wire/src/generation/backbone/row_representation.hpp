@@ -2,6 +2,9 @@
 
 #include "city/wire/core_state.hpp"
 
+#include <unordered_map>
+#include <vector>
+
 namespace city::wire::generation::backbone {
 
 struct DerivedBackboneRowKey {
@@ -27,7 +30,23 @@ struct EndpointRowRepresentation {
 
 bool IsSharpBackboneInteriorAngle(double interior_angle_deg);
 
+// One derivation pass asks for a row per saved binding, and each one looked
+// through every continuity in the graph. Built from the same graph the
+// derivation reads, so it cannot disagree with a scan of it; it holds borrowed
+// pointers, so it lasts only as long as that graph is untouched.
+class BackboneRowContinuityIndex {
+public:
+  explicit BackboneRowContinuityIndex(const CoreState& state);
+
+  [[nodiscard]] const std::vector<const SavedBackboneRowContinuity*>& at_node(
+      ObjectId node_id) const;
+
+private:
+  std::unordered_map<ObjectId, std::vector<const SavedBackboneRowContinuity*>> by_node_{};
+};
+
 EditResult<EndpointRowRepresentation> DeriveEndpointRowRepresentation(
-    const CoreState& state, const SavedBackbonePortBinding& binding);
+    const CoreState& state, const SavedBackbonePortBinding& binding,
+    const BackboneRowContinuityIndex* continuities = nullptr);
 
 } // namespace city::wire::generation::backbone

@@ -1480,6 +1480,12 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C906_shared_support_preserves_vertical_placements",
                          "Explicit low voltage and communication stacks keep their socket positions after reload",
                          "Invariant", false, C906_shared_support_preserves_vertical_placements);
+  test_registry::AddTest(tests, "C907_scoped_model_instances_match_a_full_rebuild",
+                         "Model instances kept across edits say what deriving every pole would say",
+                         "Invariant", false, C907_scoped_model_instances_match_a_full_rebuild);
+  test_registry::AddTest(tests, "C908_placement_cost_does_not_follow_the_world_size",
+                         "One placement reads the same number of row bindings however long the route is",
+                         "Invariant", false, C908_placement_cost_does_not_follow_the_world_size);
   test_registry::AddTest(tests, "C904_saved_line_intervals_take_priority_over_automatic_fittings",
                          "Hidden or replaced cable intervals exclude overlapping derived models on the same carrier",
                          "Invariant", false, C904_saved_line_intervals_take_priority_over_automatic_fittings);

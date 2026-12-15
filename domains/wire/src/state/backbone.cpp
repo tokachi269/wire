@@ -38,6 +38,8 @@ ObjectId CoreState::save_backbone_node(ObjectId pole_id, const Vec3d& position, 
     node.bundle_modes = std::move(bundle_modes);
   }
   authoritative_.backbone.nodes.push_back(node);
+  runtime_.backbone_index.node_positions[node.node_id] =
+      authoritative_.backbone.nodes.size() - 1;
   if (pole_id != kInvalidObjectId) {
     runtime_.backbone_index.pole_node[pole_id] = node.node_id;
   }
@@ -118,12 +120,16 @@ EditResult<bool> CoreState::bind_backbone_node_path_point_index(ObjectId node_id
 void CoreState::rebuild_backbone_index() {
   BackboneIndex rebuilt{};
   const SavedBackboneGraph& graph = authoritative_.backbone;
-  for (const SavedBackboneNode& node : graph.nodes) {
+  for (std::size_t position = 0; position < graph.nodes.size(); ++position) {
+    const SavedBackboneNode& node = graph.nodes[position];
     if (node.pole_id != kInvalidObjectId) {
       rebuilt.pole_node[node.pole_id] = node.node_id;
     }
+    rebuilt.node_positions[node.node_id] = position;
   }
-  for (const SavedBackboneEdge& edge : graph.edges) {
+  for (std::size_t position = 0; position < graph.edges.size(); ++position) {
+    const SavedBackboneEdge& edge = graph.edges[position];
+    rebuilt.edge_positions[edge.edge_id] = position;
     index_add(rebuilt.node_edges, edge.node_a, edge.edge_id);
     index_add(rebuilt.node_edges, edge.node_b, edge.edge_id);
     const BackboneEdgeKey key{std::min(edge.node_a, edge.node_b),
@@ -224,13 +230,11 @@ SavedBackboneEdgeRef CoreState::save_backbone_edge(
   const BackboneEdgeKey key{std::min(node_a, node_b), std::max(node_a, node_b)};
   if (const auto existing = runtime_.backbone_index.edge_by_nodes.find(key);
       existing != runtime_.backbone_index.edge_by_nodes.end()) {
-    for (const SavedBackboneEdge& edge : authoritative_.backbone.edges) {
-      if (edge.edge_id == existing->second) {
-        out.edge_id = edge.edge_id;
-        out.node_a = edge.node_a;
-        out.node_b = edge.node_b;
-        return out;
-      }
+    const SavedBackboneEdge* edge = view().backbone_edge(existing->second);
+    if (edge != nullptr) {
+      out.edge_id = edge->edge_id;
+      out.node_a = edge->node_a;
+      out.node_b = edge->node_b;
     }
     return out;
   }
@@ -244,6 +248,8 @@ SavedBackboneEdgeRef CoreState::save_backbone_edge(
   edge.dir = dir;
   edge.lateral_offset_m = lateral_offset_m;
   authoritative_.backbone.edges.push_back(edge);
+  runtime_.backbone_index.edge_positions[edge.edge_id] =
+      authoritative_.backbone.edges.size() - 1;
   index_add(runtime_.backbone_index.node_edges, node_a, edge.edge_id);
   index_add(runtime_.backbone_index.node_edges, node_b, edge.edge_id);
   runtime_.backbone_index.edge_by_nodes[key] = edge.edge_id;

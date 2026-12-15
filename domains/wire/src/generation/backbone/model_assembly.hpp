@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace city::wire::generation::backbone {
@@ -17,6 +18,11 @@ namespace city::wire::generation::backbone {
     const Vec3d& position, const Vec3d& tangent, const Vec3d& toward, std::string key);
 
 [[nodiscard]] std::optional<Vec3d> pole_model_socket(const CoreState& state, const Pole& pole, std::string_view name);
+
+// The poles an edit touched. Instances, rows and endpoint fixtures each belong
+// to one Pole, so naming the poles is enough to derive just that share. No
+// scope means every pole, which is what a load or a full regeneration needs.
+using ModelPoleScope = std::unordered_set<ObjectId>;
 
 struct ResolvedEndpointPlacement {
   Transformd fixture_root{};
@@ -102,20 +108,30 @@ using FixturePlacementPlanByPort = std::unordered_map<ObjectId, FixturePlacement
     const VisualModelInstanceCache& model_instances, RowLeadSupportScratch& scratch);
 
 [[nodiscard]] EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rules(
-    const CoreState& state, const std::vector<SpanLayoutRule>& rules);
+    const CoreState& state, const std::vector<SpanLayoutRule>& rules,
+    const ModelPoleScope* scope = nullptr);
 
 [[nodiscard]] EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache_with_rules(
-    const CoreState& state, const std::vector<SpanLayoutRule>& rules);
+    const CoreState& state, const std::vector<SpanLayoutRule>& rules,
+    const ModelPoleScope* scope = nullptr);
 
 [[nodiscard]] EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache(
-    const CoreState& state);
+    const CoreState& state, const ModelPoleScope* scope = nullptr);
+
+// The poles whose model instances an edit to these spans can change. A Pole
+// reads its own ports and the fixture plan of the spans that end on it, and
+// nothing beyond, so the endpoints of the changed spans close the set.
+[[nodiscard]] ModelPoleScope model_pole_scope(const CoreState& state,
+                                              const std::vector<ObjectId>& span_ids);
 
 // Produces generic model instances from Pole, saved row, and Port ownership.
 // The result is derived runtime output and never creates topology objects.
 [[nodiscard]] EditResult<VisualModelInstanceCache> materialize_model_assemblies(
-    const CoreState& state, const FixturePlacementPlanByPort& fixture_plan);
+    const CoreState& state, const FixturePlacementPlanByPort& fixture_plan,
+    const ModelPoleScope* scope = nullptr);
 
 [[nodiscard]] EditResult<VisualModelInstanceCache> materialize_model_assemblies(
-    const CoreState& state, const std::vector<SpanLayoutRule>& rules);
+    const CoreState& state, const std::vector<SpanLayoutRule>& rules,
+    const ModelPoleScope* scope = nullptr);
 
 } // namespace city::wire::generation::backbone

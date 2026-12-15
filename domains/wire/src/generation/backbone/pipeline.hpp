@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -260,6 +261,7 @@ private:
     std::vector<ObjectId> scope_edge_bundle_ids{};
     std::vector<ObjectId> touched_span_ids{};
     std::vector<ObjectId> touched_port_ids{};
+    std::vector<ObjectId> retired_pole_ids{};
     ObjectId retired_bundle_id = kInvalidObjectId;
     std::vector<ObjectId> retired_edge_bundle_ids{};
   };
@@ -280,7 +282,8 @@ private:
                                             const groups& placement, ChangeSet* changes);
   [[nodiscard]] EditResult<bool> emit_spans(topo* made, const pairs& ps, ChangeSet* changes);
   [[nodiscard]] rules make(const topo& made, const pairs& ps, const groups& placement) const;
-  [[nodiscard]] EditResult<layout> make(const rules& made) const;
+  [[nodiscard]] EditResult<layout> make(const rules& made,
+                                       const std::unordered_set<ObjectId>& pole_scope) const;
   [[nodiscard]] EditResult<geom> make(const layout& made) const;
   [[nodiscard]] draw make(const layout& placed, const geom& shaped) const;
   void save(const rules& made);

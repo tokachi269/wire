@@ -3,6 +3,7 @@
 #include "../generation/backbone/out.hpp"
 #include <algorithm>
 #include <chrono>
+#include <iterator>
 #include <unordered_set>
 #include <vector>
 
@@ -443,6 +444,41 @@ void CoreState::cache_visual_curve_parts(VisualCurvePartCache visual_curves) {
 
 void CoreState::cache_visual_model_instances(VisualModelInstanceCache model_instances) {
   runtime_.cache_state.visual_model_instance_cache = std::move(model_instances);
+}
+
+void CoreState::cache_visual_model_instances_for_poles(
+    const std::unordered_set<ObjectId>& pole_ids, VisualModelInstanceCache model_instances) {
+  if (pole_ids.empty()) {
+    cache_visual_model_instances(std::move(model_instances));
+    return;
+  }
+  runtime_.cache_state.visual_model_instance_cache.replace_poles(pole_ids,
+                                                                std::move(model_instances));
+}
+
+void VisualModelInstanceCache::replace_poles(const std::unordered_set<ObjectId>& pole_ids,
+                                             VisualModelInstanceCache replacement) {
+  instances.erase(std::remove_if(instances.begin(), instances.end(),
+                                 [&](const VisualModelInstance& instance) {
+                                   return pole_ids.contains(instance.owner_pole_id);
+                                 }),
+                  instances.end());
+  const std::size_t boundary = instances.size();
+  instances.insert(instances.end(), std::make_move_iterator(replacement.instances.begin()),
+                   std::make_move_iterator(replacement.instances.end()));
+  // Both halves already run in key order, so one merge keeps the viewer's diff
+  // reading a sorted list without sorting the whole world again.
+  std::inplace_merge(instances.begin(),
+                     instances.begin() + static_cast<std::ptrdiff_t>(boundary), instances.end(),
+                     [](const VisualModelInstance& a, const VisualModelInstance& b) {
+                       return a.stable_key < b.stable_key;
+                     });
+  for (ObjectId pole_id : pole_ids) {
+    pole_decorations.erase(pole_id);
+  }
+  for (auto& [pole_id, decoration] : replacement.pole_decorations) {
+    pole_decorations[pole_id] = decoration;
+  }
 }
 
 void CoreState::cache_span_rules(const SpanLayoutRules& rules) {

@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "city/wire/core_state_api_types.hpp"
@@ -188,6 +189,15 @@ private:
   void cache_span_render(ObjectId span_id, SpanRenderCacheEntry render);
   void cache_visual_curve_parts(VisualCurvePartCache visual_curves);
   void cache_visual_model_instances(VisualModelInstanceCache model_instances);
+  // Replaces only the named poles' share of the model instances. Each instance
+  // belongs to one Pole, so an edit that touched a few poles leaves the rest of
+  // the world's instances standing instead of deriving them again.
+  void cache_visual_model_instances_for_poles(const std::unordered_set<ObjectId>& pole_ids,
+                                             VisualModelInstanceCache model_instances);
+  // Derives the model instances of the named poles again from what is saved
+  // now. A command that removes a Span or a Pole has to ask for this: the
+  // instances it leaves behind belong to the poles, not to what went away.
+  EditResult<bool> refresh_model_instances_for_poles(const std::vector<ObjectId>& pole_ids);
   void cache_support_group(SupportGroupDecision decision, LoweredSupportGroupPlacement placement);
   ObjectId save_backbone_node(ObjectId pole_id, const Vec3d& position,
                               SupportKind support_kind = SupportKind::kPole,

@@ -5,6 +5,7 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "city/wire/debug_types.hpp"
@@ -163,12 +164,16 @@ struct VisualCurveDiagnostic {
 
 struct VisualModelInstance {
   std::string stable_key{};
+  // Every instance hangs off exactly one Pole, which is what lets an edit
+  // replace the poles it touched and leave the rest of the world standing.
+  ObjectId owner_pole_id = kInvalidObjectId;
   std::string model_key{};
   std::uint64_t content_version = 0;
   Transformd world_transform{};
 
   bool operator==(const VisualModelInstance& other) const {
-    return stable_key == other.stable_key && model_key == other.model_key &&
+    return stable_key == other.stable_key && owner_pole_id == other.owner_pole_id &&
+           model_key == other.model_key &&
            content_version == other.content_version &&
            world_transform.position.x == other.world_transform.position.x &&
            world_transform.position.y == other.world_transform.position.y &&
@@ -244,6 +249,11 @@ struct PoleDecorationPlacement {
 struct VisualModelInstanceCache {
   std::vector<VisualModelInstance> instances{};
   std::unordered_map<ObjectId, PoleDecorationPlacement> pole_decorations{};
+
+  // Takes over the named poles' share from a derivation that covered only
+  // those poles, and leaves every other pole's instances as they were.
+  void replace_poles(const std::unordered_set<ObjectId>& pole_ids,
+                     VisualModelInstanceCache replacement);
 };
 
 struct VisualSettings {
@@ -322,6 +332,8 @@ struct BackboneIndex {
   std::unordered_map<BackboneEdgeBundleKey, ObjectId, BackboneEdgeBundleKeyHash>
       edge_bundle_by_edge_and_bundle;
   std::unordered_map<ObjectId, std::size_t> edge_bundle_positions;
+  std::unordered_map<ObjectId, std::size_t> node_positions;
+  std::unordered_map<ObjectId, std::size_t> edge_positions;
   std::unordered_map<ObjectId, std::vector<ObjectId>> bundle_edge;
   std::unordered_map<ObjectId, std::vector<ObjectId>> edge_bundle_spans;
   std::unordered_map<ObjectId, ObjectId> span_edge_bundle;

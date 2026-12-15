@@ -633,17 +633,13 @@ EditResult<bool> CoreState::regenerate_backbone_edge_bundles(BundleTemplateId bu
     append_unique(change_set->deleted_ids, replay.change_set.deleted_ids);
   }
   // TODO: pass a scoped span set after regenerate stops rebuilding through the trial-state boundary.
-  generation::backbone::layout placed_models{};
-  placed_models.model_instances = trial.view().visual_model_instances();
   EditResult<VisualCurvePartCache> visual_curves =
-      generation::backbone::make_visual_curve_parts(trial, placed_models);
+      generation::backbone::make_visual_curve_parts(trial, {});
   if (!visual_curves.ok) {
     result.error = visual_curves.error;
     return result;
   }
-  VisualModelInstanceCache model_instances = std::move(placed_models.model_instances);
   trial.cache_visual_curve_parts(std::move(visual_curves.value));
-  trial.cache_visual_model_instances(std::move(model_instances));
 
   identity_ = trial.identity_;
   authoritative_ = trial.authoritative_;
@@ -1705,16 +1701,14 @@ EditResult<bool> CoreState::rebuild_loaded_outputs() {
   }
   // Models first: a drop wire that lands on a fitting reads where that
   // fitting ended up, so it cannot be drawn against an older placement.
-  generation::backbone::layout placed_models{};
-  placed_models.model_instances = model_instances.value;
+  cache_visual_model_instances(std::move(model_instances.value));
   EditResult<VisualCurvePartCache> visual_curves =
-      generation::backbone::make_visual_curve_parts(*this, placed_models);
+      generation::backbone::make_visual_curve_parts(*this, {});
   if (!visual_curves.ok) {
     result.error = visual_curves.error;
     return result;
   }
   cache_visual_curve_parts(std::move(visual_curves.value));
-  cache_visual_model_instances(std::move(model_instances.value));
   result.ok = true;
   result.value = true;
   return result;

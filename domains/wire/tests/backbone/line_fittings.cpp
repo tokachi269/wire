@@ -4,6 +4,9 @@
 
 #include "city/wire/coord_utils.hpp"
 
+#include "../../src/generation/backbone/model_assembly.hpp"
+#include "../../src/support/instrumentation.hpp"
+
 #include <algorithm>
 #include <limits>
 #include <set>
@@ -695,6 +698,305 @@ bool C904_saved_line_intervals_take_priority_over_automatic_fittings() {
     WIRE_TEST_EXPECT(state.DeserializeAuthoritative(empty).ok, "restore unoccupied carrier");
   }
   WIRE_TEST_EXPECT(verify(Mode::kReplaceWithInternalPath, true), "pathless replacement");
+  return true;
+}
+
+namespace {
+
+constexpr ModelAssemblyTemplateId row_id = 9110;
+constexpr ModelAssemblyTemplateId lv_eye_id = 9111;
+constexpr ModelAssemblyTemplateId lv_row_id = 9112;
+
+bool install_full_fittings(CoreState& state, PoleTypeId pole_type_id) {
+  auto eye = rigid_part(eye_id, "eye", {{"wire", {0, 0, 0.18}}});
+  eye.wire_socket = AssemblySocketRef{1, "wire"};
+  WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(eye).ok, "install HV endpoint");
+  WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(line_part(inline_id, "bead")).ok, "install bead");
+  auto peak = rigid_part(support_id, "peak", {{"peak_tip", {0, 0, 0}}});
+  peak.parts.front().fit_mode = ModelFitMode::kUnitPoleHeight;
+  peak.parts.front().local_transform.position.z = 1;
+  WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(peak).ok, "install pole visual");
+  const auto hv_row = state.RegisterModelAssemblyTemplate(
+      rigid_part(row_id, "hv_row", {{"connect_hv_0", {0, 0, 0.1}}}));
+  WIRE_TEST_EXPECT(hv_row.ok, hv_row.error);
+  auto lv_eye = rigid_part(lv_eye_id, "lv_eye", {{"wire", {0, 0, 0.1}}});
+  lv_eye.wire_socket = AssemblySocketRef{1, "wire"};
+  WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(lv_eye).ok, "install LV endpoint");
+  const auto lv_row = state.RegisterModelAssemblyTemplate(
+      rigid_part(lv_row_id, "lv_row", {{"connect_lv_0", {0, 0, 0.06}}}));
+  WIRE_TEST_EXPECT(lv_row.ok, lv_row.error);
+
+  auto pole = state.view().pole_types().at(pole_type_id);
+  pole.pole_visual_assembly_id = support_id;
+  WIRE_TEST_EXPECT(state.UpdatePoleTypeDefinition(pole).ok, "assign pole visual");
+
+  auto hv = state.view().bundle_templates().at(kDefaultHighVoltageBundleTemplateId);
+  hv.endpoint_fixture_assembly_id = eye_id;
+  hv.row_fixture_assembly_id = row_id;
+  hv.inline_assembly_id = inline_id;
+  hv.inline_min_span_m = 4;
+  hv.inline_fraction = 0.35;
+  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok, "assign HV fittings");
+  auto lv = state.view().bundle_templates().at(kDefaultLowVoltageBundleTemplateId);
+  lv.endpoint_fixture_assembly_id = lv_eye_id;
+  lv.row_fixture_assembly_id = lv_row_id;
+  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(lv).ok, "assign LV fittings");
+  return true;
+}
+
+// A generate also leaves endpoint fittings on ports that ended up carrying no
+// Span, which a derivation from the saved state alone does not produce. That
+// predates keeping the cache per pole, so the comparison sets those aside and
+// holds everything else to what deriving every pole would say.
+bool wireless_port_instance(const CoreState& state, const VisualModelInstance& instance) {
+  constexpr std::string_view prefix = "port:";
+  if (!instance.stable_key.starts_with(prefix)) {
+    return false;
+  }
+  const std::string tail = instance.stable_key.substr(prefix.size());
+  const ObjectId port_id = static_cast<ObjectId>(std::stoull(tail.substr(0, tail.find(':'))));
+  return std::ranges::none_of(state.view().spans().items(), [&](const Span& span) {
+    return span.port_a_id == port_id || span.port_b_id == port_id;
+  });
+}
+
+std::vector<VisualModelInstance> wired_instances(const CoreState& state,
+                                                 const std::vector<VisualModelInstance>& all) {
+  std::vector<VisualModelInstance> out{};
+  for (const VisualModelInstance& instance : all) {
+    if (!wireless_port_instance(state, instance)) out.push_back(instance);
+  }
+  return out;
+}
+
+bool models_match_full_rebuild(const CoreState& state, std::string* why) {
+  const auto plan = generation::backbone::fixture_placement_plan_from_cache(state);
+  if (!plan.ok) {
+    *why = "full rebuild plan failed: " + plan.error;
+    return false;
+  }
+  const auto rebuilt = generation::backbone::materialize_model_assemblies(state, plan.value);
+  if (!rebuilt.ok) {
+    *why = "full rebuild failed: " + rebuilt.error;
+    return false;
+  }
+  const VisualModelInstanceCache& kept = state.view().visual_model_instances();
+  const std::vector<VisualModelInstance> kept_wired = wired_instances(state, kept.instances);
+  const std::vector<VisualModelInstance> rebuilt_wired =
+      wired_instances(state, rebuilt.value.instances);
+  if (kept_wired.size() != rebuilt_wired.size()) {
+    std::ostringstream text;
+    text << "instance count " << kept_wired.size() << " against a rebuild's "
+         << rebuilt_wired.size();
+    std::set<std::string> rebuilt_keys{};
+    for (const auto& instance : rebuilt_wired) rebuilt_keys.insert(instance.stable_key);
+    std::set<std::string> kept_keys{};
+    for (const auto& instance : kept_wired) kept_keys.insert(instance.stable_key);
+    for (const auto& key : kept_keys) if (!rebuilt_keys.contains(key)) text << " extra=" << key;
+    for (const auto& key : rebuilt_keys) if (!kept_keys.contains(key)) text << " missing=" << key;
+    *why = text.str();
+    return false;
+  }
+  for (std::size_t i = 0; i < kept_wired.size(); ++i) {
+    if (!(kept_wired[i] == rebuilt_wired[i])) {
+      *why = "instance differs at " + kept_wired[i].stable_key + " against " +
+             rebuilt_wired[i].stable_key;
+      return false;
+    }
+  }
+  if (kept.pole_decorations.size() != rebuilt.value.pole_decorations.size()) {
+    *why = "decoration count differs";
+    return false;
+  }
+  for (const auto& [pole_id, decoration] : rebuilt.value.pole_decorations) {
+    const auto it = kept.pole_decorations.find(pole_id);
+    if (it == kept.pole_decorations.end() || it->second.assembly_id != decoration.assembly_id) {
+      *why = "decoration differs on pole " + std::to_string(pole_id);
+      return false;
+    }
+  }
+  return true;
+}
+
+} // namespace
+
+bool C907_scoped_model_instances_match_a_full_rebuild() {
+  CoreState state;
+  auto spec = hv_poly3_req(state);
+  spec.path.polyline = {{0, 0, 0}, {30, 0, 0}, {60, 0, 0}, {90, 6, 0}};
+  helpers::add_backbone_bundle(spec, BundleKind::kLowVoltage);
+  WIRE_TEST_EXPECT(install_full_fittings(state, spec.pole_type_id), "install fittings");
+
+  std::string why{};
+  const auto first = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  WIRE_TEST_EXPECT_PRESENCE(!state.view().visual_model_instances().instances.empty(),
+                            "the route placed no models to compare");
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+
+  // A pole far from the next edit keeps the models the first route gave it.
+  const ObjectId far_pole = first.value.generated_pole_ids.front();
+  std::vector<VisualModelInstance> far_before{};
+  for (const VisualModelInstance& instance : state.view().visual_model_instances().instances) {
+    if (instance.owner_pole_id == far_pole) far_before.push_back(instance);
+  }
+  WIRE_TEST_EXPECT_PRESENCE(!far_before.empty(), "the far pole carries no models");
+
+  const ObjectId middle = first.value.generated_pole_ids[1];
+  const Pole* middle_pole = state.view().poles().find(middle);
+  WIRE_TEST_EXPECT(middle_pole != nullptr, "middle pole missing");
+  const auto branch = state.GenerateFromBackboneSpec(
+      hv_branch_req(state, middle, middle_pole->world_transform.position));
+  WIRE_TEST_EXPECT(branch.ok, branch.error);
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+
+  std::vector<VisualModelInstance> far_after{};
+  for (const VisualModelInstance& instance : state.view().visual_model_instances().instances) {
+    if (instance.owner_pole_id == far_pole) far_after.push_back(instance);
+  }
+  WIRE_TEST_EXPECT_DIFFERENTIAL(far_after == far_before,
+                                "an edit elsewhere rewrote an untouched pole's models");
+
+  // Retiring a bundle strips rows from every pole it ran along, which is the
+  // removal the models have to follow without a rebuild of the whole world.
+  ObjectId low_voltage = kInvalidObjectId;
+  for (const Bundle& bundle : state.view().bundles().items()) {
+    if (bundle.bundle_template_id == kDefaultLowVoltageBundleTemplateId) {
+      low_voltage = bundle.id;
+      break;
+    }
+  }
+  WIRE_TEST_EXPECT(low_voltage != kInvalidObjectId, "the route placed no low voltage bundle");
+  const auto retired = state.RetireBackboneBundle(low_voltage);
+  WIRE_TEST_EXPECT(retired.ok, retired.error);
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+
+  const ObjectId moved = first.value.generated_pole_ids[2];
+  const Pole* moved_pole = state.view().poles().find(moved);
+  WIRE_TEST_EXPECT(moved_pole != nullptr, "moved pole missing");
+  Transformd shifted = moved_pole->world_transform;
+  shifted.position.y += 2.5;
+  WIRE_TEST_EXPECT(state.MovePole(moved, shifted).ok, "move a pole");
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+
+  WIRE_TEST_EXPECT(state.SetPoleTilt(middle, 4.0).ok, "tilt a pole");
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+
+  // Every command that moves what a pole carries has to leave the same answer,
+  // because a pole outside the next edit is no longer rebuilt by it.
+  const auto yawed = state.SetPoleManualYawOverride(middle, 18.0);
+  WIRE_TEST_EXPECT(yawed.ok, yawed.error);
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+  const auto flipped = state.SetPoleFlip180(middle, true);
+  WIRE_TEST_EXPECT(flipped.ok, flipped.error);
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+  const auto cleared = state.ClearPoleOrientationOverride(middle);
+  WIRE_TEST_EXPECT(cleared.ok, cleared.error);
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+
+  ObjectId lowered_span = kInvalidObjectId;
+  for (const Span& span : state.view().spans().items()) {
+    const Port* a = state.view().ports().find(span.port_a_id);
+    if (a != nullptr && a->owner_pole_id == middle) {
+      lowered_span = span.id;
+      break;
+    }
+  }
+  if (lowered_span != kInvalidObjectId) {
+    const auto lowered = state.SetSpanBranchDownOffsetOverride(lowered_span, 0.6);
+    WIRE_TEST_EXPECT(lowered.ok, lowered.error);
+    WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+    const auto restored = state.ClearSpanBranchDownOffsetOverride(lowered_span);
+    WIRE_TEST_EXPECT(restored.ok, restored.error);
+    WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+  }
+
+  const std::vector<ObjectId>& branch_spans = branch.value.generated_span_ids;
+  WIRE_TEST_EXPECT(!branch_spans.empty(), "branch produced no span");
+  const auto deleted_span = state.DeleteSpan(branch_spans.front());
+  WIRE_TEST_EXPECT(deleted_span.ok, deleted_span.error);
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+
+  std::vector<ObjectId> spans_on_moved{};
+  for (const Span& span : state.view().spans().items()) {
+    const Port* a = state.view().ports().find(span.port_a_id);
+    const Port* b = state.view().ports().find(span.port_b_id);
+    if ((a != nullptr && a->owner_pole_id == moved) || (b != nullptr && b->owner_pole_id == moved)) {
+      spans_on_moved.push_back(span.id);
+    }
+  }
+  for (ObjectId span_id : spans_on_moved) {
+    const auto dropped = state.DeleteSpan(span_id);
+    WIRE_TEST_EXPECT(dropped.ok, dropped.error);
+  }
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+  const auto deleted_pole = state.DeletePole(moved);
+  WIRE_TEST_EXPECT(deleted_pole.ok, deleted_pole.error);
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+  WIRE_TEST_EXPECT_PRESENCE(
+      std::ranges::none_of(state.view().visual_model_instances().instances,
+                           [&](const VisualModelInstance& instance) {
+                             return instance.owner_pole_id == moved;
+                           }),
+      "a deleted pole kept its models");
+  return true;
+}
+
+bool C908_placement_cost_does_not_follow_the_world_size() {
+  CoreState state;
+  auto seed = hv_poly3_req(state);
+  seed.path.polyline = {{0, 0, 0}, {30, 0, 0}};
+  helpers::add_backbone_bundle(seed, BundleKind::kLowVoltage);
+  WIRE_TEST_EXPECT(install_full_fittings(state, seed.pole_type_id), "install fittings");
+
+  // Each step hangs one more pole off the last one, so the route grows while
+  // every placement stays the same shape.
+  double x = 0.0;
+  ObjectId tail = kInvalidObjectId;
+  const auto extend = [&]() -> std::string {
+    auto step = seed;
+    step.path.polyline = {{x, 0, 0}, {x + 30, 0, 0}};
+    step.path.node_specs.clear();
+    if (tail != kInvalidObjectId) {
+      step.path.node_specs.push_back(pole_spec(0, tail));
+    }
+    const auto placed = state.GenerateFromBackboneSpec(step);
+    if (!placed.ok) return placed.error;
+    if (placed.value.generated_pole_ids.empty()) return "a step placed no pole";
+    tail = placed.value.generated_pole_ids.back();
+    x += 30.0;
+    return {};
+  };
+
+  const auto visits_of_one_step = [&]() -> std::size_t {
+    instrumentation::reset();
+    const std::string failed = extend();
+    if (!failed.empty()) return 0;
+    return instrumentation::snapshot().row_binding_visit_count;
+  };
+
+  for (int step = 0; step < 4; ++step) {
+    const std::string failed = extend();
+    WIRE_TEST_EXPECT(failed.empty(), failed);
+  }
+  const std::size_t early = visits_of_one_step();
+  WIRE_TEST_EXPECT(early > 0, "the probe measured no row work at all");
+  const std::size_t early_bindings = state.view().backbone().port_bindings.size();
+
+  for (int step = 0; step < 12; ++step) {
+    const std::string failed = extend();
+    WIRE_TEST_EXPECT(failed.empty(), failed);
+  }
+  const std::size_t late = visits_of_one_step();
+  const std::size_t late_bindings = state.view().backbone().port_bindings.size();
+
+  WIRE_TEST_EXPECT_PRESENCE(late_bindings > early_bindings * 2,
+                            "the route did not grow enough to tell the two apart");
+  WIRE_TEST_EXPECT_ORACLE(late == early,
+                          "a placement read " + std::to_string(late) +
+                              " row bindings in a world of " + std::to_string(late_bindings) +
+                              " against " + std::to_string(early) + " in a world of " +
+                              std::to_string(early_bindings));
   return true;
 }
 

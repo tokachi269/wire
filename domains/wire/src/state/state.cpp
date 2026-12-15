@@ -1433,6 +1433,13 @@ EditResult<ObjectId> CoreState::DeletePole(ObjectId pole_id) {
     add_unique_id(result.change_set.deleted_ids, pole_id);
   }
 
+  // The pole is gone, so deriving its share again leaves it holding nothing.
+  EditResult<bool> refreshed = refresh_model_instances_for_poles({pole_id});
+  if (!refreshed.ok) {
+    result.error = refreshed.error;
+    return result;
+  }
+
   result.ok = true;
   result.value = pole_id;
   return result;
@@ -1447,6 +1454,13 @@ EditResult<ObjectId> CoreState::DeleteSpan(ObjectId span_id) {
   }
 
   const Span copy = *span;
+  // The rows at both ends lose this Span, so their fittings are derived again
+  // once it is gone; the poles are read while the ports still name them.
+  std::vector<ObjectId> affected_poles{};
+  for (ObjectId port_id : {copy.port_a_id, copy.port_b_id}) {
+    const Port* port = authoritative_.edit_state.ports.find(port_id);
+    if (port != nullptr) add_unique_id(affected_poles, port->owner_pole_id);
+  }
   touch_topology_related_spans_for_ports({copy.port_a_id, copy.port_b_id}, copy.id, &result.change_set);
   remove_span_from_indexes(copy);
   authoritative_.edit_state.spans.remove(span_id);
@@ -1462,6 +1476,12 @@ EditResult<ObjectId> CoreState::DeleteSpan(ObjectId span_id) {
     add_unique_id(result.change_set.deleted_ids, attachment_id);
   }
   runtime_.relation_index.attachments_by_span.erase(span_id);
+
+  EditResult<bool> refreshed = refresh_model_instances_for_poles(affected_poles);
+  if (!refreshed.ok) {
+    result.error = refreshed.error;
+    return result;
+  }
 
   result.ok = true;
   result.value = span_id;

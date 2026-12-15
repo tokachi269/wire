@@ -2245,12 +2245,11 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
   }
   apply_span_visual_assemblies(state, member_counts, assembly_endpoints, &out);
   const auto takeoffs = fit_midspan_branches(state, source_lead_specs, out);
-  // This run's models when it placed any, else the ones already on screen.
-  append_pole_decoration_curves(
-      state, endpoints, affected_nodes,
-      made.model_instances.instances.empty() ? state.view().visual_model_instances()
-                                             : made.model_instances,
-      &out);
+  // Every caller saves its models before drawing, so the saved cache is the one
+  // placement these wires may read; assembling a second one here would copy the
+  // whole world on every edit.
+  append_pole_decoration_curves(state, endpoints, affected_nodes,
+                                state.view().visual_model_instances(), &out);
   const auto seats = add_span_equipment(state, endpoints, source_curves, takeoffs, out);
   std::vector<ObjectId> emitted_jumper_ports{};
   for (const curve_endpoint_ref& endpoint : endpoints) {

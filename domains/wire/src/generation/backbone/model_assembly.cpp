@@ -377,6 +377,7 @@ void append_instances(const CoreState& state, const Pole& pole, double placement
     VisualModelInstance instance{};
     instance.stable_key = key_prefix + ":" + std::to_string(assembly.id) + ":" +
                           std::to_string(part.part_id);
+    instance.owner_pole_id = pole.id;
     instance.model_key = part.model_key;
     instance.world_transform = world.value;
     instance.content_version = content_version(assembly.id, part, instance.world_transform);
@@ -422,13 +423,18 @@ EditResult<double> row_lateral_position(const CoreState& state,
   return out;
 }
 
+bool in_scope(const ModelPoleScope* scope, ObjectId pole_id) {
+  return scope == nullptr || scope->contains(pole_id);
+}
+
 std::string row_key_text(const DerivedBackboneRowKey& row_key) {
   std::ostringstream out;
   out << row_key.node_id << ":" << row_key.edge_a << ":" << row_key.edge_b;
   return out.str();
 }
 
-EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state) {
+EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state,
+                                                   const ModelPoleScope* scope = nullptr) {
   EditResult<RowFixtureContexts> out{};
   const CoreView view = state.view();
   // Every binding looked for its row and its endpoint by scanning the ones
@@ -437,13 +443,16 @@ EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state) {
   using row_key = std::tuple<ObjectId, ObjectId, ObjectId, ObjectId, ObjectId>;
   std::map<endpoint_key, std::size_t> endpoint_index{};
   std::map<row_key, std::size_t> row_index{};
+  const BackboneRowContinuityIndex continuities{state};
   for (const SavedBackbonePortBinding& binding : view.backbone().port_bindings) {
     const Port* port = view.ports().find(binding.port_id);
     const Pole* pole = port == nullptr ? nullptr : view.poles().find(port->owner_pole_id);
     const auto bundle_it = view.bundle_templates().find(binding.bundle_template_id);
-    if (port == nullptr || pole == nullptr || bundle_it == view.bundle_templates().end()) {
+    if (port == nullptr || pole == nullptr || bundle_it == view.bundle_templates().end() ||
+        !in_scope(scope, pole->id)) {
       continue;
     }
+    instrumentation::count_row_binding_visit();
     const SavedBackboneEdgeBundle* edge_bundle =
         view.backbone_edge_bundle(binding.edge_bundle_id);
     const SavedBackboneEdge* edge =
@@ -455,7 +464,7 @@ EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state) {
       return out;
     }
     const EditResult<EndpointRowRepresentation> representation =
-        DeriveEndpointRowRepresentation(state, binding);
+        DeriveEndpointRowRepresentation(state, binding, &continuities);
     if (!representation.ok) {
       out.error = representation.error;
       return out;
@@ -822,9 +831,18 @@ namespace {
 
 void append_fixture_placement_plan(EditResult<FixturePlacementPlanByPort>* out,
                                    const CoreState& state,
-                                   const EndpointLayoutRule& endpoint) {
+                                   const EndpointLayoutRule& endpoint,
+                                   const ModelPoleScope* scope) {
   if (out == nullptr || !out->ok || endpoint.port_id == kInvalidObjectId) {
     return;
+  }
+  if (scope != nullptr) {
+    // A port that is gone still has to reach the check further down that
+    // reports it, so only a port on an untouched pole is dropped here.
+    const Port* port = state.view().ports().find(endpoint.port_id);
+    if (port != nullptr && !scope->contains(port->owner_pole_id)) {
+      return;
+    }
   }
   const double down_offset = endpoint_down_offset(state.view(), endpoint);
   FixturePlacementPlan plan{};
@@ -837,11 +855,12 @@ void append_fixture_placement_plan(EditResult<FixturePlacementPlanByPort>* out,
 }
 
 void attach_row_fixture_placement_plans(EditResult<FixturePlacementPlanByPort>* out,
-                                        const CoreState& state) {
+                                        const CoreState& state,
+                                        const ModelPoleScope* scope) {
   if (out == nullptr || !out->ok) {
     return;
   }
-  EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state);
+  EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state, scope);
   if (!contexts.ok) {
     out->ok = false;
     out->error = contexts.error;
@@ -900,16 +919,17 @@ void resolve_endpoint_fixture_placements(EditResult<FixturePlacementPlanByPort>*
 namespace {
 
 EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rule_pointers(
-    const CoreState& state, const std::vector<const SpanLayoutRule*>& rules) {
+    const CoreState& state, const std::vector<const SpanLayoutRule*>& rules,
+    const ModelPoleScope* scope) {
   instrumentation::count_fixture_plan_build();
   instrumentation::set_fixture_rule_count(rules.size());
   EditResult<FixturePlacementPlanByPort> out{};
   out.ok = true;
   for (const SpanLayoutRule* rule : rules) {
-    append_fixture_placement_plan(&out, state, rule->start);
-    append_fixture_placement_plan(&out, state, rule->end);
+    append_fixture_placement_plan(&out, state, rule->start, scope);
+    append_fixture_placement_plan(&out, state, rule->end, scope);
   }
-  attach_row_fixture_placement_plans(&out, state);
+  attach_row_fixture_placement_plans(&out, state, scope);
   resolve_endpoint_fixture_placements(&out, state);
   return out;
 }
@@ -917,13 +937,14 @@ EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rule_pointers
 } // namespace
 
 EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rules(
-    const CoreState& state, const std::vector<SpanLayoutRule>& rules) {
+    const CoreState& state, const std::vector<SpanLayoutRule>& rules,
+    const ModelPoleScope* scope) {
   std::vector<const SpanLayoutRule*> pointers{};
   pointers.reserve(rules.size());
   for (const SpanLayoutRule& rule : rules) {
     pointers.push_back(&rule);
   }
-  return fixture_placement_plan_from_rule_pointers(state, pointers);
+  return fixture_placement_plan_from_rule_pointers(state, pointers, scope);
 }
 
 EditResult<std::optional<Vec3d>> resolve_row_lead_support(
@@ -1006,7 +1027,8 @@ EditResult<std::optional<Vec3d>> resolve_row_lead_support(
   return out;
 }
 
-EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache(const CoreState& state) {
+EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache(
+    const CoreState& state, const ModelPoleScope* scope) {
   instrumentation::count_fixture_plan_build();
   EditResult<FixturePlacementPlanByPort> out{};
   out.ok = true;
@@ -1036,16 +1058,17 @@ EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache(const C
             return;
           }
         }
-        append_fixture_placement_plan(&out, state, rule->start);
-        append_fixture_placement_plan(&out, state, rule->end);
+        append_fixture_placement_plan(&out, state, rule->start, scope);
+        append_fixture_placement_plan(&out, state, rule->end, scope);
       });
-  attach_row_fixture_placement_plans(&out, state);
+  attach_row_fixture_placement_plans(&out, state, scope);
   resolve_endpoint_fixture_placements(&out, state);
   return out;
 }
 
 EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache_with_rules(
-    const CoreState& state, const std::vector<SpanLayoutRule>& rules) {
+    const CoreState& state, const std::vector<SpanLayoutRule>& rules,
+    const ModelPoleScope* scope) {
   instrumentation::count_fixture_rule_merge();
   // The cached rules are only read here, so the merge keeps pointers: a rule
   // owns a hash map, and copying every one of them cost more than the plan.
@@ -1070,11 +1093,12 @@ EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache_with_ru
   }
   std::sort(merged_rules.begin(), merged_rules.end(),
             [](const SpanLayoutRule* a, const SpanLayoutRule* b) { return a->span_id < b->span_id; });
-  return fixture_placement_plan_from_rule_pointers(state, merged_rules);
+  return fixture_placement_plan_from_rule_pointers(state, merged_rules, scope);
 }
 
 EditResult<VisualModelInstanceCache> materialize_model_assemblies(
-    const CoreState& state, const FixturePlacementPlanByPort& fixture_plan) {
+    const CoreState& state, const FixturePlacementPlanByPort& fixture_plan,
+    const ModelPoleScope* scope) {
   instrumentation::count_model_emit();
   EditResult<VisualModelInstanceCache> out{};
   const CoreView view = state.view();
@@ -1082,7 +1106,8 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
   for (const Pole& pole : view.poles().items()) {
     const auto pole_type_it = view.pole_types().find(pole.pole_type_id);
     if (pole_type_it == view.pole_types().end() ||
-        pole_type_it->second.pole_visual_assembly_id == kInvalidModelAssemblyTemplateId) {
+        pole_type_it->second.pole_visual_assembly_id == kInvalidModelAssemblyTemplateId ||
+        !in_scope(scope, pole.id)) {
       continue;
     }
     const auto assembly_it = view.model_assembly_templates().find(
@@ -1101,6 +1126,9 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
   }
 
   for (const Pole& pole : view.poles().items()) {
+    if (!in_scope(scope, pole.id)) {
+      continue;
+    }
     const PoleDecorationPlacement decoration = pole_decoration_for(view, pole);
     if (decoration.assembly_id == kInvalidModelAssemblyTemplateId) {
       continue;
@@ -1115,7 +1143,7 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
     }
   }
 
-  EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state);
+  EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state, scope);
   if (!contexts.ok) {
     out.error = contexts.error;
     return out;
@@ -1250,6 +1278,7 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
     const double height_m = row.height_sum_m / static_cast<double>(row.member_count);
     const PoleFrame frame = BuildPoleFrame(row.pole->world_transform, row.layout_yaw_deg);
     VisualModelInstance instance{};
+    instance.owner_pole_id = row.pole->id;
     instance.stable_key = "non-hv-support:" + std::to_string(row.pole->id) + ":" +
                           std::to_string(row.family) + ":" + std::to_string(row.side) + ":" +
                           std::to_string(row.first->bundle_id) + ":" + row_key_text(row.first->row_key);
@@ -1306,15 +1335,34 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
 }
 
 EditResult<VisualModelInstanceCache> materialize_model_assemblies(
-    const CoreState& state, const std::vector<SpanLayoutRule>& rules) {
+    const CoreState& state, const std::vector<SpanLayoutRule>& rules,
+    const ModelPoleScope* scope) {
   EditResult<FixturePlacementPlanByPort> fixture_plan =
-      fixture_placement_plan_from_cache_with_rules(state, rules);
+      fixture_placement_plan_from_cache_with_rules(state, rules, scope);
   if (!fixture_plan.ok) {
     EditResult<VisualModelInstanceCache> out{};
     out.error = fixture_plan.error;
     return out;
   }
-  return materialize_model_assemblies(state, fixture_plan.value);
+  return materialize_model_assemblies(state, fixture_plan.value, scope);
+}
+
+ModelPoleScope model_pole_scope(const CoreState& state, const std::vector<ObjectId>& span_ids) {
+  const CoreView view = state.view();
+  ModelPoleScope scope{};
+  for (ObjectId span_id : span_ids) {
+    const Span* span = view.spans().find(span_id);
+    if (span == nullptr) {
+      continue;
+    }
+    for (ObjectId port_id : {span->port_a_id, span->port_b_id}) {
+      const Port* port = view.ports().find(port_id);
+      if (port != nullptr && port->owner_pole_id != kInvalidObjectId) {
+        scope.insert(port->owner_pole_id);
+      }
+    }
+  }
+  return scope;
 }
 
 } // namespace city::wire::generation::backbone

@@ -768,7 +768,7 @@ bool C533_backbone_build_mutation_order_is_fixed() {
   const std::size_t emit_pos = cpp.find("return emit(ps.value, placement.value)", route_pos);
   const std::size_t graph_pos = cpp.find("return save_graph(", route_pos);
   const std::size_t rules_pos = cpp.find("rules next = make(route.made, route.ps, route.placement)", derived_pos);
-  const std::size_t layout_pos = cpp.find("return make(saved)", derived_pos);
+  const std::size_t layout_pos = cpp.find("return make(saved", derived_pos);
   const std::size_t geom_pos = cpp.find("return make(placed.value)", derived_pos);
   const std::size_t draw_pos = cpp.find("return make(placed.value, shaped.value)", derived_pos);
   if (route_pos == std::string::npos || derived_pos == std::string::npos || pairs_pos == std::string::npos ||

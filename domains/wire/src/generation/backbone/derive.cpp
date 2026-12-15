@@ -85,6 +85,34 @@ EditResult<bool> CoreState::derive_generated_span_draw_outputs(ObjectId span_id)
   return out;
 }
 
+EditResult<bool> CoreState::refresh_model_instances_for_poles(
+    const std::vector<ObjectId>& pole_ids) {
+  EditResult<bool> out{};
+  generation::backbone::ModelPoleScope scope{pole_ids.begin(), pole_ids.end()};
+  scope.erase(kInvalidObjectId);
+  if (scope.empty()) {
+    out.value = true;
+    out.ok = true;
+    return out;
+  }
+  EditResult<generation::backbone::FixturePlacementPlanByPort> fixture_plan =
+      generation::backbone::fixture_placement_plan_from_cache(*this);
+  if (!fixture_plan.ok) {
+    out.error = fixture_plan.error;
+    return out;
+  }
+  EditResult<VisualModelInstanceCache> model_instances =
+      generation::backbone::materialize_model_assemblies(*this, fixture_plan.value, &scope);
+  if (!model_instances.ok) {
+    out.error = model_instances.error;
+    return out;
+  }
+  cache_visual_model_instances_for_poles(scope, std::move(model_instances.value));
+  out.value = true;
+  out.ok = true;
+  return out;
+}
+
 EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
   const auto started = std::chrono::steady_clock::now();
   UpdateTiming timing{};
@@ -351,6 +379,10 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
     }
     runtime_.cache_state.span_layout_cache.support_groups = std::move(rebuilt_groups.value);
   }
+  // Only the poles the affected spans end on can see their models change: a
+  // Pole reads its own ports and the plan of the spans that end on it.
+  const generation::backbone::ModelPoleScope model_scope =
+      generation::backbone::model_pole_scope(*this, plan.affected.spans);
   generation::backbone::FixturePlacementPlanByPort model_fixture_plan{};
   if (plan.kind == UpdateKind::kReposition) {
     model_fixture_plan = std::move(reposition_fixture_plan);
@@ -367,7 +399,8 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
     model_fixture_plan = std::move(fixture_plan.value);
   }
   EditResult<VisualModelInstanceCache> model_instances =
-      generation::backbone::materialize_model_assemblies(*this, model_fixture_plan);
+      generation::backbone::materialize_model_assemblies(
+          *this, model_fixture_plan, model_scope.empty() ? nullptr : &model_scope);
   if (!model_instances.ok) {
     timing.total_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
@@ -377,13 +410,12 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
   }
   // Models first: a drop wire that lands on a fitting reads where that
   // fitting ended up, so it cannot be drawn against an older placement.
+  cache_visual_model_instances_for_poles(model_scope, std::move(model_instances.value));
   VisualCurvePartCache rebuilt_visual_curves{};
   bool has_rebuilt_visual_curves = false;
   if (plan.kind == UpdateKind::kReposition || plan.kind == UpdateKind::kReshape) {
-    generation::backbone::layout placed_models{};
-    placed_models.model_instances = model_instances.value;
     EditResult<VisualCurvePartCache> visual_curves =
-        generation::backbone::make_visual_curve_parts(*this, placed_models, plan.affected.spans);
+        generation::backbone::make_visual_curve_parts(*this, {}, plan.affected.spans);
     if (!visual_curves.ok) {
       timing.total_ms =
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
@@ -397,7 +429,6 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
   if (has_rebuilt_visual_curves) {
     cache_visual_curve_parts(std::move(rebuilt_visual_curves));
   }
-  cache_visual_model_instances(std::move(model_instances.value));
   timing.total_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
   debug_.last_update_timing = timing;

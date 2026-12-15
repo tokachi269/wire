@@ -209,6 +209,12 @@ EditResult<GenerateBundleFromPathResult> pipeline::build(build_input input) {
   }
   // scope regenerationでは今回触れなかった旧要素を退役させてから、呼び出し側へ結果を返す。
   if (input.retire_untouched) retire_untouched(&made.value);
+  EditResult<bool> refreshed =
+      state_.refresh_model_instances_for_poles(made.value.retired_pole_ids);
+  if (!refreshed.ok) {
+    out.error = refreshed.error;
+    return out;
+  }
   write_route_result(&out, std::move(made.value.change_set), std::move(made.value.made));
   out.value.generated_node_ids = saved_node_by_input_;
   if (timing != nullptr) {
@@ -416,11 +422,30 @@ EditResult<bool> pipeline::save_derived(const route& route, GenerationTiming* ti
     rules next = make(route.made, route.ps, route.placement);
     return next;
   });
-  EditResult<layout> placed = timed(timing, &GenerationTiming::layout_ms, [&] { return make(saved); });
+  // Every rule this run derives has to find its own plan entry, so the scope is
+  // read off the rules' ports rather than from looking their spans back up.
+  ModelPoleScope pole_scope{};
+  for (const SpanLayoutRule& rule : saved.data.spans) {
+    for (ObjectId port_id : {rule.start.port_id, rule.end.port_id}) {
+      const Port* port = state_.view().ports().find(port_id);
+      if (port != nullptr && port->owner_pole_id != kInvalidObjectId) {
+        pole_scope.insert(port->owner_pole_id);
+      }
+    }
+  }
+  for (ObjectId pole_id : route.made.poles) {
+    if (pole_id != kInvalidObjectId) pole_scope.insert(pole_id);
+  }
+  EditResult<layout> placed =
+      timed(timing, &GenerationTiming::layout_ms, [&] { return make(saved, pole_scope); });
   if (!placed.ok) {
     out.error = placed.error;
     return out;
   }
+  // Models first: a drop wire that lands on a fitting reads where that fitting
+  // ended up, so the stages below cannot draw against an older placement.
+  state_.cache_visual_model_instances_for_poles(pole_scope,
+                                               std::move(placed.value.model_instances));
   EditResult<geom> shaped = timed(timing, &GenerationTiming::geom_ms, [&] { return make(placed.value); });
   if (!shaped.ok) {
     out.error = shaped.error;
@@ -1692,6 +1717,20 @@ void pipeline::retire_untouched(route* route) {
   const bool retires_bundle = route->retired_bundle_id != kInvalidObjectId;
   if (retired_spans.empty() && retired_ports.empty() && !retires_bundle) {
     return;
+  }
+
+  // The ports go away below, so whose poles they were is read while they last.
+  for (ObjectId port_id : retired_ports) {
+    const Port* port = state_.authoritative_.edit_state.ports.find(port_id);
+    if (port != nullptr) add_id(route->retired_pole_ids, port->owner_pole_id);
+  }
+  for (ObjectId span_id : retired_spans) {
+    const Span* span = state_.authoritative_.edit_state.spans.find(span_id);
+    if (span == nullptr) continue;
+    for (ObjectId port_id : {span->port_a_id, span->port_b_id}) {
+      const Port* port = state_.authoritative_.edit_state.ports.find(port_id);
+      if (port != nullptr) add_id(route->retired_pole_ids, port->owner_pole_id);
+    }
   }
 
   // Spanとその従属Attachmentを除去した後、他のSpanが使わないPortだけを除去する。
@@ -4770,12 +4809,17 @@ rules pipeline::make(const topo& made, const pairs& ps, const groups& placement)
   return out;
 }
 
-EditResult<layout> pipeline::make(const rules& made) const {
+EditResult<layout> pipeline::make(const rules& made,
+                                  const std::unordered_set<ObjectId>& pole_scope) const {
   EditResult<layout> out{};
   // rulesを実座標へ解決し、同じfixture planからmodel instanceもmaterializeする。
   const EditState& edit = state_.view().edit_state();
+  // The scope holds every pole these rules end on, so narrowing the plan to it
+  // still answers every endpoint the derive below resolves, and the rows it
+  // reads are the ones at those poles.
+  const ModelPoleScope* scope = pole_scope.empty() ? nullptr : &pole_scope;
   EditResult<FixturePlacementPlanByPort> fixture_plan =
-      fixture_placement_plan_from_cache_with_rules(state_, made.data.spans);
+      fixture_placement_plan_from_cache_with_rules(state_, made.data.spans, scope);
   if (!fixture_plan.ok) {
     out.error = fixture_plan.error;
     return out;
@@ -4797,7 +4841,7 @@ EditResult<layout> pipeline::make(const rules& made) const {
     out.value.entries.push_back(std::move(entry.value));
   }
   EditResult<VisualModelInstanceCache> model_instances =
-      materialize_model_assemblies(state_, fixture_plan.value);
+      materialize_model_assemblies(state_, fixture_plan.value, scope);
   if (!model_instances.ok) {
     out.error = model_instances.error;
     return out;
@@ -4909,7 +4953,6 @@ void pipeline::save(layout made) {
   for (SpanLayoutEntry& entry : made.entries) {
     state_.cache_span_layout(std::move(entry));
   }
-  state_.cache_visual_model_instances(std::move(made.model_instances));
 }
 
 void pipeline::save(geom made) {

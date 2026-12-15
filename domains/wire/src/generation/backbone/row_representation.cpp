@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace city::wire::generation::backbone {
 namespace {
@@ -63,8 +64,23 @@ bool IsSharpBackboneInteriorAngle(double interior_angle_deg) {
   return interior_angle_deg <= kSharpCornerInteriorAngleMaxDeg + kAngleToleranceDeg;
 }
 
+BackboneRowContinuityIndex::BackboneRowContinuityIndex(const CoreState& state) {
+  for (const SavedBackboneRowContinuity& continuity :
+       state.view().backbone().row_continuities) {
+    by_node_[continuity.node_id].push_back(&continuity);
+  }
+}
+
+const std::vector<const SavedBackboneRowContinuity*>&
+BackboneRowContinuityIndex::at_node(ObjectId node_id) const {
+  static const std::vector<const SavedBackboneRowContinuity*> none{};
+  const auto it = by_node_.find(node_id);
+  return it == by_node_.end() ? none : it->second;
+}
+
 EditResult<EndpointRowRepresentation> DeriveEndpointRowRepresentation(
-    const CoreState& state, const SavedBackbonePortBinding& binding) {
+    const CoreState& state, const SavedBackbonePortBinding& binding,
+    const BackboneRowContinuityIndex* continuities) {
   EditResult<EndpointRowRepresentation> out{};
   const SavedBackboneEdgeBundle* edge_bundle =
       state.view().backbone_edge_bundle(binding.edge_bundle_id);
@@ -83,19 +99,26 @@ EditResult<EndpointRowRepresentation> DeriveEndpointRowRepresentation(
     return out;
   }
 
+  std::vector<const SavedBackboneRowContinuity*> scanned{};
+  if (continuities == nullptr) {
+    for (const SavedBackboneRowContinuity& continuity :
+         state.view().backbone().row_continuities) {
+      if (continuity.node_id == binding.row_key.node_id) {
+        scanned.push_back(&continuity);
+      }
+    }
+  }
+  const std::vector<const SavedBackboneRowContinuity*>& candidates =
+      continuities == nullptr ? scanned : continuities->at_node(binding.row_key.node_id);
   const SavedBackboneRowContinuity* matched = nullptr;
   bool endpoint_is_a = false;
-  for (const SavedBackboneRowContinuity& continuity :
-       state.view().backbone().row_continuities) {
-    if (continuity.node_id != binding.row_key.node_id) {
-      continue;
-    }
+  for (const SavedBackboneRowContinuity* continuity : candidates) {
     const bool is_a =
-        continuity.a.edge_bundle_id == binding.edge_bundle_id &&
-        continuity.a.lane_index == binding.lane_index;
+        continuity->a.edge_bundle_id == binding.edge_bundle_id &&
+        continuity->a.lane_index == binding.lane_index;
     const bool is_b =
-        continuity.b.edge_bundle_id == binding.edge_bundle_id &&
-        continuity.b.lane_index == binding.lane_index;
+        continuity->b.edge_bundle_id == binding.edge_bundle_id &&
+        continuity->b.lane_index == binding.lane_index;
     if (!is_a && !is_b) {
       continue;
     }
@@ -104,7 +127,7 @@ EditResult<EndpointRowRepresentation> DeriveEndpointRowRepresentation(
           "backbone internal: endpoint belongs to multiple row continuities";
       return out;
     }
-    matched = &continuity;
+    matched = continuity;
     endpoint_is_a = is_a;
   }
 

@@ -55,15 +55,37 @@ const SavedBackboneBundleVariation* CoreView::backbone_bundle_variation_for_bund
 const ConnectionIndex& CoreView::connection_index() const { return state_.runtime_.connection_index; }
 const RelationIndex& CoreView::relation_index() const { return state_.runtime_.relation_index; }
 const BackboneIndex& CoreView::backbone_index() const { return state_.runtime_.backbone_index; }
+namespace {
+
+// Derivation asks for a node or an edge once per saved binding, so a scan here
+// costs the square of the graph. The index can lag a mutation that has not
+// rebuilt it yet, so a miss still falls back to the scan and the answer never
+// depends on whether the index is current.
+template <typename Item, typename Id>
+const Item* indexed_or_scanned(const std::vector<Item>& items,
+                               const std::unordered_map<ObjectId, std::size_t>& positions,
+                               ObjectId id, Id Item::*field) {
+  const auto position = positions.find(id);
+  if (position != positions.end() && position->second < items.size() &&
+      items[position->second].*field == id) {
+    return &items[position->second];
+  }
+  const auto it = std::find_if(items.begin(), items.end(),
+                               [&](const Item& item) { return item.*field == id; });
+  return it == items.end() ? nullptr : &*it;
+}
+
+} // namespace
+
 const SavedBackboneNode* CoreView::backbone_node(ObjectId node_id) const {
-  const auto it = std::find_if(state_.authoritative_.backbone.nodes.begin(), state_.authoritative_.backbone.nodes.end(),
-                               [&](const SavedBackboneNode& node) { return node.node_id == node_id; });
-  return it == state_.authoritative_.backbone.nodes.end() ? nullptr : &*it;
+  return indexed_or_scanned(state_.authoritative_.backbone.nodes,
+                            state_.runtime_.backbone_index.node_positions, node_id,
+                            &SavedBackboneNode::node_id);
 }
 const SavedBackboneEdge* CoreView::backbone_edge(ObjectId edge_id) const {
-  const auto it = std::find_if(state_.authoritative_.backbone.edges.begin(), state_.authoritative_.backbone.edges.end(),
-                               [&](const SavedBackboneEdge& edge) { return edge.edge_id == edge_id; });
-  return it == state_.authoritative_.backbone.edges.end() ? nullptr : &*it;
+  return indexed_or_scanned(state_.authoritative_.backbone.edges,
+                            state_.runtime_.backbone_index.edge_positions, edge_id,
+                            &SavedBackboneEdge::edge_id);
 }
 const SavedBackboneEdgeBundle* CoreView::backbone_edge_bundle(ObjectId edge_bundle_id) const {
   const auto position = state_.runtime_.backbone_index.edge_bundle_positions.find(edge_bundle_id);

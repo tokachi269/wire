@@ -118,6 +118,24 @@ EditResult<bool> CoreState::bind_backbone_node_path_point_index(ObjectId node_id
   return out;
 }
 
+void CoreState::rebuild_indexes() {
+  runtime_.connection_index = {};
+  runtime_.relation_index = {};
+  for (const Port& port : authoritative_.edit_state.ports.items()) {
+    index_add(runtime_.relation_index.ports_by_pole, port.owner_pole_id, port.id);
+  }
+  for (const Anchor& anchor : authoritative_.edit_state.anchors.items()) {
+    index_add(runtime_.relation_index.anchors_by_pole, anchor.owner_pole_id, anchor.id);
+  }
+  for (const Span& span : authoritative_.edit_state.spans.items()) {
+    add_span_to_index(span);
+  }
+  for (const Attachment& attachment : authoritative_.edit_state.attachments.items()) {
+    index_add(runtime_.relation_index.attachments_by_span, attachment.span_id, attachment.id);
+  }
+  rebuild_backbone_index();
+}
+
 void CoreState::rebuild_backbone_index() {
   BackboneIndex rebuilt{};
   const SavedBackboneGraph& graph = authoritative_.backbone;

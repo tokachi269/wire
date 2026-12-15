@@ -3909,7 +3909,52 @@ bool C909_kept_visual_parts_match_a_full_rebuild() {
 
 namespace {
 
-std::string derived_state_signature(const city::wire::CoreState& state) {
+std::string index_signature(const city::wire::CoreState& state) {
+  std::vector<std::string> rows;
+  const auto record = [&rows](const char* name,
+                              const std::unordered_map<city::wire::ObjectId,
+                                                       std::vector<city::wire::ObjectId>>& map) {
+    for (const auto& [key, values] : map) {
+      std::vector<city::wire::ObjectId> sorted = values;
+      std::sort(sorted.begin(), sorted.end());
+      std::string row = std::string(name) + ' ' + std::to_string(key);
+      for (city::wire::ObjectId value : sorted) row += ' ' + std::to_string(value);
+      rows.push_back(row);
+    }
+  };
+  const city::wire::ConnectionIndex& connections = state.view().connection_index();
+  record("spans_by_port", connections.spans_by_port);
+  record("spans_by_anchor", connections.spans_by_anchor);
+  const city::wire::RelationIndex& relations = state.view().relation_index();
+  record("ports_by_pole", relations.ports_by_pole);
+  record("anchors_by_pole", relations.anchors_by_pole);
+  record("spans_by_bundle", relations.spans_by_bundle);
+  record("attachments_by_span", relations.attachments_by_span);
+  const city::wire::BackboneIndex& backbone = state.view().backbone_index();
+  record("node_edges", backbone.node_edges);
+  record("edge_bundles", backbone.edge_bundles);
+  record("bundle_edge", backbone.bundle_edge);
+  record("edge_bundle_spans", backbone.edge_bundle_spans);
+  for (const auto& [pole_id, node_id] : backbone.pole_node) {
+    rows.push_back("pole_node " + std::to_string(pole_id) + ' ' + std::to_string(node_id));
+  }
+  for (const auto& [span_id, edge_bundle_id] : backbone.span_edge_bundle) {
+    rows.push_back("span_edge_bundle " + std::to_string(span_id) + ' ' +
+                   std::to_string(edge_bundle_id));
+  }
+  for (const auto& [node_id, position] : backbone.node_positions) {
+    rows.push_back("node_position " + std::to_string(node_id) + ' ' + std::to_string(position));
+  }
+  for (const auto& [edge_id, position] : backbone.edge_positions) {
+    rows.push_back("edge_position " + std::to_string(edge_id) + ' ' + std::to_string(position));
+  }
+  std::sort(rows.begin(), rows.end());
+  std::string out;
+  for (const std::string& row : rows) out += row + '\n';
+  return out;
+}
+
+std::string cache_signature(const city::wire::CoreState& state) {
   std::ostringstream out;
   out.precision(12);
   const city::wire::CacheState& caches = state.view().cache_state();
@@ -3983,6 +4028,10 @@ std::string derived_state_signature(const city::wire::CoreState& state) {
   return out.str();
 }
 
+std::string derived_state_signature(const city::wire::CoreState& state) {
+  return index_signature(state) + cache_signature(state);
+}
+
 } // namespace
 
 bool C910_a_rejected_edit_leaves_the_derived_caches_alone() {
@@ -3994,6 +4043,12 @@ bool C910_a_rejected_edit_leaves_the_derived_caches_alone() {
   WIRE_TEST_EXPECT(first.ok, first.error);
   WIRE_TEST_EXPECT_PRESENCE(!state.view().cache_state().curve_cache.by_span.empty(),
                             "the route cached no derived output to compare");
+
+  // An attachment so the rebuild of attachments_by_span is compared against
+  // something: a generate alone leaves that index empty.
+  WIRE_TEST_EXPECT(!first.value.generated_span_ids.empty(), "the route produced no span");
+  WIRE_TEST_EXPECT(state.AddAttachment(first.value.generated_span_ids.front(), 0.4).ok,
+                   "add an attachment");
 
   const std::string before = derived_state_signature(state);
 
@@ -4030,6 +4085,22 @@ bool C910_a_rejected_edit_leaves_the_derived_caches_alone() {
   // Edits that do reach the caches are undone the same way. These run on the
   // state itself so every writer the pipeline uses is exercised, and only the
   // caches are asked to come back: the rest of a trial is still copied.
+  // The indexes are handed to a trial the same way, and come back by being read
+  // out of the authoritative state again: that reading has to land on what the
+  // edits built up one at a time.
+  WIRE_TEST_EXPECT_PRESENCE(!state.view().relation_index().attachments_by_span.empty() &&
+                                !state.view().relation_index().ports_by_pole.empty() &&
+                                !state.view().relation_index().spans_by_bundle.empty() &&
+                                !state.view().connection_index().spans_by_port.empty() &&
+                                !state.view().backbone_index().node_edges.empty() &&
+                                !state.view().backbone_index().pole_node.empty(),
+                            "the route left one of the indexes empty, so a rebuild of it is "
+                            "compared against nothing");
+  city::wire::CoreState rebuilt = state;
+  city::wire::CoreStateTestHook::rebuild_indexes(rebuilt);
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(index_signature(rebuilt) == index_signature(state),
+                                    "rebuilt indexes differ from the ones the edits maintained");
+
   city::wire::CoreState probe = state;
   city::wire::CoreStateTestHook::begin_cache_rollback(probe);
   const city::wire::ObjectId shifted_pole = first.value.generated_pole_ids[2];
@@ -4039,13 +4110,11 @@ bool C910_a_rejected_edit_leaves_the_derived_caches_alone() {
   moved_to.position.y += 2.0;
   WIRE_TEST_EXPECT(probe.MovePole(shifted_pole, moved_to).ok, "move a pole");
   WIRE_TEST_EXPECT(probe.SetPoleTilt(shifted_pole, 3.0).ok, "tilt a pole");
-  WIRE_TEST_EXPECT_PRESENCE(derived_state_signature(probe) != before,
+  WIRE_TEST_EXPECT_PRESENCE(cache_signature(probe) != cache_signature(state),
                             "the edits wrote nothing to put back");
-  const std::vector<city::wire::ObjectId>& first_spans = first.value.generated_span_ids;
-  WIRE_TEST_EXPECT(!first_spans.empty(), "the route produced no span");
-  WIRE_TEST_EXPECT(probe.DeleteSpan(first_spans.back()).ok, "delete a span");
+  WIRE_TEST_EXPECT(probe.DeleteSpan(first.value.generated_span_ids.back()).ok, "delete a span");
   city::wire::CoreStateTestHook::undo_cache_rollback(probe);
-  WIRE_TEST_EXPECT_ORACLE(derived_state_signature(probe) == before,
+  WIRE_TEST_EXPECT_ORACLE(cache_signature(probe) == cache_signature(state),
                           "undoing the cache writes did not put the caches back");
 
   // The caches still carry a whole world: an accepted edit after the rejected

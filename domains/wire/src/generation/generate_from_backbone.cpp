@@ -48,13 +48,14 @@ EditResult<GenerateBundleFromPathResult> CoreState::GenerateFromBackboneSpec(con
   trial.authoritative_ = authoritative_;
   trial.session_ = session_;
   trial.debug_ = debug_;
-  trial.runtime_.connection_index = runtime_.connection_index;
-  trial.runtime_.relation_index = runtime_.relation_index;
-  trial.runtime_.backbone_index = runtime_.backbone_index;
   trial.runtime_.span_runtime_states = runtime_.span_runtime_states;
-  // The derived caches are handed over, not copied: they hold every span's
-  // samples, which is most of what copying the world costs. The trial keeps the
-  // share it overwrites, so a rejected edit still leaves them as they were.
+  // The derived caches and the indexes are handed over, not copied: between them
+  // they are most of what copying the world costs. The trial keeps the share of
+  // the caches it overwrites, and the indexes are read back out of the
+  // authoritative state, so a rejected edit still leaves both as they were.
+  trial.runtime_.connection_index = std::move(runtime_.connection_index);
+  trial.runtime_.relation_index = std::move(runtime_.relation_index);
+  trial.runtime_.backbone_index = std::move(runtime_.backbone_index);
   trial.runtime_.cache_state = std::move(runtime_.cache_state);
   trial.begin_cache_rollback();
   struct trial_caches {
@@ -67,6 +68,7 @@ EditResult<GenerateBundleFromPathResult> CoreState::GenerateFromBackboneSpec(con
       }
       trial->undo_cache_rollback();
       owner->runtime_.cache_state = std::move(trial->runtime_.cache_state);
+      owner->rebuild_indexes();
     }
   } caches{this, &trial};
   const double state_copy_ms =

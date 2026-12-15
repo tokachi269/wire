@@ -3907,4 +3907,158 @@ bool C909_kept_visual_parts_match_a_full_rebuild() {
   return true;
 }
 
+namespace {
+
+std::string derived_state_signature(const city::wire::CoreState& state) {
+  std::ostringstream out;
+  out.precision(12);
+  const city::wire::CacheState& caches = state.view().cache_state();
+  std::vector<std::string> rows;
+  for (const auto& [span_id, record] : caches.span_layout_cache.records_by_span) {
+    std::ostringstream row;
+    row << "layout " << span_id << ' ' << record.has_layout() << record.has_rule();
+    if (const city::wire::SpanLayoutEntry* entry = record.span_layout()) {
+      row << ' ' << entry->source_version << ' ' << entry->basis_length_m << ' '
+          << entry->effective_sag_ratio;
+    }
+    rows.push_back(row.str());
+  }
+  for (const auto& [span_id, entry] : caches.curve_cache.by_span) {
+    std::ostringstream row;
+    row << "curve " << span_id << ' ' << entry.source_version << ' '
+        << entry.detail.sample_points.size();
+    if (!entry.detail.sample_points.empty()) {
+      row << ' ' << entry.detail.sample_points.front().x << ','
+          << entry.detail.sample_points.front().z << ' '
+          << entry.detail.sample_points.back().x << ',' << entry.detail.sample_points.back().z;
+    }
+    rows.push_back(row.str());
+  }
+  for (const auto& [span_id, entry] : caches.bounds_cache.by_span) {
+    std::ostringstream row;
+    row << "bounds " << span_id << ' ' << entry.source_version << ' ' << entry.segments.size()
+        << ' ' << entry.whole.min.x << ',' << entry.whole.min.z << ' ' << entry.whole.max.x << ','
+        << entry.whole.max.z;
+    rows.push_back(row.str());
+  }
+  for (const auto& [span_id, entry] : caches.visual_cache.by_span) {
+    rows.push_back("visual " + std::to_string(span_id) + ' ' + std::to_string(entry.source_version));
+  }
+  for (const auto& [span_id, entry] : caches.render_cache.by_span) {
+    std::ostringstream row;
+    row << "render " << span_id << ' ' << entry.source_version << ' ' << entry.wire_radius_m;
+    rows.push_back(row.str());
+  }
+  for (const city::wire::VisualModelInstance& instance :
+       caches.visual_model_instance_cache.instances) {
+    std::ostringstream row;
+    row << "model " << instance.stable_key << ' ' << instance.owner_pole_id << ' '
+        << instance.model_key << ' ' << instance.content_version << ' '
+        << instance.world_transform.position.x << ',' << instance.world_transform.position.y << ','
+        << instance.world_transform.position.z;
+    rows.push_back(row.str());
+  }
+  for (const auto& [pole_id, decoration] : caches.visual_model_instance_cache.pole_decorations) {
+    rows.push_back("decoration " + std::to_string(pole_id) + ' ' +
+                   std::to_string(decoration.assembly_id));
+  }
+  for (const city::wire::VisualCurvePart& part : caches.visual_curve_part_cache.parts) {
+    rows.push_back("part " + visual_part_signature(part));
+  }
+  for (const auto& [key, decision] : caches.span_layout_cache.support_groups.decision.by_key) {
+    rows.push_back("group " + std::to_string(key.owner_pole_id) + ' ' +
+                   std::to_string(key.support_group_id) + ' ' +
+                   std::to_string(static_cast<int>(decision.chosen_side)) + ' ' +
+                   std::to_string(static_cast<int>(decision.origin)));
+  }
+  for (const auto& [key, placement] : caches.span_layout_cache.support_groups.placement.by_key) {
+    std::ostringstream row;
+    row << "placement " << key.owner_pole_id << ' ' << key.support_group_id << ' '
+        << placement.attachment_worlds.size() << ' ' << placement.mount_world.x << ','
+        << placement.mount_world.z;
+    rows.push_back(row.str());
+  }
+  std::sort(rows.begin(), rows.end());
+  for (const std::string& row : rows) out << row << '\n';
+  return out.str();
+}
+
+} // namespace
+
+bool C910_a_rejected_edit_leaves_the_derived_caches_alone() {
+  city::wire::CoreState state;
+  auto spec = hv_poly3_req(state);
+  spec.path.polyline = {{0, 0, 0}, {30, 0, 0}, {60, 0, 0}, {90, 6, 0}};
+  helpers::add_backbone_bundle(spec, city::wire::BundleKind::kLowVoltage);
+  const auto first = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  WIRE_TEST_EXPECT_PRESENCE(!state.view().cache_state().curve_cache.by_span.empty(),
+                            "the route cached no derived output to compare");
+
+  const std::string before = derived_state_signature(state);
+
+  // Fails while the route is being checked, before anything is written.
+  auto early = spec;
+  early.path.polyline = {{0, 0, 0}};
+  const auto early_out = state.GenerateFromBackboneSpec(early);
+  WIRE_TEST_EXPECT_PRESENCE(!early_out.ok, "a one point path was accepted");
+  WIRE_TEST_EXPECT_ORACLE(derived_state_signature(state) == before,
+                          "a rejected one point path changed the derived caches");
+
+  // Fails deep in the emit, after spans and their caches have been written.
+  auto repeated = spec;
+  repeated.path.node_specs.clear();
+  for (std::size_t i = 0; i < first.value.generated_pole_ids.size(); ++i) {
+    repeated.path.node_specs.push_back(pole_spec(i, first.value.generated_pole_ids[i]));
+  }
+  const auto repeated_out = state.GenerateFromBackboneSpec(repeated);
+  WIRE_TEST_EXPECT_PRESENCE(!repeated_out.ok, "the same route was accepted twice");
+  WIRE_TEST_EXPECT_ORACLE(derived_state_signature(state) == before,
+                          "a rejected repeat of the route changed the derived caches: " +
+                              repeated_out.error);
+
+  // Fails where a reused support was not named, again after the emit started.
+  auto unnamed = spec;
+  unnamed.path.polyline = {{90, 6, 0}, {120, 6, 0}};
+  const auto unnamed_out = state.GenerateFromBackboneSpec(unnamed);
+  if (!unnamed_out.ok) {
+    WIRE_TEST_EXPECT_ORACLE(derived_state_signature(state) == before,
+                            "a rejected extension changed the derived caches: " +
+                                unnamed_out.error);
+  }
+
+  // Edits that do reach the caches are undone the same way. These run on the
+  // state itself so every writer the pipeline uses is exercised, and only the
+  // caches are asked to come back: the rest of a trial is still copied.
+  city::wire::CoreState probe = state;
+  city::wire::CoreStateTestHook::begin_cache_rollback(probe);
+  const city::wire::ObjectId shifted_pole = first.value.generated_pole_ids[2];
+  const city::wire::Pole* shifted = probe.view().poles().find(shifted_pole);
+  WIRE_TEST_EXPECT(shifted != nullptr, "shifted pole missing");
+  city::wire::Transformd moved_to = shifted->world_transform;
+  moved_to.position.y += 2.0;
+  WIRE_TEST_EXPECT(probe.MovePole(shifted_pole, moved_to).ok, "move a pole");
+  WIRE_TEST_EXPECT(probe.SetPoleTilt(shifted_pole, 3.0).ok, "tilt a pole");
+  WIRE_TEST_EXPECT_PRESENCE(derived_state_signature(probe) != before,
+                            "the edits wrote nothing to put back");
+  const std::vector<city::wire::ObjectId>& first_spans = first.value.generated_span_ids;
+  WIRE_TEST_EXPECT(!first_spans.empty(), "the route produced no span");
+  WIRE_TEST_EXPECT(probe.DeleteSpan(first_spans.back()).ok, "delete a span");
+  city::wire::CoreStateTestHook::undo_cache_rollback(probe);
+  WIRE_TEST_EXPECT_ORACLE(derived_state_signature(probe) == before,
+                          "undoing the cache writes did not put the caches back");
+
+  // The caches still carry a whole world: an accepted edit after the rejected
+  // ones has to land on what was there, not on a half restored cache.
+  const city::wire::ObjectId middle = first.value.generated_pole_ids[1];
+  const city::wire::Pole* middle_pole = state.view().poles().find(middle);
+  WIRE_TEST_EXPECT(middle_pole != nullptr, "middle pole missing");
+  const auto branch = state.GenerateFromBackboneSpec(
+      hv_branch_req(state, middle, middle_pole->world_transform.position));
+  WIRE_TEST_EXPECT(branch.ok, branch.error);
+  std::string why{};
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(visual_parts_match_full_rebuild(state, &why), why);
+  return true;
+}
+
 } // namespace backbone_tests

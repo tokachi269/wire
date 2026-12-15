@@ -1489,6 +1489,9 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C909_kept_visual_parts_match_a_full_rebuild",
                          "Visual curve parts kept across edits say what drawing every span would say",
                          "Invariant", false, C909_kept_visual_parts_match_a_full_rebuild);
+  test_registry::AddTest(tests, "C910_a_rejected_edit_leaves_the_derived_caches_alone",
+                         "A rejected edit leaves every derived cache as it found it",
+                         "Invariant", false, C910_a_rejected_edit_leaves_the_derived_caches_alone);
   test_registry::AddTest(tests, "C904_saved_line_intervals_take_priority_over_automatic_fittings",
                          "Hidden or replaced cable intervals exclude overlapping derived models on the same carrier",
                          "Invariant", false, C904_saved_line_intervals_take_priority_over_automatic_fittings);

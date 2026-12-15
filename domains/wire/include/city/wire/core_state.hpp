@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -189,6 +190,11 @@ private:
   void cache_span_render(ObjectId span_id, SpanRenderCacheEntry render);
   void cache_visual_curve_parts(VisualCurvePartCache visual_curves);
   void cache_visual_model_instances(VisualModelInstanceCache model_instances);
+  // Starts keeping what a rejected edit would have to put back, so the caches
+  // can be handed to a trial instead of copied into it.
+  void begin_cache_rollback();
+  // Puts back everything recorded since, newest write first.
+  void undo_cache_rollback();
   // Replaces only the named spans' and nodes' share of the visual curve parts.
   // A run that rebuilt those alone leaves the rest of the world's parts
   // standing instead of handing back a freshly assembled copy of all of them.
@@ -343,6 +349,13 @@ private:
   CoreStateRuntimeStorage runtime_{};
   CoreStateSessionStorage session_{};
   CoreStateDebugStorage debug_{};
+  std::optional<CacheRollback> cache_rollback_{};
+
+  void record_span_caches(ObjectId span_id);
+  void record_support_groups();
+  void record_visual_parts(const std::unordered_set<ObjectId>& changed_spans,
+                           const std::unordered_set<ObjectId>& affected_nodes);
+  void record_model_instances(const std::unordered_set<ObjectId>& pole_ids);
 };
 
 } // namespace city::wire

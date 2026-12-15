@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "city/wire/core_authoritative_types.hpp"
@@ -45,6 +47,37 @@ struct CoreStateRuntimeStorage {
   BackboneIndex backbone_index{};
   std::unordered_map<ObjectId, SpanRuntimeState> span_runtime_states{};
   CacheState cache_state{};
+};
+
+// What a trial has to put back if its edit is rejected. A trial is handed the
+// derived caches instead of a copy of them, because they hold every span's
+// samples and copying them costs more than the rest of the world together; this
+// keeps the share the edit overwrote, so a rejected edit still changes nothing.
+struct CacheRollback {
+  struct SpanEntries {
+    std::optional<SpanLayoutCacheRecord> layout{};
+    std::optional<CurveCacheEntry> curve{};
+    std::optional<BoundsCacheEntry> bounds{};
+    std::optional<SpanVisualCacheEntry> visual{};
+    std::optional<SpanRenderCacheEntry> render{};
+  };
+  // Empty scopes mean the write replaced every part, so the share is the lot.
+  struct VisualPartStep {
+    std::unordered_set<ObjectId> changed_spans{};
+    std::unordered_set<ObjectId> affected_nodes{};
+    VisualCurvePartCache share{};
+  };
+  struct ModelStep {
+    std::unordered_set<ObjectId> pole_ids{};
+    VisualModelInstanceCache share{};
+  };
+
+  std::unordered_map<ObjectId, SpanEntries> spans{};
+  std::optional<SupportGroupCache> support_groups{};
+  // Each write to a whole cache is undone in turn, newest first, so overlapping
+  // writes put back exactly what each of them found.
+  std::vector<VisualPartStep> visual_parts{};
+  std::vector<ModelStep> models{};
 };
 
 struct CoreStateSessionStorage {

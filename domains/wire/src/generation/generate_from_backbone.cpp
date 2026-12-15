@@ -43,7 +43,32 @@ EditResult<GenerateBundleFromPathResult> CoreState::GenerateFromBackboneSpec(con
   }
   const auto total_started = std::chrono::steady_clock::now();
   const auto copy_started = std::chrono::steady_clock::now();
-  CoreState trial = *this;
+  CoreState trial;
+  trial.identity_ = identity_;
+  trial.authoritative_ = authoritative_;
+  trial.session_ = session_;
+  trial.debug_ = debug_;
+  trial.runtime_.connection_index = runtime_.connection_index;
+  trial.runtime_.relation_index = runtime_.relation_index;
+  trial.runtime_.backbone_index = runtime_.backbone_index;
+  trial.runtime_.span_runtime_states = runtime_.span_runtime_states;
+  // The derived caches are handed over, not copied: they hold every span's
+  // samples, which is most of what copying the world costs. The trial keeps the
+  // share it overwrites, so a rejected edit still leaves them as they were.
+  trial.runtime_.cache_state = std::move(runtime_.cache_state);
+  trial.begin_cache_rollback();
+  struct trial_caches {
+    CoreState* owner;
+    CoreState* trial;
+    bool committed = false;
+    ~trial_caches() {
+      if (committed) {
+        return;
+      }
+      trial->undo_cache_rollback();
+      owner->runtime_.cache_state = std::move(trial->runtime_.cache_state);
+    }
+  } caches{this, &trial};
   const double state_copy_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - copy_started).count();
   generation::backbone::pipeline pipeline(trial, spec);
@@ -91,6 +116,8 @@ EditResult<GenerateBundleFromPathResult> CoreState::GenerateFromBackboneSpec(con
     out.value.timing.total_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - total_started).count();
     trial.debug_.last_generation_timing = out.value.timing;
+    trial.cache_rollback_.reset();
+    caches.committed = true;
     identity_ = std::move(trial.identity_);
     authoritative_ = std::move(trial.authoritative_);
     runtime_ = std::move(trial.runtime_);

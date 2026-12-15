@@ -626,6 +626,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C907 | Behavior | Invariant | 触れた電柱だけモデルを作り直しても、保持しているモデルインスタンスが全電柱を派生し直した結果と一致する。経路追加・分岐・移動・傾き・Span削除・Pole削除・退役のいずれの後でも一致し、離れた電柱のモデルは書き換わらない | `derived_equality` `differential` `presence` | 範囲外の電柱に古いモデルが残る、または範囲の取り違えでモデルが消える回帰を検出する |
 | C908 | Behavior | Invariant | 1回の設置が読む行バインディング数が、経路の長さに関係なく同じであること | `oracle` `presence` | 設置のたびに重くなる回帰（派生範囲が世界全体へ広がる変更）を検出する |
 | C909 | Behavior | Invariant | 触れた範囲だけ描き直しても、保持しているvisual curve partが全Spanを描き直した結果と一致する。分岐・移動・傾き・Span削除のいずれの後でも一致し、離れた電柱のpartは描き直されない | `derived_equality` `differential` `presence` | 範囲外に古いpartが残る、または範囲の取り違えでpartが消える回帰を検出する |
+| C910 | Behavior | Invariant | 却下された編集が派生キャッシュを一切変えない。検査段階での失敗でも、Spanとキャッシュを書いた後の失敗でも、layout・curve・bounds・visual・render・visual part・モデルインスタンス・support groupのすべてが元のまま | `oracle` `presence` `derived_equality` | 試行コピーをやめた分の巻き戻し漏れを検出する |
 | C836 | Behavior | Invariant | 操作×状態表の各確定セルを実際の正本状態から分類し、各Observation tokenへその操作結果の独立した証拠を結び付けて実行する | `oracle` `presence` `anchor` | テストケース内の別cellやObserve自体の検証条件で未検証cellをcoverage済みにする、または接続状態だけ正しく派生frameが分裂する回帰を防ぐ |
 
 ## 廃止済み旧pipeline検査

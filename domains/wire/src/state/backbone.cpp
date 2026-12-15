@@ -51,6 +51,7 @@ void CoreState::cache_support_group(SupportGroupDecision decision, LoweredSuppor
   if (key.owner_pole_id == kInvalidObjectId || key.support_group_id < 0) {
     return;
   }
+  record_support_groups();
   runtime_.cache_state.span_layout_cache.support_groups.decision.by_key[key] = decision;
   const LoweredSupportGroupPlacement incoming = placement;
   auto [it, inserted] =

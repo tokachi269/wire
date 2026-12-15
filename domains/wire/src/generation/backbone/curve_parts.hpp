@@ -10,6 +10,11 @@ namespace city::wire::generation::backbone {
     const CoreState& state, const layout& made, const std::vector<ObjectId>& scope_span_ids = {},
     const curve* built_curves = nullptr, VisualCurvePartScope* scope = nullptr);
 
+// The share of a cache that belongs to the named spans and nodes, in part order.
+[[nodiscard]] VisualCurvePartCache affected_visual_parts(
+    VisualCurvePartCache cache, const std::unordered_set<ObjectId>& changed_spans,
+    const std::unordered_set<ObjectId>& affected_nodes);
+
 // Takes over the named spans' and nodes' share from a run that rebuilt only
 // those, and leaves every other part in the cache standing.
 void replace_affected_visual_parts(VisualCurvePartCache* cache,

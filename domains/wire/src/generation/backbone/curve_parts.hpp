@@ -2,10 +2,19 @@
 
 #include "pipeline.hpp"
 
+#include <unordered_set>
+
 namespace city::wire::generation::backbone {
 
 [[nodiscard]] EditResult<VisualCurvePartCache> make_visual_curve_parts(
     const CoreState& state, const layout& made, const std::vector<ObjectId>& scope_span_ids = {},
-    const curve* built_curves = nullptr);
+    const curve* built_curves = nullptr, VisualCurvePartScope* scope = nullptr);
+
+// Takes over the named spans' and nodes' share from a run that rebuilt only
+// those, and leaves every other part in the cache standing.
+void replace_affected_visual_parts(VisualCurvePartCache* cache,
+                                   const std::unordered_set<ObjectId>& changed_spans,
+                                   const std::unordered_set<ObjectId>& affected_nodes,
+                                   VisualCurvePartCache rebuilt);
 
 } // namespace city::wire::generation::backbone

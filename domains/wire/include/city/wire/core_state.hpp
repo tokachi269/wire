@@ -189,6 +189,12 @@ private:
   void cache_span_render(ObjectId span_id, SpanRenderCacheEntry render);
   void cache_visual_curve_parts(VisualCurvePartCache visual_curves);
   void cache_visual_model_instances(VisualModelInstanceCache model_instances);
+  // Replaces only the named spans' and nodes' share of the visual curve parts.
+  // A run that rebuilt those alone leaves the rest of the world's parts
+  // standing instead of handing back a freshly assembled copy of all of them.
+  void merge_visual_curve_parts(const std::unordered_set<ObjectId>& changed_spans,
+                                const std::unordered_set<ObjectId>& affected_nodes,
+                                VisualCurvePartCache parts);
   // Replaces only the named poles' share of the model instances. Each instance
   // belongs to one Pole, so an edit that touched a few poles leaves the rest of
   // the world's instances standing instead of deriving them again.

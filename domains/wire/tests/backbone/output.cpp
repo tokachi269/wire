@@ -16,8 +16,10 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <sstream>
@@ -3784,6 +3786,124 @@ bool C896_visual_curve_semantics_are_stable_without_asset_catalog_knowledge() {
                             "Core did not resolve the helix geometry radius");
   }
   WIRE_TEST_EXPECT_PRESENCE(saw_helix, "optical fixture did not emit a helix axis");
+  return true;
+}
+
+namespace {
+
+std::string visual_part_signature(const city::wire::VisualCurvePart& part) {
+  std::ostringstream out;
+  out << static_cast<int>(part.kind) << ':' << part.source_span_id << ':' << part.source_node_id
+      << ':' << part.source_bundle_id << ':' << part.bundle_template_id << ':' << part.lane_index
+      << ':' << part.has_section_key << ':' << part.section_key.logical_span_id << ':'
+      << part.section_key.instance_index << ':' << part.samples.size();
+  if (!part.samples.empty()) {
+    out.precision(9);
+    out << ':' << part.samples.front().x << ',' << part.samples.front().y << ','
+        << part.samples.front().z << ':' << part.samples.back().x << ',' << part.samples.back().y
+        << ',' << part.samples.back().z;
+  }
+  return out.str();
+}
+
+std::vector<std::string> visual_part_signatures(const city::wire::VisualCurvePartCache& cache) {
+  std::vector<std::string> out;
+  out.reserve(cache.parts.size());
+  for (const city::wire::VisualCurvePart& part : cache.parts) {
+    out.push_back(visual_part_signature(part));
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+bool visual_parts_match_full_rebuild(city::wire::CoreState& state, std::string* why) {
+  const city::wire::EditResult<city::wire::VisualCurvePartCache> rebuilt =
+      city::wire::generation::backbone::make_visual_curve_parts(state, {});
+  if (!rebuilt.ok) {
+    *why = rebuilt.error;
+    return false;
+  }
+  const std::vector<std::string> kept =
+      visual_part_signatures(state.view().visual_curve_parts());
+  const std::vector<std::string> expected = visual_part_signatures(rebuilt.value);
+  if (kept == expected) {
+    return true;
+  }
+  std::ostringstream out;
+  out << "part count " << kept.size() << " against a rebuild's " << expected.size();
+  std::vector<std::string> extra;
+  std::set_difference(kept.begin(), kept.end(), expected.begin(), expected.end(),
+                      std::back_inserter(extra));
+  std::vector<std::string> missing;
+  std::set_difference(expected.begin(), expected.end(), kept.begin(), kept.end(),
+                      std::back_inserter(missing));
+  for (std::size_t i = 0; i < extra.size() && i < 4; ++i) out << " extra=" << extra[i];
+  for (std::size_t i = 0; i < missing.size() && i < 4; ++i) out << " missing=" << missing[i];
+  *why = out.str();
+  return false;
+}
+
+} // namespace
+
+bool C909_kept_visual_parts_match_a_full_rebuild() {
+  city::wire::CoreState state;
+  auto spec = hv_poly3_req(state);
+  spec.path.polyline = {{0, 0, 0}, {30, 0, 0}, {60, 0, 0}, {90, 6, 0}};
+  helpers::add_backbone_bundle(spec, city::wire::BundleKind::kLowVoltage);
+
+  std::string why{};
+  const auto first = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  WIRE_TEST_EXPECT_PRESENCE(!state.view().visual_curve_parts().parts.empty(),
+                            "the route drew no parts to compare");
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(visual_parts_match_full_rebuild(state, &why), why);
+
+  // A pole away from the next edit keeps the parts the first route drew.
+  const city::wire::ObjectId far_pole = first.value.generated_pole_ids.front();
+  const city::wire::Pole* far = state.view().poles().find(far_pole);
+  WIRE_TEST_EXPECT(far != nullptr, "far pole missing");
+  const auto far_node_it = state.view().backbone_index().pole_node.find(far_pole);
+  WIRE_TEST_EXPECT(far_node_it != state.view().backbone_index().pole_node.end(),
+                   "far node missing");
+  const city::wire::ObjectId far_node = far_node_it->second;
+  std::vector<std::string> far_before;
+  for (const city::wire::VisualCurvePart& part : state.view().visual_curve_parts().parts) {
+    if (part.source_node_id == far_node) far_before.push_back(visual_part_signature(part));
+  }
+  std::sort(far_before.begin(), far_before.end());
+
+  const city::wire::ObjectId middle = first.value.generated_pole_ids[1];
+  const city::wire::Pole* middle_pole = state.view().poles().find(middle);
+  WIRE_TEST_EXPECT(middle_pole != nullptr, "middle pole missing");
+  const auto branch = state.GenerateFromBackboneSpec(
+      hv_branch_req(state, middle, middle_pole->world_transform.position));
+  WIRE_TEST_EXPECT(branch.ok, branch.error);
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(visual_parts_match_full_rebuild(state, &why), why);
+
+  std::vector<std::string> far_after;
+  for (const city::wire::VisualCurvePart& part : state.view().visual_curve_parts().parts) {
+    if (part.source_node_id == far_node) far_after.push_back(visual_part_signature(part));
+  }
+  std::sort(far_after.begin(), far_after.end());
+  WIRE_TEST_EXPECT_DIFFERENTIAL(far_after == far_before,
+                                "an edit elsewhere redrew an untouched pole's parts");
+
+  const city::wire::ObjectId moved = first.value.generated_pole_ids[2];
+  const city::wire::Pole* moved_pole = state.view().poles().find(moved);
+  WIRE_TEST_EXPECT(moved_pole != nullptr, "moved pole missing");
+  city::wire::Transformd shifted = moved_pole->world_transform;
+  shifted.position.y += 2.5;
+  WIRE_TEST_EXPECT(state.MovePole(moved, shifted).ok, "move a pole");
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(visual_parts_match_full_rebuild(state, &why), why);
+
+  WIRE_TEST_EXPECT(state.SetPoleTilt(middle, 4.0).ok, "tilt a pole");
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(visual_parts_match_full_rebuild(state, &why), why);
+
+  const std::vector<city::wire::ObjectId>& branch_spans = branch.value.generated_span_ids;
+  WIRE_TEST_EXPECT(!branch_spans.empty(), "branch produced no span");
+  const auto dropped = state.DeleteSpan(branch_spans.front());
+  WIRE_TEST_EXPECT(dropped.ok, dropped.error);
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(visual_parts_match_full_rebuild(state, &why), why);
   return true;
 }
 

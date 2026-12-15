@@ -1,5 +1,6 @@
 #include "city/wire/core_state.hpp"
 #include "city/wire/core_view.hpp"
+#include "../generation/backbone/curve_parts.hpp"
 #include "../generation/backbone/out.hpp"
 #include <algorithm>
 #include <chrono>
@@ -444,6 +445,14 @@ void CoreState::cache_visual_curve_parts(VisualCurvePartCache visual_curves) {
 
 void CoreState::cache_visual_model_instances(VisualModelInstanceCache model_instances) {
   runtime_.cache_state.visual_model_instance_cache = std::move(model_instances);
+}
+
+void CoreState::merge_visual_curve_parts(const std::unordered_set<ObjectId>& changed_spans,
+                                         const std::unordered_set<ObjectId>& affected_nodes,
+                                         VisualCurvePartCache parts) {
+  generation::backbone::replace_affected_visual_parts(
+      &runtime_.cache_state.visual_curve_part_cache, changed_spans, affected_nodes,
+      std::move(parts));
 }
 
 void CoreState::cache_visual_model_instances_for_poles(

@@ -4871,8 +4871,8 @@ EditResult<geom> pipeline::make(const layout& made) const {
   for (const SpanLayoutEntry& entry : made.entries) {
     visual_scope_span_ids.push_back(entry.span_id);
   }
-  EditResult<VisualCurvePartCache> visual_curves =
-      make_visual_curve_parts(state_, made, visual_scope_span_ids, &out.value.curves);
+  EditResult<VisualCurvePartCache> visual_curves = make_visual_curve_parts(
+      state_, made, visual_scope_span_ids, &out.value.curves, &out.value.visual_scope);
   if (!visual_curves.ok) {
     out.error = visual_curves.error;
     return out;
@@ -4962,7 +4962,13 @@ void pipeline::save(geom made) {
   for (auto& item : made.boxes.data) {
     state_.cache_span_bounds(item.first, std::move(item.second));
   }
-  state_.cache_visual_curve_parts(std::move(made.visual_curves));
+  if (made.visual_scope.changed_spans.empty()) {
+    state_.cache_visual_curve_parts(std::move(made.visual_curves));
+    return;
+  }
+  state_.merge_visual_curve_parts(made.visual_scope.changed_spans,
+                                  made.visual_scope.affected_nodes,
+                                  std::move(made.visual_curves));
 }
 
 void pipeline::save(draw made) {

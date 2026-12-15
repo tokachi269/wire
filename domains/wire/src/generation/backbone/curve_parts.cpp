@@ -1549,6 +1549,47 @@ void sort_visual_parts(VisualCurvePartCache* cache) {
   std::sort(cache->parts.begin(), cache->parts.end(), visual_part_less);
 }
 
+bool visual_part_touches(const VisualCurvePart& part,
+                         const std::unordered_set<ObjectId>& changed_spans,
+                         const std::unordered_set<ObjectId>& affected_nodes) {
+  if (part.source_span_id != kInvalidObjectId && changed_spans.contains(part.source_span_id)) {
+    return true;
+  }
+  if (part.has_section_key && changed_spans.contains(part.section_key.logical_span_id)) {
+    return true;
+  }
+  return part.source_node_id != kInvalidObjectId && affected_nodes.contains(part.source_node_id);
+}
+
+bool visual_diagnostic_touches(const VisualCurveDiagnostic& diagnostic,
+                               const std::unordered_set<ObjectId>& changed_spans,
+                               const std::unordered_set<ObjectId>& affected_nodes) {
+  return (diagnostic.source_span_id != kInvalidObjectId &&
+          changed_spans.contains(diagnostic.source_span_id)) ||
+         (diagnostic.source_node_id != kInvalidObjectId &&
+          affected_nodes.contains(diagnostic.source_node_id));
+}
+
+VisualCurvePartCache affected_visual_share(VisualCurvePartCache rebuilt,
+                                          const std::unordered_set<ObjectId>& changed_spans,
+                                          const std::unordered_set<ObjectId>& affected_nodes) {
+  rebuilt.parts.erase(std::remove_if(rebuilt.parts.begin(), rebuilt.parts.end(),
+                                     [&](const VisualCurvePart& part) {
+                                       return !visual_part_touches(part, changed_spans,
+                                                                   affected_nodes);
+                                     }),
+                      rebuilt.parts.end());
+  rebuilt.diagnostics.erase(
+      std::remove_if(rebuilt.diagnostics.begin(), rebuilt.diagnostics.end(),
+                     [&](const VisualCurveDiagnostic& diagnostic) {
+                       return !visual_diagnostic_touches(diagnostic, changed_spans,
+                                                         affected_nodes);
+                     }),
+      rebuilt.diagnostics.end());
+  sort_visual_parts(&rebuilt);
+  return rebuilt;
+}
+
 VisualCurvePartCache merge_visual_changes(const CoreState& state, VisualCurvePartCache rebuilt,
                                           const std::unordered_set<ObjectId>& changed_spans,
                                           const std::unordered_set<ObjectId>& affected_nodes) {
@@ -1556,52 +1597,10 @@ VisualCurvePartCache merge_visual_changes(const CoreState& state, VisualCurvePar
     sort_visual_parts(&rebuilt);
     return rebuilt;
   }
-  const auto part_is_affected = [&](const VisualCurvePart& part) {
-    if (part.source_span_id != kInvalidObjectId &&
-        changed_spans.contains(part.source_span_id)) {
-      return true;
-    }
-    if (part.has_section_key &&
-        changed_spans.contains(part.section_key.logical_span_id)) {
-      return true;
-    }
-    return part.source_node_id != kInvalidObjectId &&
-           affected_nodes.contains(part.source_node_id);
-  };
-  rebuilt.parts.erase(
-      std::remove_if(rebuilt.parts.begin(), rebuilt.parts.end(),
-                     [&](const VisualCurvePart& part) {
-                       return !part_is_affected(part);
-                     }),
-      rebuilt.parts.end());
   VisualCurvePartCache merged = state.view().visual_curve_parts();
-  merged.parts.erase(
-      std::remove_if(merged.parts.begin(), merged.parts.end(), part_is_affected),
-      merged.parts.end());
-  merged.parts.insert(merged.parts.end(), std::make_move_iterator(rebuilt.parts.begin()),
-                      std::make_move_iterator(rebuilt.parts.end()));
-  const auto diagnostic_is_affected = [&](const VisualCurveDiagnostic& diagnostic) {
-    return (diagnostic.source_span_id != kInvalidObjectId &&
-            changed_spans.contains(diagnostic.source_span_id)) ||
-           (diagnostic.source_node_id != kInvalidObjectId &&
-            affected_nodes.contains(diagnostic.source_node_id));
-  };
-  rebuilt.diagnostics.erase(
-      std::remove_if(rebuilt.diagnostics.begin(), rebuilt.diagnostics.end(),
-                     [&](const VisualCurveDiagnostic& diagnostic) {
-                       return !diagnostic_is_affected(diagnostic);
-                     }),
-      rebuilt.diagnostics.end());
-  merged.diagnostics.erase(
-      std::remove_if(merged.diagnostics.begin(), merged.diagnostics.end(),
-                     diagnostic_is_affected),
-      merged.diagnostics.end());
-  merged.diagnostics.insert(
-      merged.diagnostics.end(),
-      std::make_move_iterator(rebuilt.diagnostics.begin()),
-      std::make_move_iterator(rebuilt.diagnostics.end()));
-  merged.stats = rebuilt.stats;
-  sort_visual_parts(&merged);
+  replace_affected_visual_parts(
+      &merged, changed_spans, affected_nodes,
+      affected_visual_share(std::move(rebuilt), changed_spans, affected_nodes));
   return merged;
 }
 
@@ -1609,7 +1608,8 @@ VisualCurvePartCache merge_visual_changes(const CoreState& state, VisualCurvePar
 
 EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state, const layout& made,
                                                          const std::vector<ObjectId>& scope_span_ids,
-                                                         const curve* built_curves) {
+                                                         const curve* built_curves,
+                                                         VisualCurvePartScope* scope) {
   EditResult<VisualCurvePartCache> result{};
   const layout merged_layout = merged_visual_curve_layouts(state, made);
   auto changed_spans = span_set_from(scope_span_ids);
@@ -2323,6 +2323,15 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
     emitted_jumper_ports.push_back(peer->port_id);
   }
   if (!changed_spans.empty()) {
+    if (scope != nullptr) {
+      // The caller puts this share into the cache itself, so the run does not
+      // copy and re-sort every part in the world to hand one back.
+      scope->changed_spans = changed_spans;
+      scope->affected_nodes = affected_nodes;
+      result.value = affected_visual_share(std::move(out), changed_spans, affected_nodes);
+      result.ok = true;
+      return result;
+    }
     result.value = merge_visual_changes(
         state, std::move(out), changed_spans, affected_nodes);
     result.ok = true;
@@ -2332,6 +2341,40 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
   result.value = std::move(out);
   result.ok = true;
   return result;
+}
+
+void replace_affected_visual_parts(VisualCurvePartCache* cache,
+                                   const std::unordered_set<ObjectId>& changed_spans,
+                                   const std::unordered_set<ObjectId>& affected_nodes,
+                                   VisualCurvePartCache rebuilt) {
+  if (cache == nullptr) {
+    return;
+  }
+  cache->parts.erase(std::remove_if(cache->parts.begin(), cache->parts.end(),
+                                    [&](const VisualCurvePart& part) {
+                                      return visual_part_touches(part, changed_spans,
+                                                                 affected_nodes);
+                                    }),
+                     cache->parts.end());
+  const std::size_t boundary = cache->parts.size();
+  cache->parts.insert(cache->parts.end(), std::make_move_iterator(rebuilt.parts.begin()),
+                      std::make_move_iterator(rebuilt.parts.end()));
+  // Both halves already run in part order, so one merge leaves the viewer a
+  // sorted list without sorting every part in the world again.
+  std::inplace_merge(cache->parts.begin(),
+                     cache->parts.begin() + static_cast<std::ptrdiff_t>(boundary),
+                     cache->parts.end(), visual_part_less);
+  cache->diagnostics.erase(
+      std::remove_if(cache->diagnostics.begin(), cache->diagnostics.end(),
+                     [&](const VisualCurveDiagnostic& diagnostic) {
+                       return visual_diagnostic_touches(diagnostic, changed_spans,
+                                                        affected_nodes);
+                     }),
+      cache->diagnostics.end());
+  cache->diagnostics.insert(cache->diagnostics.end(),
+                            std::make_move_iterator(rebuilt.diagnostics.begin()),
+                            std::make_move_iterator(rebuilt.diagnostics.end()));
+  cache->stats = rebuilt.stats;
 }
 
 } // namespace city::wire::generation::backbone

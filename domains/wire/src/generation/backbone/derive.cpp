@@ -412,10 +412,11 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
   // fitting ended up, so it cannot be drawn against an older placement.
   cache_visual_model_instances_for_poles(model_scope, std::move(model_instances.value));
   VisualCurvePartCache rebuilt_visual_curves{};
+  generation::backbone::VisualCurvePartScope rebuilt_visual_scope{};
   bool has_rebuilt_visual_curves = false;
   if (plan.kind == UpdateKind::kReposition || plan.kind == UpdateKind::kReshape) {
-    EditResult<VisualCurvePartCache> visual_curves =
-        generation::backbone::make_visual_curve_parts(*this, {}, plan.affected.spans);
+    EditResult<VisualCurvePartCache> visual_curves = generation::backbone::make_visual_curve_parts(
+        *this, {}, plan.affected.spans, nullptr, &rebuilt_visual_scope);
     if (!visual_curves.ok) {
       timing.total_ms =
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
@@ -427,7 +428,13 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
     has_rebuilt_visual_curves = true;
   }
   if (has_rebuilt_visual_curves) {
-    cache_visual_curve_parts(std::move(rebuilt_visual_curves));
+    if (rebuilt_visual_scope.changed_spans.empty()) {
+      cache_visual_curve_parts(std::move(rebuilt_visual_curves));
+    } else {
+      merge_visual_curve_parts(rebuilt_visual_scope.changed_spans,
+                               rebuilt_visual_scope.affected_nodes,
+                               std::move(rebuilt_visual_curves));
+    }
   }
   timing.total_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();

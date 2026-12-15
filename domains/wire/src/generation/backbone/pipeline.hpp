@@ -193,10 +193,18 @@ struct bounds {
   std::vector<std::pair<ObjectId, BoundsCacheEntry>> data{};
 };
 
+// The spans and nodes a run rebuilt the visual parts for. A caller that asks
+// for it is handed only that share, and puts it into the cache itself.
+struct VisualCurvePartScope {
+  std::unordered_set<ObjectId> changed_spans{};
+  std::unordered_set<ObjectId> affected_nodes{};
+};
+
 struct geom {
   curve curves{};
   bounds boxes{};
   VisualCurvePartCache visual_curves{};
+  VisualCurvePartScope visual_scope{};
 };
 
 struct draw {

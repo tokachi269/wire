@@ -38,6 +38,16 @@ import type {
 } from "../model";
 import type { RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
 import type { RoadIntervalPreview } from "./wasm";
+import {
+  decodeBackboneEdges,
+  decodePoles,
+  decodePorts,
+  decodeSpans,
+  decodeSupportNodes,
+  decodeVisualModels,
+  decodeVisualParts
+} from "./visual_scene";
+
 import type { RoadSectionInput } from "../road_templates";
 
 export interface VisualPartData {
@@ -247,7 +257,7 @@ export class WireBridge {
       ...preview,
       endpoint: prepared.endpoint,
       endpointSpec: prepared.endpointSpec,
-      parts: preview.parts
+      parts: decodeVisualParts(preview)
         .filter((info) => generatedSpanIds.has(info.sourceSpanId))
         .map((info) => ({
           info,
@@ -443,39 +453,28 @@ export class WireBridge {
 
   scene(): SceneData {
     const visual = this.state.visualScene();
+    const parts = decodeVisualParts(visual);
+    const models = decodeVisualModels(visual);
     // The WASM view is one scene-owned scratch buffer. Copy it before any
     // subsequent state call, then keep zero-copy subarray views per part.
     const sceneSamples = new Float64Array(visual.samples);
-    const parts = visual.parts.map((info) => ({
+    const scenePartsWithSamples = parts.map((info) => ({
       info,
       samples: sceneSamples.subarray(info.sampleOffset, info.sampleOffset + info.sampleCount * 3)
     }));
 
-    const poles: PoleInfo[] = [];
-    for (let index = 0; index < this.state.poleCount(); index += 1) {
-      poles.push(this.state.pole(index));
-    }
-    const ports: PortInfo[] = [];
-    for (let index = 0; index < this.state.portCount(); index += 1) {
-      ports.push(this.state.port(index));
-    }
-    const spans: SpanInfo[] = [];
-    for (let index = 0; index < this.state.spanCount(); index += 1) {
-      spans.push(this.state.span(index));
-    }
-    const supportNodes: SupportNodeInfo[] = [];
-    for (let index = 0; index < this.state.supportNodeCount(); index += 1) {
-      supportNodes.push(this.state.supportNode(index));
-    }
-    const backboneEdges: BackboneEdgeInfo[] = [];
-    for (let index = 0; index < this.state.backboneEdgeCount(); index += 1) {
-      backboneEdges.push(this.state.backboneEdge(index));
-    }
+    // One call per list, not one per item: an item accessor rebuilds the list it
+    // reads from, so reading them one at a time grew with the square of the world.
+    const poles = decodePoles(this.state.poles());
+    const ports = decodePorts(this.state.ports());
+    const spans = decodeSpans(this.state.spans());
+    const supportNodes = decodeSupportNodes(this.state.supportNodes());
+    const backboneEdges = decodeBackboneEdges(this.state.backboneEdges());
     const timing = this.state.lastGenerationTiming();
     const lastGenerationTiming = timing.totalMs > 0 ? timing : null;
     return {
-      parts,
-      models: visual.models,
+      parts: scenePartsWithSamples,
+      models,
       poles,
       ports,
       spans,

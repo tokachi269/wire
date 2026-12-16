@@ -207,6 +207,10 @@ export interface WireStateHandle {
   resetSpanReferenceLengths(): OperationResult;
   saveState(): string;
   loadState(text: string): OperationResult;
+  pushUndoSnapshot(): OperationResult;
+  undoLastEdit(): OperationResult;
+  dropUndoSnapshot(): void;
+  undoDepth(): number;
   loadStateWithModels(text: string, input: ModelAssemblyBootstrapInput): OperationResult;
   delete(): void;
 }

@@ -4135,4 +4135,80 @@ bool C910_a_rejected_edit_leaves_the_derived_caches_alone() {
   return true;
 }
 
+
+bool C911_undo_lands_on_the_state_that_was_kept() {
+  city::wire::CoreState state;
+  auto spec = hv_poly3_req(state);
+  spec.path.polyline = {{0, 0, 0}, {30, 0, 0}, {60, 0, 0}};
+  helpers::add_backbone_bundle(spec, city::wire::BundleKind::kLowVoltage);
+  const auto first = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  WIRE_TEST_EXPECT(state.AddAttachment(first.value.generated_span_ids.front(), 0.4).ok,
+                   "add an attachment");
+
+  WIRE_TEST_EXPECT(state.PushUndoSnapshot().ok, "keep a step");
+  WIRE_TEST_EXPECT_PRESENCE(state.undo_depth() == 1, "the kept step was not counted");
+  const std::string before = derived_state_signature(state);
+  const city::wire::CoreState kept = state;
+
+  const city::wire::ObjectId branch_pole = first.value.generated_pole_ids[1];
+  const city::wire::Pole* branch_at = state.view().poles().find(branch_pole);
+  WIRE_TEST_EXPECT(branch_at != nullptr, "branch pole missing");
+  const auto branched = state.GenerateFromBackboneSpec(
+      hv_branch_req(state, branch_pole, branch_at->world_transform.position));
+  WIRE_TEST_EXPECT(branched.ok, branched.error);
+  WIRE_TEST_EXPECT_PRESENCE(derived_state_signature(state) != before,
+                            "the edit changed nothing to undo");
+
+  const auto undone = state.UndoLastEdit();
+  WIRE_TEST_EXPECT(undone.ok, undone.error);
+  WIRE_TEST_EXPECT_PRESENCE(state.undo_depth() == 0, "the kept step was not dropped");
+  WIRE_TEST_EXPECT_ORACLE(
+      city::wire::CoreStateTestHook::authoritative_equals(state, kept),
+      "undo did not land on the authoritative state that was kept");
+  // Reading the caches back from the authoritative state has to give what the
+  // edits built, or an undo would leave the viewer a different world.
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(derived_state_signature(state) == before,
+                                    "undo did not land on the derived state that was kept");
+
+  // Going back further than what is kept is refused, and changes nothing.
+  const auto empty = state.UndoLastEdit();
+  WIRE_TEST_EXPECT_PRESENCE(!empty.ok, "an undo with no kept step was accepted");
+  WIRE_TEST_EXPECT_ORACLE(derived_state_signature(state) == before,
+                          "a refused undo changed the state");
+
+  // A copy of a state is a working copy: it carries no steps of its own.
+  WIRE_TEST_EXPECT(state.PushUndoSnapshot().ok, "keep a step");
+  const city::wire::CoreState copy = state;
+  WIRE_TEST_EXPECT_PRESENCE(copy.undo_depth() == 0 && state.undo_depth() == 1,
+                            "a copy of the state took the kept steps with it");
+
+  // The variation route finishes by taking a whole trial state up, which must
+  // leave the kept steps where they are.
+  city::wire::CoreState route_state;
+  auto route_spec = hv_poly3_req(route_state);
+  route_spec.path.polyline = {{0, 0, 0}, {30, 0, 0}};
+  // The rules decide the bundles on this route, so the spec must not name any.
+  route_spec.bundles.clear();
+  route_spec.pole_type_id = 2;
+  city::wire::RouteBundleVariationInput variation{};
+  variation.route_seed = 0x911;
+  variation.preferred_side_sign = -1;
+  variation.pole_type_id = 2;
+  variation.rules = {
+      {city::wire::kDefaultHighVoltageBundleTemplateId, 1, 1, 3, 9.2, 9.2, 0.2, 0.2},
+      {city::wire::kDefaultLowVoltageBundleTemplateId, 2, 4, 1, 7.0, 7.7, 0.12, 0.52}};
+  WIRE_TEST_EXPECT(route_state.PushUndoSnapshot().ok, "keep a step");
+  const std::string route_before = derived_state_signature(route_state);
+  const auto varied = route_state.GenerateBackboneBundleVariation(route_spec, variation);
+  WIRE_TEST_EXPECT(varied.ok, varied.error);
+  WIRE_TEST_EXPECT_PRESENCE(route_state.undo_depth() == 1,
+                            "generating a route variation dropped the kept step");
+  const auto route_undone = route_state.UndoLastEdit();
+  WIRE_TEST_EXPECT(route_undone.ok, route_undone.error);
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(derived_state_signature(route_state) == route_before,
+                                    "undo did not land on the state before the route variation");
+  return true;
+}
+
 } // namespace backbone_tests

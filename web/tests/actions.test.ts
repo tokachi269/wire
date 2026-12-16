@@ -649,6 +649,10 @@ function actionBridge(overrides: Partial<WireBridge> = {}): WireBridge {
     roadLoadState: () => ({ ok: true, error: "" }),
     saveState: () => "factory-state",
     loadState: () => ({ ok: true, error: "" }),
+    pushUndoSnapshot: () => ({ ok: true, error: "" }),
+    undoLastEdit: () => ({ ok: true, error: "" }),
+    dropUndoSnapshot: () => undefined,
+    undoDepth: () => 0,
     scene: () => emptyScene,
     ...overrides
   } as WireBridge;
@@ -1421,8 +1425,15 @@ describe("viewport tool routing", () => {
         endpoint: request.points[1], endpointSpec: null
       };
     });
-    const loadState = vi.fn((text: string) => {
-      coreState = text;
+    const kept: string[] = [];
+    const pushUndoSnapshot = vi.fn(() => {
+      kept.push(coreState);
+      return { ok: true, error: "" };
+    });
+    const undoLastEdit = vi.fn(() => {
+      const previous = kept.pop();
+      if (previous === undefined) return { ok: false, error: "nothing kept" };
+      coreState = previous;
       return { ok: true, error: "" };
     });
     const store = new ViewerStore();
@@ -1430,7 +1441,9 @@ describe("viewport tool routing", () => {
       previewWireInterval,
       generateWireInterval,
       saveState: () => coreState,
-      loadState
+      pushUndoSnapshot,
+      undoLastEdit,
+      undoDepth: () => kept.length
     }), store);
     actions.initialize();
 
@@ -1439,9 +1452,10 @@ describe("viewport tool routing", () => {
     actions.addViewportPoint([12, 0, 0]);
     actions.undoActiveTool();
 
-    expect(loadState).toHaveBeenCalledOnce();
-    expect(loadState).toHaveBeenCalledWith("before-wire-interval");
+    expect(pushUndoSnapshot).toHaveBeenCalledOnce();
+    expect(undoLastEdit).toHaveBeenCalledOnce();
     expect(coreState).toBe("before-wire-interval");
+    expect(kept).toEqual([]);
     expect(current(store).pathPoints).toEqual([]);
   });
 

@@ -1711,6 +1711,20 @@ public:
     return saved.ok ? text : std::string{};
   }
 
+  val push_undo_snapshot() {
+    const auto kept = state_->PushUndoSnapshot();
+    return result_value(kept.ok, kept.error);
+  }
+
+  val undo_last_edit() {
+    const auto undone = state_->UndoLastEdit();
+    return result_value(undone.ok, undone.error);
+  }
+
+  void drop_undo_snapshot() { state_->DropUndoSnapshot(); }
+
+  [[nodiscard]] std::size_t undo_depth() const { return state_->undo_depth(); }
+
   val load_state(const std::string& text) {
     const auto loaded = state_->DeserializeAuthoritative(text);
     return result_value(loaded.ok, loaded.error);
@@ -2741,5 +2755,9 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("resetSpanReferenceLengths", &WireState::reset_span_reference_lengths)
       .function("saveState", &WireState::save_state)
       .function("loadState", &WireState::load_state)
+      .function("pushUndoSnapshot", &WireState::push_undo_snapshot)
+      .function("undoLastEdit", &WireState::undo_last_edit)
+      .function("dropUndoSnapshot", &WireState::drop_undo_snapshot)
+      .function("undoDepth", &WireState::undo_depth)
       .function("loadStateWithModels", &WireState::load_state_with_models);
 }

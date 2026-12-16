@@ -80,6 +80,29 @@ struct CacheRollback {
   std::vector<ModelStep> models{};
 };
 
+// What one undo step puts back: the state, and the per span derived data that
+// only a generation could work out again. The drawing is left out and redrawn
+// from the rest, which is most of the weight and all of it rebuildable.
+struct UndoSnapshot {
+  CoreStateIdentityStorage identity{};
+  CoreStateAuthoritativeStorage authoritative{};
+  CacheState caches{};
+};
+
+// The steps stay with the state object they were taken on. A new state starts
+// with none however it was built, and assigning a state, which is how a trial
+// is taken up, leaves the steps where they are.
+struct UndoHistory {
+  std::vector<UndoSnapshot> snapshots{};
+
+  UndoHistory() = default;
+  ~UndoHistory() = default;
+  UndoHistory(const UndoHistory&) {}
+  UndoHistory(UndoHistory&&) noexcept {}
+  UndoHistory& operator=(const UndoHistory&) { return *this; }
+  UndoHistory& operator=(UndoHistory&&) noexcept { return *this; }
+};
+
 struct CoreStateSessionStorage {
   std::vector<SupportNode> pending_support_nodes{};
   ObjectId next_virtual_support_node_id = 0x9000000000000000ull;

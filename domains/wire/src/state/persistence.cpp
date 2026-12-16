@@ -1653,22 +1653,11 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
     }
   }
 
-  const CoreStateIdentityStorage persisted_identity = trial.identity_;
-  const CoreStateAuthoritativeStorage persisted_authoritative = trial.authoritative_;
-  const auto rebuilt = trial.rebuild_loaded_outputs();
+  const auto rebuilt = trial.rebuild_from_authoritative();
   if (!rebuilt.ok) {
     result.error = rebuilt.error;
     result.failure_category = rebuilt.effective_failure_category();
     return result;
-  }
-  trial.identity_ = persisted_identity;
-  trial.authoritative_ = persisted_authoritative;
-  trial.runtime_.span_runtime_states = {};
-  trial.rebuild_indexes();
-  loaded_span_data_version = 1;
-  for (const Span& span : trial.authoritative_.edit_state.spans.items()) {
-    trial.initialize_span_runtime_state(span.id);
-    trial.runtime_.span_runtime_states.at(span.id).data_version = loaded_span_data_version++;
   }
 
   const ValidationResult validation = trial.Validate();
@@ -1693,9 +1682,90 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
   runtime_ = std::move(trial.runtime_);
   session_ = std::move(trial.session_);
   debug_ = std::move(trial.debug_);
+  // The kept steps belong to the world that was open, not to this one.
+  undo_history_.snapshots.clear();
   result.ok = true;
   result.value = true;
   return result;
+}
+
+EditResult<bool> CoreState::rebuild_from_authoritative() {
+  const CoreStateIdentityStorage persisted_identity = identity_;
+  const CoreStateAuthoritativeStorage persisted_authoritative = authoritative_;
+  EditResult<bool> rebuilt = rebuild_loaded_outputs();
+  if (!rebuilt.ok) {
+    return rebuilt;
+  }
+  // Rebuilding runs generation, which writes to both, so put back what was read.
+  identity_ = persisted_identity;
+  authoritative_ = persisted_authoritative;
+  runtime_.span_runtime_states = {};
+  rebuild_indexes();
+  std::uint64_t data_version = 1;
+  for (const Span& span : authoritative_.edit_state.spans.items()) {
+    initialize_span_runtime_state(span.id);
+    runtime_.span_runtime_states.at(span.id).data_version = data_version++;
+  }
+  EditResult<bool> out{};
+  out.ok = true;
+  out.value = true;
+  return out;
+}
+
+EditResult<bool> CoreState::PushUndoSnapshot() {
+  UndoSnapshot snapshot{};
+  snapshot.identity = identity_;
+  snapshot.authoritative = authoritative_;
+  snapshot.caches = runtime_.cache_state;
+  // Parts and model instances are drawn again from the rest on the way back,
+  // and they are most of what a cache weighs.
+  snapshot.caches.visual_curve_part_cache = {};
+  snapshot.caches.visual_model_instance_cache = {};
+  undo_history_.snapshots.push_back(std::move(snapshot));
+  EditResult<bool> out{};
+  out.ok = true;
+  out.value = true;
+  return out;
+}
+
+void CoreState::DropUndoSnapshot() {
+  if (!undo_history_.snapshots.empty()) {
+    undo_history_.snapshots.pop_back();
+  }
+}
+
+EditResult<bool> CoreState::UndoLastEdit() {
+  EditResult<bool> out{};
+  if (undo_history_.snapshots.empty()) {
+    out.error = "core unsupported: there is no kept step to go back to";
+    out.classify_error();
+    return out;
+  }
+  CoreState trial{};
+  trial.identity_ = undo_history_.snapshots.back().identity;
+  trial.authoritative_ = undo_history_.snapshots.back().authoritative;
+  trial.runtime_.cache_state = undo_history_.snapshots.back().caches;
+  trial.rebuild_indexes();
+  std::uint64_t data_version = 1;
+  for (const Span& span : trial.authoritative_.edit_state.spans.items()) {
+    trial.initialize_span_runtime_state(span.id);
+    trial.runtime_.span_runtime_states.at(span.id).data_version = data_version++;
+  }
+  const auto drawn = trial.redraw_from_caches();
+  if (!drawn.ok) {
+    out.error = drawn.error;
+    out.failure_category = drawn.effective_failure_category();
+    return out;
+  }
+  undo_history_.snapshots.pop_back();
+  identity_ = std::move(trial.identity_);
+  authoritative_ = std::move(trial.authoritative_);
+  runtime_ = std::move(trial.runtime_);
+  session_ = std::move(trial.session_);
+  debug_ = std::move(trial.debug_);
+  out.ok = true;
+  out.value = true;
+  return out;
 }
 
 } // namespace city::wire

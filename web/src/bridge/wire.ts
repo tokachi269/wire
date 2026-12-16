@@ -445,6 +445,22 @@ export class WireBridge {
     return this.state.saveState();
   }
 
+  pushUndoSnapshot(): OperationResult {
+    return this.state.pushUndoSnapshot();
+  }
+
+  undoLastEdit(): OperationResult {
+    return this.state.undoLastEdit();
+  }
+
+  dropUndoSnapshot(): void {
+    this.state.dropUndoSnapshot();
+  }
+
+  undoDepth(): number {
+    return this.state.undoDepth();
+  }
+
   loadState(text: string): OperationResult {
     return this.modelBootstrap === null
       ? this.state.loadState(text)

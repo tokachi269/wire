@@ -1686,6 +1686,11 @@ EditResult<bool> CoreState::rebuild_loaded_outputs() {
   }
 
   runtime_.cache_state = std::move(assembled.runtime_.cache_state);
+  return redraw_from_caches();
+}
+
+EditResult<bool> CoreState::redraw_from_caches() {
+  EditResult<bool> result{};
   EditResult<generation::backbone::FixturePlacementPlanByPort> fixture_plan =
       generation::backbone::fixture_placement_plan_from_cache(*this);
   if (!fixture_plan.ok) {

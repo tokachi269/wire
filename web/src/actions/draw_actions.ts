@@ -14,7 +14,7 @@ function newRouteSeed(): number {
 }
 
 export class DrawActions {
-  private readonly committedHistory: Array<{ before: string; after: string }> = [];
+
 
   constructor(private readonly ctx: ViewerActionContext) {}
 
@@ -168,22 +168,15 @@ export class DrawActions {
   }
 
   undoCommitted(clearSelection: () => void): void {
-    const saved = this.committedHistory.at(-1);
-    if (saved === undefined) {
+    if (this.ctx.bridge.undoDepth() === 0) {
       clearSelection();
       return;
     }
-    if (this.ctx.bridge.saveState() !== saved.after) {
-      this.committedHistory.length = 0;
-      clearSelection();
+    const undone = this.ctx.bridge.undoLastEdit();
+    if (!undone.ok) {
+      this.ctx.store.setError(undone.error);
       return;
     }
-    const loaded = this.ctx.bridge.loadState(saved.before);
-    if (!loaded.ok) {
-      this.ctx.store.setError(loaded.error);
-      return;
-    }
-    this.committedHistory.pop();
     this.ctx.refreshScene();
     this.ctx.store.update((current) => ({
       ...current,
@@ -446,24 +439,24 @@ export class DrawActions {
       this.ctx.store.setError(resolved.error || "active route variation resolved no bundles");
       return false;
     }
-    const beforeState = this.ctx.bridge.saveState();
+    this.ctx.bridge.pushUndoSnapshot();
     const applied = this.ctx.bridge.applyBackboneBundleVariation(
       current.wireVariationId, rules, routeSeed,
       persisted.preferredSideSign, persisted.poleTypeId
     );
     if (!applied.ok) {
+      this.ctx.bridge.dropUndoSnapshot();
       this.ctx.store.setError(applied.error);
       return false;
     }
     const updated = this.ctx.bridge.backboneBundleVariation(current.wireVariationId);
     if (!updated.ok || !updated.found) {
-      const restored = this.ctx.bridge.loadState(beforeState);
+      const restored = this.ctx.bridge.undoLastEdit();
       this.ctx.store.setError(restored.ok
         ? (updated.error || "applied route variation could not be reloaded")
         : restored.error);
       return false;
     }
-    this.committedHistory.push({ before: beforeState, after: this.ctx.bridge.saveState() });
     const bundleIdByPlacementKey = new Map(
       (updated.instances ?? []).map((instance) => [instance.placementKey, instance.bundleId])
     );
@@ -541,11 +534,13 @@ export class DrawActions {
 
   private commitWireInterval(request: WireIntervalRequest, endSession: boolean): DrawActionResult {
     const commitStart = performance.now();
-    const beforeState = this.ctx.bridge.saveState();
+    this.ctx.bridge.pushUndoSnapshot();
     const generateStart = performance.now();
     const result = this.ctx.bridge.generateWireInterval(request);
     const generateEnd = performance.now();
     if (!result.ok) {
+      // A rejected edit leaves the state as it was, so the kept step is spare.
+      this.ctx.bridge.dropUndoSnapshot();
       this.ctx.store.update((current) => ({
         ...current,
         wirePreview: { state: "guide", request },
@@ -554,7 +549,6 @@ export class DrawActions {
       this.ctx.store.setCommitFailure(result, "wire interval", request.points[1]);
       return { kind: "commit-rejected", reasonCode: result.reasonCode || "wire_commit_rejected" };
     }
-    this.committedHistory.push({ before: beforeState, after: this.ctx.bridge.saveState() });
     const sceneStart = performance.now();
     this.ctx.refreshScene();
     const sceneUpdateMs = performance.now() - sceneStart;

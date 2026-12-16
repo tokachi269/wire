@@ -132,6 +132,14 @@ public:
   EditResult<bool> ResetAllSpanReferenceLengths(bool mark_all_spans_dirty = true);
   [[nodiscard]] EditResult<bool> SerializeAuthoritative(std::string* out) const;
   EditResult<bool> DeserializeAuthoritative(const std::string& text);
+  // Keeps the state as it stands now, so a later undo can come back to it. The
+  // caller pushes one before an edit it wants to be undoable.
+  EditResult<bool> PushUndoSnapshot();
+  // Puts the newest kept state back and drops it.
+  EditResult<bool> UndoLastEdit();
+  // Drops the newest kept state without going back to it.
+  void DropUndoSnapshot();
+  [[nodiscard]] std::size_t undo_depth() const { return undo_history_.snapshots.size(); }
   [[nodiscard]] const CurveCacheEntry* find_curve_cache(ObjectId span_id) const;
   [[nodiscard]] const BoundsCacheEntry* find_bounds_cache(ObjectId span_id) const;
   [[nodiscard]] SpanLayoutView span_layout(ObjectId span_id) const;
@@ -193,6 +201,7 @@ private:
   void cache_span_render(ObjectId span_id, SpanRenderCacheEntry render);
   void cache_visual_curve_parts(VisualCurvePartCache visual_curves);
   void cache_visual_model_instances(VisualModelInstanceCache model_instances);
+
   // Starts keeping what a rejected edit would have to put back, so the caches
   // can be handed to a trial instead of copied into it.
   void begin_cache_rollback();
@@ -353,6 +362,14 @@ private:
   CoreStateSessionStorage session_{};
   CoreStateDebugStorage debug_{};
   std::optional<CacheRollback> cache_rollback_{};
+  UndoHistory undo_history_{};
+
+  // Reads every derived output back from the authoritative state, by replaying
+  // the saved routes through generation.
+  EditResult<bool> rebuild_from_authoritative();
+  // Draws the models and curve parts again from the per span caches, without
+  // replaying anything.
+  EditResult<bool> redraw_from_caches();
 
   void record_span_caches(ObjectId span_id);
   void record_support_groups();

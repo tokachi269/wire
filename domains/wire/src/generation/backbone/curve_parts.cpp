@@ -2324,6 +2324,24 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
   return result;
 }
 
+VisualCurvePartCache visual_parts_share(const VisualCurvePartCache& cache,
+                                       const std::unordered_set<ObjectId>& changed_spans,
+                                       const std::unordered_set<ObjectId>& affected_nodes) {
+  VisualCurvePartCache out{};
+  for (const VisualCurvePart& part : cache.parts) {
+    if (visual_part_touches(part, changed_spans, affected_nodes)) out.parts.push_back(part);
+  }
+  for (const VisualCurveDiagnostic& diagnostic : cache.diagnostics) {
+    if (visual_diagnostic_touches(diagnostic, changed_spans, affected_nodes)) {
+      out.diagnostics.push_back(diagnostic);
+    }
+  }
+  // Put back by the same call that overwrote them, which takes the stats from
+  // what it is handed.
+  out.stats = cache.stats;
+  return out;
+}
+
 VisualCurvePartCache affected_visual_parts(VisualCurvePartCache rebuilt,
                                           const std::unordered_set<ObjectId>& changed_spans,
                                           const std::unordered_set<ObjectId>& affected_nodes) {

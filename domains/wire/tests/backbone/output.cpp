@@ -4010,6 +4010,11 @@ std::string cache_signature(const city::wire::CoreState& state) {
   for (const city::wire::VisualCurvePart& part : caches.visual_curve_part_cache.parts) {
     rows.push_back("part " + visual_part_signature(part));
   }
+  rows.push_back("part_stats " +
+                 std::to_string(caches.visual_curve_part_cache.stats.curve_builds) + ' ' +
+                 std::to_string(caches.visual_curve_part_cache.stats.sections) + ' ' +
+                 std::to_string(caches.visual_curve_part_cache.diagnostics.size()) + ' ' +
+                 std::to_string(caches.visual_curve_part_cache.population_diagnostics.size()));
   for (const auto& [key, decision] : caches.span_layout_cache.support_groups.decision.by_key) {
     rows.push_back("group " + std::to_string(key.owner_pole_id) + ' ' +
                    std::to_string(key.support_group_id) + ' ' +

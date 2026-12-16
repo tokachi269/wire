@@ -447,11 +447,13 @@ void CoreState::record_visual_parts(const std::unordered_set<ObjectId>& changed_
   step.changed_spans = changed_spans;
   step.affected_nodes = affected_nodes;
   if (changed_spans.empty() && affected_nodes.empty()) {
-    step.share = runtime_.cache_state.visual_curve_part_cache;
+    // The caller is about to replace the whole cache, so what is there can be
+    // taken rather than copied.
+    step.share = std::move(runtime_.cache_state.visual_curve_part_cache);
+    runtime_.cache_state.visual_curve_part_cache = {};
   } else {
-    VisualCurvePartCache held = runtime_.cache_state.visual_curve_part_cache;
-    step.share = generation::backbone::affected_visual_parts(std::move(held), changed_spans,
-                                                             affected_nodes);
+    step.share = generation::backbone::visual_parts_share(
+        runtime_.cache_state.visual_curve_part_cache, changed_spans, affected_nodes);
   }
   cache_rollback_->visual_parts.push_back(std::move(step));
 }
@@ -462,9 +464,10 @@ void CoreState::record_model_instances(const std::unordered_set<ObjectId>& pole_
   }
   CacheRollback::ModelStep step{};
   step.pole_ids = pole_ids;
-  const VisualModelInstanceCache& held = runtime_.cache_state.visual_model_instance_cache;
+  VisualModelInstanceCache& held = runtime_.cache_state.visual_model_instance_cache;
   if (pole_ids.empty()) {
-    step.share = held;
+    step.share = std::move(held);
+    held = {};
   } else {
     for (const VisualModelInstance& instance : held.instances) {
       if (pole_ids.contains(instance.owner_pole_id)) step.share.instances.push_back(instance);

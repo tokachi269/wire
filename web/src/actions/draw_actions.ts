@@ -540,8 +540,11 @@ export class DrawActions {
   }
 
   private commitWireInterval(request: WireIntervalRequest, endSession: boolean): DrawActionResult {
+    const commitStart = performance.now();
     const beforeState = this.ctx.bridge.saveState();
+    const generateStart = performance.now();
     const result = this.ctx.bridge.generateWireInterval(request);
+    const generateEnd = performance.now();
     if (!result.ok) {
       this.ctx.store.update((current) => ({
         ...current,
@@ -552,7 +555,9 @@ export class DrawActions {
       return { kind: "commit-rejected", reasonCode: result.reasonCode || "wire_commit_rejected" };
     }
     this.committedHistory.push({ before: beforeState, after: this.ctx.bridge.saveState() });
+    const sceneStart = performance.now();
     this.ctx.refreshScene();
+    const sceneUpdateMs = performance.now() - sceneStart;
     const endpoint = result.endpoint ?? request.points[1];
     const generatedEndpointId = result.generatedPoleIds?.at(-1);
     const generatedEndpointNodeId = result.generatedNodeIds?.[1];
@@ -595,7 +600,14 @@ export class DrawActions {
           generatedBundleIds[index] ?? placement.generatedBundleId
       })),
       error: "",
-      lastCommitFailure: null
+      lastCommitFailure: null,
+      generationMs: result.timing?.totalMs ?? current.generationMs,
+      generationTiming: result.timing ?? current.generationTiming,
+      generationCallMs: generateEnd - generateStart,
+      sceneUpdateMs,
+      // The whole commit, undo snapshots included: without it the panel shows
+      // only the core's share of a wait the user feels in full.
+      viewerUpdateMs: performance.now() - commitStart
     }));
     return { kind: "commit-succeeded" };
   }

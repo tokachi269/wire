@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -23,49 +24,89 @@ class StateWriter {
 public:
   StateWriter() { text_ = "wire_state_v7\n"; }
 
-  void value(const std::string& key, bool input) { line(key, input ? "1" : "0"); }
+  void value(std::string_view key, bool input) { field(key, {}, input); }
 
   template <typename T>
     requires(std::is_integral_v<T> && !std::is_same_v<T, bool>)
-  void value(const std::string& key, T input) {
-    if constexpr (std::is_signed_v<T>) {
-      line(key, std::to_string(static_cast<long long>(input)));
-    } else {
-      line(key, std::to_string(static_cast<unsigned long long>(input)));
-    }
+  void value(std::string_view key, T input) { field(key, {}, input); }
+
+  template <typename T>
+    requires std::is_enum_v<T>
+  void value(std::string_view key, T input) { field(key, {}, input); }
+
+  void value(std::string_view key, double input) { field(key, {}, input); }
+
+  void string_value(std::string_view key, const std::string& input) { string_field(key, {}, input); }
+
+  // The key is written straight out rather than built up first: the whole state
+  // is one line per field, and those keys were most of what saving allocated.
+  void field(std::string_view prefix, std::string_view name, bool input) {
+    begin(prefix, name);
+    text_.push_back(input ? '1' : '0');
+    text_.push_back('\n');
+  }
+
+  template <typename T>
+    requires(std::is_integral_v<T> && !std::is_same_v<T, bool>)
+  void field(std::string_view prefix, std::string_view name, T input) {
+    begin(prefix, name);
+    char buffer[24]{};
+    const auto written = std::to_chars(buffer, buffer + sizeof(buffer), input);
+    text_.append(buffer, written.ptr);
+    text_.push_back('\n');
   }
 
   template <typename T>
     requires std::is_enum_v<T>
-  void value(const std::string& key, T input) {
-    value(key, static_cast<std::underlying_type_t<T>>(input));
+  void field(std::string_view prefix, std::string_view name, T input) {
+    field(prefix, name, static_cast<std::underlying_type_t<T>>(input));
   }
 
-  void value(const std::string& key, double input) {
-    char buffer[64]{};
-    const int size = std::snprintf(buffer, sizeof(buffer), "%a", input);
-    line(key, size > 0 ? std::string(buffer, static_cast<std::size_t>(size)) : std::string{});
+  void field(std::string_view prefix, std::string_view name, double input) {
+    begin(prefix, name);
+    append_double(input);
+    text_.push_back('\n');
   }
 
-  void string_value(const std::string& key, const std::string& input) {
+  void string_field(std::string_view prefix, std::string_view name, const std::string& input) {
     static constexpr char kHex[] = "0123456789abcdef";
-    std::string encoded{};
-    encoded.reserve(input.size() * 2u);
+    begin(prefix, name);
     for (unsigned char byte : input) {
-      encoded.push_back(kHex[byte >> 4u]);
-      encoded.push_back(kHex[byte & 0x0fu]);
+      text_.push_back(kHex[byte >> 4u]);
+      text_.push_back(kHex[byte & 0x0fu]);
     }
-    line(key, encoded);
+    text_.push_back('\n');
   }
 
   [[nodiscard]] std::string finish() && { return std::move(text_); }
 
 private:
-  void line(const std::string& key, const std::string& encoded) {
-    text_.append(key);
+  void begin(std::string_view prefix, std::string_view name) {
+    text_.append(prefix);
+    if (!name.empty()) {
+      text_.push_back('.');
+      text_.append(name);
+    }
     text_.push_back('=');
-    text_.append(encoded);
-    text_.push_back('\n');
+  }
+
+  // Same text as "%a", without the formatting machinery.
+  void append_double(double input) {
+    if (!std::isfinite(input)) {
+      char buffer[64]{};
+      const int size = std::snprintf(buffer, sizeof(buffer), "%a", input);
+      if (size > 0) text_.append(buffer, static_cast<std::size_t>(size));
+      return;
+    }
+    if (std::signbit(input)) {
+      text_.push_back('-');
+      input = -input;
+    }
+    text_.append("0x");
+    char buffer[40]{};
+    const auto written =
+        std::to_chars(buffer, buffer + sizeof(buffer), input, std::chars_format::hex);
+    text_.append(buffer, written.ptr);
   }
 
   std::string text_{};
@@ -257,7 +298,8 @@ public:
     return true;
   }
   template <typename T> bool field(const std::string& prefix, std::string_view name, const T& input) {
-    return value(child(prefix, name), input);
+    writer_.field(prefix, name, input);
+    return true;
   }
   bool string_value(const std::string& key, const std::string& input) {
     writer_.string_value(key, input);
@@ -271,8 +313,8 @@ public:
   [[nodiscard]] bool contains(const std::string&) const { return false; }
 
   template <typename T> bool optional(const std::string& prefix, const std::optional<T>& input) {
-    writer_.value(child(prefix, "has"), input.has_value());
-    if (input.has_value()) writer_.value(child(prefix, "value"), *input);
+    writer_.field(prefix, "has", input.has_value());
+    if (input.has_value()) writer_.field(prefix, "value", *input);
     return true;
   }
 

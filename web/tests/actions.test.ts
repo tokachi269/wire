@@ -135,6 +135,40 @@ describe("workspace cache", () => {
     vi.useRealTimers();
   });
 
+  it("writes nothing more once auto save is switched off", async () => {
+    vi.useFakeTimers();
+    const values = new Map<string, string>();
+    const cache = new WorkspaceCache({
+      get: async (key: string) => values.get(key) ?? null,
+      set: async (key: string, value: string) => { values.set(key, value); },
+      remove: async (key: string) => { values.delete(key); }
+    });
+    let coreState = "first-core";
+    const store = new ViewerStore();
+    const actions = new ViewerActions(
+      actionBridge({ saveState: () => coreState }), store, cache
+    );
+    actions.initialize();
+    await actions.restoreWorkspace();
+    coreState = "saved-core";
+    actions.addPathPoint([1, 2, 3]);
+    await vi.advanceTimersByTimeAsync(251);
+    expect((await cache.read())?.coreState).toBe("saved-core");
+
+    actions.setDrawOption("autoSaveWorkspace", false);
+    coreState = "unsaved-core";
+    actions.addPathPoint([4, 5, 6]);
+    await vi.advanceTimersByTimeAsync(251);
+    expect((await cache.read())?.coreState).toBe("saved-core");
+
+    actions.setDrawOption("autoSaveWorkspace", true);
+    actions.addPathPoint([7, 8, 9]);
+    await vi.advanceTimersByTimeAsync(251);
+    expect((await cache.read())?.coreState).toBe("unsaved-core");
+    actions.dispose();
+    vi.useRealTimers();
+  });
+
   it("preserves a workspace that the current core cannot restore", async () => {
     const values = new Map<string, string>();
     const cache = new WorkspaceCache({

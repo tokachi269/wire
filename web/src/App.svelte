@@ -272,6 +272,15 @@
       <button class="secondary mini-action" type="button" onclick={() => actions.clearActiveTool()}>
         Clear
       </button>
+      <label class="mini-toggle">
+        <input
+          type="checkbox"
+          checked={snapshot.autoSaveWorkspace}
+          onchange={(event) =>
+            actions.setDrawOption("autoSaveWorkspace", event.currentTarget.checked)}
+        />
+        Auto save
+      </label>
       <button class="secondary mini-action" type="button" onclick={() => void actions.exportWorkspaceFile()}>
         Export
       </button>

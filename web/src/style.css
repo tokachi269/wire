@@ -81,6 +81,13 @@ button:hover {
   font-size: 0.68rem;
 }
 
+.mini-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.68rem;
+}
+
 main {
   position: relative;
   width: 100%;

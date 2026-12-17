@@ -22,6 +22,7 @@ export class SettingsActions {
       | "selectionIncludeSpans"
       | "showLeftPanel"
       | "showRightPanel"
+      | "autoSaveWorkspace"
       | "rightPanelMode"
       | "activeTool"
       | "workspaceLeftWidth"

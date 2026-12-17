@@ -360,7 +360,7 @@ export class WorkspaceActions {
   private startWorkspacePersistence(): void {
     if (!this.ctx.hasWorkspaceCache() || this.ctx.hasWorkspacePersistence()) return;
     this.ctx.subscribeWorkspacePersistence(() => {
-      if (this.ctx.isPersistencePaused()) return;
+      if (this.ctx.isPersistencePaused() || !this.ctx.readSnapshot().autoSaveWorkspace) return;
       this.ctx.scheduleWorkspaceSave(() => {
         void this.flushWorkspaceCache();
       }, 250);

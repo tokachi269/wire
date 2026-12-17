@@ -121,6 +121,7 @@ export interface ViewerSnapshot {
   selectionIncludeSpans: boolean;
   showLeftPanel: boolean;
   showRightPanel: boolean;
+  autoSaveWorkspace: boolean;
   rightPanelMode: RightPanelMode;
   activeTool: ActiveTool;
   workspaceLeftWidth: number;
@@ -218,6 +219,7 @@ export function createViewerSnapshot(): ViewerSnapshot {
     selectionIncludeSpans: true,
     showLeftPanel: true,
     showRightPanel: true,
+    autoSaveWorkspace: true,
     rightPanelMode: "wire",
     activeTool: "wire",
     workspaceLeftWidth: 220,

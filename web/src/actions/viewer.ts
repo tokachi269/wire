@@ -153,6 +153,7 @@ export class ViewerActions {
       | "selectionIncludeSpans"
       | "showLeftPanel"
       | "showRightPanel"
+      | "autoSaveWorkspace"
       | "rightPanelMode"
       | "activeTool"
       | "workspaceLeftWidth"

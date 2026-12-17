@@ -131,6 +131,9 @@ public:
                                             bool mark_dependent_spans_dirty = true);
   EditResult<bool> ResetAllSpanReferenceLengths(bool mark_all_spans_dirty = true);
   [[nodiscard]] EditResult<bool> SerializeAuthoritative(std::string* out) const;
+  // The earlier key=value form, still read on load and written here so that
+  // reading it stays covered.
+  [[nodiscard]] EditResult<bool> SerializeAuthoritativeText(std::string* out) const;
   EditResult<bool> DeserializeAuthoritative(const std::string& text);
   // Keeps the state as it stands, for a later undo to come back to.
   EditResult<bool> PushUndoSnapshot();
@@ -359,6 +362,8 @@ private:
   CoreStateDebugStorage debug_{};
   std::optional<CacheRollback> cache_rollback_{};
   UndoHistory undo_history_{};
+
+  EditResult<bool> serialize_authoritative_bytes(std::string* out, bool as_stream) const;
 
   // Reads the derived outputs back by replaying the saved routes.
   EditResult<bool> rebuild_from_authoritative();

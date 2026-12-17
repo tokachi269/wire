@@ -522,7 +522,7 @@ bool C901_fitting_placement_is_atomic_and_persistent() {
   WIRE_TEST_EXPECT(make_hv_corner(state), "create fitted corner");
   auto hv = state.view().bundle_templates().at(kDefaultHighVoltageBundleTemplateId);
   std::string original;
-  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&original).ok, "save original");
+  WIRE_TEST_EXPECT(state.SerializeAuthoritativeText(&original).ok, "save original");
   std::istringstream archive(original);
   std::string legacy;
   for (std::string line; std::getline(archive, line);) {
@@ -547,7 +547,7 @@ bool C901_fitting_placement_is_atomic_and_persistent() {
       auto bad = hv;
       bad.*field = value;
       std::string after;
-      WIRE_TEST_EXPECT_ORACLE(!state.UpdateBundleTemplate(bad).ok && state.SerializeAuthoritative(&after).ok &&
+      WIRE_TEST_EXPECT_ORACLE(!state.UpdateBundleTemplate(bad).ok && state.SerializeAuthoritativeText(&after).ok &&
                               original == after, "invalid placement must not change saved state");
     }
   }
@@ -557,7 +557,7 @@ bool C901_fitting_placement_is_atomic_and_persistent() {
   hv.inline_clearance_m = 2;
   std::string saved;
   CoreState loaded;
-  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok && state.SerializeAuthoritative(&saved).ok &&
+  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok && state.SerializeAuthoritativeText(&saved).ok &&
                    loaded.DeserializeAuthoritative(saved).ok, "reload placement edit");
   const auto& restored = loaded.view().bundle_templates().at(hv.id);
   WIRE_TEST_EXPECT_ORACLE(restored.inline_min_span_m == 30 && restored.inline_fraction == 0.18 &&
@@ -573,7 +573,7 @@ bool C901_fitting_placement_is_atomic_and_persistent() {
   const auto before = saved;
   std::string after;
   WIRE_TEST_EXPECT_ORACLE(remove_field("tap_inset_m") && !loaded.DeserializeAuthoritative(saved).ok &&
-                          loaded.SerializeAuthoritative(&after).ok && after == before,
+                          loaded.SerializeAuthoritativeText(&after).ok && after == before,
                           "partial placement settings must fail before replacing state");
   return true;
 }

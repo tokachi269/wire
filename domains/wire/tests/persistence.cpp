@@ -28,7 +28,7 @@ bool C750_authoritative_save_is_deterministic_and_changes_after_edit() {
   std::string repeated_save{};
   if (!make_roundtrip_source(&state, &first_save, nullptr)) return false;
   const auto saved = state.SerializeAuthoritative(&repeated_save);
-  if (!saved.ok || first_save.empty() || first_save.rfind("wire_state_v7\n", 0) != 0 ||
+  if (!saved.ok || first_save.empty() || first_save.rfind("wire_state_b1\n", 0) != 0 ||
       first_save != repeated_save) {
     return false;
   }
@@ -537,7 +537,7 @@ bool C754_authoritative_load_rejects_invalid_text_without_mutation() {
   std::string saved{}, expected_retry;
   DerivedSnapshot before{};
   city::wire::ObjectId expected_pending{};
-  WIRE_TEST_EXPECT_PRESENCE(state.SerializeAuthoritative(&saved).ok, "failed-load fixture save failed");
+  WIRE_TEST_EXPECT_PRESENCE(state.SerializeAuthoritativeText(&saved).ok, "failed-load fixture save failed");
   WIRE_TEST_EXPECT_PRESENCE(snapshot_derived(state, &before), "failed-load fixture has no derived output");
   WIRE_TEST_EXPECT_PRESENCE(retry(state, &expected_retry, &expected_pending), "baseline branch retry failed");
   city::wire::CoreState valid_probe;
@@ -571,7 +571,7 @@ bool C754_authoritative_load_rejects_invalid_text_without_mutation() {
     const auto loaded = state.DeserializeAuthoritative(text);
     WIRE_TEST_EXPECT_ANCHOR(!loaded.ok, "invalid load unexpectedly succeeded");
     std::string after{};
-    WIRE_TEST_EXPECT_PRESENCE(state.SerializeAuthoritative(&after).ok, "save after rejected load failed");
+    WIRE_TEST_EXPECT_PRESENCE(state.SerializeAuthoritativeText(&after).ok, "save after rejected load failed");
     WIRE_TEST_EXPECT_DIFFERENTIAL(after == saved, "failed load changed authoritative state or identity counters");
     DerivedSnapshot after_derived{};
     WIRE_TEST_EXPECT_DIFFERENTIAL(snapshot_derived(state, &after_derived) && same_derived(before, after_derived),

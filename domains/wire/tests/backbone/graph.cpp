@@ -3690,7 +3690,7 @@ bool C849_backbone_load_rejects_ambiguous_edge_bundle_component() {
     ambiguous.push_back(continuity);
   }
   std::string saved{};
-  WIRE_TEST_EXPECT(source.SerializeAuthoritative(&saved).ok,
+  WIRE_TEST_EXPECT(source.SerializeAuthoritativeText(&saved).ok,
                    "ambiguous component serialization failed");
   const std::string broken = replace_row_continuities(saved, ambiguous);
   city::wire::CoreState target{};
@@ -5286,7 +5286,7 @@ bool C839_backbone_span_bindings_preserve_lane_map_after_save_load() {
     before[binding.lane_index] = binding.span_id;
   }
   std::string saved{};
-  if (!state.SerializeAuthoritative(&saved).ok || saved.find("span_ids") != std::string::npos) return false;
+  if (!state.SerializeAuthoritativeText(&saved).ok || saved.find("span_ids") != std::string::npos) return false;
   city::wire::CoreState loaded;
   if (!loaded.DeserializeAuthoritative(saved).ok) return false;
   std::map<std::size_t, city::wire::ObjectId> after{};
@@ -5301,7 +5301,7 @@ bool C840_backbone_span_binding_duplicate_lane_rejected_on_load() {
   if (!set_low_voltage_fixed_count(&state, 2)) return false;
   const auto out = state.GenerateFromBackboneSpec(line_req(state));
   std::string saved{};
-  if (!out.ok || out.value.generated_span_ids.size() != 2 || !state.SerializeAuthoritative(&saved).ok) return false;
+  if (!out.ok || out.value.generated_span_ids.size() != 2 || !state.SerializeAuthoritativeText(&saved).ok) return false;
   if (!set_line_value(&saved, "authoritative.backbone.span_bindings.1.lane_index", "0")) return false;
   city::wire::CoreState loaded;
   const auto result = loaded.DeserializeAuthoritative(saved);
@@ -5314,7 +5314,7 @@ bool C841_backbone_span_binding_duplicate_span_rejected_on_load() {
   add_backbone_bundle(req, city::wire::BundleKind::kCommunication);
   const auto out = state.GenerateFromBackboneSpec(req);
   std::string saved{};
-  if (!out.ok || state.view().backbone().span_bindings.size() < 2 || !state.SerializeAuthoritative(&saved).ok) return false;
+  if (!out.ok || state.view().backbone().span_bindings.size() < 2 || !state.SerializeAuthoritativeText(&saved).ok) return false;
   const std::string first_span = line_value(saved, "authoritative.backbone.span_bindings.0.span_id");
   if (first_span.empty() ||
       !set_line_value(&saved, "authoritative.backbone.span_bindings.1.span_id", first_span)) {

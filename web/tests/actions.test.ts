@@ -22,7 +22,7 @@ import type {
 } from "../src/model";
 import { ViewerStore, type ViewerSnapshot } from "../src/store/viewer";
 import {
-  decodeWorkspaceText,
+  decodeWorkspaceRecord,
   encodeWorkspaceText,
   WorkspaceCache,
   WORKSPACE_CACHE_KEY,
@@ -133,7 +133,7 @@ describe("workspace cache", () => {
       pathPoints: []
     }));
     expect(await cache.read()).toEqual(expect.objectContaining({
-      coreState: "fresh-core",
+      coreState: new TextEncoder().encode("fresh-core"),
       roadState: "fresh-road",
       viewer: expect.objectContaining({ cameraFov: 48 })
     }));
@@ -159,19 +159,19 @@ describe("workspace cache", () => {
     coreState = "saved-core";
     actions.addPathPoint([1, 2, 3]);
     await vi.advanceTimersByTimeAsync(251);
-    expect((await cache.read())?.coreState).toBe("saved-core");
+    expect(coreText(await cache.read())).toBe("saved-core");
 
     actions.setAutoSaveWorkspace(false);
     await vi.advanceTimersByTimeAsync(1);
     coreState = "unsaved-core";
     actions.addPathPoint([4, 5, 6]);
     await vi.advanceTimersByTimeAsync(251);
-    expect((await cache.read())?.coreState).toBe("saved-core");
+    expect(coreText(await cache.read())).toBe("saved-core");
 
     actions.setAutoSaveWorkspace(true);
     actions.addPathPoint([7, 8, 9]);
     await vi.advanceTimersByTimeAsync(251);
-    expect((await cache.read())?.coreState).toBe("unsaved-core");
+    expect(coreText(await cache.read())).toBe("unsaved-core");
     actions.dispose();
     vi.useRealTimers();
   });
@@ -227,7 +227,7 @@ describe("workspace cache", () => {
     await actions.restoreWorkspace();
     await actions.flushWorkspaceCache();
 
-    expect((await cache.read())?.coreState).toBe("future-core-state");
+    expect(coreText(await cache.read())).toBe("future-core-state");
     expect(current(store).error).toContain("loaded state failed validation: Example");
     actions.dispose();
   });
@@ -246,7 +246,7 @@ describe("workspace cache", () => {
 
     const stored = values.get(WORKSPACE_CACHE_KEY);
     expect(stored).toBeInstanceOf(Uint8Array);
-    expect((await cache.read())?.coreState).toBe(coreState);
+    expect(coreText(await cache.read())).toBe(coreState);
 
     const legacyCompressed = await encodeWorkspaceText(JSON.stringify({
       version: 1,
@@ -254,7 +254,7 @@ describe("workspace cache", () => {
       viewer: current(store)
     }));
     values.set(WORKSPACE_CACHE_KEY, legacyCompressed);
-    expect((await cache.read())?.coreState).toBe("compressed-core-state");
+    expect(coreText(await cache.read())).toBe("compressed-core-state");
 
     const legacyPlain = JSON.stringify({
       version: 1,
@@ -263,10 +263,10 @@ describe("workspace cache", () => {
     });
     values.set(WORKSPACE_CACHE_KEY, legacyPlain);
 
-    expect((await cache.read())?.coreState).toBe("plain-core-state");
+    expect(coreText(await cache.read())).toBe("plain-core-state");
   });
 
-  it("exports compressed workspace text and imports compressed or legacy plain documents", async () => {
+  it("exports a workspace record and imports it or a legacy plain document", async () => {
     const sourceStore = new ViewerStore();
     const sourceActions = new ViewerActions(
       actionBridge({
@@ -277,9 +277,8 @@ describe("workspace cache", () => {
     sourceActions.initialize();
     sourceActions.setDrawOption("cameraFov", 66);
 
-    const exported = await sourceActions.exportWorkspaceText();
-    expect(exported.startsWith("{")).toBe(false);
-    expect(JSON.parse(await decodeWorkspaceText(exported)).coreState).toBe("workspace-core-state");
+    const exported = sourceActions.exportWorkspaceRecord();
+    expect(coreText(decodeWorkspaceRecord(exported))).toBe("workspace-core-state");
 
     let loadedState = "";
     const targetStore = new ViewerStore();
@@ -293,7 +292,7 @@ describe("workspace cache", () => {
       targetStore
     );
     targetActions.initialize();
-    await targetActions.importWorkspaceText(exported);
+    await targetActions.importWorkspace(exported);
     expect(loadedState).toBe("workspace-core-state");
     expect(current(targetStore).cameraFov).toBe(66);
 
@@ -305,7 +304,7 @@ describe("workspace cache", () => {
         cameraFov: 71
       }
     });
-    await targetActions.importWorkspaceText(legacyPlain);
+    await targetActions.importWorkspace(legacyPlain);
     expect(loadedState).toBe("plain-file-core");
     expect(current(targetStore).cameraFov).toBe(71);
   });
@@ -733,6 +732,9 @@ function actionBridge(overrides: Partial<WireBridge> = {}): WireBridge {
   } as WireBridge;
   if (overrides.saveStateBytes === undefined) {
     bridge.saveStateBytes = () => new TextEncoder().encode(bridge.saveState());
+  }
+  if (overrides.loadStateBytes === undefined) {
+    bridge.loadStateBytes = (bytes: Uint8Array) => bridge.loadState(new TextDecoder().decode(bytes));
   }
   return bridge;
 }
@@ -3227,3 +3229,7 @@ describe("P1 action contracts", () => {
     expect(current(store).pathPoints).toEqual([[20, 0, 0]]);
   });
 });
+
+function coreText(document: { coreState: Uint8Array } | null): string {
+  return document === null ? "" : new TextDecoder().decode(document.coreState);
+}

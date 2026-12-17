@@ -45,7 +45,7 @@ pending support nodeの生存期間は次の通り。
 
 配置距離の4項目が全BundleTemplateから一括で欠けている場合だけ、追加前のv7として受理する。標準IDでは対応する登録初期値を使い、それ以外は型の初期値を使う。一部のテンプレートや一部の項目だけの欠落は拒否する。書き戻しでは4項目をすべて出力する。
 
-正式v1前のarchive migrationは保証しない。現行`wire_state_v7`だけをexact-keyスキーマとして読み書きし、旧developmentスキーマはunsupportedバージョンとして状態変更前に拒否する。`save -> load -> save`は現行スキーマのauthoritative byte一致を維持し、欠落フィールドを位置、名前、container順から推測しない。
+正式v1前のarchive migrationは保証しない。保存は値だけを訪問順に並べた`wire_state_b1`で書き、読み込みは`wire_state_b1`と旧exact-keyスキーマ`wire_state_v7`を受理し、それ以外はunsupportedバージョンとして状態変更前に拒否する。`wire_state_b1`はキーを持たないため、読み出し順が書き出し順と一致することを形式の条件とし、record idは列として明示して復元する。`save -> load -> save`はauthoritative byte一致を維持し、欠落フィールドを位置、名前、container順から推測しない。
 
 `SavedBackbonePortBinding`の`support_level`と`support_group_id`は保存値をそのまま読む。loadは段の振り直しや欠落値の補完を行わず、範囲外の値は状態変更前に拒否する。段の割当と物理占有の判断は[`generation.md`](generation.md)のrow placementだけが持つ。
 

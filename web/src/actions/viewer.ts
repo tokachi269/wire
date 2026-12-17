@@ -241,16 +241,16 @@ export class ViewerActions {
     this.templates.selectPoleTemplate(id);
   }
 
-  exportWorkspaceText(): Promise<string> {
-    return this.workspace.exportWorkspaceText();
+  exportWorkspaceRecord(): Uint8Array {
+    return this.workspace.exportWorkspaceRecord();
   }
 
   exportWorkspaceFile(): Promise<void> {
     return this.workspace.exportWorkspaceFile();
   }
 
-  importWorkspaceText(text: string): Promise<void> {
-    return this.workspace.importWorkspaceText(text);
+  importWorkspace(data: Uint8Array | string): Promise<void> {
+    return this.workspace.importWorkspace(data);
   }
 
   setAutoSaveWorkspace(enabled: boolean): void {

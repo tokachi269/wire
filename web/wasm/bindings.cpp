@@ -1707,7 +1707,7 @@ public:
 
   std::string save_state() const {
     std::string text{};
-    const auto saved = state_->SerializeAuthoritative(&text);
+    const auto saved = state_->SerializeAuthoritativeText(&text);
     return saved.ok ? text : std::string{};
   }
 
@@ -1740,6 +1740,18 @@ public:
     return result_value(loaded.ok, loaded.error);
   }
 
+  // The bytes are copied in by one JS memcpy: handing the state over as a
+  // JavaScript string cost more than reading it back does.
+  val load_state_bytes(const val& bytes) {
+    copy_load_bytes(bytes);
+    return load_state(load_bytes_);
+  }
+
+  val load_state_bytes_with_models(const val& bytes, const val& input) {
+    copy_load_bytes(bytes);
+    return load_state_with_models(load_bytes_, input);
+  }
+
   val load_state_with_models(const std::string& text, const val& input) {
     CoreState trial = *state_;
     const auto loaded = trial.DeserializeAuthoritative(text);
@@ -1755,6 +1767,15 @@ public:
   }
 
 private:
+  void copy_load_bytes(const val& bytes) {
+    const auto size = bytes["length"].as<std::size_t>();
+    load_bytes_.assign(size, '\0');
+    if (size == 0) return;
+    val view = val(emscripten::typed_memory_view(
+        size, reinterpret_cast<std::uint8_t*>(load_bytes_.data())));
+    view.call<void>("set", bytes);
+  }
+
   [[nodiscard]] static city::wire::RouteBundleVariationInput variation_input(
       const val& rules, double route_seed, int preferred_side_sign,
       int pole_type_id) {
@@ -1825,6 +1846,7 @@ private:
   std::vector<double> list_fields_{};
   std::string list_text_{};
   std::string save_bytes_{};
+  std::string load_bytes_{};
 };
 
 class RoadStateBinding {
@@ -2766,6 +2788,8 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("saveState", &WireState::save_state)
       .function("loadState", &WireState::load_state)
       .function("saveStateBytes", &WireState::save_state_bytes)
+      .function("loadStateBytes", &WireState::load_state_bytes)
+      .function("loadStateBytesWithModels", &WireState::load_state_bytes_with_models)
       .function("pushUndoSnapshot", &WireState::push_undo_snapshot)
       .function("undoLastEdit", &WireState::undo_last_edit)
       .function("dropUndoSnapshot", &WireState::drop_undo_snapshot)

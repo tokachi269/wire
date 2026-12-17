@@ -466,6 +466,12 @@ export class WireBridge {
     return this.state.undoDepth();
   }
 
+  loadStateBytes(bytes: Uint8Array): OperationResult {
+    return this.modelBootstrap === null
+      ? this.state.loadStateBytes(bytes)
+      : this.state.loadStateBytesWithModels(bytes, this.modelBootstrap);
+  }
+
   loadState(text: string): OperationResult {
     return this.modelBootstrap === null
       ? this.state.loadState(text)

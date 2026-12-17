@@ -79,13 +79,13 @@ export interface WorkspacePreferences {
 
 export interface WorkspaceDocument {
   version: 1;
-  coreState: string;
+  coreState: Uint8Array;
   roadState?: string;
   viewer: WorkspacePreferences;
 }
 
 export function createWorkspaceDocument(
-  coreState: string,
+  coreState: Uint8Array,
   snapshot: ViewerSnapshot,
   roadState?: string
 ): WorkspaceDocument {
@@ -97,13 +97,13 @@ export function createWorkspaceDocument(
   };
 }
 
-export async function serializeWorkspaceDocument(document: WorkspaceDocument): Promise<string> {
-  return encodeWorkspaceText(JSON.stringify(document));
-}
-
 export async function parseWorkspaceDocument(text: string): Promise<WorkspaceDocument | null> {
   const value: unknown = JSON.parse(await decodeWorkspaceText(text));
-  return isWorkspaceDocument(value) ? value : null;
+  if (typeof value !== "object" || value === null) return null;
+  const candidate = value as { coreState?: unknown };
+  if (typeof candidate.coreState !== "string") return null;
+  const document = { ...value, coreState: new TextEncoder().encode(candidate.coreState) };
+  return isWorkspaceDocument(document) ? document : null;
 }
 
 export function captureWorkspacePreferences(
@@ -139,18 +139,11 @@ export function captureWorkspacePreferences(
   };
 }
 
-// The cached workspace is the saved state's own bytes with a short header in
-// front, so a save neither builds a JavaScript string nor packs one into JSON.
-export function encodeWorkspaceRecord(
-  coreState: Uint8Array,
-  snapshot: ViewerSnapshot,
-  roadState?: string
-): Uint8Array {
-  const header = JSON.stringify({
-    version: WORKSPACE_VERSION,
-    ...(roadState === undefined ? {} : { roadState }),
-    viewer: captureWorkspacePreferences(snapshot)
-  });
+// A workspace is the saved state's own bytes with a short header in front, so
+// storing one neither builds a JavaScript string nor packs one into JSON.
+export function encodeWorkspaceRecord(document: WorkspaceDocument): Uint8Array {
+  const { coreState, ...rest } = document;
+  const header = JSON.stringify(rest);
   const front = new TextEncoder().encode(`${CACHE_RECORD_MAGIC}${header}\n`);
   const record = new Uint8Array(front.length + coreState.length);
   record.set(front);
@@ -170,7 +163,7 @@ export function decodeWorkspaceRecord(record: Uint8Array): WorkspaceDocument | n
   const value: unknown = JSON.parse(decoder.decode(record.subarray(magic.length, headerEnd)));
   if (typeof value !== "object" || value === null) return null;
   const header = value as Omit<WorkspaceDocument, "coreState">;
-  const document = { ...header, coreState: decoder.decode(record.subarray(headerEnd + 1)) };
+  const document = { ...header, coreState: record.subarray(headerEnd + 1) };
   return isWorkspaceDocument(document) ? document : null;
 }
 
@@ -205,7 +198,7 @@ export class WorkspaceCache {
 
   write(coreState: Uint8Array, snapshot: ViewerSnapshot, roadState?: string): Promise<void> {
     if (coreState.length === 0) return Promise.resolve();
-    const record = encodeWorkspaceRecord(coreState, snapshot, roadState);
+    const record = encodeWorkspaceRecord(createWorkspaceDocument(coreState, snapshot, roadState));
     return this.enqueue(() => this.storage.set(WORKSPACE_CACHE_KEY, record));
   }
 
@@ -292,7 +285,7 @@ function isWorkspaceDocument(value: unknown): value is WorkspaceDocument {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Partial<WorkspaceDocument>;
   return candidate.version === WORKSPACE_VERSION &&
-    typeof candidate.coreState === "string" &&
+    candidate.coreState instanceof Uint8Array &&
     candidate.coreState.length > 0 &&
     (candidate.roadState === undefined || typeof candidate.roadState === "string") &&
     typeof candidate.viewer === "object" &&

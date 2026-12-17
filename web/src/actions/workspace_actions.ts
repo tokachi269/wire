@@ -8,8 +8,9 @@ import { seedRoadSections } from "../road_templates";
 import { createViewerSnapshot } from "../store/viewer";
 import {
   createWorkspaceDocument,
+  decodeWorkspaceRecord,
+  encodeWorkspaceRecord,
   parseWorkspaceDocument,
-  serializeWorkspaceDocument,
   type WorkspacePreferences
 } from "../store/workspace";
 
@@ -122,7 +123,7 @@ export class WorkspaceActions {
   async restoreWorkspace(): Promise<void> {
     const cached = await this.ctx.readWorkspaceCache();
     if (cached !== null) {
-      const result = this.ctx.bridge.loadState(cached.coreState);
+      const result = this.ctx.bridge.loadStateBytes(cached.coreState);
       const roadResult = result.ok && cached.roadState !== undefined
         ? this.ctx.bridge.roadLoadState(cached.roadState)
         : { ok: true, error: "" };
@@ -149,21 +150,20 @@ export class WorkspaceActions {
     this.startWorkspacePersistence();
   }
 
-  async exportWorkspaceText(): Promise<string> {
-    const document = createWorkspaceDocument(
-      this.ctx.currentCoreState(),
+  exportWorkspaceRecord(): Uint8Array {
+    return encodeWorkspaceRecord(createWorkspaceDocument(
+      this.ctx.currentCoreStateBytes(),
       this.ctx.readSnapshot(),
       this.ctx.currentRoadState()
-    );
-    return serializeWorkspaceDocument(document);
+    ));
   }
 
   async exportWorkspaceFile(): Promise<void> {
-    const text = await this.exportWorkspaceText();
-    const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    const record = this.exportWorkspaceRecord();
+    const url = URL.createObjectURL(new Blob([record.slice().buffer], { type: "application/octet-stream" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = `wire-workspace-${new Date().toISOString().replace(/[:.]/g, "-")}.txt`;
+    link.download = `wire-workspace-${new Date().toISOString().replace(/[:.]/g, "-")}.wire`;
     document.body.append(link);
     link.click();
     link.remove();
@@ -174,13 +174,15 @@ export class WorkspaceActions {
     }));
   }
 
-  async importWorkspaceText(text: string): Promise<void> {
-    const document = await parseWorkspaceDocument(text);
+  async importWorkspace(data: Uint8Array | string): Promise<void> {
+    const document = typeof data === "string"
+      ? await parseWorkspaceDocument(data)
+      : decodeWorkspaceRecord(data);
     if (document === null) {
       this.ctx.store.setError("Workspace import failed: invalid workspace document");
       return;
     }
-    const result = this.ctx.bridge.loadState(document.coreState);
+    const result = this.ctx.bridge.loadStateBytes(document.coreState);
     if (!result.ok) {
       this.ctx.store.setError(`Workspace import failed: ${result.error}`);
       return;

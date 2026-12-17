@@ -445,6 +445,11 @@ export class WireBridge {
     return this.state.saveState();
   }
 
+  saveStateBytes(): Uint8Array {
+    // The view points into wasm memory, which the next call may move.
+    return new Uint8Array(this.state.saveStateBytes());
+  }
+
   pushUndoSnapshot(): OperationResult {
     return this.state.pushUndoSnapshot();
   }

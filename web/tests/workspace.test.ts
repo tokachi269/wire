@@ -4,12 +4,12 @@ import { describe, expect, it } from "vitest";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
 import { ViewerStore, type ViewerSnapshot } from "../src/store/viewer";
-import { WorkspaceCache } from "../src/store/workspace";
+import { WorkspaceCache, type WorkspaceRecord } from "../src/store/workspace";
 
 describe("workspace persistence", () => {
   it("restores authoritative core state and viewer settings in a new instance", async () => {
     const wasmBinary = await readFile(resolve("src/wasm-generated/wire_web_core.wasm"));
-    const values = new Map<string, string>();
+    const values = new Map<string, WorkspaceRecord>();
     const cache = new WorkspaceCache({
       get: async (key) => values.get(key) ?? null,
       set: async (key, value) => { values.set(key, value); },

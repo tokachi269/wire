@@ -276,8 +276,7 @@
         <input
           type="checkbox"
           checked={snapshot.autoSaveWorkspace}
-          onchange={(event) =>
-            actions.setDrawOption("autoSaveWorkspace", event.currentTarget.checked)}
+          onchange={(event) => actions.setAutoSaveWorkspace(event.currentTarget.checked)}
         />
         Auto save
       </label>

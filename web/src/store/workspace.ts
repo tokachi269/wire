@@ -7,10 +7,13 @@ import type { BundlePlacement } from "../model";
 export const WORKSPACE_CACHE_KEY = "wire.workspace.v1";
 const WORKSPACE_VERSION = 1;
 const COMPRESSED_WORKSPACE_PREFIX = "wire.workspace.deflate.v1:";
+const CACHE_RECORD_MAGIC = "wire.workspace.bytes.v1\n";
+
+export type WorkspaceRecord = string | Uint8Array;
 
 export interface WorkspaceStorage {
-  get(key: string): Promise<string | null>;
-  set(key: string, value: string): Promise<void>;
+  get(key: string): Promise<WorkspaceRecord | null>;
+  set(key: string, value: WorkspaceRecord): Promise<void>;
   remove(key: string): Promise<void>;
 }
 
@@ -20,13 +23,14 @@ const WORKSPACE_STORE_NAME = "documents";
 export class IndexedDbWorkspaceStorage implements WorkspaceStorage {
   private database: Promise<IDBDatabase> | null = null;
 
-  async get(key: string): Promise<string | null> {
+  async get(key: string): Promise<WorkspaceRecord | null> {
     const store = await this.store("readonly");
     const value = await requestResult(store.get(key));
-    return typeof value === "string" ? value : null;
+    if (typeof value === "string") return value;
+    return value instanceof Uint8Array ? value : null;
   }
 
-  async set(key: string, value: string): Promise<void> {
+  async set(key: string, value: WorkspaceRecord): Promise<void> {
     const store = await this.store("readwrite");
     await requestResult(store.put(value, key));
   }
@@ -66,6 +70,7 @@ export interface WorkspacePreferences {
   selectionIncludeSpans: boolean;
   showLeftPanel: boolean;
   showRightPanel: boolean;
+  autoSaveWorkspace?: boolean;
   rightPanelMode?: "wire" | "road";
   activeTool?: "wire" | "road";
   workspaceLeftWidth: number;
@@ -126,11 +131,47 @@ export function captureWorkspacePreferences(
     selectionIncludeSpans: snapshot.selectionIncludeSpans,
     showLeftPanel: snapshot.showLeftPanel,
     showRightPanel: snapshot.showRightPanel,
+    autoSaveWorkspace: snapshot.autoSaveWorkspace,
     rightPanelMode: snapshot.rightPanelMode,
     activeTool: snapshot.activeTool,
     workspaceLeftWidth: snapshot.workspaceLeftWidth,
     workspaceWidth: snapshot.workspaceWidth
   };
+}
+
+// The cached workspace is the saved state's own bytes with a short header in
+// front, so a save neither builds a JavaScript string nor packs one into JSON.
+export function encodeWorkspaceRecord(
+  coreState: Uint8Array,
+  snapshot: ViewerSnapshot,
+  roadState?: string
+): Uint8Array {
+  const header = JSON.stringify({
+    version: WORKSPACE_VERSION,
+    ...(roadState === undefined ? {} : { roadState }),
+    viewer: captureWorkspacePreferences(snapshot)
+  });
+  const front = new TextEncoder().encode(`${CACHE_RECORD_MAGIC}${header}\n`);
+  const record = new Uint8Array(front.length + coreState.length);
+  record.set(front);
+  record.set(coreState, front.length);
+  return record;
+}
+
+export function decodeWorkspaceRecord(record: Uint8Array): WorkspaceDocument | null {
+  const magic = new TextEncoder().encode(CACHE_RECORD_MAGIC);
+  if (record.length < magic.length) return null;
+  for (let i = 0; i < magic.length; ++i) {
+    if (record[i] !== magic[i]) return null;
+  }
+  const headerEnd = record.indexOf(10, magic.length);
+  if (headerEnd < 0) return null;
+  const decoder = new TextDecoder();
+  const value: unknown = JSON.parse(decoder.decode(record.subarray(magic.length, headerEnd)));
+  if (typeof value !== "object" || value === null) return null;
+  const header = value as Omit<WorkspaceDocument, "coreState">;
+  const document = { ...header, coreState: decoder.decode(record.subarray(headerEnd + 1)) };
+  return isWorkspaceDocument(document) ? document : null;
 }
 
 export class WorkspaceCache {
@@ -139,16 +180,18 @@ export class WorkspaceCache {
   constructor(private readonly storage: WorkspaceStorage) {}
 
   async read(): Promise<WorkspaceDocument | null> {
-    let text: string | null;
+    let record: WorkspaceRecord | null;
     try {
       await this.pending;
-      text = await this.storage.get(WORKSPACE_CACHE_KEY);
+      record = await this.storage.get(WORKSPACE_CACHE_KEY);
     } catch {
       return null;
     }
-    if (text === null) return null;
+    if (record === null) return null;
     try {
-      const document = await parseWorkspaceDocument(text);
+      const document = typeof record === "string"
+        ? await parseWorkspaceDocument(record)
+        : decodeWorkspaceRecord(record);
       if (document === null) {
         void this.clear();
         return null;
@@ -160,13 +203,10 @@ export class WorkspaceCache {
     }
   }
 
-  write(coreState: string, snapshot: ViewerSnapshot, roadState?: string): Promise<void> {
+  write(coreState: Uint8Array, snapshot: ViewerSnapshot, roadState?: string): Promise<void> {
     if (coreState.length === 0) return Promise.resolve();
-    const document = createWorkspaceDocument(coreState, snapshot, roadState);
-    return this.enqueue(async () => {
-      const text = await serializeWorkspaceDocument(document);
-      await this.storage.set(WORKSPACE_CACHE_KEY, text);
-    });
+    const record = encodeWorkspaceRecord(coreState, snapshot, roadState);
+    return this.enqueue(() => this.storage.set(WORKSPACE_CACHE_KEY, record));
   }
 
   clear(): Promise<void> {

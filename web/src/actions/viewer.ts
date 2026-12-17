@@ -253,6 +253,10 @@ export class ViewerActions {
     return this.workspace.importWorkspaceText(text);
   }
 
+  setAutoSaveWorkspace(enabled: boolean): void {
+    this.workspace.setAutoSave(enabled);
+  }
+
   resetWorkspace(): Promise<void> {
     return this.workspace.resetWorkspace();
   }

@@ -121,6 +121,10 @@ export class ViewerActionContext {
     return this.bridge.saveState();
   }
 
+  currentCoreStateBytes(): Uint8Array {
+    return this.bridge.saveStateBytes();
+  }
+
   currentRoadState(): string {
     return this.bridge.roadSaveState();
   }
@@ -136,7 +140,7 @@ export class ViewerActionContext {
   async writeWorkspaceCache(): Promise<void> {
     if (this.workspaceCache === null) return;
     await this.workspaceCache.write(
-      this.currentCoreState(),
+      this.currentCoreStateBytes(),
       this.readSnapshot(),
       this.currentRoadState()
     );

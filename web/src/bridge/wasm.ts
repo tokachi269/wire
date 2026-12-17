@@ -204,6 +204,7 @@ export interface WireStateHandle {
   applyPoleTilt(poleIds: string[], maxTiltDeg: number): OperationResult;
   resetSpanReferenceLengths(): OperationResult;
   saveState(): string;
+  saveStateBytes(): Uint8Array;
   loadState(text: string): OperationResult;
   pushUndoSnapshot(): OperationResult;
   undoLastEdit(): OperationResult;

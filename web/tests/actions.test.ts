@@ -21,7 +21,13 @@ import type {
   WireIntervalRequest
 } from "../src/model";
 import { ViewerStore, type ViewerSnapshot } from "../src/store/viewer";
-import { decodeWorkspaceText, WorkspaceCache, WORKSPACE_CACHE_KEY } from "../src/store/workspace";
+import {
+  decodeWorkspaceText,
+  encodeWorkspaceText,
+  WorkspaceCache,
+  WORKSPACE_CACHE_KEY,
+  type WorkspaceRecord
+} from "../src/store/workspace";
 import { missingBackboneEntryCells } from "./backbone_semantics_contract";
 import { routeBundleRules } from "../src/profile/defaultBundlePreset";
 import { verifySharedDrawContract } from "./drawSessionContract";
@@ -155,17 +161,47 @@ describe("workspace cache", () => {
     await vi.advanceTimersByTimeAsync(251);
     expect((await cache.read())?.coreState).toBe("saved-core");
 
-    actions.setDrawOption("autoSaveWorkspace", false);
+    actions.setAutoSaveWorkspace(false);
+    await vi.advanceTimersByTimeAsync(1);
     coreState = "unsaved-core";
     actions.addPathPoint([4, 5, 6]);
     await vi.advanceTimersByTimeAsync(251);
     expect((await cache.read())?.coreState).toBe("saved-core");
 
-    actions.setDrawOption("autoSaveWorkspace", true);
+    actions.setAutoSaveWorkspace(true);
     actions.addPathPoint([7, 8, 9]);
     await vi.advanceTimersByTimeAsync(251);
     expect((await cache.read())?.coreState).toBe("unsaved-core");
     actions.dispose();
+    vi.useRealTimers();
+  });
+
+  it("comes back switched off after a reload", async () => {
+    vi.useFakeTimers();
+    const values = new Map<string, string>();
+    const cache = new WorkspaceCache({
+      get: async (key: string) => values.get(key) ?? null,
+      set: async (key: string, value: string) => { values.set(key, value); },
+      remove: async (key: string) => { values.delete(key); }
+    });
+    const firstStore = new ViewerStore();
+    const firstActions = new ViewerActions(
+      actionBridge({ saveState: () => "core" }), firstStore, cache
+    );
+    firstActions.initialize();
+    await firstActions.restoreWorkspace();
+    firstActions.setAutoSaveWorkspace(false);
+    await vi.advanceTimersByTimeAsync(1);
+    firstActions.dispose();
+
+    const secondStore = new ViewerStore();
+    const secondActions = new ViewerActions(
+      actionBridge({ saveState: () => "core" }), secondStore, cache
+    );
+    secondActions.initialize();
+    await secondActions.restoreWorkspace();
+    expect(current(secondStore).autoSaveWorkspace).toBe(false);
+    secondActions.dispose();
     vi.useRealTimers();
   });
 
@@ -177,7 +213,7 @@ describe("workspace cache", () => {
       remove: async (key: string) => { values.delete(key); }
     });
     const store = new ViewerStore();
-    await cache.write("future-core-state", current(store));
+    await cache.write(new TextEncoder().encode("future-core-state"), current(store));
     const actions = new ViewerActions(
       actionBridge({
         saveState: () => "factory-core",
@@ -196,31 +232,36 @@ describe("workspace cache", () => {
     actions.dispose();
   });
 
-  it("stores compressed workspace text and reads legacy plain JSON", async () => {
-    const values = new Map<string, string>();
+  it("stores the workspace as bytes and still reads text written before", async () => {
+    const values = new Map<string, WorkspaceRecord>();
     const cache = new WorkspaceCache({
       get: async (key: string) => values.get(key) ?? null,
-      set: async (key: string, value: string) => { values.set(key, value); },
+      set: async (key: string, value: WorkspaceRecord) => { values.set(key, value); },
       remove: async (key: string) => { values.delete(key); }
     });
     const store = new ViewerStore();
     const coreState = `wire_state_v2\n${"edge_bundle ".repeat(128)}`;
 
-    await cache.write(coreState, current(store));
+    await cache.write(new TextEncoder().encode(coreState), current(store));
 
     const stored = values.get(WORKSPACE_CACHE_KEY);
-    expect(stored).toBeDefined();
-    expect(stored?.startsWith("{")).toBe(false);
-    const decoded = await decodeWorkspaceText(stored!);
-    expect(JSON.parse(decoded).coreState).toBe(coreState);
+    expect(stored).toBeInstanceOf(Uint8Array);
     expect((await cache.read())?.coreState).toBe(coreState);
 
-    const legacy = JSON.stringify({
+    const legacyCompressed = await encodeWorkspaceText(JSON.stringify({
+      version: 1,
+      coreState: "compressed-core-state",
+      viewer: current(store)
+    }));
+    values.set(WORKSPACE_CACHE_KEY, legacyCompressed);
+    expect((await cache.read())?.coreState).toBe("compressed-core-state");
+
+    const legacyPlain = JSON.stringify({
       version: 1,
       coreState: "plain-core-state",
       viewer: current(store)
     });
-    values.set(WORKSPACE_CACHE_KEY, legacy);
+    values.set(WORKSPACE_CACHE_KEY, legacyPlain);
 
     expect((await cache.read())?.coreState).toBe("plain-core-state");
   });
@@ -576,7 +617,7 @@ function actionBridge(overrides: Partial<WireBridge> = {}): WireBridge {
     supportNodes: [],
     backboneEdges: []
   };
-  return {
+  const bridge = {
     bundleTemplates: () => [bundleTemplate],
     cableTemplates: () => [cableTemplate],
     poleTemplates: () => [poleTemplate],
@@ -690,6 +731,10 @@ function actionBridge(overrides: Partial<WireBridge> = {}): WireBridge {
     scene: () => emptyScene,
     ...overrides
   } as WireBridge;
+  if (overrides.saveStateBytes === undefined) {
+    bridge.saveStateBytes = () => new TextEncoder().encode(bridge.saveState());
+  }
+  return bridge;
 }
 
 describe("viewport tool routing", () => {

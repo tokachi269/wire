@@ -225,6 +225,7 @@ export class WorkspaceActions {
       ...createViewerSnapshot(),
       showLeftPanel: beforeReset.showLeftPanel,
       showRightPanel: beforeReset.showRightPanel,
+      autoSaveWorkspace: beforeReset.autoSaveWorkspace,
       workspaceLeftWidth: beforeReset.workspaceLeftWidth,
       workspaceWidth: beforeReset.workspaceWidth
     });
@@ -239,6 +240,12 @@ export class WorkspaceActions {
       logs: [...current.logs, "Workspace reset"]
     }));
     await this.flushWorkspaceCache();
+  }
+
+  setAutoSave(enabled: boolean): void {
+    this.ctx.store.update((current) => ({ ...current, autoSaveWorkspace: enabled }));
+    // Switching off is itself worth saving, or a reload would come back on.
+    if (!enabled) void this.flushWorkspaceCache();
   }
 
   async flushWorkspaceCache(): Promise<void> {

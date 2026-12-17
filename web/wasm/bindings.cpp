@@ -1711,6 +1711,16 @@ public:
     return saved.ok ? text : std::string{};
   }
 
+  // Saving as bytes keeps the text out of JavaScript: turning 19 MB into a JS
+  // string, and that string into JSON, cost more than writing the state did.
+  val save_state_bytes() {
+    save_bytes_.clear();
+    const auto saved = state_->SerializeAuthoritative(&save_bytes_);
+    if (!saved.ok) save_bytes_.clear();
+    return val(emscripten::typed_memory_view(
+        save_bytes_.size(), reinterpret_cast<const std::uint8_t*>(save_bytes_.data())));
+  }
+
   val push_undo_snapshot() {
     const auto kept = state_->PushUndoSnapshot();
     return result_value(kept.ok, kept.error);
@@ -1814,6 +1824,7 @@ private:
   std::string model_text_{};
   std::vector<double> list_fields_{};
   std::string list_text_{};
+  std::string save_bytes_{};
 };
 
 class RoadStateBinding {
@@ -2754,6 +2765,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("resetSpanReferenceLengths", &WireState::reset_span_reference_lengths)
       .function("saveState", &WireState::save_state)
       .function("loadState", &WireState::load_state)
+      .function("saveStateBytes", &WireState::save_state_bytes)
       .function("pushUndoSnapshot", &WireState::push_undo_snapshot)
       .function("undoLastEdit", &WireState::undo_last_edit)
       .function("dropUndoSnapshot", &WireState::drop_undo_snapshot)

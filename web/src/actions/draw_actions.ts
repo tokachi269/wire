@@ -599,8 +599,7 @@ export class DrawActions {
       generationTiming: result.timing ?? current.generationTiming,
       generationCallMs: generateEnd - generateStart,
       sceneUpdateMs,
-      // The whole commit, undo snapshots included: without it the panel shows
-      // only the core's share of a wait the user feels in full.
+      // The whole commit, not just the core's share of the wait.
       viewerUpdateMs: performance.now() - commitStart
     }));
     return { kind: "commit-succeeded" };

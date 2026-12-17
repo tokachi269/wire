@@ -2305,8 +2305,7 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
   }
   if (!changed_spans.empty()) {
     if (scope != nullptr) {
-      // The caller puts this share into the cache itself, so the run does not
-      // copy and re-sort every part in the world to hand one back.
+      // The caller puts this share into the cache, so nothing re-sorts the world.
       scope->changed_spans = changed_spans;
       scope->affected_nodes = affected_nodes;
       result.value = affected_visual_parts(std::move(out), changed_spans, affected_nodes);
@@ -2336,8 +2335,7 @@ VisualCurvePartCache visual_parts_share(const VisualCurvePartCache& cache,
       out.diagnostics.push_back(diagnostic);
     }
   }
-  // Put back by the same call that overwrote them, which takes the stats from
-  // what it is handed.
+  // Put back by the same call that overwrote them.
   out.stats = cache.stats;
   return out;
 }

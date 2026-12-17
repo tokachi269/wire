@@ -1807,8 +1807,7 @@ private:
 
   std::unique_ptr<CoreState> state_;
   std::vector<double> sample_buffer_{};
-  // One scene read hands the viewer two buffers per list instead of an object
-  // per item: building those objects field by field was most of the read.
+  // Two buffers per list: building an object per item was most of the read.
   std::vector<double> part_fields_{};
   std::string part_text_{};
   std::vector<double> model_fields_{};

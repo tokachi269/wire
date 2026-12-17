@@ -132,8 +132,7 @@ public:
   EditResult<bool> ResetAllSpanReferenceLengths(bool mark_all_spans_dirty = true);
   [[nodiscard]] EditResult<bool> SerializeAuthoritative(std::string* out) const;
   EditResult<bool> DeserializeAuthoritative(const std::string& text);
-  // Keeps the state as it stands now, so a later undo can come back to it. The
-  // caller pushes one before an edit it wants to be undoable.
+  // Keeps the state as it stands, for a later undo to come back to.
   EditResult<bool> PushUndoSnapshot();
   // Puts the newest kept state back and drops it.
   EditResult<bool> UndoLastEdit();
@@ -167,8 +166,8 @@ private:
       ObjectId bundle_id) const;
   [[nodiscard]] EditResult<bool> finalize_bundle_variation(const SavedBackboneBundleVariation& route);
   void rebuild_backbone_index();
-  // Every index is a pure reading of the authoritative state, which is what
-  // lets a trial take them over and a rejected edit build its own back.
+  // Every index is a pure reading of the authoritative state, so a rejected
+  // edit can build its own back instead of keeping a copy.
   void rebuild_indexes();
   void cleanup_orphan_backbone_skeleton(ChangeSet* change_set);
 #if defined(WIRE_INTERNAL) || defined(WIRE_TESTING)
@@ -203,24 +202,21 @@ private:
   void cache_visual_model_instances(VisualModelInstanceCache model_instances);
 
   // Starts keeping what a rejected edit would have to put back, so the caches
-  // can be handed to a trial instead of copied into it.
+  // can be handed to a trial instead of copied.
   void begin_cache_rollback();
   // Puts back everything recorded since, newest write first.
   void undo_cache_rollback();
-  // Replaces only the named spans' and nodes' share of the visual curve parts.
-  // A run that rebuilt those alone leaves the rest of the world's parts
-  // standing instead of handing back a freshly assembled copy of all of them.
+  // Replaces only the named spans' and nodes' share of the visual curve parts,
+  // leaving the rest of the world's standing.
   void merge_visual_curve_parts(const std::unordered_set<ObjectId>& changed_spans,
                                 const std::unordered_set<ObjectId>& affected_nodes,
                                 VisualCurvePartCache parts);
   // Replaces only the named poles' share of the model instances. Each instance
-  // belongs to one Pole, so an edit that touched a few poles leaves the rest of
-  // the world's instances standing instead of deriving them again.
+  // belongs to one Pole, so the rest of the world's are left standing.
   void cache_visual_model_instances_for_poles(const std::unordered_set<ObjectId>& pole_ids,
                                              VisualModelInstanceCache model_instances);
-  // Derives the model instances of the named poles again from what is saved
-  // now. A command that removes a Span or a Pole has to ask for this: the
-  // instances it leaves behind belong to the poles, not to what went away.
+  // Derives the named poles' model instances again. A command that removes a
+  // Span or a Pole has to ask for this: the instances belong to the poles.
   EditResult<bool> refresh_model_instances_for_poles(const std::vector<ObjectId>& pole_ids);
   void cache_support_group(SupportGroupDecision decision, LoweredSupportGroupPlacement placement);
   ObjectId save_backbone_node(ObjectId pole_id, const Vec3d& position,
@@ -364,11 +360,9 @@ private:
   std::optional<CacheRollback> cache_rollback_{};
   UndoHistory undo_history_{};
 
-  // Reads every derived output back from the authoritative state, by replaying
-  // the saved routes through generation.
+  // Reads the derived outputs back by replaying the saved routes.
   EditResult<bool> rebuild_from_authoritative();
-  // Draws the models and curve parts again from the per span caches, without
-  // replaying anything.
+  // Draws the models and curve parts again from the per span caches.
   EditResult<bool> redraw_from_caches();
 
   void record_span_caches(ObjectId span_id);

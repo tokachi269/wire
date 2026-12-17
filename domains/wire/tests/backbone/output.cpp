@@ -4049,8 +4049,7 @@ bool C910_a_rejected_edit_leaves_the_derived_caches_alone() {
   WIRE_TEST_EXPECT_PRESENCE(!state.view().cache_state().curve_cache.by_span.empty(),
                             "the route cached no derived output to compare");
 
-  // An attachment so the rebuild of attachments_by_span is compared against
-  // something: a generate alone leaves that index empty.
+  // A generate alone leaves attachments_by_span empty, with nothing to compare.
   WIRE_TEST_EXPECT(!first.value.generated_span_ids.empty(), "the route produced no span");
   WIRE_TEST_EXPECT(state.AddAttachment(first.value.generated_span_ids.front(), 0.4).ok,
                    "add an attachment");
@@ -4088,11 +4087,9 @@ bool C910_a_rejected_edit_leaves_the_derived_caches_alone() {
   }
 
   // Edits that do reach the caches are undone the same way. These run on the
-  // state itself so every writer the pipeline uses is exercised, and only the
-  // caches are asked to come back: the rest of a trial is still copied.
-  // The indexes are handed to a trial the same way, and come back by being read
-  // out of the authoritative state again: that reading has to land on what the
-  // edits built up one at a time.
+  // state itself, so every writer the pipeline uses is exercised.
+  // Reading the indexes back out of the authoritative state has to land on what
+  // the edits built up one at a time.
   WIRE_TEST_EXPECT_PRESENCE(!state.view().relation_index().attachments_by_span.empty() &&
                                 !state.view().relation_index().ports_by_pole.empty() &&
                                 !state.view().relation_index().spans_by_bundle.empty() &&
@@ -4122,8 +4119,8 @@ bool C910_a_rejected_edit_leaves_the_derived_caches_alone() {
   WIRE_TEST_EXPECT_ORACLE(cache_signature(probe) == cache_signature(state),
                           "undoing the cache writes did not put the caches back");
 
-  // The caches still carry a whole world: an accepted edit after the rejected
-  // ones has to land on what was there, not on a half restored cache.
+  // An accepted edit after the rejected ones has to land on what was there,
+  // not on a half restored cache.
   const city::wire::ObjectId middle = first.value.generated_pole_ids[1];
   const city::wire::Pole* middle_pole = state.view().poles().find(middle);
   WIRE_TEST_EXPECT(middle_pole != nullptr, "middle pole missing");
@@ -4166,8 +4163,7 @@ bool C911_undo_lands_on_the_state_that_was_kept() {
   WIRE_TEST_EXPECT_ORACLE(
       city::wire::CoreStateTestHook::authoritative_equals(state, kept),
       "undo did not land on the authoritative state that was kept");
-  // Reading the caches back from the authoritative state has to give what the
-  // edits built, or an undo would leave the viewer a different world.
+  // Landing on a different derived state would leave the viewer another world.
   WIRE_TEST_EXPECT_DERIVED_EQUALITY(derived_state_signature(state) == before,
                                     "undo did not land on the derived state that was kept");
 
@@ -4183,8 +4179,8 @@ bool C911_undo_lands_on_the_state_that_was_kept() {
   WIRE_TEST_EXPECT_PRESENCE(copy.undo_depth() == 0 && state.undo_depth() == 1,
                             "a copy of the state took the kept steps with it");
 
-  // The variation route finishes by taking a whole trial state up, which must
-  // leave the kept steps where they are.
+  // The variation route takes up a whole trial state, which must leave the
+  // kept steps where they are.
   city::wire::CoreState route_state;
   auto route_spec = hv_poly3_req(route_state);
   route_spec.path.polyline = {{0, 0, 0}, {30, 0, 0}};

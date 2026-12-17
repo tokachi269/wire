@@ -479,8 +479,8 @@ export class WireBridge {
       samples: sceneSamples.subarray(info.sampleOffset, info.sampleOffset + info.sampleCount * 3)
     }));
 
-    // One call per list, not one per item: an item accessor rebuilds the list it
-    // reads from, so reading them one at a time grew with the square of the world.
+    // One call per list: an item accessor rebuilds the list it reads from, so
+    // item by item grew with the square of the world.
     const poles = decodePoles(this.state.poles());
     const ports = decodePorts(this.state.ports());
     const spans = decodeSpans(this.state.spans());

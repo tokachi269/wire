@@ -31,8 +31,7 @@ import type { RoadSectionInput } from "../road_templates";
 // @ts-expect-error generated module
 import createWireModule from "../wasm-generated/wire_web_core.js";
 
-// One scene read: parts and models each packed into a number buffer and a
-// newline separated text block, plus every sample in one buffer.
+// One scene read: each list packed into a number buffer and a text block.
 export interface PackedVisualScene {
   partCount: number;
   partFields: Float64Array;
@@ -43,8 +42,7 @@ export interface PackedVisualScene {
   samples: Float64Array;
 }
 
-// A list the wasm side packs into one number buffer and one newline separated
-// text block, instead of one JavaScript object per item.
+// Packed by the wasm side instead of one JavaScript object per item.
 export interface PackedList {
   count: number;
   fields: Float64Array;

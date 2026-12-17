@@ -50,9 +50,8 @@ struct CoreStateRuntimeStorage {
 };
 
 // What a trial has to put back if its edit is rejected. A trial is handed the
-// derived caches instead of a copy of them, because they hold every span's
-// samples and copying them costs more than the rest of the world together; this
-// keeps the share the edit overwrote, so a rejected edit still changes nothing.
+// derived caches rather than a copy, since their samples cost more to copy than
+// the rest of the world, so this keeps the share the edit overwrote.
 struct CacheRollback {
   struct SpanEntries {
     std::optional<SpanLayoutCacheRecord> layout{};
@@ -74,24 +73,21 @@ struct CacheRollback {
 
   std::unordered_map<ObjectId, SpanEntries> spans{};
   std::optional<SupportGroupCache> support_groups{};
-  // Each write to a whole cache is undone in turn, newest first, so overlapping
-  // writes put back exactly what each of them found.
+  // Undone newest first, so overlapping writes put back what each one found.
   std::vector<VisualPartStep> visual_parts{};
   std::vector<ModelStep> models{};
 };
 
 // What one undo step puts back: the state, and the per span derived data that
-// only a generation could work out again. The drawing is left out and redrawn
-// from the rest, which is most of the weight and all of it rebuildable.
+// only a generation could work out again. The drawing is redrawn from those.
 struct UndoSnapshot {
   CoreStateIdentityStorage identity{};
   CoreStateAuthoritativeStorage authoritative{};
   CacheState caches{};
 };
 
-// The steps stay with the state object they were taken on. A new state starts
-// with none however it was built, and assigning a state, which is how a trial
-// is taken up, leaves the steps where they are.
+// The steps stay with the state object they were taken on: a new state starts
+// with none, and assigning one, which is how a trial is taken up, keeps them.
 struct UndoHistory {
   std::vector<UndoSnapshot> snapshots{};
 

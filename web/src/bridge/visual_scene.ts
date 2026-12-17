@@ -8,8 +8,8 @@ import type {
   SupportNodeInfo
 } from "../model";
 
-// The scene read hands over one number buffer and one newline separated text
-// block per list; the fields below are written in this order on the wasm side.
+// Each list arrives as one number buffer and one newline separated text block,
+// with the fields below in the order the wasm side writes them.
 const kPartFieldCount = 11;
 const kPartTextCount = 6;
 const kModelFieldCount = 9;

@@ -49,10 +49,9 @@ EditResult<GenerateBundleFromPathResult> CoreState::GenerateFromBackboneSpec(con
   trial.session_ = session_;
   trial.debug_ = debug_;
   trial.runtime_.span_runtime_states = runtime_.span_runtime_states;
-  // The derived caches and the indexes are handed over, not copied: between them
-  // they are most of what copying the world costs. The trial keeps the share of
-  // the caches it overwrites, and the indexes are read back out of the
-  // authoritative state, so a rejected edit still leaves both as they were.
+  // The derived caches and the indexes are handed over, not copied: they are
+  // most of what copying the world costs. A rejected edit puts the caches back
+  // from what it kept, and reads the indexes out of the authoritative state.
   trial.runtime_.connection_index = std::move(runtime_.connection_index);
   trial.runtime_.relation_index = std::move(runtime_.relation_index);
   trial.runtime_.backbone_index = std::move(runtime_.backbone_index);

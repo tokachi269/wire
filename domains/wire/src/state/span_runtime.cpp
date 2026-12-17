@@ -447,8 +447,7 @@ void CoreState::record_visual_parts(const std::unordered_set<ObjectId>& changed_
   step.changed_spans = changed_spans;
   step.affected_nodes = affected_nodes;
   if (changed_spans.empty() && affected_nodes.empty()) {
-    // The caller is about to replace the whole cache, so what is there can be
-    // taken rather than copied.
+    // The caller replaces the whole cache, so take what is there.
     step.share = std::move(runtime_.cache_state.visual_curve_part_cache);
     runtime_.cache_state.visual_curve_part_cache = {};
   } else {

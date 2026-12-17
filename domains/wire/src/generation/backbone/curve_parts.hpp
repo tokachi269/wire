@@ -10,8 +10,8 @@ namespace city::wire::generation::backbone {
     const CoreState& state, const layout& made, const std::vector<ObjectId>& scope_span_ids = {},
     const curve* built_curves = nullptr, VisualCurvePartScope* scope = nullptr);
 
-// Copies out only the share that belongs to the named spans and nodes, so a
-// caller keeping what it is about to overwrite does not copy the whole world.
+// Copies out only the share belonging to the named spans and nodes, so a caller
+// keeping what it overwrites does not copy the whole world.
 [[nodiscard]] VisualCurvePartCache visual_parts_share(
     const VisualCurvePartCache& cache, const std::unordered_set<ObjectId>& changed_spans,
     const std::unordered_set<ObjectId>& affected_nodes);

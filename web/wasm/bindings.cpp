@@ -726,9 +726,9 @@ private:
     result.set("totalMs", generated.value.timing.total_ms);
     result.set("timing", generation_timing_value(generated.value.timing));
     if (include_preview_scene && generated.ok) {
-      const val scene = visual_scene_for(target);
+      const val scene = visual_scene_for(target, nullptr);
       for (const char* key : {"partCount", "partFields", "partText", "modelCount",
-                              "modelFields", "modelText", "samples"}) {
+                              "standaloneModelCount", "modelFields", "modelText", "samples"}) {
         result.set(key, scene[key]);
       }
       val poles = val::array();
@@ -819,12 +819,21 @@ public:
 
 
   val visual_scene() {
-    return visual_scene_for(*state_);
+    state_->take_visual_part_update();
+    return visual_scene_for(*state_, nullptr);
+  }
+
+  // What the viewer has yet to apply. Reading the whole world back costs more
+  // than the edit that changed a few spans of it.
+  val visual_scene_update() {
+    city::wire::VisualPartUpdate update = state_->take_visual_part_update();
+    return update.whole_cache ? visual_scene_for(*state_, nullptr)
+                              : visual_scene_for(*state_, &update);
   }
 
 private:
-  val visual_scene_for(const CoreState& source) {
-    const auto& parts = source.visual_curve_parts().parts;
+  val visual_scene_for(const CoreState& source, const city::wire::VisualPartUpdate* update) {
+    const auto& parts = update == nullptr ? source.visual_curve_parts().parts : update->added;
     const CoreView view(source);
     sample_buffer_.clear();
     std::size_t sample_value_count = 0;
@@ -848,24 +857,7 @@ private:
         sample_buffer_.push_back(point.y);
         sample_buffer_.push_back(point.z);
       }
-      std::string part_key = std::to_string(static_cast<int>(part.kind)) + ":" +
-                             std::to_string(static_cast<int>(part.supplemental_kind)) + ":" +
-                             std::to_string(part.source_node_id) + ":" + std::to_string(part.source_edge_id) + ":" +
-                             std::to_string(part.source_span_id) + ":" + std::to_string(part.source_bundle_id) + ":" +
-                             std::to_string(part.bundle_template_id) + ":" + std::to_string(part.lane_index);
-      if (part.has_section_key) {
-        part_key += ":s:" + std::to_string(part.section_key.logical_span_id) + ":" +
-                    std::to_string(part.section_key.edge_bundle_id) + ":" +
-                    std::to_string(part.section_key.rule_owner_id) + ":" + std::to_string(part.section_key.rule_id) +
-                    ":" + std::to_string(part.section_key.instance_index);
-      } else if (part.section_count > 1) {
-        part_key += ":m:" + std::to_string(part.section_key.instance_index);
-      }
-      for (ObjectId edge_id : part.incident_edge_ids) {
-        part_key += ":e:" + std::to_string(edge_id);
-      }
-      if (part.piece_index) part_key += ":piece:" + std::to_string(part.piece_index);
-      part_text_.append(part_key);
+      part_text_.append(part_key_for(part));
       part_text_.push_back('\n');
       part_text_.append(std::to_string(part.source_version));
       part_text_.push_back('\n');
@@ -888,6 +880,7 @@ private:
       part_fields_.push_back(static_cast<double>(part.lane_index));
       part_fields_.push_back(static_cast<double>(part.cable_run_id));
       part_fields_.push_back(part.resolved_helix_radius_m);
+      part_fields_.push_back(static_cast<double>(part.fittings.size()));
       ++descriptor_index;
     }
     val result = val::object();
@@ -895,6 +888,16 @@ private:
     result.set("partFields",
                val(emscripten::typed_memory_view(part_fields_.size(), part_fields_.data())));
     result.set("partText", part_text_);
+    result.set("whole", update == nullptr);
+    if (update != nullptr) {
+      removed_text_.clear();
+      for (const auto& part : update->removed) {
+        removed_text_.append(part_key_for(part));
+        removed_text_.push_back('\n');
+      }
+      result.set("removedCount", update->removed.size());
+      result.set("removedText", removed_text_);
+    }
     model_fields_.clear();
     model_text_.clear();
     std::size_t model_index = 0;
@@ -917,15 +920,38 @@ private:
       ++model_index;
     };
     for (const auto& instance : source.visual_model_instances().instances) append_model(instance);
+    const std::size_t standalone_models = model_index;
     for (const auto& part : parts) {
       for (const auto& instance : part.fittings) append_model(instance);
     }
+    result.set("standaloneModelCount", standalone_models);
     result.set("modelCount", model_index);
     result.set("modelFields",
                val(emscripten::typed_memory_view(model_fields_.size(), model_fields_.data())));
     result.set("modelText", model_text_);
     result.set("samples", val(emscripten::typed_memory_view(sample_buffer_.size(), sample_buffer_.data())));
     return result;
+  }
+
+  static std::string part_key_for(const city::wire::VisualCurvePart& part) {
+    std::string key = std::to_string(static_cast<int>(part.kind)) + ":" +
+                      std::to_string(static_cast<int>(part.supplemental_kind)) + ":" +
+                      std::to_string(part.source_node_id) + ":" + std::to_string(part.source_edge_id) + ":" +
+                      std::to_string(part.source_span_id) + ":" + std::to_string(part.source_bundle_id) + ":" +
+                      std::to_string(part.bundle_template_id) + ":" + std::to_string(part.lane_index);
+    if (part.has_section_key) {
+      key += ":s:" + std::to_string(part.section_key.logical_span_id) + ":" +
+             std::to_string(part.section_key.edge_bundle_id) + ":" +
+             std::to_string(part.section_key.rule_owner_id) + ":" + std::to_string(part.section_key.rule_id) +
+             ":" + std::to_string(part.section_key.instance_index);
+    } else if (part.section_count > 1) {
+      key += ":m:" + std::to_string(part.section_key.instance_index);
+    }
+    for (ObjectId edge_id : part.incident_edge_ids) {
+      key += ":e:" + std::to_string(edge_id);
+    }
+    if (part.piece_index) key += ":piece:" + std::to_string(part.piece_index);
+    return key;
   }
 
   static val pole_value(const city::wire::Pole& pole) {
@@ -1831,6 +1857,7 @@ private:
   // Two buffers per list: building an object per item was most of the read.
   std::vector<double> part_fields_{};
   std::string part_text_{};
+  std::string removed_text_{};
   std::vector<double> model_fields_{};
   std::string model_text_{};
   std::vector<double> list_fields_{};
@@ -2729,6 +2756,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("clearPendingSupportNodes", &WireState::clear_pending_support_nodes)
       .function("lastGenerationTiming", &WireState::last_generation_timing)
       .function("visualScene", &WireState::visual_scene)
+      .function("visualSceneUpdate", &WireState::visual_scene_update)
       .function("poles", &WireState::poles)
       .function("ports", &WireState::ports)
       .function("spans", &WireState::spans)

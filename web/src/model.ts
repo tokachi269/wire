@@ -93,6 +93,7 @@ export interface VisualPartInfo {
   runId: number;
   sampleCount: number;
   resolvedHelixRadius: number;
+  fittingCount: number;
 }
 
 export interface VisualModelInstanceInfo {

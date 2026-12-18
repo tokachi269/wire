@@ -628,6 +628,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C909 | Behavior | Invariant | 触れた範囲だけ描き直しても、保持しているvisual curve partが全Spanを描き直した結果と一致する。分岐・移動・傾き・Span削除のいずれの後でも一致し、離れた電柱のpartは描き直されない | `derived_equality` `differential` `presence` | 範囲外に古いpartが残る、または範囲の取り違えでpartが消える回帰を検出する |
 | C910 | Behavior | Invariant | 却下された編集が派生キャッシュと索引を一切変えない。layout・curve・bounds・visual・render・visual part・モデルインスタンス・support groupが元のままで、索引3つを作り直した結果が編集で積み上げたものと一致する | `oracle` `presence` `derived_equality` | 試行コピーをやめた分の巻き戻し漏れと、索引の作り直し漏れを検出する |
 | C911 | Behavior | Invariant | undoが、取っておいた時点のauthoritativeと派生出力の両方へ正確に戻る。取っていない分まで戻ろうとすると拒否され状態は変わらない。状態の複製は履歴を持たない。試行状態を丸ごと受け取る経路でも履歴は残る | `oracle` `presence` `derived_equality` | テキスト化をやめた履歴が、戻り先を取り違える回帰を検出する |
+| C912 | Behavior | Invariant | 編集のたびに、ビューアへ渡すのは変わったパーツだけになる。最初の描画は全体、却下された編集は何も渡さず、編集後の差分を前回のパーツへ当てると状態が持つパーツと一致する | `oracle` `presence` `differential` | 全体を渡し直す経路へ戻る回帰と、差分の取りこぼしを検出する |
 | C836 | Behavior | Invariant | 操作×状態表の各確定セルを実際の正本状態から分類し、各Observation tokenへその操作結果の独立した証拠を結び付けて実行する | `oracle` `presence` `anchor` | テストケース内の別cellやObserve自体の検証条件で未検証cellをcoverage済みにする、または接続状態だけ正しく派生frameが分裂する回帰を防ぐ |
 
 ## 廃止済み旧pipeline検査

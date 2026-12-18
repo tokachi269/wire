@@ -325,7 +325,8 @@ describe("viewer actions", () => {
             laneIndex: 0,
             runId: 1,
             sampleCount: 2,
-            resolvedHelixRadius: 0
+            resolvedHelixRadius: 0,
+            fittingCount: 0
           },
           samples: new Float64Array([0, 0, 2, 10, 0, 2])
         }
@@ -477,7 +478,8 @@ describe("viewer actions", () => {
         laneIndex: 0,
         runId: 1,
         sampleCount: 2,
-        resolvedHelixRadius: 0
+        resolvedHelixRadius: 0,
+        fittingCount: 0
       },
       samples: new Float64Array([0, 0, 2, 10, 0, 2])
     };

@@ -26,6 +26,7 @@ namespace city::wire::generation::backbone {
 void replace_affected_visual_parts(VisualCurvePartCache* cache,
                                    const std::unordered_set<ObjectId>& changed_spans,
                                    const std::unordered_set<ObjectId>& affected_nodes,
-                                   VisualCurvePartCache rebuilt);
+                                   VisualCurvePartCache rebuilt,
+                                   VisualPartUpdate* update = nullptr);
 
 } // namespace city::wire::generation::backbone

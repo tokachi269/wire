@@ -1495,6 +1495,9 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C911_undo_lands_on_the_state_that_was_kept",
                          "Undo lands on the state that was kept, derived outputs included",
                          "Invariant", false, C911_undo_lands_on_the_state_that_was_kept);
+  test_registry::AddTest(tests, "C912_an_edit_tells_the_viewer_only_the_parts_it_changed",
+                         "An edit tells the viewer only the parts it changed",
+                         "Invariant", false, C912_an_edit_tells_the_viewer_only_the_parts_it_changed);
   test_registry::AddTest(tests, "C904_saved_line_intervals_take_priority_over_automatic_fittings",
                          "Hidden or replaced cable intervals exclude overlapping derived models on the same carrier",
                          "Invariant", false, C904_saved_line_intervals_take_priority_over_automatic_fittings);

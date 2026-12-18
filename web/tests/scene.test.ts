@@ -303,7 +303,7 @@ describe("backbone pick payload", () => {
 });
 
 describe("scene part reuse", () => {
-  it("rebuilds only the part whose stable key version changed", () => {
+  it("rebuilds only the part the core redrew", () => {
     const patternSpy = vi.spyOn(wirePatternAssetCache, "asset").mockReturnValue({
       points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)),
       minX: 0, maxX: 4, sourceLength: 4
@@ -334,7 +334,8 @@ describe("scene part reuse", () => {
         laneIndex: 0,
         runId: 1,
         sampleCount: 2,
-        resolvedHelixRadius: 0
+        resolvedHelixRadius: 0,
+        fittingCount: 0
       },
       samples: new Float64Array([0, 0, 0, 10, 0, 0])
     }, {
@@ -355,7 +356,8 @@ describe("scene part reuse", () => {
         laneIndex: 0,
         runId: 2,
         sampleCount: 2,
-        resolvedHelixRadius: 0
+        resolvedHelixRadius: 0,
+        fittingCount: 0
       },
       samples: new Float64Array([0, 1, 0, 10, 1, 0])
     }];
@@ -376,8 +378,11 @@ describe("scene part reuse", () => {
     expect(scene.partMeshes.get("edge:1:lane:0").mesh).toBe(first);
 
     const firstGeometry = first.geometry;
-    snapshot.parts[0].info.sourceVersion = "11";
-    snapshot.parts[0].samples = new Float64Array([0, 2, 0, 10, 2, 0]);
+    // A redrawn part comes back as a new object; the rest keep theirs.
+    snapshot.parts[0] = {
+      info: { ...snapshot.parts[0].info, sourceVersion: "11" },
+      samples: new Float64Array([0, 2, 0, 10, 2, 0])
+    };
     expect(scene.syncContent(snapshot)).toBe(true);
     expect(scene.contentSyncStats).toEqual({
       total: 2, reused: 1, rebuilt: 1, removed: 0,
@@ -391,7 +396,10 @@ describe("scene part reuse", () => {
     first.geometry.boundingBox!.getCenter(center);
     expect(center.y).toBeCloseTo(2, 2);
 
-    snapshot.parts[0].samples = new Float64Array([0, 3, 0, 10, 3, 0]);
+    snapshot.parts[0] = {
+      info: snapshot.parts[0].info,
+      samples: new Float64Array([0, 3, 0, 10, 3, 0])
+    };
     expect(scene.syncContent(snapshot)).toBe(true);
     expect(scene.partMeshes.get("edge:1:lane:0").mesh).toBe(first);
     first.geometry.computeBoundingBox();
@@ -438,7 +446,8 @@ describe("scene part reuse", () => {
         laneIndex: 0,
         runId: 1,
         sampleCount: 2,
-        resolvedHelixRadius: 0
+        resolvedHelixRadius: 0,
+        fittingCount: 0
       },
       samples: new Float64Array([0, y, 0, 10, y, 0])
     });
@@ -457,7 +466,10 @@ describe("scene part reuse", () => {
     expect(supportA.color.getHex()).toBe(mainMaterial.color.getHex());
     expect(supportB.color.getHex()).not.toBe(supportA.color.getHex());
 
-    snapshot.parts[1].info.sourceVersion = "2";
+    snapshot.parts[1] = {
+      info: { ...snapshot.parts[1].info, sourceVersion: "2" },
+      samples: snapshot.parts[1].samples
+    };
     expect(scene.syncContent(snapshot)).toBe(true);
     const rebuiltSupportA = scene.partMeshes.get("support-a").mesh.material as THREE.MeshStandardMaterial;
     expect(rebuiltSupportA).not.toBe(supportB);
@@ -738,7 +750,8 @@ describe("scene model reuse", () => {
         laneIndex: 0,
         runId: 1,
         sampleCount: 2,
-        resolvedHelixRadius: 0
+        resolvedHelixRadius: 0,
+        fittingCount: 0
       },
       samples: new Float64Array([0, 0, 0, 1, 0, 0])
     }];

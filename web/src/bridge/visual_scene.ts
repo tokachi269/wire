@@ -10,7 +10,7 @@ import type {
 
 // Each list arrives as one number buffer and one newline separated text block,
 // with the fields below in the order the wasm side writes them.
-const kPartFieldCount = 11;
+const kPartFieldCount = 12;
 const kPartTextCount = 6;
 const kModelFieldCount = 9;
 const kModelTextCount = 3;
@@ -43,7 +43,8 @@ export function decodeVisualParts(visual: {
       bundleTemplateId: fields[f + 7],
       laneIndex: fields[f + 8],
       runId: fields[f + 9],
-      resolvedHelixRadius: fields[f + 10]
+      resolvedHelixRadius: fields[f + 10],
+      fittingCount: fields[f + 11]
     };
   }
   return out;

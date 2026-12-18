@@ -495,6 +495,7 @@ bool C908_placement_cost_does_not_follow_the_world_size();
 bool C909_kept_visual_parts_match_a_full_rebuild();
 bool C910_a_rejected_edit_leaves_the_derived_caches_alone();
 bool C911_undo_lands_on_the_state_that_was_kept();
+bool C912_an_edit_tells_the_viewer_only_the_parts_it_changed();
 bool C904_saved_line_intervals_take_priority_over_automatic_fittings();
 bool C900_backbone_device_leads_follow_bound_members_and_authored_outlets();
 bool C803_model_mount_graph_resolves_depth_four_chain();

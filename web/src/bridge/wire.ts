@@ -73,6 +73,9 @@ export interface WireIntervalPreview extends WireIntervalResult {
 
 export class WireBridge {
   private modelBootstrap: ModelAssemblyBootstrapInput | null = null;
+  // The world as the viewer has it. An edit sends back the parts it changed,
+  // and every other part keeps the object the viewer already drew.
+  private readonly worldParts = new Map<string, { part: VisualPartData; models: VisualModelInstanceInfo[] }>();
 
   private constructor(
     private readonly state: WireStateHandle,
@@ -469,16 +472,37 @@ export class WireBridge {
   }
 
   scene(): SceneData {
-    const visual = this.state.visualScene();
+    const visual = this.state.visualSceneUpdate();
     const parts = decodeVisualParts(visual);
     const models = decodeVisualModels(visual);
     // The WASM view is one scene-owned scratch buffer. Copy it before any
     // subsequent state call, then keep zero-copy subarray views per part.
     const sceneSamples = new Float64Array(visual.samples);
-    const scenePartsWithSamples = parts.map((info) => ({
-      info,
-      samples: sceneSamples.subarray(info.sampleOffset, info.sampleOffset + info.sampleCount * 3)
-    }));
+    if (visual.whole) {
+      this.worldParts.clear();
+    } else {
+      const removed = (visual.removedText ?? "").split("\n");
+      for (let index = 0; index < (visual.removedCount ?? 0); index += 1) {
+        this.worldParts.delete(removed[index]);
+      }
+    }
+    let modelIndex = visual.standaloneModelCount;
+    for (const info of parts) {
+      this.worldParts.set(info.partKey, {
+        part: {
+          info,
+          samples: sceneSamples.subarray(info.sampleOffset, info.sampleOffset + info.sampleCount * 3)
+        },
+        models: models.slice(modelIndex, modelIndex + info.fittingCount)
+      });
+      modelIndex += info.fittingCount;
+    }
+    const scenePartsWithSamples: VisualPartData[] = [];
+    const sceneModels = models.slice(0, visual.standaloneModelCount);
+    for (const held of this.worldParts.values()) {
+      scenePartsWithSamples.push(held.part);
+      for (const model of held.models) sceneModels.push(model);
+    }
 
     // One call per list: an item accessor rebuilds the list it reads from, so
     // item by item grew with the square of the world.
@@ -491,7 +515,7 @@ export class WireBridge {
     const lastGenerationTiming = timing.totalMs > 0 ? timing : null;
     return {
       parts: scenePartsWithSamples,
-      models,
+      models: sceneModels,
       poles,
       ports,
       spans,

@@ -2359,16 +2359,26 @@ VisualCurvePartCache affected_visual_parts(VisualCurvePartCache rebuilt,
 void replace_affected_visual_parts(VisualCurvePartCache* cache,
                                    const std::unordered_set<ObjectId>& changed_spans,
                                    const std::unordered_set<ObjectId>& affected_nodes,
-                                   VisualCurvePartCache rebuilt) {
+                                   VisualCurvePartCache rebuilt,
+                                   VisualPartUpdate* update) {
   if (cache == nullptr) {
     return;
   }
-  cache->parts.erase(std::remove_if(cache->parts.begin(), cache->parts.end(),
-                                    [&](const VisualCurvePart& part) {
-                                      return visual_part_touches(part, changed_spans,
-                                                                 affected_nodes);
-                                    }),
-                     cache->parts.end());
+  if (update != nullptr) {
+    update->added.insert(update->added.end(), rebuilt.parts.begin(), rebuilt.parts.end());
+  }
+  // Split rather than erase in place: the parts that go are what the viewer is
+  // told to drop.
+  std::vector<VisualCurvePart> kept{};
+  kept.reserve(cache->parts.size());
+  for (VisualCurvePart& part : cache->parts) {
+    if (!visual_part_touches(part, changed_spans, affected_nodes)) {
+      kept.push_back(std::move(part));
+    } else if (update != nullptr) {
+      update->removed.push_back(std::move(part));
+    }
+  }
+  cache->parts = std::move(kept);
   const std::size_t boundary = cache->parts.size();
   cache->parts.insert(cache->parts.end(), std::make_move_iterator(rebuilt.parts.begin()),
                       std::make_move_iterator(rebuilt.parts.end()));

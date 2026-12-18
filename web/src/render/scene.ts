@@ -8,7 +8,7 @@ import type {
   SupportNodeInfo,
   VisualModelInstanceInfo
 } from "../model";
-import type { ViewerSnapshot, ViewerStore } from "../store/viewer";
+import type { ViewerSnapshot, ViewerStore, VisualPart } from "../store/viewer";
 import type { WorldPoint } from "../store/viewer";
 import type { RoadSnapInfo } from "../road";
 import type { RoadSegmentInput, RoadLayoutTemplateData } from "../road";
@@ -183,18 +183,6 @@ export function makeRoadMeshGeometry(data: {
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
   return geometry;
-}
-
-function sampleContentVersion(samples: Float64Array): string {
-  let hash = 2166136261;
-  for (let index = 0; index < samples.length; index += 1) {
-    const scaled = Math.round(samples[index] * 1_000_000);
-    hash ^= scaled;
-    hash = Math.imul(hash, 16777619);
-    hash ^= scaled >> 16;
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(36);
 }
 
 export function roadSurfaceColor(material: string): number {
@@ -431,7 +419,7 @@ export class WireScene {
   private cameraFov: number | null = null;
   private readonly partMeshes = new Map<string, {
     mesh: THREE.Mesh;
-    version: string;
+    drawn: VisualPart;
     materialKey: string;
   }>();
   private readonly modelObjects = new Map<string, {
@@ -1453,17 +1441,9 @@ export class WireScene {
       visiblePartCount += 1;
       const key = part.info.partKey;
       nextPartKeys.add(key);
-      const version = [
-        part.info.sourceVersion,
-        part.info.wireRadius,
-        part.info.materialStyle,
-        part.info.colorRgba,
-        part.info.sampleCount,
-        part.info.resolvedHelixRadius,
-        sampleContentVersion(part.samples)
-      ].join(":");
       const previous = this.partMeshes.get(key);
-      if (previous?.version === version) {
+      // A part the core did not rebuild arrives as the object it drew before.
+      if (previous?.drawn === part) {
         reused += 1;
         continue;
       }
@@ -1496,7 +1476,7 @@ export class WireScene {
           previous.mesh.material = this.makePartMaterial(part);
           previous.materialKey = materialKey;
         }
-        previous.version = version;
+        previous.drawn = part;
         rebuilt += 1;
         changed = true;
         continue;
@@ -1511,7 +1491,7 @@ export class WireScene {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       this.content.add(mesh);
-      this.partMeshes.set(key, { mesh, version, materialKey });
+      this.partMeshes.set(key, { mesh, drawn: part, materialKey });
       rebuilt += 1;
       changed = true;
     }

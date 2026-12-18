@@ -241,6 +241,14 @@ struct VisualCurvePartCache {
   VisualCurvePartStats stats{};
 };
 
+// What a viewer that has seen an earlier cache still has to apply. Handing it
+// the whole world again costs more than the edit itself once the world is big.
+struct VisualPartUpdate {
+  bool whole_cache = false;
+  std::vector<VisualCurvePart> added{};
+  std::vector<VisualCurvePart> removed{};
+};
+
 struct PoleDecorationPlacement {
   ModelAssemblyTemplateId assembly_id = kInvalidModelAssemblyTemplateId;
   Transformd root{};

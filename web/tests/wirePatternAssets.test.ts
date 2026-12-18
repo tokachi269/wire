@@ -48,6 +48,7 @@ function part(overrides: Partial<VisualPartInfo> = {}): VisualPartInfo {
     runId: 0,
     sampleCount: 3,
     resolvedHelixRadius: 0,
+    fittingCount: 0,
     ...overrides
   };
 }

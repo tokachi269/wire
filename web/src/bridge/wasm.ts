@@ -37,9 +37,17 @@ export interface PackedVisualScene {
   partFields: Float64Array;
   partText: string;
   modelCount: number;
+  standaloneModelCount: number;
   modelFields: Float64Array;
   modelText: string;
   samples: Float64Array;
+}
+
+// Either the whole world, or only the parts the last edits changed.
+export interface PackedVisualSceneUpdate extends PackedVisualScene {
+  whole: boolean;
+  removedCount?: number;
+  removedText?: string;
 }
 
 // Packed by the wasm side instead of one JavaScript object per item.
@@ -144,6 +152,7 @@ export interface WireStateHandle {
   supportNodes(): PackedList;
   backboneEdges(): PackedList;
   visualScene(): PackedVisualScene;
+  visualSceneUpdate(): PackedVisualSceneUpdate;
   configureModelAssemblies(input: ModelAssemblyBootstrapInput): OperationResult;
   poleCount(): number;
   pole(index: number): PoleInfo;

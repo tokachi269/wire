@@ -47,6 +47,7 @@ struct CoreStateRuntimeStorage {
   BackboneIndex backbone_index{};
   std::unordered_map<ObjectId, SpanRuntimeState> span_runtime_states{};
   CacheState cache_state{};
+  VisualPartUpdate visual_part_update{};
 };
 
 // What a trial has to put back if its edit is rejected. A trial is handed the
@@ -73,6 +74,9 @@ struct CacheRollback {
 
   std::unordered_map<ObjectId, SpanEntries> spans{};
   std::optional<SupportGroupCache> support_groups{};
+  // What the viewer was already owed when the edit started: a rejected edit
+  // leaves it owing exactly that much again.
+  VisualPartUpdate found_update{};
   // Undone newest first, so overlapping writes put back what each one found.
   std::vector<VisualPartStep> visual_parts{};
   std::vector<ModelStep> models{};

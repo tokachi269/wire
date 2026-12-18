@@ -396,7 +396,10 @@ EditResult<UpdatePlan> CoreState::complete_update_plan(UpdatePlan plan) const {
   return out;
 }
 
-void CoreState::begin_cache_rollback() { cache_rollback_.emplace(); }
+void CoreState::begin_cache_rollback() {
+  cache_rollback_.emplace();
+  cache_rollback_->found_update = runtime_.visual_part_update;
+}
 
 void CoreState::record_span_caches(ObjectId span_id) {
   if (!cache_rollback_.has_value() || span_id == kInvalidObjectId) {
@@ -487,6 +490,7 @@ void CoreState::undo_cache_rollback() {
   CacheRollback record = std::move(*cache_rollback_);
   cache_rollback_.reset();
   CacheState& caches = runtime_.cache_state;
+  runtime_.visual_part_update = std::move(record.found_update);
   for (auto step = record.models.rbegin(); step != record.models.rend(); ++step) {
     if (step->pole_ids.empty()) {
       caches.visual_model_instance_cache = std::move(step->share);
@@ -573,6 +577,8 @@ void CoreState::cache_span_render(ObjectId span_id, SpanRenderCacheEntry render)
 
 void CoreState::cache_visual_curve_parts(VisualCurvePartCache visual_curves) {
   record_visual_parts({}, {});
+  runtime_.visual_part_update = {};
+  runtime_.visual_part_update.whole_cache = true;
   runtime_.cache_state.visual_curve_part_cache = std::move(visual_curves);
 }
 
@@ -587,7 +593,13 @@ void CoreState::merge_visual_curve_parts(const std::unordered_set<ObjectId>& cha
   record_visual_parts(changed_spans, affected_nodes);
   generation::backbone::replace_affected_visual_parts(
       &runtime_.cache_state.visual_curve_part_cache, changed_spans, affected_nodes,
-      std::move(parts));
+      std::move(parts), &runtime_.visual_part_update);
+}
+
+VisualPartUpdate CoreState::take_visual_part_update() {
+  VisualPartUpdate taken = std::move(runtime_.visual_part_update);
+  runtime_.visual_part_update = {};
+  return taken;
 }
 
 void CoreState::cache_visual_model_instances_for_poles(
@@ -642,9 +654,16 @@ void CoreState::remove_span_from_caches(ObjectId span_id) {
   runtime_.cache_state.visual_cache.by_span.erase(span_id);
   runtime_.cache_state.render_cache.by_span.erase(span_id);
   auto& parts = runtime_.cache_state.visual_curve_part_cache.parts;
-  parts.erase(std::remove_if(parts.begin(), parts.end(),
-                             [&](const VisualCurvePart& part) { return part.source_span_id == span_id; }),
-              parts.end());
+  std::vector<VisualCurvePart> kept{};
+  kept.reserve(parts.size());
+  for (VisualCurvePart& part : parts) {
+    if (part.source_span_id == span_id) {
+      runtime_.visual_part_update.removed.push_back(std::move(part));
+    } else {
+      kept.push_back(std::move(part));
+    }
+  }
+  parts = std::move(kept);
 }
 
 EditResult<bool> CoreState::merge_cached_span_outputs_from(

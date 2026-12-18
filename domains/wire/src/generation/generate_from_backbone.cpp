@@ -56,6 +56,7 @@ EditResult<GenerateBundleFromPathResult> CoreState::GenerateFromBackboneSpec(con
   trial.runtime_.relation_index = std::move(runtime_.relation_index);
   trial.runtime_.backbone_index = std::move(runtime_.backbone_index);
   trial.runtime_.cache_state = std::move(runtime_.cache_state);
+  trial.runtime_.visual_part_update = std::move(runtime_.visual_part_update);
   trial.begin_cache_rollback();
   struct trial_caches {
     CoreState* owner;
@@ -67,6 +68,7 @@ EditResult<GenerateBundleFromPathResult> CoreState::GenerateFromBackboneSpec(con
       }
       trial->undo_cache_rollback();
       owner->runtime_.cache_state = std::move(trial->runtime_.cache_state);
+      owner->runtime_.visual_part_update = std::move(trial->runtime_.visual_part_update);
       owner->rebuild_indexes();
     }
   } caches{this, &trial};

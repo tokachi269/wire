@@ -4039,6 +4039,64 @@ std::string derived_state_signature(const city::wire::CoreState& state) {
 
 } // namespace
 
+bool C912_an_edit_tells_the_viewer_only_the_parts_it_changed() {
+  city::wire::CoreState state;
+  auto spec = hv_poly3_req(state);
+  spec.path.polyline = {{0, 0, 0}, {30, 0, 0}, {60, 0, 0}, {90, 6, 0}};
+  helpers::add_backbone_bundle(spec, city::wire::BundleKind::kLowVoltage);
+  const auto first = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(first.ok, first.error);
+
+  const auto signatures = [](const std::vector<city::wire::VisualCurvePart>& parts) {
+    std::vector<std::string> out;
+    out.reserve(parts.size());
+    for (const city::wire::VisualCurvePart& part : parts) out.push_back(visual_part_signature(part));
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+
+  std::vector<std::string> held = signatures(state.view().visual_curve_parts().parts);
+  WIRE_TEST_EXPECT_PRESENCE(!held.empty(), "the route drew no parts to compare");
+  const city::wire::VisualPartUpdate drawn = state.take_visual_part_update();
+  WIRE_TEST_EXPECT_ORACLE(!drawn.whole_cache && drawn.removed.empty() &&
+                              signatures(drawn.added) == held,
+                          "the first draw did not hand the viewer every part it drew");
+
+  // Fails while the route is being checked, before anything is written.
+  auto early = spec;
+  early.path.polyline = {{0, 0, 0}};
+  WIRE_TEST_EXPECT_PRESENCE(!state.GenerateFromBackboneSpec(early).ok,
+                            "a one point path was accepted");
+  city::wire::VisualPartUpdate after_reject = state.take_visual_part_update();
+  WIRE_TEST_EXPECT_ORACLE(!after_reject.whole_cache && after_reject.added.empty() &&
+                              after_reject.removed.empty(),
+                          "a rejected edit left the viewer something to apply");
+
+  const city::wire::ObjectId middle = first.value.generated_pole_ids[1];
+  const city::wire::Pole* middle_pole = state.view().poles().find(middle);
+  WIRE_TEST_EXPECT(middle_pole != nullptr, "middle pole missing");
+  const auto branch = state.GenerateFromBackboneSpec(
+      hv_branch_req(state, middle, middle_pole->world_transform.position));
+  WIRE_TEST_EXPECT(branch.ok, branch.error);
+
+  const city::wire::VisualPartUpdate edited = state.take_visual_part_update();
+  WIRE_TEST_EXPECT_DIFFERENTIAL(!edited.whole_cache,
+                                "an edit sent the whole cache instead of what it changed");
+  WIRE_TEST_EXPECT_DIFFERENTIAL(edited.added.size() + edited.removed.size() < held.size(),
+                                "an edit sent as much as the world already held");
+
+  for (const std::string& gone : signatures(edited.removed)) {
+    const auto found = std::find(held.begin(), held.end(), gone);
+    WIRE_TEST_EXPECT_ORACLE(found != held.end(), "the edit removed a part the viewer never had");
+    held.erase(found);
+  }
+  for (const std::string& added : signatures(edited.added)) held.push_back(added);
+  std::sort(held.begin(), held.end());
+  WIRE_TEST_EXPECT_ORACLE(held == signatures(state.view().visual_curve_parts().parts),
+                          "applying the update did not land on the parts the state holds");
+  return true;
+}
+
 bool C910_a_rejected_edit_leaves_the_derived_caches_alone() {
   city::wire::CoreState state;
   auto spec = hv_poly3_req(state);

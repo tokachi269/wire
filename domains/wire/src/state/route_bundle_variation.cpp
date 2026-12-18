@@ -354,14 +354,21 @@ EditResult<bool> CoreState::finalize_bundle_variation(const SavedBackboneBundleV
       spans.insert(spans.end(), it->second.begin(), it->second.end());
   }
   if (!spans.empty()) {
-    auto visuals = generation::backbone::make_visual_curve_parts(*this, {}, spans);
+    generation::backbone::VisualCurvePartScope scope{};
+    auto visuals = generation::backbone::make_visual_curve_parts(*this, {}, spans, nullptr, &scope);
     if (!visuals.ok) {
       result.error = std::move(visuals.error);
       return result;
     }
-    cache_visual_curve_parts(std::move(visuals.value));
+    if (scope.changed_spans.empty()) {
+      cache_visual_curve_parts(std::move(visuals.value));
+    } else {
+      merge_visual_curve_parts(scope.changed_spans, scope.affected_nodes, std::move(visuals.value));
+    }
   }
-  for (const auto& issue : Validate().issues) {
+  // The variation's own consistency, not the whole world's geometry: the full
+  // check walks every cache and grows with the world on each edit.
+  for (const auto& issue : ValidateFast().issues) {
     if (issue.severity == ValidationSeverity::kError) {
       result.error = "backbone invalid input: variation validation failed: " + issue.code + ": " + issue.message;
       return result;

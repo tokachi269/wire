@@ -133,6 +133,7 @@ EditResult<GenerateBundleFromPathResult> pipeline::build(build_input input) {
   local_by_input_ = std::move(input.local_by_input);
   saved_node_by_input_.clear();
   write_row_continuity_ = input.write_row_continuity;
+  with_visual_curves_ = input.with_visual_curves;
   row_continuity_input_ =
       std::move(input.row_continuity_constraints);
 
@@ -4866,6 +4867,11 @@ EditResult<geom> pipeline::make(const layout& made) const {
     out.value.boxes.data.push_back({entry.span_id, std::move(cached)});
     out.value.curves.data.push_back({entry.span_id, std::move(detail.value)});
   }
+  if (!with_visual_curves_) {
+    out.value.visual_curves_built = false;
+    out.ok = true;
+    return out;
+  }
   std::vector<ObjectId> visual_scope_span_ids{};
   visual_scope_span_ids.reserve(made.entries.size());
   for (const SpanLayoutEntry& entry : made.entries) {
@@ -4961,6 +4967,9 @@ void pipeline::save(geom made) {
   }
   for (auto& item : made.boxes.data) {
     state_.cache_span_bounds(item.first, std::move(item.second));
+  }
+  if (!made.visual_curves_built) {
+    return;
   }
   if (made.visual_scope.changed_spans.empty()) {
     state_.cache_visual_curve_parts(std::move(made.visual_curves));

@@ -1658,8 +1658,9 @@ EditResult<bool> CoreState::rebuild_loaded_outputs() {
     CoreState route_trial = loaded_state;
     route_trial.runtime_.cache_state = assembled.runtime_.cache_state;
     generation::backbone::pipeline pipeline(route_trial, spec);
-    const auto replay = pipeline.build(
-        pipeline.build_input_from_saved_scope(std::move(graph), std::move(active_bundle_indices), false, false));
+    auto input = pipeline.build_input_from_saved_scope(std::move(graph), std::move(active_bundle_indices), false, false);
+    input.with_visual_curves = false;
+    const auto replay = pipeline.build(std::move(input));
     if (!replay.ok) {
       result.error =
           "backbone load route " +

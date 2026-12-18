@@ -205,6 +205,7 @@ struct geom {
   bounds boxes{};
   VisualCurvePartCache visual_curves{};
   VisualCurvePartScope visual_scope{};
+  bool visual_curves_built = true;
 };
 
 struct draw {
@@ -226,6 +227,9 @@ public:
     std::vector<std::size_t> active_bundle_indices{};
     std::vector<std::size_t> local_by_input{};
     GenerationTiming* timing = nullptr;
+    // A load draws the whole world once at the end, so the parts a route would
+    // draw here are thrown away.
+    bool with_visual_curves = true;
     bool retire_untouched = true;
     bool write_row_continuity = true;
     std::optional<std::vector<row_continuity_constraint>>
@@ -311,6 +315,7 @@ private:
   std::vector<ObjectId> saved_node_by_input_{};
   std::vector<PromotionPlanEntry> promotion_plan_{};
   bool write_row_continuity_ = true;
+  bool with_visual_curves_ = true;
   std::optional<std::vector<row_continuity_constraint>>
       row_continuity_input_{};
 };

@@ -1395,19 +1395,20 @@ std::uint64_t body_source_version(std::uint64_t span_version, double start_u, do
   return version == 0 ? 1 : version;
 }
 
-layout merged_visual_curve_layouts(const CoreState& state, const layout& made) {
-  layout merged{};
-  merged.entries = made.entries;
+// This run's layouts, then every other span's kept layout. Visiting them in
+// place keeps a draw off a copy of the whole world's entries.
+template <typename Visit>
+void for_each_visual_curve_layout(const CoreState& state, const layout& made, Visit visit) {
+  std::unordered_set<ObjectId> replaced{};
+  replaced.reserve(made.entries.size());
+  for (const SpanLayoutEntry& entry : made.entries) {
+    replaced.insert(entry.span_id);
+    visit(entry);
+  }
   state.view().cache_state().span_layout_cache.for_each_layout_record(
       [&](ObjectId, const SpanLayoutCacheRecord&, const SpanLayoutEntry& existing) {
-        const bool replaced = std::any_of(made.entries.begin(), made.entries.end(), [&](const SpanLayoutEntry& entry) {
-          return entry.span_id == existing.span_id;
-        });
-        if (!replaced) {
-          merged.entries.push_back(existing);
-        }
+        if (!replaced.contains(existing.span_id)) visit(existing);
       });
-  return merged;
 }
 
 std::unordered_set<ObjectId> span_set_from(const std::vector<ObjectId>& span_ids) {
@@ -1462,16 +1463,12 @@ std::unordered_set<ObjectId> visual_context_spans(
   return spans;
 }
 
-layout filter_layouts_to_spans(const layout& placed, const std::unordered_set<ObjectId>& span_ids) {
-  if (span_ids.empty()) {
-    return placed;
-  }
+layout visual_curve_layouts_for(const CoreState& state, const layout& made,
+                                const std::unordered_set<ObjectId>& span_ids) {
   layout filtered{};
-  for (const SpanLayoutEntry& entry : placed.entries) {
-    if (span_ids.contains(entry.span_id)) {
-      filtered.entries.push_back(entry);
-    }
-  }
+  for_each_visual_curve_layout(state, made, [&](const SpanLayoutEntry& entry) {
+    if (span_ids.empty() || span_ids.contains(entry.span_id)) filtered.entries.push_back(entry);
+  });
   return filtered;
 }
 
@@ -1592,17 +1589,16 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
                                                          const curve* built_curves,
                                                          VisualCurvePartScope* scope) {
   EditResult<VisualCurvePartCache> result{};
-  const layout merged_layout = merged_visual_curve_layouts(state, made);
   auto changed_spans = span_set_from(scope_span_ids);
   std::unordered_multimap<ObjectId, ObjectId> sources;
   if (!changed_spans.empty()) {
-    for (const auto& entry : merged_layout.entries) {
+    for_each_visual_curve_layout(state, made, [&](const SpanLayoutEntry& entry) {
       for (const auto* side : {&entry.start, &entry.end}) {
         if (!side->source_projection.valid()) continue;
         if (const auto* source = source_span_binding_for(state, side->source_projection))
           sources.emplace(entry.span_id, source->span_id);
       }
-    }
+    });
     // A branch puts its clamp on the carrier and can displace a nearby enclosure.
     for (const auto branch : scope_span_ids) {
       const auto [first, last] = sources.equal_range(branch);
@@ -1624,7 +1620,7 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
       }
     }
   }
-  const layout placed = filter_layouts_to_spans(merged_layout, context_spans);
+  const layout placed = visual_curve_layouts_for(state, made, context_spans);
   std::unordered_map<ObjectId, const DetailCurve*> built_curve_by_span{};
   if (built_curves != nullptr) {
     built_curve_by_span.reserve(built_curves->data.size());

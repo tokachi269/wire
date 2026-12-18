@@ -4,11 +4,8 @@
 
 #include <algorithm>
 #include <bit>
-#include <charconv>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
-#include <cstdlib>
 #include <limits>
 #include <string>
 #include <tuple>
@@ -21,16 +18,11 @@
 namespace city::wire {
 namespace {
 
-// Saved states are written as a stream of values in visit order. The text form
-// below is kept only to read files written before.
-enum class StateFormat { text, binary };
-
+// A saved state is a stream of values in visit order: the field names stay in
+// the code, so reading one depends on reading it in the order it was written.
 class StateWriter {
 public:
-  explicit StateWriter(StateFormat format = StateFormat::binary)
-      : binary_(format == StateFormat::binary) {
-    text_ = binary_ ? "wire_state_b1\n" : "wire_state_v7\n";
-  }
+  StateWriter() { bytes_ = "wire_state_b1\n"; }
 
   void value(std::string_view key, bool input) { field(key, {}, input); }
 
@@ -46,30 +38,15 @@ public:
 
   void string_value(std::string_view key, const std::string& input) { string_field(key, {}, input); }
 
-  // The keys name nothing in the stream: they are written out only by the text
-  // form, where a reader has to find a field by name.
-  void field(std::string_view prefix, std::string_view name, bool input) {
-    if (binary_) {
-      text_.push_back(input ? '\1' : '\0');
-      return;
-    }
-    begin(prefix, name);
-    text_.push_back(input ? '1' : '0');
-    text_.push_back('\n');
+  // The keys are the reader's error messages, not part of the stream.
+  void field(std::string_view, std::string_view, bool input) {
+    bytes_.push_back(input ? '\1' : '\0');
   }
 
   template <typename T>
     requires(std::is_integral_v<T> && !std::is_same_v<T, bool>)
-  void field(std::string_view prefix, std::string_view name, T input) {
-    if (binary_) {
-      append_varint(input);
-      return;
-    }
-    begin(prefix, name);
-    char buffer[24]{};
-    const auto written = std::to_chars(buffer, buffer + sizeof(buffer), input);
-    text_.append(buffer, written.ptr);
-    text_.push_back('\n');
+  void field(std::string_view, std::string_view, T input) {
+    append_varint(input);
   }
 
   template <typename T>
@@ -78,39 +55,21 @@ public:
     field(prefix, name, static_cast<std::underlying_type_t<T>>(input));
   }
 
-  void field(std::string_view prefix, std::string_view name, double input) {
-    if (binary_) {
-      const std::uint64_t bits = std::bit_cast<std::uint64_t>(input);
-      text_.append(reinterpret_cast<const char*>(&bits), sizeof(bits));
-      return;
-    }
-    begin(prefix, name);
-    append_double(input);
-    text_.push_back('\n');
+  void field(std::string_view, std::string_view, double input) {
+    const std::uint64_t bits = std::bit_cast<std::uint64_t>(input);
+    bytes_.append(reinterpret_cast<const char*>(&bits), sizeof(bits));
   }
 
-  void string_field(std::string_view prefix, std::string_view name, const std::string& input) {
-    if (binary_) {
-      append_varint(input.size());
-      text_.append(input);
-      return;
-    }
-    static constexpr char kHex[] = "0123456789abcdef";
-    begin(prefix, name);
-    for (unsigned char byte : input) {
-      text_.push_back(kHex[byte >> 4u]);
-      text_.push_back(kHex[byte & 0x0fu]);
-    }
-    text_.push_back('\n');
+  void string_field(std::string_view, std::string_view, const std::string& input) {
+    append_varint(input.size());
+    bytes_.append(input);
   }
 
-  // A record's id is part of its key in the text form, so the stream has to
-  // carry it separately for the reader to know what it is about to read.
-  void record_id(std::uint64_t id) {
-    if (binary_) append_varint(id);
-  }
+  // A record's id reached the reader through its key before, so the stream has
+  // to carry it for the reader to know what it is about to read.
+  void record_id(std::uint64_t id) { append_varint(id); }
 
-  [[nodiscard]] std::string finish() && { return std::move(text_); }
+  [[nodiscard]] std::string finish() && { return std::move(bytes_); }
 
 private:
   template <typename T> void append_varint(T input) {
@@ -122,115 +81,39 @@ private:
       raw = static_cast<std::uint64_t>(input);
     }
     while (raw >= 0x80u) {
-      text_.push_back(static_cast<char>((raw & 0x7fu) | 0x80u));
+      bytes_.push_back(static_cast<char>((raw & 0x7fu) | 0x80u));
       raw >>= 7u;
     }
-    text_.push_back(static_cast<char>(raw));
+    bytes_.push_back(static_cast<char>(raw));
   }
 
-  void begin(std::string_view prefix, std::string_view name) {
-    text_.append(prefix);
-    if (!name.empty()) {
-      text_.push_back('.');
-      text_.append(name);
-    }
-    text_.push_back('=');
-  }
-
-  // Same text as "%a", without the formatting machinery.
-  void append_double(double input) {
-    if (!std::isfinite(input)) {
-      char buffer[64]{};
-      const int size = std::snprintf(buffer, sizeof(buffer), "%a", input);
-      if (size > 0) text_.append(buffer, static_cast<std::size_t>(size));
-      return;
-    }
-    if (std::signbit(input)) {
-      text_.push_back('-');
-      input = -input;
-    }
-    text_.append("0x");
-    char buffer[40]{};
-    const auto written =
-        std::to_chars(buffer, buffer + sizeof(buffer), input, std::chars_format::hex);
-    text_.append(buffer, written.ptr);
-  }
-
-  bool binary_;
-  std::string text_{};
+  std::string bytes_{};
 };
 
 class StateReader {
 public:
   bool parse(const std::string& text) {
-    static constexpr std::string_view kBinaryHeader = "wire_state_b1\n";
-    if (text.starts_with(kBinaryHeader)) {
-      stream_ = std::string_view(text).substr(kBinaryHeader.size());
-      binary_ = true;
-      return true;
-    }
-    static constexpr std::string_view kHeader = "wire_state_v7\n";
+    static constexpr std::string_view kHeader = "wire_state_b1\n";
     if (!text.starts_with(kHeader)) {
       error_ = "authoritative deserialization: unsupported or missing version";
       return false;
     }
-    const std::size_t header_size = kHeader.size();
-    if (text.empty() || text.back() != '\n') {
-      error_ = "authoritative deserialization: truncated final line";
-      return false;
-    }
-    std::size_t line_begin = header_size;
-    while (line_begin < text.size()) {
-      const std::size_t line_end = text.find('\n', line_begin);
-      const std::string_view line(text.data() + line_begin, line_end - line_begin);
-      const std::size_t separator = line.find('=');
-      if (separator == std::string_view::npos || separator == 0) {
-        error_ = "authoritative deserialization: malformed key=value line";
-        return false;
-      }
-      std::string key(line.substr(0, separator));
-      std::string encoded(line.substr(separator + 1));
-      if (!values_.emplace(key, std::move(encoded)).second) {
-        error_ = "authoritative deserialization: duplicate key " + key;
-        return false;
-      }
-      line_begin = line_end + 1;
-    }
+    stream_ = std::string_view(text).substr(kHeader.size());
     return true;
   }
 
   bool value(const std::string& key, bool* out) {
-    if (binary_) {
-      std::uint8_t byte = 0;
-      if (!read_byte(&byte)) return false;
-      if (byte > 1u) return invalid(key);
-      *out = byte == 1u;
-      return true;
-    }
-    const std::string* encoded = take(key);
-    if (encoded == nullptr) return false;
-    if (*encoded == "0") {
-      *out = false;
-      return true;
-    }
-    if (*encoded == "1") {
-      *out = true;
-      return true;
-    }
-    return invalid(key);
+    std::uint8_t byte = 0;
+    if (!read_byte(&byte)) return false;
+    if (byte > 1u) return invalid(key);
+    *out = byte == 1u;
+    return true;
   }
 
   template <typename T>
     requires(std::is_integral_v<T> && !std::is_same_v<T, bool>)
   bool value(const std::string& key, T* out) {
-    if (binary_) return read_varint(key, out);
-    const std::string* encoded = take(key);
-    if (encoded == nullptr) return false;
-    T parsed{};
-    const auto result = std::from_chars(encoded->data(), encoded->data() + encoded->size(), parsed);
-    if (result.ec != std::errc{} || result.ptr != encoded->data() + encoded->size()) return invalid(key);
-    *out = parsed;
-    return true;
+    return read_varint(key, out);
   }
 
   template <typename T>
@@ -243,41 +126,18 @@ public:
   }
 
   bool value(const std::string& key, double* out) {
-    if (binary_) {
-      std::uint64_t bits = 0;
-      if (!read_raw(&bits, sizeof(bits))) return invalid(key);
-      *out = std::bit_cast<double>(bits);
-      return true;
-    }
-    const std::string* encoded = take(key);
-    if (encoded == nullptr) return false;
-    char* end = nullptr;
-    const double parsed = std::strtod(encoded->c_str(), &end);
-    if (encoded->empty() || end == encoded->c_str() || end != encoded->c_str() + encoded->size()) return invalid(key);
-    *out = parsed;
+    std::uint64_t bits = 0;
+    if (!read_raw(&bits, sizeof(bits))) return invalid(key);
+    *out = std::bit_cast<double>(bits);
     return true;
   }
 
   bool string_value(const std::string& key, std::string* out) {
-    if (binary_) {
-      std::size_t size = 0;
-      if (!read_varint(key, &size)) return false;
-      if (size > stream_.size() - cursor_) return invalid(key);
-      out->assign(stream_.data() + cursor_, size);
-      cursor_ += size;
-      return true;
-    }
-    const std::string* encoded = take(key);
-    if (encoded == nullptr) return false;
-    if ((encoded->size() % 2u) != 0) return invalid(key);
-    out->clear();
-    out->reserve(encoded->size() / 2u);
-    for (std::size_t i = 0; i < encoded->size(); i += 2) {
-      const int high = hex_digit((*encoded)[i]);
-      const int low = hex_digit((*encoded)[i + 1]);
-      if (high < 0 || low < 0) return invalid(key);
-      out->push_back(static_cast<char>((high << 4) | low));
-    }
+    std::size_t size = 0;
+    if (!read_varint(key, &size)) return false;
+    if (size > stream_.size() - cursor_) return invalid(key);
+    out->assign(stream_.data() + cursor_, size);
+    cursor_ += size;
     return true;
   }
 
@@ -290,55 +150,21 @@ public:
     return true;
   }
 
-  // Every field the stream form writes is there, in order.
-  [[nodiscard]] bool contains(const std::string& key) const {
-    return binary_ ? true : values_.contains(key);
-  }
-
   bool record_ids(const std::string& prefix, std::size_t expected_count, std::vector<std::uint64_t>* out) {
-    if (binary_) {
-      out->clear();
-      out->reserve(expected_count);
-      for (std::size_t i = 0; i < expected_count; ++i) {
-        std::uint64_t id = 0;
-        if (!read_varint(prefix, &id)) return false;
-        out->push_back(id);
-      }
-      return true;
-    }
-    const std::string marker = prefix + ".";
     out->clear();
-    for (const auto& [key, encoded] : values_) {
-      static_cast<void>(encoded);
-      if (!key.starts_with(marker)) continue;
-      const std::size_t id_end = key.find('.', marker.size());
-      if (id_end == std::string::npos) continue;
-      const std::string_view id_text(key.data() + marker.size(), id_end - marker.size());
+    out->reserve(expected_count);
+    for (std::size_t i = 0; i < expected_count; ++i) {
       std::uint64_t id = 0;
-      const auto parsed = std::from_chars(id_text.data(), id_text.data() + id_text.size(), id);
-      if (parsed.ec != std::errc{} || parsed.ptr != id_text.data() + id_text.size()) continue;
+      if (!read_varint(prefix, &id)) return false;
       out->push_back(id);
-    }
-    std::sort(out->begin(), out->end());
-    out->erase(std::unique(out->begin(), out->end()), out->end());
-    if (out->size() != expected_count) {
-      error_ = "authoritative deserialization: record count mismatch at " + prefix;
-      return false;
     }
     return true;
   }
 
   bool finish() {
     if (!error_.empty()) return false;
-    if (binary_) {
-      if (cursor_ != stream_.size()) {
-        error_ = "authoritative deserialization: trailing bytes";
-        return false;
-      }
-      return true;
-    }
-    if (!values_.empty()) {
-      error_ = "authoritative deserialization: unknown key " + values_.begin()->first;
+    if (cursor_ != stream_.size()) {
+      error_ = "authoritative deserialization: trailing bytes";
       return false;
     }
     return true;
@@ -390,33 +216,13 @@ private:
     }
   }
 
-  const std::string* take(const std::string& key) {
-    const auto it = values_.find(key);
-    if (it == values_.end()) {
-      error_ = "authoritative deserialization: missing field " + key;
-      return nullptr;
-    }
-    taken_ = std::move(it->second);
-    values_.erase(it);
-    return &taken_;
-  }
-
   bool invalid(const std::string& key) {
     error_ = "authoritative deserialization: invalid value at " + key;
     return false;
   }
 
-  static int hex_digit(char value) {
-    if (value >= '0' && value <= '9') return value - '0';
-    if (value >= 'a' && value <= 'f') return value - 'a' + 10;
-    return -1;
-  }
-
-  std::unordered_map<std::string, std::string> values_{};
   std::string_view stream_{};
   std::size_t cursor_ = 0;
-  bool binary_ = false;
-  std::string taken_{};
   std::string error_{};
 };
 
@@ -450,7 +256,6 @@ public:
     writer_.value(key, input);
     return true;
   }
-  [[nodiscard]] bool contains(const std::string&) const { return false; }
 
   template <typename T> bool optional(const std::string& prefix, const std::optional<T>& input) {
     writer_.field(prefix, "has", input.has_value());
@@ -478,7 +283,6 @@ public:
   }
 
   bool count(const std::string& key, std::size_t& output) { return reader_.count(key, &output); }
-  [[nodiscard]] bool contains(const std::string& key) const { return reader_.contains(key); }
   template <typename T> bool optional(const std::string& prefix, std::optional<T>& output) {
     bool has = false;
     if (!reader_.value(child(prefix, "has"), &has)) return false;
@@ -975,11 +779,9 @@ bool archive_cable_template(Archive& ar, const std::string& p, Value& v) {
       !ar.field(p, "material_style", v.material_style) || !ar.field(p, "color_rgba", v.color_rgba) ||
       !ar.field(p, "sag_factor", v.sag_factor)) return false;
   const auto slack_key = child(p, "connection_slack_m");
+  if (!ar.value(slack_key, v.connection_slack_m)) return false;
   if constexpr (Archive::loading) {
-    if (ar.contains(slack_key) && (!ar.value(slack_key, v.connection_slack_m) ||
-                                   !std::isfinite(v.connection_slack_m) || v.connection_slack_m < 0.0)) return false;
-  } else if (!ar.value(slack_key, v.connection_slack_m)) {
-    return false;
+    if (!std::isfinite(v.connection_slack_m) || v.connection_slack_m < 0.0) return false;
   }
   if (!ar.field(p, "continuity_policy", v.continuity_policy) || !ar.field(p, "attachment_style", v.attachment_style) ||
       !ar.field(p, "default_endpoint_attachment_template_id", v.default_endpoint_attachment_template_id)) return false;
@@ -1030,7 +832,7 @@ static_assert(sizeof(CablePopulationRule) == 112, "field added: update archive v
 #endif
 
 template <typename Archive, typename Value>
-bool archive_bundle_template(Archive& ar, const std::string& p, Value& v, bool has_placement = true) {
+bool archive_bundle_template(Archive& ar, const std::string& p, Value& v) {
   if (!ar.field(p, "id", v.id) || !ar.field(p, "kind", v.kind) || !ar.string_value(child(p, "name"), v.name) ||
       !ar.field(p, "category", v.category) || !ar.field(p, "cable_template_id", v.cable_template_id) ||
       !ar.field(p, "default_layer", v.default_layer) || !ar.field(p, "related_pole_type_id", v.related_pole_type_id) ||
@@ -1059,24 +861,17 @@ bool archive_bundle_template(Archive& ar, const std::string& p, Value& v, bool h
                 v.span_visual_assembly.visual_member_count) ||
       !ar.field(p, "span_visual_assembly.visual_member_spacing_m",
                 v.span_visual_assembly.visual_member_spacing_m)) return false;
-  // Missing optional visual assignments in older files keep their default.
   for (const auto& [name, id] : {std::pair{"tap_assembly_id", &v.tap_assembly_id},
                                  std::pair{"outlet_binding_assembly_id", &v.outlet_binding_assembly_id},
                                  std::pair{"inline_assembly_id", &v.inline_assembly_id},
                                  std::pair{"support_branch_assembly_id", &v.support_branch_assembly_id}}) {
-    const std::string key = child(p, name);
-    if constexpr (Archive::loading) {
-      if (!ar.contains(key)) continue;
-    }
-    if (!ar.value(key, *id)) return false;
+    if (!ar.value(child(p, name), *id)) return false;
   }
-  if (has_placement) {
-    if (!ar.field(p, "inline_min_span_m", v.inline_min_span_m) ||
-        !ar.field(p, "inline_distance_m", v.inline_distance_m) ||
-        !ar.field(p, "inline_fraction", v.inline_fraction) ||
-        !ar.field(p, "inline_clearance_m", v.inline_clearance_m) ||
-        !ar.field(p, "tap_inset_m", v.tap_inset_m)) return false;
-  }
+  if (!ar.field(p, "inline_min_span_m", v.inline_min_span_m) ||
+      !ar.field(p, "inline_distance_m", v.inline_distance_m) ||
+      !ar.field(p, "inline_fraction", v.inline_fraction) ||
+      !ar.field(p, "inline_clearance_m", v.inline_clearance_m) ||
+      !ar.field(p, "tap_inset_m", v.tap_inset_m)) return false;
   std::size_t count = v.population_rules.size();
   if (!ar.count(child(p, "population_rules.count"), count)) return false;
   if constexpr (Archive::loading) v.population_rules.resize(count);
@@ -1395,7 +1190,7 @@ void write_authoritative_as(StateWriter& writer, const CoreStateAuthoritativeSto
 }
 
 std::string authoritative_signature(const CoreStateAuthoritativeStorage& authoritative) {
-  StateWriter fields{StateFormat::text};
+  StateWriter fields{};
   write_authoritative_as<Comparer>(fields, authoritative);
   return std::move(fields).finish();
 }
@@ -1494,10 +1289,6 @@ bool read_backbone_bundle_variations(
     StateReader& reader,
     std::vector<SavedBackboneBundleVariation>* variations) {
   const std::string root = "authoritative.backbone_bundle_variations";
-  if (!reader.contains(child(root, "count"))) {
-    variations->clear();
-    return true;
-  }
   std::size_t count = 0;
   if (!reader.count(child(root, "count"), &count)) return false;
   std::vector<std::uint64_t> ids{};
@@ -1603,9 +1394,7 @@ bool saved_support_levels_are_valid(const SavedBackboneGraph& graph) {
                       });
 }
 
-bool read_authoritative(StateReader& reader, CoreStateAuthoritativeStorage* authoritative,
-                        const CoreStateAuthoritativeStorage& defaults) {
-  std::optional<bool> has_placement;
+bool read_authoritative(StateReader& reader, CoreStateAuthoritativeStorage* authoritative) {
   if (!(read_edit_state(reader, &authoritative->edit_state) &&
          read_backbone(reader, &authoritative->backbone) &&
          read_backbone_bundle_variations(
@@ -1619,24 +1408,8 @@ bool read_authoritative(StateReader& reader, CoreStateAuthoritativeStorage* auth
                     ReadFieldArchive a(in); return archive_cable_template(a, prefix, *value);
                   }) &&
          read_map(reader, "authoritative.bundle_templates", &authoritative->bundle_templates,
-                  [&](auto& in, const auto& prefix, BundleTemplate* value) {
-                    // The preceding v7 format omitted the entire group on every bundle.
-                    const bool present = in.contains(child(prefix, "tap_inset_m"));
-                    if (has_placement && *has_placement != present) return false;
-                    has_placement = present;
-                    ReadFieldArchive a(in);
-                    if (!archive_bundle_template(a, prefix, *value, present)) return false;
-                    if (!present) {
-                      const auto it = defaults.bundle_templates.find(value->id);
-                      if (it != defaults.bundle_templates.end()) {
-                        value->inline_min_span_m = it->second.inline_min_span_m;
-                        value->inline_distance_m = it->second.inline_distance_m;
-                        value->inline_fraction = it->second.inline_fraction;
-                        value->inline_clearance_m = it->second.inline_clearance_m;
-                        value->tap_inset_m = it->second.tap_inset_m;
-                      }
-                    }
-                    return true;
+                  [](auto& in, const auto& prefix, BundleTemplate* value) {
+                    ReadFieldArchive a(in); return archive_bundle_template(a, prefix, *value);
                   }) &&
          read_map(reader, "authoritative.attachment_templates", &authoritative->attachment_templates,
                   [](auto& in, const auto& prefix, AttachmentTemplate* value) {
@@ -1673,21 +1446,13 @@ bool read_authoritative(StateReader& reader, CoreStateAuthoritativeStorage* auth
 } // namespace
 
 EditResult<bool> CoreState::SerializeAuthoritative(std::string* out) const {
-  return serialize_authoritative_bytes(out, true);
-}
-
-EditResult<bool> CoreState::SerializeAuthoritativeText(std::string* out) const {
-  return serialize_authoritative_bytes(out, false);
-}
-
-EditResult<bool> CoreState::serialize_authoritative_bytes(std::string* out, bool as_stream) const {
   EditResult<bool> result{};
   if (out == nullptr) {
     result.error = "authoritative invalid input: authoritative serialization: output is null";
     return result;
   }
 
-  StateWriter writer{as_stream ? StateFormat::binary : StateFormat::text};
+  StateWriter writer{};
   writer.value("identity.id_generator.next", identity_.id_generator.peek());
   writer.value("identity.next_data_version", identity_.next_data_version);
   writer.value("identity.next_generation_session_id", identity_.next_generation_session_id);
@@ -1729,7 +1494,7 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
   CoreState trial{};
   CoreStateIdentityStorage loaded_identity{};
   CoreStateAuthoritativeStorage loaded_authoritative{};
-  if (!read_identity(reader, &loaded_identity) || !read_authoritative(reader, &loaded_authoritative, trial.authoritative_) ||
+  if (!read_identity(reader, &loaded_identity) || !read_authoritative(reader, &loaded_authoritative) ||
       !reader.finish()) {
     result.error = reader.error().empty() ? "authoritative deserialization: invalid field" : reader.error();
     result.classify_error();

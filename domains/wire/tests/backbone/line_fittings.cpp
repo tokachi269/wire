@@ -522,32 +522,14 @@ bool C901_fitting_placement_is_atomic_and_persistent() {
   WIRE_TEST_EXPECT(make_hv_corner(state), "create fitted corner");
   auto hv = state.view().bundle_templates().at(kDefaultHighVoltageBundleTemplateId);
   std::string original;
-  WIRE_TEST_EXPECT(state.SerializeAuthoritativeText(&original).ok, "save original");
-  std::istringstream archive(original);
-  std::string legacy;
-  for (std::string line; std::getline(archive, line);) {
-    if (line.find(".inline_min_span_m=") == std::string::npos && line.find(".inline_distance_m=") == std::string::npos &&
-        line.find(".inline_fraction=") == std::string::npos &&
-        line.find(".inline_clearance_m=") == std::string::npos && line.find(".tap_inset_m=") == std::string::npos) {
-      legacy += line + '\n';
-    }
-  }
-  CoreState prior;
-  WIRE_TEST_EXPECT(prior.DeserializeAuthoritative(legacy).ok, "read v7 without the placement group");
-  const auto& defaults = prior.view().bundle_templates();
-  const auto& optical = defaults.at(kDefaultOpticalBundleTemplateId);
-  WIRE_TEST_EXPECT_ORACLE(defaults.at(hv.id).tap_inset_m == 0.95 && defaults.at(hv.id).inline_min_span_m == 4 &&
-                          optical.inline_distance_m == 1.8 && optical.inline_clearance_m == 1.2,
-                          "missing placement group must restore the registered defaults for each bundle");
-  WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(state.view().visual_curve_parts().parts, prior.view().visual_curve_parts().parts),
-                                "legacy placement differs from new geometry");
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&original).ok, "save original");
   for (auto field : {&BundleTemplate::inline_min_span_m, &BundleTemplate::inline_distance_m,
                      &BundleTemplate::inline_clearance_m, &BundleTemplate::tap_inset_m}) {
     for (double value : {-1.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
       auto bad = hv;
       bad.*field = value;
       std::string after;
-      WIRE_TEST_EXPECT_ORACLE(!state.UpdateBundleTemplate(bad).ok && state.SerializeAuthoritativeText(&after).ok &&
+      WIRE_TEST_EXPECT_ORACLE(!state.UpdateBundleTemplate(bad).ok && state.SerializeAuthoritative(&after).ok &&
                               original == after, "invalid placement must not change saved state");
     }
   }
@@ -557,24 +539,20 @@ bool C901_fitting_placement_is_atomic_and_persistent() {
   hv.inline_clearance_m = 2;
   std::string saved;
   CoreState loaded;
-  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok && state.SerializeAuthoritativeText(&saved).ok &&
+  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok && state.SerializeAuthoritative(&saved).ok &&
                    loaded.DeserializeAuthoritative(saved).ok, "reload placement edit");
   const auto& restored = loaded.view().bundle_templates().at(hv.id);
   WIRE_TEST_EXPECT_ORACLE(restored.inline_min_span_m == 30 && restored.inline_fraction == 0.18 &&
                           restored.tap_inset_m == 1.2 && restored.inline_clearance_m == 2, "lost placement edit");
   WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(state.view().visual_curve_parts().parts, loaded.view().visual_curve_parts().parts),
                                 "restored assembly differs from edited geometry");
-  auto remove_field = [&](std::string name) {
-    const auto start = saved.find("authoritative.bundle_templates." + std::to_string(hv.id) + "." + name + "=");
-    if (start == std::string::npos) return false;
-    saved.erase(start, saved.find('\n', start) + 1 - start);
-    return true;
-  };
-  const auto before = saved;
+  std::string before;
+  WIRE_TEST_EXPECT(loaded.SerializeAuthoritative(&before).ok, "snapshot before the rejected load");
+  saved.resize(saved.size() - 1);
   std::string after;
-  WIRE_TEST_EXPECT_ORACLE(remove_field("tap_inset_m") && !loaded.DeserializeAuthoritative(saved).ok &&
-                          loaded.SerializeAuthoritativeText(&after).ok && after == before,
-                          "partial placement settings must fail before replacing state");
+  WIRE_TEST_EXPECT_ORACLE(!loaded.DeserializeAuthoritative(saved).ok &&
+                          loaded.SerializeAuthoritative(&after).ok && after == before,
+                          "a partial archive must fail before replacing state");
   return true;
 }
 

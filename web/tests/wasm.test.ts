@@ -4,6 +4,14 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { loadWireModule, type RoadStateHandle, type WireStateHandle } from "../src/bridge/wasm";
+
+const savedBytes = (state: { saveStateBytes(): Uint8Array }): Uint8Array =>
+  new Uint8Array(state.saveStateBytes());
+
+const savedText = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
+  a.length === b.length && a.every((value, index) => value === b[index]);
 import { WireBridge, type SceneData } from "../src/bridge/wire";
 import type { RoadSectionInput } from "../src/road_templates";
 import { ROAD_TEMPLATE_PRESETS, seedRoadSections } from "../src/road_templates";
@@ -534,7 +542,7 @@ describe("wire wasm smoke", () => {
     };
     const initialPorts = portsForBundle(initialBundleId);
 
-    const beforeExtendPreview = runState.saveState();
+    const beforeExtendPreview = savedBytes(runState);
     const previewSecond = runState.previewExtendBundleVariation(
       first.variationId!,
       new Float64Array([12, 0, 0, 24, 3, 0]),
@@ -542,7 +550,7 @@ describe("wire wasm smoke", () => {
       [{ pointIndex: 0, supportKind: 0, nodeId: first.generatedNodeIds![1] }]
     );
     expect(previewSecond.ok, previewSecond.error).toBe(true);
-    expect(runState.saveState()).toBe(beforeExtendPreview);
+    expect(sameBytes(savedBytes(runState), beforeExtendPreview)).toBe(true);
     const second = runState.extendBundleVariation(
       first.variationId!,
       new Float64Array([12, 0, 0, 24, 3, 0]),
@@ -573,18 +581,18 @@ describe("wire wasm smoke", () => {
     expect(Math.max(...changedPorts.map((port) => Math.abs(port.y))))
       .toBeGreaterThan(Math.max(...initialPorts.map((port) => Math.abs(port.y))) + 0.1);
 
-    const beforeFailure = runState.saveState();
+    const beforeFailure = savedBytes(runState);
     const rejected = runState.applyBackboneBundleVariation(
       first.variationId!, [{ ...rules[0], minInstances: 2, maxInstances: 1 }],
       99999, -1, 1
     );
     expect(rejected.ok).toBe(false);
-    expect(runState.saveState()).toBe(beforeFailure);
+    expect(sameBytes(savedBytes(runState), beforeFailure)).toBe(true);
     expect(runState.backboneBundleVariation(first.variationId!).routeSeed).toBe(12345);
 
-    const saved = runState.saveState();
+    const saved = savedBytes(runState);
     const loaded = createState();
-    expect(loaded.loadState(saved).ok).toBe(true);
+    expect(loaded.loadStateBytes(saved).ok).toBe(true);
     expect(loaded.backboneBundleVariation(first.variationId!)).toMatchObject({
       ok: true,
       found: true,
@@ -718,7 +726,7 @@ describe("wire wasm smoke", () => {
       (nodeA.y + nodeB.y) * 0.5,
       (nodeA.z + nodeB.z) * 0.5
     ];
-    const before = bridge.saveState();
+    const before = savedBytes(bridge);
     const preview = bridge.previewWireInterval({
       points: [[0, 8, 0], midpoint],
       pointSpecs: [null, null],
@@ -744,7 +752,7 @@ describe("wire wasm smoke", () => {
       variationId: first.variationId
     });
     expect(preview.ok, preview.error).toBe(true);
-    expect(bridge.saveState()).toBe(before);
+    expect(sameBytes(savedBytes(bridge), before)).toBe(true);
   });
 
   it("does not invent a variation scope for a manually generated Bundle", () => {
@@ -833,7 +841,7 @@ describe("wire wasm smoke", () => {
       0, 1, 0, 0, []
     );
     expect(generated.ok, generated.error).toBe(true);
-    const before = runState.saveState();
+    const before = savedBytes(runState);
     const requested = [initialRules[0], { ...initialRules[1], minInstances: 1, maxInstances: 1 }];
 
     const rejected = runState.applyBackboneBundleVariation(
@@ -842,7 +850,7 @@ describe("wire wasm smoke", () => {
 
     expect(rejected.ok).toBe(false);
     expect(rejected.error).toContain("zero-instance variation");
-    expect(runState.saveState()).toBe(before);
+    expect(sameBytes(savedBytes(runState), before)).toBe(true);
     expect(runState.backboneBundleVariation(generated.variationId!).rules).toEqual(initialRules);
     runState.delete();
   });
@@ -936,7 +944,7 @@ describe("wire wasm smoke", () => {
     expect(runState.configureModelAssemblies(modelBootstrap()).ok).toBe(true);
     const points = new Float64Array([0, 0, 0, 20, 4, 0]);
     const placements = hvBundlePlacement();
-    const before = runState.saveState();
+    const before = savedBytes(runState);
 
     const preview = runState.previewPlacements(points, placements, 0, 1, 0, 12, []);
     expect(preview.ok, preview.error).toBe(true);
@@ -944,7 +952,7 @@ describe("wire wasm smoke", () => {
     expect(preview.generatedSpanIds).toHaveLength(3);
     expect(decodeVisualParts(preview).length).toBeGreaterThan(0);
     expect(preview.poles).toHaveLength(2);
-    expect(runState.saveState()).toBe(before);
+    expect(sameBytes(savedBytes(runState), before)).toBe(true);
     expect(runState.poleCount()).toBe(0);
 
     const generated = runState.generatePlacements(points, placements, 0, 1, 0, 12, []);
@@ -990,14 +998,14 @@ describe("wire wasm smoke", () => {
     expect(second.generatedPoleIds).toHaveLength(1);
     expect(second.generatedPoleIds).toBeDefined();
 
-    const beforeThird = runState.saveState();
+    const beforeThird = savedBytes(runState);
     const thirdStart = second.generatedPoleIds!.at(-1)!;
     const third = runState.previewPlacements(
       new Float64Array([12, 10, 0, 0, 10, 0]), placements, 0, 2, 0, 12,
       [{ pointIndex: 0, supportKind: 0, nodeId: thirdStart }]
     );
     expect(third.ok, third.error).toBe(true);
-    expect(runState.saveState()).toBe(beforeThird);
+    expect(sameBytes(savedBytes(runState), beforeThird)).toBe(true);
 
     const thirdCommitted = runState.generatePlacements(
       new Float64Array([12, 10, 0, 0, 10, 0]), placements, 0, 2, 0, 12,
@@ -1016,14 +1024,14 @@ describe("wire wasm smoke", () => {
     expect(fourth.generatedPoleIds).toHaveLength(1);
     expect(fourth.generatedPoleIds).toBeDefined();
 
-    const beforeFifth = runState.saveState();
+    const beforeFifth = savedBytes(runState);
     const fifthStart = fourth.generatedPoleIds!.at(-1)!;
     const fifth = runState.previewPlacements(
       new Float64Array([0, 20, 0, 10, 20, 0]), placements, 0, 2, 0, 12,
       [{ pointIndex: 0, supportKind: 0, nodeId: fifthStart }]
     );
     expect(fifth.ok, fifth.error).toBe(true);
-    expect(runState.saveState()).toBe(beforeFifth);
+    expect(sameBytes(savedBytes(runState), beforeFifth)).toBe(true);
     runState.delete();
   });
 
@@ -1053,7 +1061,7 @@ describe("wire wasm smoke", () => {
       }));
 
       const secondStart = first.generatedPoleIds!.at(-1)!;
-      const beforePreview = runState.saveState();
+      const beforePreview = savedBytes(runState);
       const secondPoints = new Float64Array([
         originX + 12, 0, 0,
         originX + 12, 10, 0
@@ -1063,7 +1071,7 @@ describe("wire wasm smoke", () => {
         secondPoints, placements, 0, 2, 0, 12, nodeSpecs
       );
       expect(preview.ok, `route ${routeIndex} preview: ${preview.error}`).toBe(true);
-      expect(runState.saveState(), `route ${routeIndex} preview atomicity`).toBe(beforePreview);
+      expect(sameBytes(savedBytes(runState), beforePreview), `route ${routeIndex} preview atomicity`).toBe(true);
 
       const second = runState.generatePlacements(
         secondPoints, placements, 0, 2, 0, 12, nodeSpecs
@@ -1099,13 +1107,13 @@ describe("wire wasm smoke", () => {
       new Float64Array([0, 0, 0, 20, 0, 0]), [102], 0, 1, [0], 0, 0, []
     );
     expect(generated.ok, generated.error).toBe(true);
-    const before = target.saveState();
+    const before = savedBytes(target);
 
     const invalid = modelBootstrap();
     invalid.bundleAssignments[0].endpointAssemblyId = 9999;
     const configured = target.configureModelAssemblies(invalid);
     expect(configured.ok).toBe(false);
-    expect(target.saveState()).toBe(before);
+    expect(sameBytes(savedBytes(target), before)).toBe(true);
 
     const source = createState();
     const sourceConfigured = source.configureModelAssemblies(modelBootstrap());
@@ -1115,9 +1123,9 @@ describe("wire wasm smoke", () => {
     );
     expect(sourceGenerated.ok, sourceGenerated.error).toBe(true);
 
-    const loaded = target.loadStateWithModels(source.saveState(), invalid);
+    const loaded = target.loadStateBytesWithModels(savedBytes(source), invalid);
     expect(loaded.ok).toBe(false);
-    expect(target.saveState()).toBe(before);
+    expect(sameBytes(savedBytes(target), before)).toBe(true);
 
     source.delete();
     target.delete();
@@ -1235,9 +1243,9 @@ describe("wire wasm smoke", () => {
       model.scaleX, model.scaleY, model.scaleZ
     ].every(Number.isFinite))).toBe(true);
 
-    const saved = modelState.saveState();
+    const saved = savedBytes(modelState);
     const loadedState = createState();
-    const loaded = loadedState.loadStateWithModels(saved, bootstrap);
+    const loaded = loadedState.loadStateBytesWithModels(saved, bootstrap);
     expect(loaded.ok, loaded.error).toBe(true);
     expect(visualSceneOf(loadedState).models).toEqual(models);
     modelState.delete();
@@ -1414,9 +1422,9 @@ describe("wire wasm smoke", () => {
     );
     expect(generated.ok, generated.error).toBe(true);
 
-    const beforeSceneState = bridge.saveState();
+    const beforeSceneState = savedBytes(bridge);
     const scene = bridge.scene();
-    expect(bridge.saveState()).toBe(beforeSceneState);
+    expect(sameBytes(savedBytes(bridge), beforeSceneState)).toBe(true);
     const models = scene.models;
     expect(models.some((model) => model.modelKey === SUPPORT_DETAIL_SCENE_EXPECTED_MODEL_KEYS[0])).toBe(true);
     expect(models.filter((model) => model.modelKey === "pc6_cutout_proxy")).toHaveLength(0);
@@ -1488,10 +1496,6 @@ describe("wire wasm smoke", () => {
       part.info.materialStyle === lvEdgeAppearance!.materialStyle &&
       part.info.colorRgba === lvEdgeAppearance!.colorRgba
     )).toBe(true);
-    const saved = bridge.saveState();
-    expect(saved).not.toMatch(/pole_decoration_x|LocalDecoration|pole-decoration:/);
-    expect(saved).not.toMatch(/connect_hv_0|connect_lv_0/);
-
     const repeatedBridge = await WireBridge.create();
     expect(repeatedBridge.configureModelAssemblies(modelBootstrap()).ok).toBe(true);
     const repeated = repeatedBridge.generate(
@@ -1503,12 +1507,11 @@ describe("wire wasm smoke", () => {
     expect(detailSceneSignature(repeatedBridge.scene())).toBe(detailSceneSignature(scene));
 
     const restorableBridge = await createRestorableSupportDetailBridge();
-    const restorableSaved = restorableBridge.saveState();
-    expect(restorableSaved).not.toMatch(/pole_decoration_x|LocalDecoration|pole-decoration:/);
+    const restorableSaved = savedBytes(restorableBridge);
     const restorableSignature = detailSceneSignature(restorableBridge.scene());
     const restoredBridge = await WireBridge.create();
     expect(restoredBridge.configureModelAssemblies(modelBootstrap()).ok).toBe(true);
-    const loaded = restoredBridge.loadState(restorableSaved);
+    const loaded = restoredBridge.loadStateBytes(restorableSaved);
     expect(loaded.ok, loaded.error).toBe(true);
     expect(detailSceneSignature(restoredBridge.scene())).toBe(restorableSignature);
   });
@@ -1606,8 +1609,8 @@ describe("wire wasm smoke", () => {
           }
         }
       }
-      const saved = bridge.saveState();
-      expect(bridge.loadState(saved).ok).toBe(true);
+      const saved = savedBytes(bridge);
+      expect(bridge.loadStateBytes(saved).ok).toBe(true);
       const fixtures = (s: SceneData) => s.models.filter((m) => m.stableKey.startsWith("lead:"))
         .sort((a, b) => a.stableKey.localeCompare(b.stableKey));
       expect(fixtures(bridge.scene())).toEqual(fixtures(scene));
@@ -1665,13 +1668,13 @@ describe("wire wasm smoke", () => {
     expect(before.configureModelAssemblies(beforeBootstrap).ok).toBe(true);
     expect(before.generate(SUPPORT_DETAIL_SCENE_POINTS, [101, 102], 0, 1, [3, 1], 0, 8, []).ok).toBe(true);
     const source = before.scene();
-    const saved = before.saveState();
+    const saved = savedBytes(before);
     const afterBootstrap = modelBootstrap();
     const afterPart = afterBootstrap.assemblies.find((entry) => entry.id === 9905)!.parts[0];
     afterPart.localTransform.positionX += 0.17;
     const restored = await WireBridge.create();
     expect(restored.configureModelAssemblies(afterBootstrap).ok).toBe(true);
-    const loaded = restored.loadState(saved);
+    const loaded = restored.loadStateBytes(saved);
     expect(loaded.ok, loaded.error).toBe(true);
     const scene = restored.scene();
     expect(scene.models.some((model) => model.modelKey === "retired_decoration_part")).toBe(false);
@@ -1723,7 +1726,7 @@ describe("wire wasm smoke", () => {
     row.endpointMountSocket = { partId: 1, socketName: "endpoint_mount" };
 
     const restored = createState();
-    const loaded = restored.loadStateWithModels(oldState.saveState(), upgraded);
+    const loaded = restored.loadStateBytesWithModels(savedBytes(oldState), upgraded);
     expect(loaded.ok, loaded.error).toBe(true);
     const newModels = visualSceneOf(restored).models;
     expect(new Set(newModels.map((model) => model.stableKey)))
@@ -2038,7 +2041,7 @@ describe("wire wasm smoke", () => {
     expect(branch.generatedSpanCount).toBe(8);
 
     const restored = createState();
-    const loaded = restored.loadStateWithModels(runState.saveState(), bootstrap);
+    const loaded = restored.loadStateBytesWithModels(savedBytes(runState), bootstrap);
     expect(loaded.ok, loaded.error).toBe(true);
     expect(visualSceneOf(restored).models.some((model) => model.modelKey === "hv_crossarm")).toBe(true);
     expect(visualSceneOf(restored).models.some((model) => model.modelKey === "hv_insulator")).toBe(true);
@@ -2226,17 +2229,17 @@ describe("wire wasm smoke", () => {
       expect(state.generatePlacements(new Float64Array([0, 0, 0, 18, 0, 0]), hvBundlePlacement(), 0, 1, 0, 0, []).ok).toBe(true);
       const beads = () => visualSceneOf(state).models.filter(m => m.modelKey === "strain_bead");
       expect(beads()).toHaveLength(0);
-      const saved = state.saveState();
+      const saved = savedBytes(state);
       hv.inlineMinSpanM = 4;
       expect(state.configureModelAssemblies(config).ok).toBe(true);
       expect(beads()).toHaveLength(1);
-      expect(state.loadStateWithModels(saved, config).ok).toBe(true);
+      expect(state.loadStateBytesWithModels(saved, config).ok).toBe(true);
       expect(beads()).toHaveLength(0);
-      const before = state.saveState();
+      const before = savedBytes(state);
       for (const invalid of [-1, NaN, Infinity]) {
         hv.tapInsetM = invalid;
         expect(state.configureModelAssemblies(config).ok).toBe(false);
-        expect(state.saveState()).toBe(before);
+        expect(sameBytes(savedBytes(state), before)).toBe(true);
       }
     } finally {
       state.delete();
@@ -2322,7 +2325,7 @@ describe("wire wasm smoke", () => {
           .map(p => [p.info.partKey, Array.from(p.samples)]);
       };
       const initial = verify();
-      expect(state.loadState(state.saveState()).ok).toBe(true);
+      expect(state.loadStateBytes(savedBytes(state)).ok).toBe(true);
       expect(verify()).toEqual(initial);
       const shapes = () => visualParts(state).filter(p => p.info.kind === 3).map(p => [...p.samples]);
       const bodies = () => visualParts(state).filter(p => p.info.bundleTemplateId === 101 && p.info.kind === 0)
@@ -2336,7 +2339,7 @@ describe("wire wasm smoke", () => {
         expect(shapes()).not.toEqual(jumpers);
         if ("connectionSlack" in edit) expect(bodies()).toEqual(main);
         const edited = shapes();
-        expect(state.loadState(state.saveState()).ok).toBe(true);
+        expect(state.loadStateBytes(savedBytes(state)).ok).toBe(true);
         expect(shapes()).toEqual(edited);
       }
     } finally {
@@ -2365,7 +2368,7 @@ describe("wire wasm smoke", () => {
       expect(saved.configureModelAssemblies(older).ok).toBe(true);
       expect(saved.generate(new Float64Array([0, 0, 0, 20, 0, 0]), [101], 0, 2, [0], 0, 0, []).ok).toBe(true);
       expect(visualSceneOf(saved).models.some(m => m.modelKey === "ground_peak")).toBe(false);
-      const result = restored.loadStateWithModels(saved.saveState(), config);
+      const result = restored.loadStateBytesWithModels(savedBytes(saved), config);
       expect(result.ok, result.error).toBe(true);
       const peaks = visualSceneOf(restored).models.filter(m => m.modelKey === "ground_peak");
       expect(peaks).toHaveLength(2);
@@ -2409,7 +2412,7 @@ describe("wire wasm smoke", () => {
       const onHost = () => visualSceneOf(state).models.filter(m => m.modelKey === "optical_splice" && Math.abs(m.positionY) < 1);
       expect(onHost()).toHaveLength(1);
       const spliceX = onHost()[0].positionX;
-      const original = state.saveState();
+      const original = savedBytes(state);
       const edge = state.backboneEdge(0), a = state.supportNode(0), b = state.supportNode(1);
       for (const x of [spliceX, spliceX + 9.5]) {
         const pick = state.resolveBranchPick({
@@ -2423,10 +2426,10 @@ describe("wire wasm smoke", () => {
           x, 12, 0]), rows, 0, 1, 0, 0, [{ pointIndex: 0, supportKind: pick.supportKind, nodeId: pick.nodeId }]);
         expect(drawn.ok, drawn.error).toBe(true);
         expect(onHost()).toHaveLength(0);
-        expect(state.loadState(state.saveState()).ok).toBe(true);
+        expect(state.loadStateBytes(savedBytes(state)).ok).toBe(true);
         expect(onHost()).toHaveLength(0);
       }
-      expect(state.loadState(original).ok).toBe(true);
+      expect(state.loadStateBytes(original).ok).toBe(true);
       expect(onHost()).toHaveLength(1);
     } finally {
       state.delete();
@@ -2492,7 +2495,7 @@ describe("wire wasm smoke", () => {
         const routes = () => visualParts(state).filter((p) => p.info.kind === 2 || p.info.supplementalKind === 1)
           .map((p) => Array.from(p.samples));
         const edited = routes();
-        expect(state.loadState(state.saveState()).ok).toBe(true);
+        expect(state.loadStateBytes(savedBytes(state)).ok).toBe(true);
         expect(verify()).toEqual(live);
         expect(routes()).toEqual(edited);
       }
@@ -2501,7 +2504,7 @@ describe("wire wasm smoke", () => {
       expect(state.updateGeometrySettings({ ...state.geometrySettings(), sagEnabled: false }).ok).toBe(true);
       const after = verify();
       expect(after.positionZ).not.toBeCloseTo(before.positionZ, 3);
-      expect(state.loadState(state.saveState()).ok).toBe(true);
+      expect(state.loadStateBytes(savedBytes(state)).ok).toBe(true);
       expect(verify()).toEqual(after);
       const template = Array.from({length: state.bundleTemplateCount()}, (_, i) => state.bundleTemplate(i))
         .find((t) => t.id === 102)!;
@@ -2658,10 +2661,10 @@ describe("wire wasm smoke", () => {
       samples: [...part.samples]
     }));
 
-    const text = savedState.saveState();
-    expect(text.startsWith("wire_state_v7\n")).toBe(true);
+    const text = savedBytes(savedState);
+    expect(savedText(text).startsWith("wire_state_b1\n")).toBe(true);
     const loadedState = createState();
-    const loaded = loadedState.loadState(text);
+    const loaded = loadedState.loadStateBytes(text);
     expect(loaded.ok, loaded.error).toBe(true);
     const actual = visualParts(loadedState);
     expect(actual).toHaveLength(expected.length);

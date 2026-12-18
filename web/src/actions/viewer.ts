@@ -249,7 +249,7 @@ export class ViewerActions {
     return this.workspace.exportWorkspaceFile();
   }
 
-  importWorkspace(data: Uint8Array | string): Promise<void> {
+  importWorkspace(data: Uint8Array): Promise<void> {
     return this.workspace.importWorkspace(data);
   }
 

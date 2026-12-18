@@ -1705,14 +1705,8 @@ public:
     return result_value(updated.ok, updated.error);
   }
 
-  std::string save_state() const {
-    std::string text{};
-    const auto saved = state_->SerializeAuthoritativeText(&text);
-    return saved.ok ? text : std::string{};
-  }
-
-  // Saving as bytes keeps the text out of JavaScript: turning 19 MB into a JS
-  // string, and that string into JSON, cost more than writing the state did.
+  // Saving as bytes keeps the state out of JavaScript strings: turning 19 MB
+  // into a JS string, and that string into JSON, cost more than writing it did.
   val save_state_bytes() {
     save_bytes_.clear();
     const auto saved = state_->SerializeAuthoritative(&save_bytes_);
@@ -1735,16 +1729,12 @@ public:
 
   [[nodiscard]] std::size_t undo_depth() const { return state_->undo_depth(); }
 
-  val load_state(const std::string& text) {
-    const auto loaded = state_->DeserializeAuthoritative(text);
-    return result_value(loaded.ok, loaded.error);
-  }
-
   // The bytes are copied in by one JS memcpy: handing the state over as a
   // JavaScript string cost more than reading it back does.
   val load_state_bytes(const val& bytes) {
     copy_load_bytes(bytes);
-    return load_state(load_bytes_);
+    const auto loaded = state_->DeserializeAuthoritative(load_bytes_);
+    return result_value(loaded.ok, loaded.error);
   }
 
   val load_state_bytes_with_models(const val& bytes, const val& input) {
@@ -2785,14 +2775,11 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("updateVariationSettings", &WireState::update_variation_settings)
       .function("applyPoleTilt", &WireState::apply_pole_tilt)
       .function("resetSpanReferenceLengths", &WireState::reset_span_reference_lengths)
-      .function("saveState", &WireState::save_state)
-      .function("loadState", &WireState::load_state)
       .function("saveStateBytes", &WireState::save_state_bytes)
       .function("loadStateBytes", &WireState::load_state_bytes)
       .function("loadStateBytesWithModels", &WireState::load_state_bytes_with_models)
       .function("pushUndoSnapshot", &WireState::push_undo_snapshot)
       .function("undoLastEdit", &WireState::undo_last_edit)
       .function("dropUndoSnapshot", &WireState::drop_undo_snapshot)
-      .function("undoDepth", &WireState::undo_depth)
-      .function("loadStateWithModels", &WireState::load_state_with_models);
+      .function("undoDepth", &WireState::undo_depth);
 }

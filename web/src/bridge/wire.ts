@@ -441,10 +441,6 @@ export class WireBridge {
     return this.state.resetSpanReferenceLengths();
   }
 
-  saveState(): string {
-    return this.state.saveState();
-  }
-
   saveStateBytes(): Uint8Array {
     // The view points into wasm memory, which the next call may move.
     return new Uint8Array(this.state.saveStateBytes());
@@ -470,12 +466,6 @@ export class WireBridge {
     return this.modelBootstrap === null
       ? this.state.loadStateBytes(bytes)
       : this.state.loadStateBytesWithModels(bytes, this.modelBootstrap);
-  }
-
-  loadState(text: string): OperationResult {
-    return this.modelBootstrap === null
-      ? this.state.loadState(text)
-      : this.state.loadStateWithModels(text, this.modelBootstrap);
   }
 
   scene(): SceneData {

@@ -203,16 +203,13 @@ export interface WireStateHandle {
   updateVariationSettings(settings: VariationSettings): OperationResult;
   applyPoleTilt(poleIds: string[], maxTiltDeg: number): OperationResult;
   resetSpanReferenceLengths(): OperationResult;
-  saveState(): string;
   saveStateBytes(): Uint8Array;
   loadStateBytes(bytes: Uint8Array): OperationResult;
   loadStateBytesWithModels(bytes: Uint8Array, models: unknown): OperationResult;
-  loadState(text: string): OperationResult;
   pushUndoSnapshot(): OperationResult;
   undoLastEdit(): OperationResult;
   dropUndoSnapshot(): void;
   undoDepth(): number;
-  loadStateWithModels(text: string, input: ModelAssemblyBootstrapInput): OperationResult;
   delete(): void;
 }
 

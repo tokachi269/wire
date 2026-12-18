@@ -6,10 +6,9 @@ import type { BundlePlacement } from "../model";
 
 export const WORKSPACE_CACHE_KEY = "wire.workspace.v1";
 const WORKSPACE_VERSION = 1;
-const COMPRESSED_WORKSPACE_PREFIX = "wire.workspace.deflate.v1:";
 const CACHE_RECORD_MAGIC = "wire.workspace.bytes.v1\n";
 
-export type WorkspaceRecord = string | Uint8Array;
+export type WorkspaceRecord = Uint8Array;
 
 export interface WorkspaceStorage {
   get(key: string): Promise<WorkspaceRecord | null>;
@@ -26,7 +25,6 @@ export class IndexedDbWorkspaceStorage implements WorkspaceStorage {
   async get(key: string): Promise<WorkspaceRecord | null> {
     const store = await this.store("readonly");
     const value = await requestResult(store.get(key));
-    if (typeof value === "string") return value;
     return value instanceof Uint8Array ? value : null;
   }
 
@@ -95,15 +93,6 @@ export function createWorkspaceDocument(
     ...(roadState === undefined ? {} : { roadState }),
     viewer: captureWorkspacePreferences(snapshot)
   };
-}
-
-export async function parseWorkspaceDocument(text: string): Promise<WorkspaceDocument | null> {
-  const value: unknown = JSON.parse(await decodeWorkspaceText(text));
-  if (typeof value !== "object" || value === null) return null;
-  const candidate = value as { coreState?: unknown };
-  if (typeof candidate.coreState !== "string") return null;
-  const document = { ...value, coreState: new TextEncoder().encode(candidate.coreState) };
-  return isWorkspaceDocument(document) ? document : null;
 }
 
 export function captureWorkspacePreferences(
@@ -182,9 +171,7 @@ export class WorkspaceCache {
     }
     if (record === null) return null;
     try {
-      const document = typeof record === "string"
-        ? await parseWorkspaceDocument(record)
-        : decodeWorkspaceRecord(record);
+      const document = decodeWorkspaceRecord(record);
       if (document === null) {
         void this.clear();
         return null;
@@ -211,53 +198,6 @@ export class WorkspaceCache {
     this.pending = next.catch(() => undefined);
     return next;
   }
-}
-
-export async function encodeWorkspaceText(text: string): Promise<string> {
-  if (text.length === 0 || typeof CompressionStream === "undefined") {
-    return text;
-  }
-  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("deflate"));
-  const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
-  return `${COMPRESSED_WORKSPACE_PREFIX}${bytesToBase64(compressed)}`;
-}
-
-export async function decodeWorkspaceText(text: string): Promise<string> {
-  if (!text.startsWith(COMPRESSED_WORKSPACE_PREFIX)) {
-    return text;
-  }
-  if (typeof DecompressionStream === "undefined") {
-    throw new Error("workspace deflate is not supported by this browser");
-  }
-  const payload = text.slice(COMPRESSED_WORKSPACE_PREFIX.length);
-  const bytes = base64ToBytes(payload);
-  const stream = new Blob([ownedArrayBuffer(bytes)]).stream().pipeThrough(new DecompressionStream("deflate"));
-  return await new Response(stream).text();
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    const chunk = bytes.subarray(offset, offset + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(text: string): Uint8Array {
-  const binary = atob(text);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
-}
-
-function ownedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return copy.buffer;
 }
 
 function openWorkspaceDatabase(): Promise<IDBDatabase> {

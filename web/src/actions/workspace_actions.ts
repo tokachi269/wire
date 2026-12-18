@@ -10,7 +10,6 @@ import {
   createWorkspaceDocument,
   decodeWorkspaceRecord,
   encodeWorkspaceRecord,
-  parseWorkspaceDocument,
   type WorkspacePreferences
 } from "../store/workspace";
 
@@ -174,10 +173,8 @@ export class WorkspaceActions {
     }));
   }
 
-  async importWorkspace(data: Uint8Array | string): Promise<void> {
-    const document = typeof data === "string"
-      ? await parseWorkspaceDocument(data)
-      : decodeWorkspaceRecord(data);
+  async importWorkspace(data: Uint8Array): Promise<void> {
+    const document = decodeWorkspaceRecord(data);
     if (document === null) {
       this.ctx.store.setError("Workspace import failed: invalid workspace document");
       return;

@@ -15,7 +15,7 @@ export class ViewerActionContext {
   private interactionFrames: number[] = [];
   private interactionActive = false;
   private suppressNextCommit = false;
-  private factoryCoreState = "";
+  private factoryCoreState: Uint8Array = new Uint8Array();
   private factoryRoadState = "";
   private workspaceSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private workspaceSubscription: (() => void) | null = null;
@@ -103,7 +103,7 @@ export class ViewerActionContext {
   }
 
   saveFactoryCoreState(): void {
-    this.factoryCoreState = this.bridge.saveState();
+    this.factoryCoreState = this.bridge.saveStateBytes();
     this.factoryRoadState = this.bridge.roadSaveState();
   }
 
@@ -112,13 +112,9 @@ export class ViewerActionContext {
   }
 
   loadFactoryCoreState(): OperationResult {
-    const wire = this.bridge.loadState(this.factoryCoreState);
+    const wire = this.bridge.loadStateBytes(this.factoryCoreState);
     if (!wire.ok) return wire;
     return this.bridge.roadLoadState(this.factoryRoadState);
-  }
-
-  currentCoreState(): string {
-    return this.bridge.saveState();
   }
 
   currentCoreStateBytes(): Uint8Array {

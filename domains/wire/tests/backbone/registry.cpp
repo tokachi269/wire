@@ -1532,6 +1532,14 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "An extension draws what it touched, not the route behind it",
                          "Invariant", false,
                          C915_an_extension_draws_what_it_touched_not_the_route_behind_it);
+  test_registry::AddTest(tests, "C916_a_line_that_comes_back_to_its_own_pole_loads_again",
+                         "A line that comes back to its own pole can be saved and loaded again",
+                         "Invariant", false,
+                         C916_a_line_that_comes_back_to_its_own_pole_loads_again);
+  test_registry::AddTest(tests, "C917_a_variation_route_closed_into_a_ring_loads_again",
+                         "A variation route closed into a ring can be saved and loaded again",
+                         "Invariant", false,
+                         C917_a_variation_route_closed_into_a_ring_loads_again);
   test_registry::AddTest(tests, "C856_route_bundle_variation_is_seed_stable_and_seed_sensitive",
                          "route bundle variation is stable for one seed and differs for representative seeds",
                          "Invariant", false, C856_route_bundle_variation_is_seed_stable_and_seed_sensitive);

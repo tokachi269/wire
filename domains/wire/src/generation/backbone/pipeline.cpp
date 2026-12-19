@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -2440,8 +2441,112 @@ EditResult<bool> pipeline::check() const {
   return out;
 }
 
+namespace {
+
+// 既に繋がっている線どうしを柱で通すと輪になり、一本の路として保存できない。
+std::optional<std::pair<std::size_t, std::size_t>> ring_closing_joint(
+    const CoreState& state, const graph& made, const pairs& planned) {
+  std::vector<std::size_t> parent(planned.links.size());
+  for (std::size_t i = 0; i < parent.size(); ++i) {
+    parent[i] = i;
+  }
+  std::unordered_map<ObjectId, std::size_t> slot_by_edge{};
+  auto root = [&](std::size_t slot) {
+    while (parent[slot] != slot) {
+      parent[slot] = parent[parent[slot]];
+      slot = parent[slot];
+    }
+    return slot;
+  };
+  auto unite = [&](std::size_t lhs, std::size_t rhs) {
+    const std::size_t left = root(lhs);
+    const std::size_t right = root(rhs);
+    if (left != right) {
+      parent[right] = left;
+    }
+  };
+  auto slot_for_edge = [&](ObjectId edge_id) {
+    const auto found = slot_by_edge.find(edge_id);
+    if (found != slot_by_edge.end()) {
+      return found->second;
+    }
+    const std::size_t slot = parent.size();
+    parent.push_back(slot);
+    slot_by_edge.emplace(edge_id, slot);
+    return slot;
+  };
+  auto slot_for_link = [&](std::size_t link_id) {
+    const link& edge = planned.links[link_id];
+    return edge.saved == kInvalidObjectId ? link_id : slot_for_edge(edge.saved);
+  };
+  auto link_of_row = [&](std::size_t row_id) {
+    if (row_id >= planned.rows.size() || !planned.rows[row_id].source.is_open ||
+        planned.rows[row_id].source.id >= planned.opens.size()) {
+      return bad;
+    }
+    return planned.opens[planned.rows[row_id].source.id].link;
+  };
+  for (const SavedBackboneRowContinuity& continuity :
+       state.view().backbone().row_continuities) {
+    const ObjectId edge_a = edge_for_bundle(state, continuity.a.edge_bundle_id);
+    const ObjectId edge_b = edge_for_bundle(state, continuity.b.edge_bundle_id);
+    if (edge_a == kInvalidObjectId || edge_b == kInvalidObjectId) {
+      continue;
+    }
+    unite(slot_for_edge(edge_a), slot_for_edge(edge_b));
+  }
+  std::vector<std::pair<std::size_t, std::size_t>> joints{};
+  for (const pair& joined : planned.joins) {
+    const ObjectId node_id = joined.node < made.nodes.size()
+                                 ? made.nodes[joined.node].saved
+                                 : kInvalidObjectId;
+    // 既に通っている柱をそのまま作り直すだけなら、新しく輪を閉じてはいない。
+    if (has_saved_pair_row_for_edges(state, node_id,
+                                     planned.links[joined.left].saved,
+                                     planned.links[joined.right].saved)) {
+      continue;
+    }
+    joints.emplace_back(joined.left, joined.right);
+  }
+  // 鋭角のjumperも柱で線を通しているので、輪になりうる。
+  for (const jumper& connected : planned.jumpers) {
+    const std::size_t left = link_of_row(connected.row_a);
+    const std::size_t right = link_of_row(connected.row_b);
+    const ObjectId node_id = connected.node < made.nodes.size()
+                                 ? made.nodes[connected.node].saved
+                                 : kInvalidObjectId;
+    if (left == bad || right == bad ||
+        has_saved_pair_row_for_edges(state, node_id, planned.links[left].saved,
+                                     planned.links[right].saved)) {
+      continue;
+    }
+    joints.emplace_back(left, right);
+  }
+  std::optional<std::pair<std::size_t, std::size_t>> closing{};
+  for (const auto& [left, right] : joints) {
+    if (left >= planned.links.size() || right >= planned.links.size()) {
+      continue;
+    }
+    if (root(slot_for_link(left)) != root(slot_for_link(right))) {
+      unite(slot_for_link(left), slot_for_link(right));
+      continue;
+    }
+    // 新しい線が既存の線へ戻った柱が、引き留めるのに自然な場所。
+    if (planned.links[left].is_new != planned.links[right].is_new) {
+      return std::make_pair(left, right);
+    }
+    if (!closing.has_value()) {
+      closing = std::make_pair(left, right);
+    }
+  }
+  return closing;
+}
+
+} // namespace
+
 EditResult<pairs> pipeline::make(const graph& made) const {
   instrumentation::count_pair_build();
+  auto plan = [&](const std::vector<std::pair<std::size_t, std::size_t>>& tied_off) {
   if (made.nodes.size() < 2 || made.links.empty()) {
     return unsupported_pairs("path needs at least two points");
   }
@@ -2483,6 +2588,10 @@ EditResult<pairs> pipeline::make(const graph& made) const {
     auto is_candidate = [&](std::size_t left, std::size_t right) {
       const link& a = out.value.links[left];
       const link& b = out.value.links[right];
+      if (std::find(tied_off.begin(), tied_off.end(),
+                    std::make_pair(left, right)) != tied_off.end()) {
+        return false;
+      }
       if (row_continuity_input_.has_value()) {
         return has_explicit_continuity_pair(row_continuity_input_, n.saved,
                                             a.saved, b.saved);
@@ -2624,6 +2733,21 @@ EditResult<pairs> pipeline::make(const graph& made) const {
   align_terminal_open_rows_to_pairs(&out.value);
   out.ok = true;
   return out;
+  };
+
+  std::vector<std::pair<std::size_t, std::size_t>> tied_off{};
+  for (std::size_t attempt = 0; attempt <= made.links.size(); ++attempt) {
+    EditResult<pairs> planned = plan(tied_off);
+    if (!planned.ok || row_continuity_input_.has_value()) {
+      return planned;
+    }
+    const auto closing = ring_closing_joint(state_, made, planned.value);
+    if (!closing.has_value()) {
+      return planned;
+    }
+    tied_off.push_back(*closing);
+  }
+  return unsupported_pairs("route closes on itself");
 }
 
 EditResult<bool> pipeline::check(const pairs& ps) const {

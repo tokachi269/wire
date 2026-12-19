@@ -632,6 +632,8 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C913 | Behavior | Invariant | 既に立っている柱を起点にルートを引ける。合流した線は元のルートの持ち物のままで、新しいルートは自分で立てた線だけを持つ。状態はvalidのまま、引いたスパンはすべて描かれる | `oracle` `presence` `differential` | 合流した線をバリエーションが取り違えて内部エラーになる回帰を検出する |
 | C914 | Behavior | Invariant | 合流した線を含め、ルートが運んでいる線は延長でもすべて続く。元のルートの持ち物は動かず、状態はvalidのまま | `oracle` `presence` `differential` | 延長が合流分を落として線が細くなる回帰を検出する |
 | C915 | Behavior | Invariant | ルートを延長したとき、描き直すのは触った所と、起点の柱に取り合う線だけ。後ろの区間は描き直さない | `oracle` `presence` | 延長のたびにルート全体を描き直して、クリックするほど重くなる回帰を検出する |
+| C916 | Behavior | Invariant | 自分の柱へ戻って輪になった線も、保存した世界をそのまま読み込める | `oracle` | 輪になった線で保存した世界が開けなくなる回帰を検出する |
+| C917 | Behavior | Invariant | バリエーションのルートを輪に閉じても、保存した世界をそのまま読み込める | `oracle` | 輪になったルートの読み込みで線の向きが合わなくなる回帰を検出する |
 | C836 | Behavior | Invariant | 操作×状態表の各確定セルを実際の正本状態から分類し、各Observation tokenへその操作結果の独立した証拠を結び付けて実行する | `oracle` `presence` `anchor` | テストケース内の別cellやObserve自体の検証条件で未検証cellをcoverage済みにする、または接続状態だけ正しく派生frameが分裂する回帰を防ぐ |
 
 ## 廃止済み旧pipeline検査

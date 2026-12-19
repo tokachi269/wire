@@ -299,6 +299,78 @@ bool C914_an_extension_carries_the_lines_the_route_joined() {
   return true;
 }
 
+bool C917_a_variation_route_closed_into_a_ring_loads_again() {
+  using namespace city::wire;
+  CoreState state;
+  const auto route = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}, {60.0, 30.0, 0.0}}),
+      variation_input(0x11223344));
+  WIRE_TEST_EXPECT(route.ok, route.error);
+  const ObjectId start = route.value.generation.generated_pole_ids.front();
+  const ObjectId end = route.value.generation.generated_pole_ids.back();
+  const Pole* start_pole = state.view().poles().find(start);
+  const Pole* end_pole = state.view().poles().find(end);
+  WIRE_TEST_EXPECT(start_pole != nullptr && end_pole != nullptr,
+                   "the route's end poles are missing");
+  BackboneSpec close = request_with(
+      state, {}, {end_pole->world_transform.position,
+                  start_pole->world_transform.position});
+  close.path.node_specs = {pole_spec(0, end), pole_spec(1, start)};
+  const auto closed = state.ExtendBackboneBundleVariation(route.value.variation_id, close);
+  WIRE_TEST_EXPECT(closed.ok, closed.error);
+
+  std::string saved{};
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok,
+                   "the ring world could not be saved");
+  CoreState reloaded;
+  const auto loaded = reloaded.DeserializeAuthoritative(saved);
+  WIRE_TEST_EXPECT_ORACLE(loaded.ok, loaded.error);
+  std::string again{};
+  WIRE_TEST_EXPECT(reloaded.SerializeAuthoritative(&again).ok,
+                   "the reloaded ring world could not be saved");
+  WIRE_TEST_EXPECT_ORACLE(again == saved,
+                          "the reloaded world is not the world that was saved");
+  return true;
+}
+
+bool C916_a_line_that_comes_back_to_its_own_pole_loads_again() {
+  using namespace city::wire;
+  CoreState state;
+  BackboneSpec spec = request_with(
+      state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}, {60.0, 30.0, 0.0}});
+  helpers::add_backbone_bundle(spec, BundleKind::kHighVoltage);
+  helpers::add_backbone_bundle(spec, BundleKind::kLowVoltage);
+  const auto route = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(route.ok, route.error);
+  const ObjectId start = route.value.generated_pole_ids.front();
+  const ObjectId end = route.value.generated_pole_ids.back();
+  const Pole* start_pole = state.view().poles().find(start);
+  const Pole* end_pole = state.view().poles().find(end);
+  WIRE_TEST_EXPECT(start_pole != nullptr && end_pole != nullptr,
+                   "the route's end poles are missing");
+  BackboneSpec close = request_with(
+      state, {}, {end_pole->world_transform.position,
+                  start_pole->world_transform.position});
+  helpers::add_backbone_bundle(close, BundleKind::kHighVoltage);
+  helpers::add_backbone_bundle(close, BundleKind::kLowVoltage);
+  close.path.node_specs = {pole_spec(0, end), pole_spec(1, start)};
+  const auto closed = state.GenerateFromBackboneSpec(close);
+  WIRE_TEST_EXPECT(closed.ok, closed.error);
+
+  std::string saved{};
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok,
+                   "the looping world could not be saved");
+  CoreState reloaded;
+  const auto loaded = reloaded.DeserializeAuthoritative(saved);
+  WIRE_TEST_EXPECT_ORACLE(loaded.ok, loaded.error);
+  std::string again{};
+  WIRE_TEST_EXPECT(reloaded.SerializeAuthoritative(&again).ok,
+                   "the reloaded world could not be saved");
+  WIRE_TEST_EXPECT_ORACLE(again == saved,
+                          "the reloaded world is not the world that was saved");
+  return true;
+}
+
 bool C913_a_route_from_a_standing_pole_keeps_the_lines_it_joins() {
   using namespace city::wire;
   CoreState state;

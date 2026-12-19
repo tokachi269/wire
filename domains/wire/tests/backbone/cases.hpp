@@ -447,6 +447,8 @@ bool C852_backbone_near_angle_row_order_uses_degree_contract();
 bool C853_backbone_row_placement_has_one_resolved_height_authority();
 bool C854_backbone_row_height_has_one_production_decision_path();
 bool C855_backbone_non_auto_main_span_sag_is_parabolic_once();
+bool C916_a_line_that_comes_back_to_its_own_pole_loads_again();
+bool C917_a_variation_route_closed_into_a_ring_loads_again();
 bool C913_a_route_from_a_standing_pole_keeps_the_lines_it_joins();
 bool C914_an_extension_carries_the_lines_the_route_joined();
 bool C915_an_extension_draws_what_it_touched_not_the_route_behind_it();

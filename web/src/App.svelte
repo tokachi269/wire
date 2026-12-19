@@ -565,6 +565,14 @@
             <strong>{formatMs(snapshot.viewerUpdateMs)}</strong>
           </span>
           <span class="metric-line">
+            <span>mesh build</span>
+            <strong>{formatMs(snapshot.sceneApplyMs)}</strong>
+          </span>
+          <span class="metric-line">
+            <span>workspace save</span>
+            <strong>{formatMs(snapshot.workspaceSaveMs)}</strong>
+          </span>
+          <span class="metric-line">
             <span>core pipeline</span>
             <strong>{formatMs(snapshot.generationMs)}</strong>
           </span>

@@ -363,7 +363,7 @@ describe("scene part reuse", () => {
     }];
 
     expect(scene.syncContent(snapshot)).toBe(true);
-    expect(scene.contentSyncStats).toEqual({
+    expect(scene.contentSyncStats).toMatchObject({
       total: 2, reused: 0, rebuilt: 2, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
@@ -371,7 +371,7 @@ describe("scene part reuse", () => {
     const second = scene.partMeshes.get("edge:2:lane:0").mesh;
     snapshot.logs.push("unrelated store update");
     expect(scene.syncContent(snapshot)).toBe(false);
-    expect(scene.contentSyncStats).toEqual({
+    expect(scene.contentSyncStats).toMatchObject({
       total: 2, reused: 2, rebuilt: 0, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
@@ -384,7 +384,7 @@ describe("scene part reuse", () => {
       samples: new Float64Array([0, 2, 0, 10, 2, 0])
     };
     expect(scene.syncContent(snapshot)).toBe(true);
-    expect(scene.contentSyncStats).toEqual({
+    expect(scene.contentSyncStats).toMatchObject({
       total: 2, reused: 1, rebuilt: 1, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
@@ -408,7 +408,7 @@ describe("scene part reuse", () => {
 
     snapshot.parts.splice(1, 1);
     expect(scene.syncContent(snapshot)).toBe(true);
-    expect(scene.contentSyncStats).toEqual({
+    expect(scene.contentSyncStats).toMatchObject({
       total: 1, reused: 1, rebuilt: 0, removed: 1,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
@@ -704,13 +704,13 @@ describe("scene model reuse", () => {
     expect(scene.content.children).toHaveLength(1);
     expect(scene.content.children[0]).toBeInstanceOf(THREE.InstancedMesh);
     expect(scene.modelBatches.get("pole_body")!.capacity).toBe(2);
-    expect(scene.contentSyncStats).toEqual({
+    expect(scene.contentSyncStats).toMatchObject({
       total: 0, reused: 0, rebuilt: 0, removed: 0,
       modelTotal: 2, modelReused: 0, modelUpdated: 0, modelRebuilt: 2, modelRemoved: 0
     });
 
     expect(scene.syncContent(snapshot)).toBe(false);
-    expect(scene.contentSyncStats).toEqual({
+    expect(scene.contentSyncStats).toMatchObject({
       total: 0, reused: 0, rebuilt: 0, removed: 0,
       modelTotal: 2, modelReused: 2, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
@@ -776,7 +776,7 @@ describe("scene model reuse", () => {
     expect(scene.pendingModelKeys.size).toBe(0);
     expect(scene.modelObjects.size).toBe(0);
     expect(scene.modelBatches.size).toBe(0);
-    expect(scene.contentSyncStats).toEqual({
+    expect(scene.contentSyncStats).toMatchObject({
       total: 1, reused: 0, rebuilt: 1, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });

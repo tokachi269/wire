@@ -250,7 +250,9 @@ export class WorkspaceActions {
   async flushWorkspaceCache(): Promise<void> {
     if (!this.ctx.hasWorkspaceCache() || this.ctx.isPersistencePaused()) return;
     try {
+      const writeStart = performance.now();
       await this.ctx.writeWorkspaceCache();
+      this.ctx.recordWorkspaceSave(performance.now() - writeStart);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.ctx.pausePersistence();

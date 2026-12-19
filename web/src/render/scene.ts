@@ -438,6 +438,7 @@ export class WireScene {
     ownsResources: boolean;
   }>();
   private contentSyncStats: SceneContentSyncStats = {
+    syncMs: 0,
     total: 0,
     reused: 0,
     rebuilt: 0,
@@ -1431,6 +1432,7 @@ export class WireScene {
   }
 
   private syncContent(snapshot: ViewerSnapshot): boolean {
+    const syncStart = performance.now();
     let changed = false;
     let reused = 0;
     let rebuilt = 0;
@@ -1620,6 +1622,7 @@ export class WireScene {
       changed = true;
     }
     this.contentSyncStats = {
+      syncMs: performance.now() - syncStart,
       total: visiblePartCount,
       reused,
       rebuilt,

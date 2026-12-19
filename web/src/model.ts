@@ -175,6 +175,9 @@ export interface ModelAssemblyBootstrapInput {
 }
 
 export interface SceneContentSyncStats {
+  // How long the viewer spent turning the scene into meshes, which the core's
+  // own timing does not see.
+  syncMs: number;
   total: number;
   reused: number;
   rebuilt: number;

@@ -21,6 +21,7 @@ export class ViewerActionContext {
   private workspaceSubscription: (() => void) | null = null;
   private persistencePaused = true;
   private pendingSceneSyncStats: SceneContentSyncStats | null = null;
+  private recordingTiming = false;
 
   constructor(
     readonly bridge: WireBridge,
@@ -160,7 +161,12 @@ export class ViewerActionContext {
 
   subscribeWorkspacePersistence(callback: () => void): void {
     if (this.workspaceSubscription !== null) return;
-    this.workspaceSubscription = this.store.value.subscribe(callback);
+    this.workspaceSubscription = this.store.value.subscribe(() => {
+      // A timing is not part of the workspace, and writing one must not ask for
+      // another save.
+      if (this.recordingTiming) return;
+      callback();
+    });
   }
 
   disposeWorkspacePersistence(): void {
@@ -314,6 +320,20 @@ export class ViewerActionContext {
 
   recordSceneContentSync(stats: SceneContentSyncStats): void {
     this.pendingSceneSyncStats = stats;
+    this.recordTiming((current) => ({ ...current, sceneApplyMs: stats.syncMs }));
+  }
+
+  recordWorkspaceSave(durationMs: number): void {
+    this.recordTiming((current) => ({ ...current, workspaceSaveMs: durationMs }));
+  }
+
+  private recordTiming(update: (current: ViewerSnapshot) => ViewerSnapshot): void {
+    this.recordingTiming = true;
+    try {
+      this.store.update(update);
+    } finally {
+      this.recordingTiming = false;
+    }
   }
 
   private clearWorkspaceSaveTimer(): void {

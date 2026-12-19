@@ -410,7 +410,7 @@ describe("viewer actions", () => {
     actions.addPathPoint([16, 2, 0]);
     actions.addPathPoint([32, 0, 0]);
     actions.recordSceneContentSync({
-      total: 1, reused: 0, rebuilt: 1, removed: 0,
+      syncMs: 0, total: 1, reused: 0, rebuilt: 1, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
     actions.generatePath();

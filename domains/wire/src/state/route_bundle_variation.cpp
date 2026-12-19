@@ -14,6 +14,7 @@
 #include <map>
 #include <set>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace city::wire {
@@ -490,6 +491,25 @@ CoreState::ExtendBackboneBundleVariation(
     return reject(
         "backbone invalid input: variation extension pole type mismatch");
   }
+  auto carry_bundle = [&](const Bundle& bundle) {
+    const BundleTemplate* bundle_template =
+        trial.find_bundle_template(bundle.bundle_template_id);
+    if (bundle_template == nullptr) return false;
+    BackboneBundleSpec bundle_spec{};
+    bundle_spec.bundle_template_id = bundle.bundle_template_id;
+    bundle_spec.placement_key = bundle.placement_key;
+    bundle_spec.layer = bundle_template->default_layer;
+    bundle_spec.count = bundle.conductor_count;
+    bundle_spec.placement_explicit = bundle.placement_explicit;
+    bundle_spec.height_m = bundle.height_m;
+    bundle_spec.lateral_m = bundle.lateral_m;
+    bundle_spec.spacing_m = bundle.spacing_override_m;
+    bundle_spec.source_bundle_id = bundle.id;
+    bundle_spec.existing_bundle_id = bundle.id;
+    concrete.bundles.push_back(bundle_spec);
+    return true;
+  };
+  std::unordered_set<ObjectId> own{};
   for (const SavedBackboneBundleVariationInstance& instance :
        updated.instances) {
     const Bundle* bundle = trial.view().bundles().find(instance.bundle_id);
@@ -497,30 +517,76 @@ CoreState::ExtendBackboneBundleVariation(
       return reject(
           "backbone invalid input: variation extension exact scope is stale");
     }
-    const BundleTemplate* bundle_template =
-        trial.find_bundle_template(bundle->bundle_template_id);
-    if (bundle_template == nullptr) {
+    if (!carry_bundle(*bundle)) {
       return reject(
           "backbone invalid input: variation extension Bundle template is missing");
     }
-    BackboneBundleSpec bundle_spec{};
-    bundle_spec.bundle_template_id = bundle->bundle_template_id;
-    bundle_spec.placement_key = bundle->placement_key;
-    bundle_spec.layer = bundle_template->default_layer;
-    bundle_spec.count = bundle->conductor_count;
-    bundle_spec.placement_explicit = bundle->placement_explicit;
-    bundle_spec.height_m = bundle->height_m;
-    bundle_spec.lateral_m = bundle->lateral_m;
-    bundle_spec.spacing_m = bundle->spacing_override_m;
-    bundle_spec.source_bundle_id = bundle->id;
-    bundle_spec.existing_bundle_id = bundle->id;
-    concrete.bundles.push_back(bundle_spec);
+    own.insert(bundle->id);
   }
   variation_it->instances.clear();
+
+  // A line this route joined belongs to the route that put it up, but it runs on
+  // with this one, and leaving it out of the extension would thin the line.
+  std::vector<std::pair<std::size_t,
+                        std::vector<SavedBackboneBundleVariationInstance>>>
+      released{};
+  // Generation refuses a Bundle another variation owns, so its owner lets go for
+  // this draw and takes it back once the lines are up.
+  auto release_scope_of = [&](ObjectId bundle_id) {
+    auto& variations = trial.authoritative_.backbone_bundle_variations;
+    for (std::size_t i = 0; i < variations.size(); ++i) {
+      const bool holds = std::ranges::any_of(
+          variations[i].instances,
+          [bundle_id](const SavedBackboneBundleVariationInstance& instance) {
+            return instance.bundle_id == bundle_id;
+          });
+      if (!holds) continue;
+      released.emplace_back(i, std::move(variations[i].instances));
+      variations[i].instances.clear();
+      return;
+    }
+  };
+  std::unordered_set<ObjectId> carried = own;
+  const BackboneIndex& index = trial.view().backbone_index();
+  auto bundle_on_edge = [&](ObjectId edge_bundle_id) {
+    const auto position = index.edge_bundle_positions.find(edge_bundle_id);
+    if (position == index.edge_bundle_positions.end()) return kInvalidObjectId;
+    return trial.view().backbone().edge_bundles[position->second].bundle_id;
+  };
+  for (const BackboneInputSpec::NodeSpec& node_spec : spec.path.node_specs) {
+    const SavedBackboneNode* node = trial.view().backbone_node(node_spec.node_id);
+    if (node == nullptr) {
+      node = trial.view().backbone_node_for_pole(node_spec.node_id);
+    }
+    if (node == nullptr) continue;
+    const auto incident = index.node_edges.find(node->node_id);
+    if (incident == index.node_edges.end()) continue;
+    for (ObjectId edge_id : incident->second) {
+      const auto on_edge = index.edge_bundles.find(edge_id);
+      if (on_edge == index.edge_bundles.end()) continue;
+      const bool ours = std::ranges::any_of(on_edge->second, [&](ObjectId id) {
+        return own.contains(bundle_on_edge(id));
+      });
+      if (!ours) continue;
+      for (ObjectId edge_bundle_id : on_edge->second) {
+        const ObjectId bundle_id = bundle_on_edge(edge_bundle_id);
+        if (bundle_id == kInvalidObjectId) continue;
+        if (!carried.insert(bundle_id).second) continue;
+        const Bundle* bundle = trial.view().bundles().find(bundle_id);
+        if (bundle == nullptr || !carry_bundle(*bundle)) continue;
+        release_scope_of(bundle_id);
+      }
+    }
+  }
+
   EditResult<GenerateBundleFromPathResult> generated =
       trial.GenerateFromBackboneSpec(concrete);
   if (!generated.ok) return reject(generated.error);
   trial_drew_an_edit = true;
+  for (auto& [variation_index, instances] : released) {
+    trial.authoritative_.backbone_bundle_variations[variation_index].instances =
+        std::move(instances);
+  }
 
   for (const SavedBackboneBundleVariationInstance& instance :
        updated.instances) {

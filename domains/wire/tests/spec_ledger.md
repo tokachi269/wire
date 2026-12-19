@@ -630,6 +630,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C911 | Behavior | Invariant | undoが、取っておいた時点のauthoritativeと派生出力の両方へ正確に戻る。取っていない分まで戻ろうとすると拒否され状態は変わらない。状態の複製は履歴を持たない。試行状態を丸ごと受け取る経路でも履歴は残る | `oracle` `presence` `derived_equality` | テキスト化をやめた履歴が、戻り先を取り違える回帰を検出する |
 | C912 | Behavior | Invariant | 編集のたびに、ビューアへ渡すのは変わったパーツだけになる。最初の描画は全体、却下された編集は何も渡さず、編集後の差分を前回のパーツへ当てると状態が持つパーツと一致する | `oracle` `presence` `differential` | 全体を渡し直す経路へ戻る回帰と、差分の取りこぼしを検出する |
 | C913 | Behavior | Invariant | 既に立っている柱を起点にルートを引ける。合流した線は元のルートの持ち物のままで、新しいルートは自分で立てた線だけを持つ。状態はvalidのまま、引いたスパンはすべて描かれる | `oracle` `presence` `differential` | 合流した線をバリエーションが取り違えて内部エラーになる回帰を検出する |
+| C914 | Behavior | Invariant | 合流した線を含め、ルートが運んでいる線は延長でもすべて続く。元のルートの持ち物は動かず、状態はvalidのまま | `oracle` `presence` `differential` | 延長が合流分を落として線が細くなる回帰を検出する |
 | C836 | Behavior | Invariant | 操作×状態表の各確定セルを実際の正本状態から分類し、各Observation tokenへその操作結果の独立した証拠を結び付けて実行する | `oracle` `presence` `anchor` | テストケース内の別cellやObserve自体の検証条件で未検証cellをcoverage済みにする、または接続状態だけ正しく派生frameが分裂する回帰を防ぐ |
 
 ## 廃止済み旧pipeline検査

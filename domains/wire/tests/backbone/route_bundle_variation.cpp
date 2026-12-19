@@ -178,6 +178,69 @@ std::pair<city::wire::Vec3d, city::wire::Vec3d> sample_polyline(
 
 } // namespace
 
+std::set<city::wire::ObjectId> bundles_carrying(
+    const city::wire::CoreState& state,
+    const std::vector<city::wire::ObjectId>& span_ids) {
+  using namespace city::wire;
+  std::set<ObjectId> ids{};
+  const BackboneIndex& index = state.view().backbone_index();
+  for (ObjectId span_id : span_ids) {
+    const auto found = index.span_edge_bundle.find(span_id);
+    if (found == index.span_edge_bundle.end()) continue;
+    const auto position = index.edge_bundle_positions.find(found->second);
+    if (position == index.edge_bundle_positions.end()) continue;
+    ids.insert(state.view().backbone().edge_bundles[position->second].bundle_id);
+  }
+  return ids;
+}
+
+bool C914_an_extension_carries_the_lines_the_route_joined() {
+  using namespace city::wire;
+  CoreState state;
+  const auto first = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}), variation_input(0x11223344));
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  const ObjectId anchor = first.value.generation.generated_pole_ids.back();
+  const Pole* anchor_pole = state.view().poles().find(anchor);
+  WIRE_TEST_EXPECT(anchor_pole != nullptr, "anchor pole missing");
+  BackboneSpec branch = request_with(
+      state, {}, {anchor_pole->world_transform.position, {30.0, 40.0, 0.0}});
+  branch.path.node_specs = {pole_spec(0, anchor)};
+  const auto second = state.GenerateBackboneBundleVariation(branch, variation_input(0x55667788));
+  WIRE_TEST_EXPECT(second.ok, second.error);
+  const std::set<ObjectId> on_branch =
+      bundles_carrying(state, second.value.generation.generated_span_ids);
+  WIRE_TEST_EXPECT_PRESENCE(on_branch.size() > 1,
+                            "the branch carries one line, so an extension cannot thin it");
+
+  const ObjectId tip = second.value.generation.generated_pole_ids.back();
+  const Pole* tip_pole = state.view().poles().find(tip);
+  WIRE_TEST_EXPECT(tip_pole != nullptr, "tip pole missing");
+  BackboneSpec onward = request_with(
+      state, {}, {tip_pole->world_transform.position, {30.0, 80.0, 0.0}});
+  onward.path.node_specs = {pole_spec(0, tip)};
+  const auto extended =
+      state.ExtendBackboneBundleVariation(second.value.variation_id, onward);
+  WIRE_TEST_EXPECT(extended.ok, extended.error);
+  const std::set<ObjectId> on_extension =
+      bundles_carrying(state, extended.value.generated_span_ids);
+  WIRE_TEST_EXPECT_DIFFERENTIAL(on_extension == on_branch,
+                                "the extension dropped lines the route was carrying");
+  const SavedBackboneBundleVariation* earlier =
+      state.view().backbone_bundle_variation(first.value.variation_id);
+  WIRE_TEST_EXPECT(earlier != nullptr, "the first route lost its variation");
+  for (const SavedBackboneBundleVariationInstance& instance : earlier->instances) {
+    const Bundle* bundle = state.view().bundles().find(instance.bundle_id);
+    WIRE_TEST_EXPECT_ORACLE(bundle != nullptr && bundle->placement_key == instance.placement_key,
+                            "the extension moved a line the first route owns");
+  }
+  for (const ValidationIssue& issue : CoreStateTestHook::validate(state).issues) {
+    WIRE_TEST_EXPECT_ORACLE(issue.severity != ValidationSeverity::kError,
+                            "extending a joined route left the state invalid: " + issue.code);
+  }
+  return true;
+}
+
 bool C913_a_route_from_a_standing_pole_keeps_the_lines_it_joins() {
   using namespace city::wire;
   CoreState state;

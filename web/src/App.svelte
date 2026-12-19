@@ -62,6 +62,8 @@
     ["layout", "layoutMs"],
     ["geom", "geomMs"],
     ["draw", "drawMs"],
+    ["cache store", "cacheMs"],
+    ["finish", "finishMs"],
     ["total", "totalMs"]
   ];
 

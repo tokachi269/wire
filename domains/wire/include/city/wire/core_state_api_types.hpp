@@ -52,6 +52,8 @@ struct GenerationTiming {
   double layout_ms = 0.0;
   double geom_ms = 0.0;
   double draw_ms = 0.0;
+  double cache_ms = 0.0;
+  double finish_ms = 0.0;
   double total_ms = 0.0;
 };
 

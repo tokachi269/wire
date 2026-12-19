@@ -12,6 +12,8 @@ export interface GenerationTiming {
   layoutMs: number;
   geomMs: number;
   drawMs: number;
+  cacheMs: number;
+  finishMs: number;
   totalMs: number;
 }
 

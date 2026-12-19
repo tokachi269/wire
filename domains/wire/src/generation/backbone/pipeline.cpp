@@ -167,6 +167,7 @@ EditResult<GenerateBundleFromPathResult> pipeline::build(build_input input) {
     return out;
   }
 
+  const auto finish_started = std::chrono::steady_clock::now();
   // Spanが確定した後で、各endpointに必要な既定Attachmentを揃える。
   for (const tspan& span : made.value.made.spans) {
     const EditResult<bool> attachments = state_.ensure_default_endpoint_attachments_for_span(span.id);
@@ -179,12 +180,14 @@ EditResult<GenerateBundleFromPathResult> pipeline::build(build_input input) {
     append_unique(made.value.change_set.deleted_ids, attachments.change_set.deleted_ids);
   }
 
+  double finish_ms = elapsed_ms_since(finish_started);
   // authoritative relationを入力としてlayout以降のderived cacheを一方向に再構築する。
   EditResult<bool> derived = save_derived(made.value, timing);
   if (!derived.ok) {
     out.error = derived.error;
     return out;
   }
+  const auto rest_started = std::chrono::steady_clock::now();
   // 既存Spanを再利用した場合は、生成済みruleを保ったまま通常のreposition経路へ合流させる。
   std::vector<ObjectId> touched_existing_spans{};
   const auto was_created = [&](ObjectId id) {
@@ -219,6 +222,8 @@ EditResult<GenerateBundleFromPathResult> pipeline::build(build_input input) {
   }
   write_route_result(&out, std::move(made.value.change_set), std::move(made.value.made));
   out.value.generated_node_ids = saved_node_by_input_;
+  finish_ms += elapsed_ms_since(rest_started);
+  if (timing != nullptr) timing->finish_ms = finish_ms;
   if (timing != nullptr) {
     timing->total_ms = elapsed_ms_since(total_started);
     state_.debug_.last_generation_timing = *timing;
@@ -446,18 +451,24 @@ EditResult<bool> pipeline::save_derived(const route& route, GenerationTiming* ti
   }
   // Models first: a drop wire that lands on a fitting reads where that fitting
   // ended up, so the stages below cannot draw against an older placement.
+  const auto models_started = std::chrono::steady_clock::now();
   state_.cache_visual_model_instances_for_poles(pole_scope,
                                                std::move(placed.value.model_instances));
+  const double t_models = elapsed_ms_since(models_started);
   EditResult<geom> shaped = timed(timing, &GenerationTiming::geom_ms, [&] { return make(placed.value); });
   if (!shaped.ok) {
     out.error = shaped.error;
     return out;
   }
   draw drawn = timed(timing, &GenerationTiming::draw_ms, [&] { return make(placed.value, shaped.value); });
+  const auto cache_started = std::chrono::steady_clock::now();
   save(saved);
   save(std::move(placed.value));
   save(std::move(shaped.value));
   save(std::move(drawn));
+  if (timing != nullptr) {
+    timing->cache_ms = t_models + elapsed_ms_since(cache_started);
+  }
   out.ok = true;
   out.value = true;
   return out;

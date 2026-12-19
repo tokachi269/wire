@@ -300,6 +300,8 @@ function timing(totalMs: number): GenerationTiming {
     layoutMs: 0.1,
     geomMs: 0.1,
     drawMs: 0.1,
+    cacheMs: 0.1,
+    finishMs: 0.1,
     totalMs
   };
 }

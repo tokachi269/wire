@@ -569,6 +569,14 @@
             <strong>{formatMs(snapshot.sceneApplyMs)}</strong>
           </span>
           <span class="metric-line">
+            <span>parts redrawn</span>
+            <strong>
+              {snapshot.sceneRedrawnParts === null
+                ? "—"
+                : `${snapshot.sceneRedrawnParts} / ${snapshot.scenePartCount ?? 0}`}
+            </strong>
+          </span>
+          <span class="metric-line">
             <span>workspace save</span>
             <strong>{formatMs(snapshot.workspaceSaveMs)}</strong>
           </span>

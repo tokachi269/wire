@@ -22,6 +22,8 @@ export class ViewerActionContext {
   private persistencePaused = true;
   private pendingSceneSyncStats: SceneContentSyncStats | null = null;
   private sceneApplyMs: number | null = null;
+  private sceneRedrawnParts: number | null = null;
+  private scenePartCount: number | null = null;
   private workspaceSaveMs: number | null = null;
 
   constructor(
@@ -319,14 +321,26 @@ export class ViewerActionContext {
   recordSceneContentSync(stats: SceneContentSyncStats): void {
     this.pendingSceneSyncStats = stats;
     this.sceneApplyMs = stats.syncMs;
+    this.sceneRedrawnParts = stats.rebuilt + stats.removed;
+    this.scenePartCount = stats.total;
   }
 
   recordWorkspaceSave(durationMs: number): void {
     this.workspaceSaveMs = durationMs;
   }
 
-  consumeTimings(): { sceneApplyMs: number | null; workspaceSaveMs: number | null } {
-    return { sceneApplyMs: this.sceneApplyMs, workspaceSaveMs: this.workspaceSaveMs };
+  consumeTimings(): {
+    sceneApplyMs: number | null;
+    sceneRedrawnParts: number | null;
+    scenePartCount: number | null;
+    workspaceSaveMs: number | null;
+  } {
+    return {
+      sceneApplyMs: this.sceneApplyMs,
+      sceneRedrawnParts: this.sceneRedrawnParts,
+      scenePartCount: this.scenePartCount,
+      workspaceSaveMs: this.workspaceSaveMs
+    };
   }
 
   private clearWorkspaceSaveTimer(): void {

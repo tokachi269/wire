@@ -78,6 +78,8 @@ export interface ViewerSnapshot {
   generationCallMs: number | null;
   sceneUpdateMs: number | null;
   sceneApplyMs: number | null;
+  sceneRedrawnParts: number | null;
+  scenePartCount: number | null;
   workspaceSaveMs: number | null;
   viewerUpdateMs: number | null;
   pathPoints: WorldPoint[];
@@ -154,6 +156,8 @@ export function createViewerSnapshot(): ViewerSnapshot {
     generationCallMs: null,
     sceneUpdateMs: null,
     sceneApplyMs: null,
+    sceneRedrawnParts: null,
+    scenePartCount: null,
     workspaceSaveMs: null,
     viewerUpdateMs: null,
     pathPoints: [],

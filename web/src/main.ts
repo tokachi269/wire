@@ -7,7 +7,7 @@ import { loadDefaultModelBootstrap } from "./render/modelAssets";
 import { WireScene } from "./render/scene";
 import { wirePatternAssetCache } from "./render/wirePatternAssets";
 import { ViewerStore } from "./store/viewer";
-import { buildIdentitiesMatch, loadRuntimeBuildInfo } from "./buildInfo";
+import { buildIdentitiesMatch, buildInfo, loadRuntimeBuildInfo } from "./buildInfo";
 import { IndexedDbWorkspaceStorage, WorkspaceCache } from "./store/workspace";
 import "./style.css";
 
@@ -27,6 +27,9 @@ async function main(): Promise<void> {
   const bridge = await WireBridge.create();
   const wasmBuild = bridge.buildIdentity();
   const runtimeBuildInfo = await loadRuntimeBuildInfo();
+  // The baked build id is from when the dev server started, so it says nothing
+  // about the code on the page.
+  Object.assign(buildInfo, runtimeBuildInfo);
   if (!buildIdentitiesMatch(runtimeBuildInfo, wasmBuild)) {
     store.update((snapshot) => ({
       ...snapshot,

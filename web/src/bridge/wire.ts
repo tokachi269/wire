@@ -84,7 +84,9 @@ export class WireBridge {
   // in: building them again from the whole world is what an edit used to cost.
   private readonly scenePartList: VisualPartData[] = [];
   private readonly scenePartKeyBySlot: string[] = [];
-  private sceneStandaloneModels: VisualModelInstanceInfo[] = [];
+  private readonly sceneModelList: VisualModelInstanceInfo[] = [];
+  private readonly sceneModelKeyBySlot: string[] = [];
+  private readonly sceneModelSlots = new Map<string, number>();
 
   private constructor(
     private readonly state: WireStateHandle,
@@ -503,6 +505,7 @@ export class WireBridge {
     const held = this.worldParts.get(partKey);
     if (held === undefined) return;
     this.worldParts.delete(partKey);
+    for (const model of held.models) this.dropSceneModel(model.stableKey);
     const last = this.scenePartList.length - 1;
     const movedKey = this.scenePartKeyBySlot[last];
     if (held.slot !== last) {
@@ -515,10 +518,36 @@ export class WireBridge {
     this.scenePartKeyBySlot.length = last;
   }
 
+  private putSceneModel(model: VisualModelInstanceInfo): void {
+    const slot = this.sceneModelSlots.get(model.stableKey);
+    if (slot !== undefined) {
+      this.sceneModelList[slot] = model;
+      return;
+    }
+    this.sceneModelSlots.set(model.stableKey, this.sceneModelList.length);
+    this.sceneModelKeyBySlot.push(model.stableKey);
+    this.sceneModelList.push(model);
+  }
+
+  private dropSceneModel(stableKey: string): void {
+    const slot = this.sceneModelSlots.get(stableKey);
+    if (slot === undefined) return;
+    this.sceneModelSlots.delete(stableKey);
+    const last = this.sceneModelList.length - 1;
+    if (slot !== last) {
+      const movedKey = this.sceneModelKeyBySlot[last];
+      this.sceneModelList[slot] = this.sceneModelList[last];
+      this.sceneModelKeyBySlot[slot] = movedKey;
+      this.sceneModelSlots.set(movedKey, slot);
+    }
+    this.sceneModelList.length = last;
+    this.sceneModelKeyBySlot.length = last;
+  }
+
   scene(): SceneData {
     const visual = this.state.visualSceneUpdate();
     const parts = decodeVisualParts(visual);
-    const models_ = decodeVisualModels(visual);
+    const decodedModels = decodeVisualModels(visual);
     // The WASM view is one scene-owned scratch buffer. Copy it before any
     // subsequent state call, then keep zero-copy subarray views per part.
     const sceneSamples = new Float64Array(visual.samples);
@@ -532,6 +561,19 @@ export class WireBridge {
         this.dropWorldPart(removed[index]);
       }
     }
+    if (visual.wholeModels !== false) {
+      this.sceneModelList.length = 0;
+      this.sceneModelSlots.clear();
+      this.sceneModelKeyBySlot.length = 0;
+    } else {
+      const removed = (visual.removedModelText ?? "").split("\n");
+      for (let index = 0; index < (visual.removedModelCount ?? 0); index += 1) {
+        this.dropSceneModel(removed[index]);
+      }
+    }
+    for (let index = 0; index < visual.standaloneModelCount; index += 1) {
+      this.putSceneModel(decodedModels[index]);
+    }
     let modelIndex = visual.standaloneModelCount;
     for (const info of parts) {
       const held = this.worldParts.get(info.partKey);
@@ -539,23 +581,25 @@ export class WireBridge {
         info,
         samples: sceneSamples.subarray(info.sampleOffset, info.sampleOffset + info.sampleCount * 3)
       };
-      const models = models_.slice(modelIndex, modelIndex + info.fittingCount);
+      const fittings = decodedModels.slice(modelIndex, modelIndex + info.fittingCount);
       modelIndex += info.fittingCount;
       if (held !== undefined) {
+        const live = new Set(fittings.map((model) => model.stableKey));
+        for (const model of held.models) {
+          if (!live.has(model.stableKey)) this.dropSceneModel(model.stableKey);
+        }
+      }
+      for (const model of fittings) this.putSceneModel(model);
+      if (held !== undefined) {
         held.part = part;
-        held.models = models;
+        held.models = fittings;
         this.scenePartList[held.slot] = part;
         continue;
       }
       const slot = this.scenePartList.length;
       this.scenePartList.push(part);
       this.scenePartKeyBySlot.push(info.partKey);
-      this.worldParts.set(info.partKey, { part, models, slot });
-    }
-    this.sceneStandaloneModels = models_.slice(0, visual.standaloneModelCount);
-    const sceneModels: VisualModelInstanceInfo[] = this.sceneStandaloneModels.slice();
-    for (const held of this.worldParts.values()) {
-      for (const model of held.models) sceneModels.push(model);
+      this.worldParts.set(info.partKey, { part, models: fittings, slot });
     }
 
     // One call per list: an item accessor rebuilds the list it reads from, so
@@ -571,7 +615,7 @@ export class WireBridge {
     const lastGenerationTiming = timing.totalMs > 0 ? timing : null;
     return {
       parts: this.scenePartList,
-      models: sceneModels,
+      models: this.sceneModelList,
       poles,
       ports,
       spans,
@@ -719,6 +763,8 @@ function emptyWireIntervalResult(
       layoutMs: 0,
       geomMs: 0,
       drawMs: 0,
+      cacheMs: 0,
+      finishMs: 0,
       totalMs: 0
     },
     endpoint,

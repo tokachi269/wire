@@ -2360,25 +2360,28 @@ void replace_affected_visual_parts(VisualCurvePartCache* cache,
                                    const std::unordered_set<ObjectId>& changed_spans,
                                    const std::unordered_set<ObjectId>& affected_nodes,
                                    VisualCurvePartCache rebuilt,
-                                   VisualPartUpdate* update) {
+                                   VisualPartUpdate* update,
+                                   VisualCurvePartCache* taken) {
   if (cache == nullptr) {
     return;
   }
   if (update != nullptr) {
     update->added.insert(update->added.end(), rebuilt.parts.begin(), rebuilt.parts.end());
   }
-  // Split rather than erase in place: the parts that go are what the viewer is
-  // told to drop.
-  std::vector<VisualCurvePart> kept{};
-  kept.reserve(cache->parts.size());
-  for (VisualCurvePart& part : cache->parts) {
-    if (!visual_part_touches(part, changed_spans, affected_nodes)) {
-      kept.push_back(std::move(part));
-    } else if (update != nullptr) {
-      update->removed.push_back(std::move(part));
+  // In place, so an edit does not move every part in the world into a second
+  // list: what goes is handed to the viewer and to what puts the edit back.
+  std::size_t write = 0;
+  for (std::size_t read = 0; read < cache->parts.size(); ++read) {
+    VisualCurvePart& part = cache->parts[read];
+    if (visual_part_touches(part, changed_spans, affected_nodes)) {
+      if (taken != nullptr) taken->parts.push_back(part);
+      if (update != nullptr) update->removed.push_back(std::move(part));
+      continue;
     }
+    if (write != read) cache->parts[write] = std::move(part);
+    write += 1;
   }
-  cache->parts = std::move(kept);
+  cache->parts.resize(write);
   const std::size_t boundary = cache->parts.size();
   cache->parts.insert(cache->parts.end(), std::make_move_iterator(rebuilt.parts.begin()),
                       std::make_move_iterator(rebuilt.parts.end()));
@@ -2387,16 +2390,21 @@ void replace_affected_visual_parts(VisualCurvePartCache* cache,
   std::inplace_merge(cache->parts.begin(),
                      cache->parts.begin() + static_cast<std::ptrdiff_t>(boundary),
                      cache->parts.end(), visual_part_less);
-  cache->diagnostics.erase(
-      std::remove_if(cache->diagnostics.begin(), cache->diagnostics.end(),
-                     [&](const VisualCurveDiagnostic& diagnostic) {
-                       return visual_diagnostic_touches(diagnostic, changed_spans,
-                                                        affected_nodes);
-                     }),
-      cache->diagnostics.end());
+  std::size_t diagnostic_write = 0;
+  for (std::size_t read = 0; read < cache->diagnostics.size(); ++read) {
+    VisualCurveDiagnostic& diagnostic = cache->diagnostics[read];
+    if (visual_diagnostic_touches(diagnostic, changed_spans, affected_nodes)) {
+      if (taken != nullptr) taken->diagnostics.push_back(diagnostic);
+      continue;
+    }
+    if (diagnostic_write != read) cache->diagnostics[diagnostic_write] = std::move(diagnostic);
+    diagnostic_write += 1;
+  }
+  cache->diagnostics.resize(diagnostic_write);
   cache->diagnostics.insert(cache->diagnostics.end(),
                             std::make_move_iterator(rebuilt.diagnostics.begin()),
                             std::make_move_iterator(rebuilt.diagnostics.end()));
+  if (taken != nullptr) taken->stats = cache->stats;
   cache->stats = rebuilt.stats;
 }
 

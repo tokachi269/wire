@@ -48,6 +48,9 @@ export interface PackedVisualSceneUpdate extends PackedVisualScene {
   whole: boolean;
   removedCount?: number;
   removedText?: string;
+  wholeModels?: boolean;
+  removedModelCount?: number;
+  removedModelText?: string;
 }
 
 // Packed by the wasm side instead of one JavaScript object per item.

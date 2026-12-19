@@ -618,22 +618,33 @@ void CoreState::cache_visual_curve_parts(VisualCurvePartCache visual_curves) {
   runtime_.redrawn_spans.clear();
   runtime_.visual_part_update = {};
   runtime_.visual_part_update.whole_cache = true;
+  runtime_.visual_part_update.whole_models = true;
   runtime_.cache_state.visual_curve_part_cache = std::move(visual_curves);
 }
 
 void CoreState::cache_visual_model_instances(VisualModelInstanceCache model_instances) {
   record_model_instances({});
+  runtime_.visual_part_update.whole_models = true;
   runtime_.cache_state.visual_model_instance_cache = std::move(model_instances);
 }
 
 void CoreState::merge_visual_curve_parts(const std::unordered_set<ObjectId>& changed_spans,
                                          const std::unordered_set<ObjectId>& affected_nodes,
                                          VisualCurvePartCache parts) {
-  record_visual_parts(changed_spans, affected_nodes);
   runtime_.redrawn_spans.insert(changed_spans.begin(), changed_spans.end());
+  // What the edit replaces is what puts it back, so the world is read once.
+  CacheRollback::VisualPartStep step{};
+  const bool rolling_back = cache_rollback_.has_value();
+  if (rolling_back) {
+    step.changed_spans = changed_spans;
+    step.affected_nodes = affected_nodes;
+  }
   generation::backbone::replace_affected_visual_parts(
       &runtime_.cache_state.visual_curve_part_cache, changed_spans, affected_nodes,
-      std::move(parts), &runtime_.visual_part_update);
+      std::move(parts), &runtime_.visual_part_update, rolling_back ? &step.share : nullptr);
+  if (rolling_back) {
+    cache_rollback_->visual_parts.push_back(std::move(step));
+  }
 }
 
 VisualPartUpdate CoreState::take_visual_part_update() {
@@ -649,9 +660,50 @@ void CoreState::cache_visual_model_instances_for_poles(
     cache_visual_model_instances(std::move(model_instances));
     return;
   }
-  record_model_instances(pole_ids);
-  runtime_.cache_state.visual_model_instance_cache.replace_poles(pole_ids,
-                                                                std::move(model_instances));
+  // One pass over the world's fittings: what the edit takes out is what the
+  // viewer drops and what puts the edit back.
+  VisualModelInstanceCache& held = runtime_.cache_state.visual_model_instance_cache;
+  VisualPartUpdate& update = runtime_.visual_part_update;
+  CacheRollback::ModelStep step{};
+  const bool rolling_back = cache_rollback_.has_value();
+  if (rolling_back) step.pole_ids = pole_ids;
+  std::size_t write = 0;
+  for (std::size_t read = 0; read < held.instances.size(); ++read) {
+    VisualModelInstance& instance = held.instances[read];
+    if (pole_ids.contains(instance.owner_pole_id)) {
+      update.models_removed.push_back(instance.stable_key);
+      if (rolling_back) step.share.instances.push_back(instance);
+      continue;
+    }
+    if (write != read) held.instances[write] = std::move(instance);
+    write += 1;
+  }
+  held.instances.resize(write);
+  for (ObjectId pole_id : pole_ids) {
+    const auto it = held.pole_decorations.find(pole_id);
+    if (it == held.pole_decorations.end()) continue;
+    if (rolling_back) step.share.pole_decorations.emplace(pole_id, it->second);
+    held.pole_decorations.erase(it);
+  }
+  for (const VisualModelInstance& instance : model_instances.instances) {
+    update.models_added.push_back(instance);
+  }
+  const std::size_t boundary = held.instances.size();
+  held.instances.insert(held.instances.end(),
+                        std::make_move_iterator(model_instances.instances.begin()),
+                        std::make_move_iterator(model_instances.instances.end()));
+  // Both halves already run in key order, so one merge keeps the viewer's diff
+  // reading a sorted list without sorting the whole world again.
+  std::inplace_merge(held.instances.begin(),
+                     held.instances.begin() + static_cast<std::ptrdiff_t>(boundary),
+                     held.instances.end(),
+                     [](const VisualModelInstance& a, const VisualModelInstance& b) {
+                       return a.stable_key < b.stable_key;
+                     });
+  for (auto& [pole_id, decoration] : model_instances.pole_decorations) {
+    held.pole_decorations[pole_id] = decoration;
+  }
+  if (rolling_back) cache_rollback_->models.push_back(std::move(step));
 }
 
 void VisualModelInstanceCache::replace_poles(const std::unordered_set<ObjectId>& pole_ids,

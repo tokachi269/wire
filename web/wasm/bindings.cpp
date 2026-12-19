@@ -279,6 +279,8 @@ std::optional<city::road::MarkingRole> road_marking_role(
   result.set("layoutMs", timing.layout_ms);
   result.set("geomMs", timing.geom_ms);
   result.set("drawMs", timing.draw_ms);
+  result.set("cacheMs", timing.cache_ms);
+  result.set("finishMs", timing.finish_ms);
   result.set("totalMs", timing.total_ms);
   return result;
 }
@@ -840,10 +842,12 @@ private:
     for (const auto& part : parts) {
       sample_value_count += part.samples.size() * 3;
     }
-    for (const city::wire::Span& span : view.spans().items()) {
-      const city::wire::SpanVisualCacheEntry* visual = view.find_span_visual_cache(span.id);
-      if (visual == nullptr) continue;
-      sample_value_count += visual->parts.size() * 6;
+    if (update == nullptr) {
+      for (const city::wire::Span& span : view.spans().items()) {
+        const city::wire::SpanVisualCacheEntry* visual = view.find_span_visual_cache(span.id);
+        if (visual == nullptr) continue;
+        sample_value_count += visual->parts.size() * 6;
+      }
     }
     sample_buffer_.reserve(sample_value_count);
     part_fields_.clear();
@@ -919,7 +923,20 @@ private:
       model_fields_.push_back(instance.world_transform.scale.z);
       ++model_index;
     };
-    for (const auto& instance : source.visual_model_instances().instances) append_model(instance);
+    const bool whole_models = update == nullptr || update->whole_models;
+    if (whole_models) {
+      for (const auto& instance : source.visual_model_instances().instances) append_model(instance);
+    } else {
+      for (const auto& instance : update->models_added) append_model(instance);
+      removed_model_text_.clear();
+      for (const std::string& key : update->models_removed) {
+        removed_model_text_.append(key);
+        removed_model_text_.push_back('\n');
+      }
+      result.set("removedModelCount", update->models_removed.size());
+      result.set("removedModelText", removed_model_text_);
+    }
+    result.set("wholeModels", whole_models);
     const std::size_t standalone_models = model_index;
     for (const auto& part : parts) {
       for (const auto& instance : part.fittings) append_model(instance);
@@ -1858,6 +1875,7 @@ private:
   std::vector<double> part_fields_{};
   std::string part_text_{};
   std::string removed_text_{};
+  std::string removed_model_text_{};
   std::vector<double> model_fields_{};
   std::string model_text_{};
   std::vector<double> list_fields_{};

@@ -245,8 +245,11 @@ struct VisualCurvePartCache {
 // the whole world again costs more than the edit itself once the world is big.
 struct VisualPartUpdate {
   bool whole_cache = false;
+  bool whole_models = false;
   std::vector<VisualCurvePart> added{};
   std::vector<VisualCurvePart> removed{};
+  std::vector<VisualModelInstance> models_added{};
+  std::vector<std::string> models_removed{};
 };
 
 struct PoleDecorationPlacement {

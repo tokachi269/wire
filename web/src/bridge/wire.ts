@@ -75,7 +75,16 @@ export class WireBridge {
   private modelBootstrap: ModelAssemblyBootstrapInput | null = null;
   // The world as the viewer has it. An edit sends back the parts it changed,
   // and every other part keeps the object the viewer already drew.
-  private readonly worldParts = new Map<string, { part: VisualPartData; models: VisualModelInstanceInfo[] }>();
+  private readonly worldParts = new Map<string, {
+    part: VisualPartData;
+    models: VisualModelInstanceInfo[];
+    slot: number;
+  }>();
+  // The viewer is handed the same two lists it had, with this edit's parts put
+  // in: building them again from the whole world is what an edit used to cost.
+  private readonly scenePartList: VisualPartData[] = [];
+  private readonly scenePartKeyBySlot: string[] = [];
+  private sceneStandaloneModels: VisualModelInstanceInfo[] = [];
 
   private constructor(
     private readonly state: WireStateHandle,
@@ -490,36 +499,62 @@ export class WireBridge {
     return value;
   }
 
+  private dropWorldPart(partKey: string): void {
+    const held = this.worldParts.get(partKey);
+    if (held === undefined) return;
+    this.worldParts.delete(partKey);
+    const last = this.scenePartList.length - 1;
+    const movedKey = this.scenePartKeyBySlot[last];
+    if (held.slot !== last) {
+      this.scenePartList[held.slot] = this.scenePartList[last];
+      this.scenePartKeyBySlot[held.slot] = movedKey;
+      const moved = this.worldParts.get(movedKey);
+      if (moved !== undefined) moved.slot = held.slot;
+    }
+    this.scenePartList.length = last;
+    this.scenePartKeyBySlot.length = last;
+  }
+
   scene(): SceneData {
     const visual = this.state.visualSceneUpdate();
     const parts = decodeVisualParts(visual);
-    const models = decodeVisualModels(visual);
+    const models_ = decodeVisualModels(visual);
     // The WASM view is one scene-owned scratch buffer. Copy it before any
     // subsequent state call, then keep zero-copy subarray views per part.
     const sceneSamples = new Float64Array(visual.samples);
     if (visual.whole) {
       this.worldParts.clear();
+      this.scenePartList.length = 0;
+      this.scenePartKeyBySlot.length = 0;
     } else {
       const removed = (visual.removedText ?? "").split("\n");
       for (let index = 0; index < (visual.removedCount ?? 0); index += 1) {
-        this.worldParts.delete(removed[index]);
+        this.dropWorldPart(removed[index]);
       }
     }
     let modelIndex = visual.standaloneModelCount;
     for (const info of parts) {
-      this.worldParts.set(info.partKey, {
-        part: {
-          info,
-          samples: sceneSamples.subarray(info.sampleOffset, info.sampleOffset + info.sampleCount * 3)
-        },
-        models: models.slice(modelIndex, modelIndex + info.fittingCount)
-      });
+      const held = this.worldParts.get(info.partKey);
+      const part = {
+        info,
+        samples: sceneSamples.subarray(info.sampleOffset, info.sampleOffset + info.sampleCount * 3)
+      };
+      const models = models_.slice(modelIndex, modelIndex + info.fittingCount);
       modelIndex += info.fittingCount;
+      if (held !== undefined) {
+        held.part = part;
+        held.models = models;
+        this.scenePartList[held.slot] = part;
+        continue;
+      }
+      const slot = this.scenePartList.length;
+      this.scenePartList.push(part);
+      this.scenePartKeyBySlot.push(info.partKey);
+      this.worldParts.set(info.partKey, { part, models, slot });
     }
-    const scenePartsWithSamples: VisualPartData[] = [];
-    const sceneModels = models.slice(0, visual.standaloneModelCount);
+    this.sceneStandaloneModels = models_.slice(0, visual.standaloneModelCount);
+    const sceneModels: VisualModelInstanceInfo[] = this.sceneStandaloneModels.slice();
     for (const held of this.worldParts.values()) {
-      scenePartsWithSamples.push(held.part);
       for (const model of held.models) sceneModels.push(model);
     }
 
@@ -535,7 +570,7 @@ export class WireBridge {
     const timing = this.state.lastGenerationTiming();
     const lastGenerationTiming = timing.totalMs > 0 ? timing : null;
     return {
-      parts: scenePartsWithSamples,
+      parts: this.scenePartList,
       models: sceneModels,
       poles,
       ports,

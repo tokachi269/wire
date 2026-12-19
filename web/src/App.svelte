@@ -561,6 +561,10 @@
             <strong>{formatMs(snapshot.sceneUpdateMs)}</strong>
           </span>
           <span class="metric-line">
+            <span>scene read</span>
+            <strong>{formatMs(snapshot.sceneReadMs)}</strong>
+          </span>
+          <span class="metric-line">
             <span>generate action total</span>
             <strong>{formatMs(snapshot.viewerUpdateMs)}</strong>
           </span>

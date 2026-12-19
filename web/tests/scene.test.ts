@@ -703,7 +703,8 @@ describe("scene model reuse", () => {
     expect(scene.syncContent(snapshot)).toBe(true);
     expect(scene.content.children).toHaveLength(1);
     expect(scene.content.children[0]).toBeInstanceOf(THREE.InstancedMesh);
-    expect(scene.modelBatches.get("pole_body")!.capacity).toBe(2);
+    expect(scene.modelBatches.get("pole_body")!.used).toBe(2);
+    expect((scene.content.children[0] as THREE.InstancedMesh).count).toBe(2);
     expect(scene.contentSyncStats).toMatchObject({
       total: 0, reused: 0, rebuilt: 0, removed: 0,
       modelTotal: 2, modelReused: 0, modelUpdated: 0, modelRebuilt: 2, modelRemoved: 0

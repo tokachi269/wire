@@ -21,6 +21,7 @@ export class ViewerActionContext {
   private workspaceSubscription: (() => void) | null = null;
   private persistencePaused = true;
   private pendingSceneSyncStats: SceneContentSyncStats | null = null;
+  private sceneReadMs: number | null = null;
   private sceneApplyMs: number | null = null;
   private sceneRedrawnParts: number | null = null;
   private scenePartCount: number | null = null;
@@ -54,7 +55,9 @@ export class ViewerActionContext {
   }
 
   refreshScene(): void {
+    const readStart = performance.now();
     const scene = this.bridge.scene();
+    this.sceneReadMs = performance.now() - readStart;
     this.store.update((current) => ({
       ...current,
       parts: scene.parts,
@@ -330,12 +333,14 @@ export class ViewerActionContext {
   }
 
   consumeTimings(): {
+    sceneReadMs: number | null;
     sceneApplyMs: number | null;
     sceneRedrawnParts: number | null;
     scenePartCount: number | null;
     workspaceSaveMs: number | null;
   } {
     return {
+      sceneReadMs: this.sceneReadMs,
       sceneApplyMs: this.sceneApplyMs,
       sceneRedrawnParts: this.sceneRedrawnParts,
       scenePartCount: this.scenePartCount,

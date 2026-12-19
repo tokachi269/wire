@@ -47,6 +47,16 @@ const HIDDEN_SUPPORT_DETAIL_MODEL_KEYS = new Set([
   "aerial_optical_closure_rca3ao_proxy"
 ]);
 
+interface ModelBatch {
+  meshes: THREE.InstancedMesh[];
+  capacity: number;
+  meshSources: ModelMeshSource[];
+  slots: Map<string, number>;
+  free: number[];
+  used: number;
+  drawn: Array<VisualModelInstanceInfo | null>;
+}
+
 interface ModelMeshSource {
   geometry: THREE.BufferGeometry;
   material: THREE.Material | THREE.Material[];
@@ -406,6 +416,11 @@ export class WireScene {
   private detachInput: (() => void) | null = null;
   private snapshot: ViewerSnapshot | null = null;
   private lastFrameTime: number | null = null;
+  private readonly backboneLines = new Map<string, { line: THREE.Line; placement: string }>();
+  private readonly backboneMarkers = new Map<string, { marker: THREE.Mesh; placement: string }>();
+  private backboneLineMaterial: THREE.LineBasicMaterial | null = null;
+  private backboneNodeMaterial: THREE.MeshBasicMaterial | null = null;
+  private backboneNodeGeometry: THREE.SphereGeometry | null = null;
   private backboneNodes: ViewerSnapshot["supportNodes"] | null = null;
   private backboneEdges: ViewerSnapshot["backboneEdges"] | null = null;
   private guideSignature = "";
@@ -427,11 +442,7 @@ export class WireScene {
     modelKey: string;
     version: string;
   }>();
-  private readonly modelBatches = new Map<string, {
-    meshes: THREE.InstancedMesh[];
-    capacity: number;
-    meshSources: ModelMeshSource[];
-  }>();
+  private readonly modelBatches = new Map<string, ModelBatch>();
   private readonly pendingModelKeys = new Set<string>();
   private readonly poleMeshes = new Map<string, {
     object: THREE.Object3D;
@@ -684,6 +695,8 @@ export class WireScene {
     this.modelObjects.clear();
     this.modelBatches.clear();
     this.poleMeshes.clear();
+    this.backboneLines.clear();
+    this.backboneMarkers.clear();
     this.disposeGroup(this.backbone);
     this.disposeGroup(this.guide);
     this.disposeGroup(this.snapPreview);
@@ -1568,7 +1581,7 @@ export class WireScene {
       const asset = modelAssetCache.loadedModel(modelKey);
       if (asset === null) continue;
       let batch = this.modelBatches.get(modelKey);
-      if (batch === undefined || batch.capacity !== models.length) {
+      if (batch === undefined || batch.used + models.length > batch.capacity) {
         if (batch !== undefined) this.disposeModelBatch(batch);
         batch = this.makeModelBatch(asset, models.length);
         this.modelBatches.set(modelKey, batch);
@@ -1696,12 +1709,11 @@ export class WireScene {
     }
   }
 
-  private makeModelBatch(asset: LoadedModelAsset, capacity: number): {
-    meshes: THREE.InstancedMesh[];
-    capacity: number;
-    meshSources: ModelMeshSource[];
-  } {
+  private makeModelBatch(asset: LoadedModelAsset, wanted: number): ModelBatch {
     const meshSources = this.modelMeshSources(asset);
+    // Room to grow: a batch rebuilt on every added fitting costs the whole
+    // batch each time a line is drawn.
+    const capacity = Math.max(32, 1 << Math.ceil(Math.log2(Math.max(1, wanted) * 2)));
     const meshes = meshSources.map((source) => {
       const mesh = new THREE.InstancedMesh(source.geometry, source.material, capacity);
       mesh.castShadow = true;
@@ -1711,7 +1723,7 @@ export class WireScene {
       this.content.add(mesh);
       return mesh;
     });
-    return { meshes, capacity, meshSources };
+    return { meshes, capacity, meshSources, slots: new Map(), free: [], used: 0, drawn: [] };
   }
 
   private modelMeshSources(asset: LoadedModelAsset): ModelMeshSource[] {
@@ -1729,42 +1741,62 @@ export class WireScene {
     return sources;
   }
 
-  private updateModelBatch(
-    batch: {
-      meshes: THREE.InstancedMesh[];
-      capacity: number;
-      meshSources: ModelMeshSource[];
-    },
-    models: VisualModelInstanceInfo[]
-  ): void {
-    const rootMatrix = new THREE.Matrix4();
-    const modelMatrix = new THREE.Matrix4();
-    const position = new THREE.Vector3();
-    const quaternion = new THREE.Quaternion();
-    const scale = new THREE.Vector3();
-    const euler = new THREE.Euler(0, 0, 0, "XYZ");
-    for (let index = 0; index < models.length; index += 1) {
-      const model = models[index];
-      position.set(model.positionX, model.positionY, model.positionZ);
-      euler.set(
-        THREE.MathUtils.degToRad(model.rotationX),
-        THREE.MathUtils.degToRad(model.rotationY),
-        THREE.MathUtils.degToRad(model.rotationZ),
-        "ZYX"
-      );
-      quaternion.setFromEuler(euler);
-      scale.set(model.scaleX, model.scaleY, model.scaleZ);
-      rootMatrix.compose(position, quaternion, scale);
-      for (let meshIndex = 0; meshIndex < batch.meshes.length; meshIndex += 1) {
-        modelMatrix.multiplyMatrices(rootMatrix, batch.meshSources[meshIndex].localMatrix);
-        batch.meshes[meshIndex].setMatrixAt(index, modelMatrix);
+  private updateModelBatch(batch: ModelBatch, models: VisualModelInstanceInfo[]): void {
+    const live = new Set<string>();
+    for (const model of models) live.add(model.stableKey);
+    for (const [key, slot] of [...batch.slots]) {
+      if (live.has(key)) continue;
+      batch.slots.delete(key);
+      batch.free.push(slot);
+      batch.drawn[slot] = null;
+      this.writeModelMatrix(batch, slot, null);
+    }
+    for (const model of models) {
+      let slot = batch.slots.get(model.stableKey);
+      if (slot === undefined) {
+        slot = batch.free.pop() ?? batch.used;
+        if (slot === batch.used) batch.used += 1;
+        batch.slots.set(model.stableKey, slot);
       }
+      // An untouched fitting arrives as the object it was drawn from.
+      if (batch.drawn[slot] === model) continue;
+      batch.drawn[slot] = model;
+      this.writeModelMatrix(batch, slot, model);
     }
     for (const mesh of batch.meshes) {
-      mesh.count = models.length;
+      mesh.count = batch.used;
       mesh.instanceMatrix.needsUpdate = true;
       // Instance transforms changed. Three recomputes the culling sphere on its next use.
       mesh.boundingSphere = null;
+    }
+  }
+
+  private writeModelMatrix(
+    batch: ModelBatch,
+    slot: number,
+    model: VisualModelInstanceInfo | null
+  ): void {
+    const rootMatrix = new THREE.Matrix4();
+    if (model === null) {
+      rootMatrix.makeScale(0, 0, 0);
+      for (const mesh of batch.meshes) mesh.setMatrixAt(slot, rootMatrix);
+      return;
+    }
+    const euler = new THREE.Euler(
+      THREE.MathUtils.degToRad(model.rotationX),
+      THREE.MathUtils.degToRad(model.rotationY),
+      THREE.MathUtils.degToRad(model.rotationZ),
+      "ZYX"
+    );
+    rootMatrix.compose(
+      new THREE.Vector3(model.positionX, model.positionY, model.positionZ),
+      new THREE.Quaternion().setFromEuler(euler),
+      new THREE.Vector3(model.scaleX, model.scaleY, model.scaleZ)
+    );
+    const modelMatrix = new THREE.Matrix4();
+    for (let meshIndex = 0; meshIndex < batch.meshes.length; meshIndex += 1) {
+      modelMatrix.multiplyMatrices(rootMatrix, batch.meshSources[meshIndex].localMatrix);
+      batch.meshes[meshIndex].setMatrixAt(slot, modelMatrix);
     }
   }
 
@@ -1816,8 +1848,7 @@ export class WireScene {
   }
 
   private rebuildBackbone(snapshot: ViewerSnapshot): void {
-    this.disposeGroup(this.backbone);
-    this.buildBackboneOverlay(snapshot);
+    this.syncBackboneOverlay(snapshot);
   }
 
   private rebuildGuide(snapshot: ViewerSnapshot): void {
@@ -1937,35 +1968,42 @@ export class WireScene {
     this.snapPreview.visible = false;
   }
 
-  private buildBackboneOverlay(snapshot: ViewerSnapshot): void {
+  private syncBackboneOverlay(snapshot: ViewerSnapshot): void {
     const nodeById = new Map<string, SupportNodeInfo>();
     for (const node of snapshot.supportNodes) {
       nodeById.set(node.id, node);
     }
-    const lineMaterial = new THREE.LineBasicMaterial({
-      color: 0x1f6f88,
-      transparent: true,
-      opacity: 0.9,
-      depthTest: false,
-      depthWrite: false
-    });
-    const nodeMaterial = new THREE.MeshBasicMaterial({
-      color: 0xffc247,
-      depthTest: false,
-      depthWrite: false
-    });
+    if (this.backboneLineMaterial === null) {
+      this.backboneLineMaterial = new THREE.LineBasicMaterial({
+        color: 0x1f6f88,
+        transparent: true,
+        opacity: 0.9,
+        depthTest: false,
+        depthWrite: false
+      });
+      this.backboneNodeMaterial = new THREE.MeshBasicMaterial({
+        color: 0xffc247,
+        depthTest: false,
+        depthWrite: false
+      });
+      this.backboneNodeGeometry = new THREE.SphereGeometry(0.14, 10, 8);
+    }
+    const liveEdges = new Set<string>();
     for (const edge of snapshot.backboneEdges) {
       const nodeA = nodeById.get(edge.nodeAId);
       const nodeB = nodeById.get(edge.nodeBId);
       if (nodeA === undefined || nodeB === undefined) continue;
+      const key = `${edge.nodeAId}|${edge.nodeBId}`;
+      liveEdges.add(key);
       const endpointA: WorldPoint = [nodeA.x, nodeA.y, nodeA.z];
       const endpointB: WorldPoint = [nodeB.x, nodeB.y, nodeB.z];
-      const displayA: WorldPoint = [nodeA.x, nodeA.y, BACKBONE_DISPLAY_PLANE_Z];
-      const displayB: WorldPoint = [nodeB.x, nodeB.y, BACKBONE_DISPLAY_PLANE_Z];
-      const geometry = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(...displayA),
-        new THREE.Vector3(...displayB)
-      ]);
+      const placement = `${nodeA.x},${nodeA.y},${nodeA.z},${nodeB.x},${nodeB.y},${nodeB.z}`;
+      const held = this.backboneLines.get(key);
+      if (held !== undefined && held.placement === placement) continue;
+      const points = [
+        new THREE.Vector3(nodeA.x, nodeA.y, BACKBONE_DISPLAY_PLANE_Z),
+        new THREE.Vector3(nodeB.x, nodeB.y, BACKBONE_DISPLAY_PLANE_Z)
+      ];
       const pickData = {
         pickableBackbone: true,
         pickKind: "edge",
@@ -1974,33 +2012,61 @@ export class WireScene {
         endpointA,
         endpointB
       };
-      const line = new THREE.Line(geometry, lineMaterial.clone());
+      if (held !== undefined) {
+        held.line.geometry.dispose();
+        held.line.geometry = new THREE.BufferGeometry().setFromPoints(points);
+        held.line.userData = pickData;
+        held.placement = placement;
+        continue;
+      }
+      const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(points),
+        this.backboneLineMaterial
+      );
       line.renderOrder = 20;
       line.userData = pickData;
       this.backbone.add(line);
-
-      const hitCurve = new THREE.LineCurve3(new THREE.Vector3(...displayA), new THREE.Vector3(...displayB));
-      const hitMesh = new THREE.Mesh(
-        new THREE.TubeGeometry(hitCurve, 1, 0.45, 8, false),
-        new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
-      );
-      hitMesh.userData = pickData;
-      this.backbone.add(hitMesh);
+      this.backboneLines.set(key, { line, placement });
     }
+    for (const [key, held] of [...this.backboneLines]) {
+      if (liveEdges.has(key)) continue;
+      this.backbone.remove(held.line);
+      held.line.geometry.dispose();
+      this.backboneLines.delete(key);
+    }
+
+    const liveNodes = new Set<string>();
     for (const node of snapshot.supportNodes) {
-      const marker = new THREE.Mesh(
-        new THREE.SphereGeometry(0.14, 10, 8),
-        nodeMaterial.clone()
-      );
-      marker.position.set(node.x, node.y, BACKBONE_DISPLAY_PLANE_Z);
-      marker.renderOrder = 21;
-      marker.userData = {
+      liveNodes.add(node.id);
+      const placement = `${node.x},${node.y},${node.z}`;
+      const held = this.backboneMarkers.get(node.id);
+      const userData = {
         pickableBackbone: true,
         pickKind: "node",
         hitId: backboneNodeHitId(node),
         worldPoint: [node.x, node.y, node.z]
       };
+      if (held !== undefined) {
+        if (held.placement === placement) continue;
+        held.marker.position.set(node.x, node.y, BACKBONE_DISPLAY_PLANE_Z);
+        held.marker.userData = userData;
+        held.placement = placement;
+        continue;
+      }
+      const marker = new THREE.Mesh(
+        this.backboneNodeGeometry as THREE.BufferGeometry,
+        this.backboneNodeMaterial as THREE.Material
+      );
+      marker.position.set(node.x, node.y, BACKBONE_DISPLAY_PLANE_Z);
+      marker.renderOrder = 21;
+      marker.userData = userData;
       this.backbone.add(marker);
+      this.backboneMarkers.set(node.id, { marker, placement });
+    }
+    for (const [key, held] of [...this.backboneMarkers]) {
+      if (liveNodes.has(key)) continue;
+      this.backbone.remove(held.marker);
+      this.backboneMarkers.delete(key);
     }
   }
 

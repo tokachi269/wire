@@ -77,6 +77,7 @@ export interface ViewerSnapshot {
   generationTiming: GenerationTiming | null;
   generationCallMs: number | null;
   sceneUpdateMs: number | null;
+  sceneReadMs: number | null;
   sceneApplyMs: number | null;
   sceneRedrawnParts: number | null;
   scenePartCount: number | null;
@@ -155,6 +156,7 @@ export function createViewerSnapshot(): ViewerSnapshot {
     generationTiming: null,
     generationCallMs: null,
     sceneUpdateMs: null,
+    sceneReadMs: null,
     sceneApplyMs: null,
     sceneRedrawnParts: null,
     scenePartCount: null,

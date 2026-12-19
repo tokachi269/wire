@@ -13,6 +13,10 @@ import {
   type WorkspacePreferences
 } from "../store/workspace";
 
+// Writing the world costs the whole world, so it waits for the drawing to stop
+// instead of running after every click.
+export const WORKSPACE_SAVE_IDLE_MS = 1500;
+
 export class WorkspaceActions {
   // What the road sections registered for this workspace are called, and which
   // one a new road starts on. Reset restores the factory road state, which
@@ -371,7 +375,7 @@ export class WorkspaceActions {
       if (this.ctx.isPersistencePaused() || !this.ctx.readSnapshot().autoSaveWorkspace) return;
       this.ctx.scheduleWorkspaceSave(() => {
         void this.flushWorkspaceCache();
-      }, 250);
+      }, WORKSPACE_SAVE_IDLE_MS);
     });
   }
 }

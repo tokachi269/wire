@@ -30,6 +30,7 @@ import {
 import { missingBackboneEntryCells } from "./backbone_semantics_contract";
 import { routeBundleRules } from "../src/profile/defaultBundlePreset";
 import { verifySharedDrawContract } from "./drawSessionContract";
+import { WORKSPACE_SAVE_IDLE_MS } from "../src/actions/workspace_actions";
 
 function current(store: ViewerStore): ViewerSnapshot {
   let snapshot: ViewerSnapshot | undefined;
@@ -82,7 +83,7 @@ describe("workspace cache", () => {
     firstActions.setDrawOption("workspaceLeftWidth", 240);
     firstActions.setDrawOption("workspaceWidth", 370);
     firstActions.addPathPoint([1, 2, 3]);
-    await vi.advanceTimersByTimeAsync(251);
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_IDLE_MS + 1);
     firstActions.dispose();
 
     let secondCoreState = "fresh-core";
@@ -157,19 +158,19 @@ describe("workspace cache", () => {
     await actions.restoreWorkspace();
     coreState = "saved-core";
     actions.addPathPoint([1, 2, 3]);
-    await vi.advanceTimersByTimeAsync(251);
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_IDLE_MS + 1);
     expect(coreText(await cache.read())).toBe("saved-core");
 
     actions.setAutoSaveWorkspace(false);
     await vi.advanceTimersByTimeAsync(1);
     coreState = "unsaved-core";
     actions.addPathPoint([4, 5, 6]);
-    await vi.advanceTimersByTimeAsync(251);
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_IDLE_MS + 1);
     expect(coreText(await cache.read())).toBe("saved-core");
 
     actions.setAutoSaveWorkspace(true);
     actions.addPathPoint([7, 8, 9]);
-    await vi.advanceTimersByTimeAsync(251);
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_IDLE_MS + 1);
     expect(coreText(await cache.read())).toBe("unsaved-core");
     actions.dispose();
     vi.useRealTimers();

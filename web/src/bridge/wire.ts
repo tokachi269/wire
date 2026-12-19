@@ -37,7 +37,7 @@ import type {
   WireIntervalResult
 } from "../model";
 import type { RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
-import type { RoadIntervalPreview } from "./wasm";
+import type { PackedList, RoadIntervalPreview } from "./wasm";
 import {
   decodeBackboneEdges,
   decodePoles,
@@ -471,6 +471,25 @@ export class WireBridge {
       : this.state.loadStateBytesWithModels(bytes, this.modelBootstrap);
   }
 
+  // An edit leaves most of the world alone, and the lists it did not touch are
+  // handed back as they were, so the viewer can tell at a glance.
+  private readonly decodedLists = new Map<string, { key: string; value: unknown }>();
+
+  private decodedList<T>(name: string, list: PackedList, decode: (list: PackedList) => T[]): T[] {
+    let hash = 2166136261;
+    for (let index = 0; index < list.fields.length; index += 1) {
+      hash = Math.imul(hash ^ Math.round(list.fields[index] * 1000000), 16777619);
+    }
+    const key = `${list.count}:${list.text.length}:${hash >>> 0}`;
+    const held = this.decodedLists.get(name);
+    if (held !== undefined && held.key === key) {
+      return held.value as T[];
+    }
+    const value = decode(list);
+    this.decodedLists.set(name, { key, value });
+    return value;
+  }
+
   scene(): SceneData {
     const visual = this.state.visualSceneUpdate();
     const parts = decodeVisualParts(visual);
@@ -506,11 +525,13 @@ export class WireBridge {
 
     // One call per list: an item accessor rebuilds the list it reads from, so
     // item by item grew with the square of the world.
-    const poles = decodePoles(this.state.poles());
-    const ports = decodePorts(this.state.ports());
-    const spans = decodeSpans(this.state.spans());
-    const supportNodes = decodeSupportNodes(this.state.supportNodes());
-    const backboneEdges = decodeBackboneEdges(this.state.backboneEdges());
+    const poles = this.decodedList("poles", this.state.poles(), decodePoles);
+    const ports = this.decodedList("ports", this.state.ports(), decodePorts);
+    const spans = this.decodedList("spans", this.state.spans(), decodeSpans);
+    const supportNodes =
+      this.decodedList("supportNodes", this.state.supportNodes(), decodeSupportNodes);
+    const backboneEdges =
+      this.decodedList("backboneEdges", this.state.backboneEdges(), decodeBackboneEdges);
     const timing = this.state.lastGenerationTiming();
     const lastGenerationTiming = timing.totalMs > 0 ? timing : null;
     return {

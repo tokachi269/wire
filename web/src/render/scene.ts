@@ -406,7 +406,8 @@ export class WireScene {
   private detachInput: (() => void) | null = null;
   private snapshot: ViewerSnapshot | null = null;
   private lastFrameTime: number | null = null;
-  private backboneSignature = "";
+  private backboneNodes: ViewerSnapshot["supportNodes"] | null = null;
+  private backboneEdges: ViewerSnapshot["backboneEdges"] | null = null;
   private guideSignature = "";
   private roadContentSignature = "";
   private roadOverlaySignature = "";
@@ -435,6 +436,7 @@ export class WireScene {
   private readonly poleMeshes = new Map<string, {
     object: THREE.Object3D;
     version: string;
+    drawn: PoleInfo | null;
     ownsResources: boolean;
   }>();
   private contentSyncStats: SceneContentSyncStats = {
@@ -1075,9 +1077,12 @@ export class WireScene {
     }
     this.onContentSync?.(this.contentSyncStats);
 
-    const nextBackboneSignature = this.sceneBackboneSignature(snapshot);
-    if (this.backboneSignature !== nextBackboneSignature) {
-      this.backboneSignature = nextBackboneSignature;
+    // The lists come from one read of the world, so the same list is the same
+    // backbone: reading every node and edge again on each pointer move is not.
+    if (this.backboneNodes !== snapshot.supportNodes ||
+        this.backboneEdges !== snapshot.backboneEdges) {
+      this.backboneNodes = snapshot.supportNodes;
+      this.backboneEdges = snapshot.backboneEdges;
       this.rebuildBackbone(snapshot);
       this.clearSnapPreview();
     }
@@ -1100,23 +1105,6 @@ export class WireScene {
       this.roadOverlaySignature = nextRoadOverlaySignature;
       this.rebuildRoadOverlay(snapshot);
     }
-  }
-
-  private sceneBackboneSignature(snapshot: ViewerSnapshot): string {
-    const nodeKey = snapshot.supportNodes.map((node) => [
-      node.id,
-      node.kind,
-      node.poleId,
-      node.x,
-      node.y,
-      node.z
-    ].join(":")).join("|");
-    const edgeKey = snapshot.backboneEdges.map((edge) => [
-      edge.nodeAId,
-      edge.nodeBId,
-      edge.bundleIds.join(",")
-    ].join(":")).join("|");
-    return `${nodeKey};${edgeKey}`;
   }
 
   private sceneGuideSignature(snapshot: ViewerSnapshot): string {
@@ -1510,6 +1498,7 @@ export class WireScene {
     let modelRebuilt = 0;
     let modelRemoved = 0;
     const modeledPoleIds = new Set<string>();
+    const touchedModelKeys = new Set<string>();
     const nextModelKeys = new Set<string>();
     const modelsByKey = new Map<string, VisualModelInstanceInfo[]>();
     let visibleModelCount = 0;
@@ -1530,6 +1519,7 @@ export class WireScene {
           modelReused += 1;
         } else {
           previous.version = model.contentVersion;
+          touchedModelKeys.add(model.modelKey);
           modelUpdated += 1;
           changed = true;
         }
@@ -1556,12 +1546,14 @@ export class WireScene {
         modelKey: model.modelKey,
         version: model.contentVersion
       });
+      touchedModelKeys.add(model.modelKey);
       modelRebuilt += 1;
       changed = true;
     }
-    for (const [key] of [...this.modelObjects]) {
+    for (const [key, held] of [...this.modelObjects]) {
       if (nextModelKeys.has(key)) continue;
       this.modelObjects.delete(key);
+      touchedModelKeys.add(held.modelKey);
       modelRemoved += 1;
       changed = true;
     }
@@ -1581,6 +1573,10 @@ export class WireScene {
         batch = this.makeModelBatch(asset, models.length);
         this.modelBatches.set(modelKey, batch);
         changed = true;
+      } else if (!touchedModelKeys.has(modelKey)) {
+        // Nothing in this batch moved, and writing every instance again is what
+        // made an edit cost the whole world.
+        continue;
       }
       this.updateModelBatch(batch, models);
     }
@@ -1590,6 +1586,9 @@ export class WireScene {
       if (modeledPoleIds.has(pole.id)) continue;
       const key = pole.id;
       nextPoleKeys.add(key);
+      const previousPole = this.poleMeshes.get(key);
+      // An untouched pole arrives as the object it was drawn from.
+      if (previousPole?.drawn === pole) continue;
       const version = [
         pole.poleTypeId,
         pole.positionX,
@@ -1604,15 +1603,17 @@ export class WireScene {
         pole.height,
         snapshot.solidSupportRender ? 1 : 0
       ].join(":");
-      const previous = this.poleMeshes.get(key);
-      if (previous?.version === version) continue;
-      if (previous !== undefined) {
-        this.disposePoleObject(previous);
+      if (previousPole?.version === version) {
+        previousPole.drawn = pole;
+        continue;
+      }
+      if (previousPole !== undefined) {
+        this.disposePoleObject(previousPole);
         this.poleMeshes.delete(key);
       }
       const entry = this.makePolePrimitive(pole, snapshot.solidSupportRender);
       this.content.add(entry.object);
-      this.poleMeshes.set(key, { ...entry, version });
+      this.poleMeshes.set(key, { ...entry, version, drawn: pole });
       changed = true;
     }
     for (const [key, previous] of [...this.poleMeshes]) {

@@ -178,6 +178,60 @@ std::pair<city::wire::Vec3d, city::wire::Vec3d> sample_polyline(
 
 } // namespace
 
+bool C913_a_route_from_a_standing_pole_keeps_the_lines_it_joins() {
+  using namespace city::wire;
+  CoreState state;
+  const auto first = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}), variation_input(0x11223344));
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  WIRE_TEST_EXPECT_PRESENCE(!first.value.generation.generated_pole_ids.empty(),
+                            "the first route put up no pole to draw from");
+  const ObjectId anchor = first.value.generation.generated_pole_ids.front();
+  const Pole* pole = state.view().poles().find(anchor);
+  WIRE_TEST_EXPECT(pole != nullptr, "anchor pole missing");
+  const std::size_t bundles_before = state.view().bundles().size();
+
+  const auto descriptor = variation_input(0x55667788);
+  BackboneSpec branch = request_with(
+      state, {}, {pole->world_transform.position, {0.0, 40.0, 0.0}});
+  branch.path.node_specs = {pole_spec(0, anchor)};
+  const auto second = state.GenerateBackboneBundleVariation(branch, descriptor);
+  WIRE_TEST_EXPECT_DIFFERENTIAL(second.ok,
+                                "a route drawn from a standing pole was refused: " + second.error);
+  WIRE_TEST_EXPECT_PRESENCE(state.view().bundles().size() > bundles_before,
+                            "the second route put up no line of its own, so it shares nothing to check");
+
+  const SavedBackboneBundleVariation* drawn =
+      state.view().backbone_bundle_variation(second.value.variation_id);
+  WIRE_TEST_EXPECT(drawn != nullptr, "the second route kept no variation");
+  const SavedBackboneBundleVariation* earlier =
+      state.view().backbone_bundle_variation(first.value.variation_id);
+  WIRE_TEST_EXPECT(earlier != nullptr, "the first route lost its variation");
+  // What it shares stays with the route that put it up; what it added is its own.
+  for (const SavedBackboneBundleVariationInstance& instance : drawn->instances) {
+    const Bundle* bundle = state.view().bundles().find(instance.bundle_id);
+    WIRE_TEST_EXPECT_ORACLE(bundle != nullptr && bundle->placement_key == instance.placement_key,
+                            "a kept instance does not name a live Bundle placement");
+    const auto shared = std::ranges::find_if(
+        earlier->instances, [&](const SavedBackboneBundleVariationInstance& item) {
+          return item.bundle_id == instance.bundle_id;
+        });
+    WIRE_TEST_EXPECT_ORACLE(shared == earlier->instances.end(),
+                            "the second route claimed a line the first one put up");
+  }
+  for (const ValidationIssue& issue : CoreStateTestHook::validate(state).issues) {
+    WIRE_TEST_EXPECT_ORACLE(issue.severity != ValidationSeverity::kError,
+                            "drawing from a standing pole left the state invalid: " + issue.code);
+  }
+  for (ObjectId span_id : second.value.generation.generated_span_ids) {
+    const bool drawn_span = std::ranges::any_of(
+        state.view().visual_curve_parts().parts,
+        [&](const VisualCurvePart& part) { return part.source_span_id == span_id; });
+    WIRE_TEST_EXPECT_ORACLE(drawn_span, "a span of the second route was never drawn");
+  }
+  return true;
+}
+
 bool C856_route_bundle_variation_is_seed_stable_and_seed_sensitive() {
   city::wire::CoreState state;
   const auto first = state.ResolveRouteBundleVariation(variation_input(0x10203040));

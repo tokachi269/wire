@@ -1520,6 +1520,10 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "non-Auto main spans use one CableTemplate sag ratio with a parabolic profile",
                          "Invariant", false,
                          C855_backbone_non_auto_main_span_sag_is_parabolic_once);
+  test_registry::AddTest(tests, "C913_a_route_from_a_standing_pole_keeps_the_lines_it_joins",
+                         "A route drawn from a standing pole keeps the lines it joins",
+                         "Invariant", false,
+                         C913_a_route_from_a_standing_pole_keeps_the_lines_it_joins);
   test_registry::AddTest(tests, "C856_route_bundle_variation_is_seed_stable_and_seed_sensitive",
                          "route bundle variation is stable for one seed and differs for representative seeds",
                          "Invariant", false, C856_route_bundle_variation_is_seed_stable_and_seed_sensitive);

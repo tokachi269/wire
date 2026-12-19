@@ -425,11 +425,17 @@ CoreState::GenerateBackboneBundleVariation(
   for (std::size_t i = 0; i < resolved.value.size(); ++i) {
     const ObjectId bundle_id = generated.value.bundle_ids[i];
     const Bundle* bundle = trial.view().bundles().find(bundle_id);
-    if (bundle == nullptr ||
-        bundle->placement_key != resolved.value[i].placement_key) {
+    if (bundle == nullptr) {
       return reject("backbone internal: variation generation placement identity mismatch");
     }
+    // A lane that joined a line already on the pole keeps that line's identity,
+    // so this route owns only the lines it put up itself.
+    if (bundle->placement_key != resolved.value[i].placement_key) continue;
     variation.instances.push_back({bundle->placement_key, bundle_id});
+  }
+  if (variation.instances.empty()) {
+    return reject(
+        "backbone unsupported: variation generation put up no line of its own");
   }
   std::sort(variation.instances.begin(), variation.instances.end(),
             [](const auto& a, const auto& b) {

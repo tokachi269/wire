@@ -599,6 +599,7 @@ export class DrawActions {
       generationTiming: result.timing ?? current.generationTiming,
       generationCallMs: generateEnd - generateStart,
       sceneUpdateMs,
+      ...this.ctx.consumeTimings(),
       // The whole commit, not just the core's share of the wait.
       viewerUpdateMs: performance.now() - commitStart
     }));
@@ -729,6 +730,7 @@ export class DrawActions {
       ...current,
       sceneUpdateMs,
       viewerUpdateMs,
+      ...this.ctx.consumeTimings(),
       logs: [
         ...current.logs,
         `${fromPlacementEdit ? "bundle placement updated" : "route generated"}: ` +

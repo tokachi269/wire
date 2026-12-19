@@ -425,6 +425,22 @@ describe("viewer actions", () => {
     );
   });
 
+  it("records how long the meshes took without waking the renderer again", () => {
+    const store = new ViewerStore();
+    const actions = new ViewerActions(actionBridge(), store);
+    actions.initialize();
+    let notified = 0;
+    const unsubscribe = store.value.subscribe(() => { notified += 1; });
+    const before = notified;
+    actions.recordSceneContentSync({
+      syncMs: 4, total: 1, reused: 0, rebuilt: 1, removed: 0,
+      modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
+    });
+    expect(notified).toBe(before);
+    unsubscribe();
+    actions.dispose();
+  });
+
   it("keeps derived parts when generation fails", () => {
     let generatedPoints: Float64Array | undefined;
     const bridge = {

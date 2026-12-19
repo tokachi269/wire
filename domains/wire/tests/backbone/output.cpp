@@ -3789,62 +3789,6 @@ bool C896_visual_curve_semantics_are_stable_without_asset_catalog_knowledge() {
   return true;
 }
 
-namespace {
-
-std::string visual_part_signature(const city::wire::VisualCurvePart& part) {
-  std::ostringstream out;
-  out << static_cast<int>(part.kind) << ':' << part.source_span_id << ':' << part.source_node_id
-      << ':' << part.source_bundle_id << ':' << part.bundle_template_id << ':' << part.lane_index
-      << ':' << part.has_section_key << ':' << part.section_key.logical_span_id << ':'
-      << part.section_key.instance_index << ':' << part.samples.size();
-  if (!part.samples.empty()) {
-    out.precision(9);
-    out << ':' << part.samples.front().x << ',' << part.samples.front().y << ','
-        << part.samples.front().z << ':' << part.samples.back().x << ',' << part.samples.back().y
-        << ',' << part.samples.back().z;
-  }
-  return out.str();
-}
-
-std::vector<std::string> visual_part_signatures(const city::wire::VisualCurvePartCache& cache) {
-  std::vector<std::string> out;
-  out.reserve(cache.parts.size());
-  for (const city::wire::VisualCurvePart& part : cache.parts) {
-    out.push_back(visual_part_signature(part));
-  }
-  std::sort(out.begin(), out.end());
-  return out;
-}
-
-bool visual_parts_match_full_rebuild(city::wire::CoreState& state, std::string* why) {
-  const city::wire::EditResult<city::wire::VisualCurvePartCache> rebuilt =
-      city::wire::generation::backbone::make_visual_curve_parts(state, {});
-  if (!rebuilt.ok) {
-    *why = rebuilt.error;
-    return false;
-  }
-  const std::vector<std::string> kept =
-      visual_part_signatures(state.view().visual_curve_parts());
-  const std::vector<std::string> expected = visual_part_signatures(rebuilt.value);
-  if (kept == expected) {
-    return true;
-  }
-  std::ostringstream out;
-  out << "part count " << kept.size() << " against a rebuild's " << expected.size();
-  std::vector<std::string> extra;
-  std::set_difference(kept.begin(), kept.end(), expected.begin(), expected.end(),
-                      std::back_inserter(extra));
-  std::vector<std::string> missing;
-  std::set_difference(expected.begin(), expected.end(), kept.begin(), kept.end(),
-                      std::back_inserter(missing));
-  for (std::size_t i = 0; i < extra.size() && i < 4; ++i) out << " extra=" << extra[i];
-  for (std::size_t i = 0; i < missing.size() && i < 4; ++i) out << " missing=" << missing[i];
-  *why = out.str();
-  return false;
-}
-
-} // namespace
-
 bool C909_kept_visual_parts_match_a_full_rebuild() {
   city::wire::CoreState state;
   auto spec = hv_poly3_req(state);

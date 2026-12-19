@@ -1528,6 +1528,10 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "An extension carries the lines the route joined",
                          "Invariant", false,
                          C914_an_extension_carries_the_lines_the_route_joined);
+  test_registry::AddTest(tests, "C915_an_extension_draws_what_it_touched_not_the_route_behind_it",
+                         "An extension draws what it touched, not the route behind it",
+                         "Invariant", false,
+                         C915_an_extension_draws_what_it_touched_not_the_route_behind_it);
   test_registry::AddTest(tests, "C856_route_bundle_variation_is_seed_stable_and_seed_sensitive",
                          "route bundle variation is stable for one seed and differs for representative seeds",
                          "Invariant", false, C856_route_bundle_variation_is_seed_stable_and_seed_sensitive);

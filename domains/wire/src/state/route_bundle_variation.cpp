@@ -348,11 +348,39 @@ EditResult<bool> CoreState::finalize_bundle_variation(const SavedBackboneBundleV
   EditResult<bool> result{};
   const auto current = view();
   const auto& index = runtime_.relation_index.spans_by_bundle;
+  // What this edit drew, and what meets it at a pole: an end that becomes a pass
+  // through changes how the lines there are drawn. Drawing the whole route again
+  // would grow with the route on every click.
+  const bool drew_everything = runtime_.visual_part_update.whole_cache;
+  std::unordered_set<ObjectId> touched_poles;
+  auto note_poles_of = [&](ObjectId span_id) {
+    const Span* span = current.spans().find(span_id);
+    if (span == nullptr) return;
+    for (ObjectId port_id : {span->port_a_id, span->port_b_id}) {
+      const Port* port = current.ports().find(port_id);
+      if (port != nullptr) touched_poles.insert(port->owner_pole_id);
+    }
+  };
+  for (ObjectId span_id : runtime_.redrawn_spans) note_poles_of(span_id);
+  auto meets_the_edit = [&](ObjectId span_id) {
+    if (runtime_.redrawn_spans.contains(span_id)) return true;
+    const Span* span = current.spans().find(span_id);
+    if (span == nullptr) return false;
+    for (ObjectId port_id : {span->port_a_id, span->port_b_id}) {
+      const Port* port = current.ports().find(port_id);
+      if (port != nullptr && touched_poles.contains(port->owner_pole_id)) return true;
+    }
+    return false;
+  };
   std::vector<ObjectId> spans;
   for (const auto& instance : route.instances) {
     if (!generation::backbone::route_member_count(current, instance.bundle_id)) continue;
-    if (auto it = index.find(instance.bundle_id); it != index.end())
-      spans.insert(spans.end(), it->second.begin(), it->second.end());
+    const auto it = index.find(instance.bundle_id);
+    if (it == index.end()) continue;
+    for (ObjectId span_id : it->second) {
+      if (!drew_everything && !meets_the_edit(span_id)) continue;
+      spans.push_back(span_id);
+    }
   }
   if (!spans.empty()) {
     generation::backbone::VisualCurvePartScope scope{};

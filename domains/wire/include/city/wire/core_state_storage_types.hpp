@@ -48,6 +48,9 @@ struct CoreStateRuntimeStorage {
   std::unordered_map<ObjectId, SpanRuntimeState> span_runtime_states{};
   CacheState cache_state{};
   VisualPartUpdate visual_part_update{};
+  // Which spans this edit drew again. A route that finishes an edit only has to
+  // draw those of its own once more, not every span it owns.
+  std::unordered_set<ObjectId> redrawn_spans{};
 };
 
 // What a trial has to put back if its edit is rejected. A trial is handed the

@@ -194,6 +194,64 @@ std::set<city::wire::ObjectId> bundles_carrying(
   return ids;
 }
 
+bool C915_an_extension_draws_what_it_touched_not_the_route_behind_it() {
+  using namespace city::wire;
+  CoreState state;
+  const auto first = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}), variation_input(0x24681357));
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  const ObjectId far_pole = first.value.generation.generated_pole_ids.front();
+  ObjectId tip = first.value.generation.generated_pole_ids.back();
+  auto extend_to = [&](const Vec3d& point) {
+    const Pole* pole = state.view().poles().find(tip);
+    if (pole == nullptr) return EditResult<GenerateBundleFromPathResult>{};
+    BackboneSpec onward = request_with(state, {}, {pole->world_transform.position, point});
+    onward.path.node_specs = {pole_spec(0, tip)};
+    auto done = state.ExtendBackboneBundleVariation(first.value.variation_id, onward);
+    if (done.ok && !done.value.generated_pole_ids.empty()) {
+      tip = done.value.generated_pole_ids.back();
+    }
+    return done;
+  };
+  const auto second = extend_to({60.0, 0.0, 0.0});
+  WIRE_TEST_EXPECT(second.ok, second.error);
+
+  auto stands_on = [&](const Span& span, ObjectId pole_id) {
+    for (ObjectId port_id : {span.port_a_id, span.port_b_id}) {
+      const Port* port = state.view().ports().find(port_id);
+      if (port != nullptr && port->owner_pole_id == pole_id) return true;
+    }
+    return false;
+  };
+  std::set<ObjectId> far_spans{};
+  for (const Span& span : state.view().spans().items()) {
+    if (stands_on(span, far_pole)) far_spans.insert(span.id);
+  }
+  WIRE_TEST_EXPECT_PRESENCE(!far_spans.empty(), "the route's far end carries no span");
+
+  const ObjectId junction = tip;
+  std::set<ObjectId> junction_spans{};
+  for (const Span& span : state.view().spans().items()) {
+    if (stands_on(span, junction)) junction_spans.insert(span.id);
+  }
+  state.take_visual_part_update();
+  const auto third = extend_to({90.0, 0.0, 0.0});
+  WIRE_TEST_EXPECT(third.ok, third.error);
+  const VisualPartUpdate drew = state.take_visual_part_update();
+  WIRE_TEST_EXPECT_PRESENCE(!drew.added.empty(), "the extension handed the viewer nothing to draw");
+  bool drew_the_junction = false;
+  for (const VisualCurvePart& part : drew.added) {
+    WIRE_TEST_EXPECT_ORACLE(!far_spans.contains(part.source_span_id),
+                            "the extension drew the far end of the route again");
+    if (junction_spans.contains(part.source_span_id)) drew_the_junction = true;
+  }
+  // The pole the route ended on now carries the line through, so what stands on
+  // it is drawn again even though the edit did not lay those spans.
+  WIRE_TEST_EXPECT_ORACLE(drew_the_junction,
+                          "the extension left the pole it started from as it was");
+  return true;
+}
+
 bool C914_an_extension_carries_the_lines_the_route_joined() {
   using namespace city::wire;
   CoreState state;

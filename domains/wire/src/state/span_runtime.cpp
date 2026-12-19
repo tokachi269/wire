@@ -615,6 +615,7 @@ void CoreState::cache_span_render(ObjectId span_id, SpanRenderCacheEntry render)
 
 void CoreState::cache_visual_curve_parts(VisualCurvePartCache visual_curves) {
   record_visual_parts({}, {});
+  runtime_.redrawn_spans.clear();
   runtime_.visual_part_update = {};
   runtime_.visual_part_update.whole_cache = true;
   runtime_.cache_state.visual_curve_part_cache = std::move(visual_curves);
@@ -629,6 +630,7 @@ void CoreState::merge_visual_curve_parts(const std::unordered_set<ObjectId>& cha
                                          const std::unordered_set<ObjectId>& affected_nodes,
                                          VisualCurvePartCache parts) {
   record_visual_parts(changed_spans, affected_nodes);
+  runtime_.redrawn_spans.insert(changed_spans.begin(), changed_spans.end());
   generation::backbone::replace_affected_visual_parts(
       &runtime_.cache_state.visual_curve_part_cache, changed_spans, affected_nodes,
       std::move(parts), &runtime_.visual_part_update);
@@ -636,6 +638,7 @@ void CoreState::merge_visual_curve_parts(const std::unordered_set<ObjectId>& cha
 
 VisualPartUpdate CoreState::take_visual_part_update() {
   VisualPartUpdate taken = std::move(runtime_.visual_part_update);
+  runtime_.redrawn_spans.clear();
   runtime_.visual_part_update = {};
   return taken;
 }

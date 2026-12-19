@@ -166,6 +166,11 @@ private:
   [[nodiscard]] const SavedBackboneBundleVariation* backbone_bundle_variation_for_bundle(
       ObjectId bundle_id) const;
   [[nodiscard]] EditResult<bool> finalize_bundle_variation(const SavedBackboneBundleVariation& route);
+  // A trial borrows the derived caches instead of copying them: they are most
+  // of what copying the world costs.
+  [[nodiscard]] CoreState lend_derived_state();
+  void take_derived_state_back(CoreState& trial, bool trial_drew_an_edit);
+  void publish_trial_state(CoreState& trial);
   void rebuild_backbone_index();
   // Every index is a pure reading of the authoritative state, so a rejected
   // edit can build its own back instead of keeping a copy.

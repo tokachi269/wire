@@ -383,7 +383,11 @@ CoreState::GenerateBackboneBundleVariation(
     const BackboneSpec& spec,
     const RouteBundleVariationInput& descriptor) {
   EditResult<GenerateBackboneBundleVariationResult> result{};
+  bool trial_drew_an_edit = false;
+  CoreState trial{};
+  bool lent = false;
   auto reject = [&](std::string error) {
+    if (lent) take_derived_state_back(trial, trial_drew_an_edit);
     result.error = std::move(error);
     result.classify_error();
     return result;
@@ -396,7 +400,8 @@ CoreState::GenerateBackboneBundleVariation(
     return reject("backbone invalid input: variation generation pole type mismatch");
   }
 
-  CoreState trial = *this;
+  trial = lend_derived_state();
+  lent = true;
   EditResult<std::vector<BackboneBundleSpec>> resolved =
       trial.ResolveRouteBundleVariation(descriptor);
   if (!resolved.ok) return reject(resolved.error);
@@ -409,6 +414,7 @@ CoreState::GenerateBackboneBundleVariation(
   EditResult<GenerateBundleFromPathResult> generated =
       trial.GenerateFromBackboneSpec(concrete);
   if (!generated.ok) return reject(generated.error);
+  trial_drew_an_edit = true;
   if (generated.value.bundle_ids.size() != resolved.value.size()) {
     return reject("backbone internal: variation generation Bundle result is incomplete");
   }
@@ -432,7 +438,7 @@ CoreState::GenerateBackboneBundleVariation(
   trial.authoritative_.backbone_bundle_variations.push_back(variation);
   const auto finalized = trial.finalize_bundle_variation(variation);
   if (!finalized.ok) return reject(finalized.error);
-  *this = std::move(trial);
+  publish_trial_state(trial);
   result.ok = true;
   result.value.variation_id = variation.variation_id;
   result.value.generation = std::move(generated.value);
@@ -444,12 +450,14 @@ EditResult<GenerateBundleFromPathResult>
 CoreState::ExtendBackboneBundleVariation(
     ObjectId variation_id, const BackboneSpec& spec) {
   EditResult<GenerateBundleFromPathResult> result{};
+  bool trial_drew_an_edit = false;
+  CoreState trial = lend_derived_state();
   auto reject = [&](std::string error) {
+    take_derived_state_back(trial, trial_drew_an_edit);
     result.error = std::move(error);
     result.classify_error();
     return result;
   };
-  CoreState trial = *this;
   auto variation_it = std::ranges::find_if(
       trial.authoritative_.backbone_bundle_variations,
       [variation_id](const SavedBackboneBundleVariation& value) {
@@ -506,6 +514,7 @@ CoreState::ExtendBackboneBundleVariation(
   EditResult<GenerateBundleFromPathResult> generated =
       trial.GenerateFromBackboneSpec(concrete);
   if (!generated.ok) return reject(generated.error);
+  trial_drew_an_edit = true;
 
   for (const SavedBackboneBundleVariationInstance& instance :
        updated.instances) {
@@ -528,7 +537,7 @@ CoreState::ExtendBackboneBundleVariation(
   *placeholder = std::move(updated);
   const auto finalized = trial.finalize_bundle_variation(*placeholder);
   if (!finalized.ok) return reject(finalized.error);
-  *this = std::move(trial);
+  publish_trial_state(trial);
   return generated;
 }
 

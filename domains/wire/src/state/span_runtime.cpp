@@ -396,6 +396,44 @@ EditResult<UpdatePlan> CoreState::complete_update_plan(UpdatePlan plan) const {
   return out;
 }
 
+CoreState CoreState::lend_derived_state() {
+  CoreState trial;
+  trial.identity_ = identity_;
+  trial.authoritative_ = authoritative_;
+  trial.session_ = session_;
+  trial.debug_ = debug_;
+  trial.runtime_.span_runtime_states = runtime_.span_runtime_states;
+  trial.runtime_.connection_index = std::move(runtime_.connection_index);
+  trial.runtime_.relation_index = std::move(runtime_.relation_index);
+  trial.runtime_.backbone_index = std::move(runtime_.backbone_index);
+  trial.runtime_.cache_state = std::move(runtime_.cache_state);
+  trial.runtime_.visual_part_update = std::move(runtime_.visual_part_update);
+  return trial;
+}
+
+void CoreState::take_derived_state_back(CoreState& trial, bool trial_drew_an_edit) {
+  runtime_.cache_state = std::move(trial.runtime_.cache_state);
+  runtime_.visual_part_update = std::move(trial.runtime_.visual_part_update);
+  if (!trial_drew_an_edit) {
+    runtime_.connection_index = std::move(trial.runtime_.connection_index);
+    runtime_.relation_index = std::move(trial.runtime_.relation_index);
+    runtime_.backbone_index = std::move(trial.runtime_.backbone_index);
+    return;
+  }
+  // The trial drew an edit this state never took, so its derived outputs are
+  // read again from what it kept.
+  rebuild_indexes();
+  rebuild_from_authoritative();
+}
+
+void CoreState::publish_trial_state(CoreState& trial) {
+  identity_ = std::move(trial.identity_);
+  authoritative_ = std::move(trial.authoritative_);
+  runtime_ = std::move(trial.runtime_);
+  session_ = std::move(trial.session_);
+  debug_ = std::move(trial.debug_);
+}
+
 void CoreState::begin_cache_rollback() {
   cache_rollback_.emplace();
   cache_rollback_->found_update = runtime_.visual_part_update;

@@ -443,7 +443,6 @@ EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state,
   using row_key = std::tuple<ObjectId, ObjectId, ObjectId, ObjectId, ObjectId>;
   std::map<endpoint_key, std::size_t> endpoint_index{};
   std::map<row_key, std::size_t> row_index{};
-  const BackboneRowContinuityIndex continuities{state};
   // Only the bindings at the scope's poles survive the filter below, so they
   // are gathered through the index rather than by reading the world's.
   const std::vector<SavedBackbonePortBinding>& all_bindings = view.backbone().port_bindings;
@@ -490,7 +489,7 @@ EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state,
       return out;
     }
     const EditResult<EndpointRowRepresentation> representation =
-        DeriveEndpointRowRepresentation(state, binding, &continuities);
+        DeriveEndpointRowRepresentation(state, binding);
     if (!representation.ok) {
       out.error = representation.error;
       return out;

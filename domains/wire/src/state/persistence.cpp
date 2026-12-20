@@ -1575,6 +1575,9 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
     trial.runtime_.backbone_index.edge_bundle_ports[binding.edge_bundle_id].push_back(i);
     trial.runtime_.backbone_index.port_bindings_by_port[binding.port_id].push_back(i);
   }
+  for (std::size_t i = 0; i < graph.row_continuities.size(); ++i) {
+    trial.runtime_.backbone_index.row_continuities_by_node[graph.row_continuities[i].node_id].push_back(i);
+  }
   auto saved_node_exists = [&](ObjectId node_id) {
     return std::any_of(graph.nodes.begin(), graph.nodes.end(),
                        [&](const SavedBackboneNode& node) { return node.node_id == node_id; });

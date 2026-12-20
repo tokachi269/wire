@@ -156,10 +156,14 @@ std::vector<const SavedBackbonePortBinding*> CoreView::backbone_port_bindings_fo
 std::vector<const SavedBackboneRowContinuity*> CoreView::backbone_row_continuities_for_node(
     ObjectId node_id) const {
   std::vector<const SavedBackboneRowContinuity*> out{};
-  for (const SavedBackboneRowContinuity& continuity : state_.authoritative_.backbone.row_continuities) {
-    if (continuity.node_id == node_id) {
-      out.push_back(&continuity);
-    }
+  const auto held = state_.runtime_.backbone_index.row_continuities_by_node.find(node_id);
+  if (held == state_.runtime_.backbone_index.row_continuities_by_node.end()) {
+    return out;
+  }
+  const std::vector<SavedBackboneRowContinuity>& all = state_.authoritative_.backbone.row_continuities;
+  out.reserve(held->second.size());
+  for (const std::size_t position : held->second) {
+    if (position < all.size()) out.push_back(&all[position]);
   }
   return out;
 }

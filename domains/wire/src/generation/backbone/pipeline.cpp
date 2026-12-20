@@ -1182,11 +1182,10 @@ bool has_saved_pair_row_for_edge(const CoreState& state, ObjectId node_id, Objec
   if (node_id == kInvalidObjectId || edge_id == kInvalidObjectId) {
     return false;
   }
-  for (const SavedBackboneRowContinuity& continuity :
-       state.view().backbone().row_continuities) {
-    if (continuity.node_id == node_id &&
-        (edge_for_bundle(state, continuity.a.edge_bundle_id) == edge_id ||
-         edge_for_bundle(state, continuity.b.edge_bundle_id) == edge_id)) {
+  for (const SavedBackboneRowContinuity* continuity :
+       state.view().backbone_row_continuities_for_node(node_id)) {
+    if (edge_for_bundle(state, continuity->a.edge_bundle_id) == edge_id ||
+        edge_for_bundle(state, continuity->b.edge_bundle_id) == edge_id) {
       return true;
     }
   }
@@ -1197,13 +1196,10 @@ bool has_saved_pair_row_for_edges(const CoreState& state, ObjectId node_id, Obje
   if (node_id == kInvalidObjectId || edge_a == kInvalidObjectId || edge_b == kInvalidObjectId) {
     return false;
   }
-  for (const SavedBackboneRowContinuity& continuity :
-       state.view().backbone().row_continuities) {
-    if (continuity.node_id != node_id) {
-      continue;
-    }
-    const ObjectId a = edge_for_bundle(state, continuity.a.edge_bundle_id);
-    const ObjectId b = edge_for_bundle(state, continuity.b.edge_bundle_id);
+  for (const SavedBackboneRowContinuity* continuity :
+       state.view().backbone_row_continuities_for_node(node_id)) {
+    const ObjectId a = edge_for_bundle(state, continuity->a.edge_bundle_id);
+    const ObjectId b = edge_for_bundle(state, continuity->b.edge_bundle_id);
     if ((a == edge_a && b == edge_b) || (a == edge_b && b == edge_a)) {
       return true;
     }
@@ -1215,13 +1211,7 @@ bool has_saved_pair_row_at_node(const CoreState& state, ObjectId node_id) {
   if (node_id == kInvalidObjectId) {
     return false;
   }
-  for (const SavedBackboneRowContinuity& continuity :
-       state.view().backbone().row_continuities) {
-    if (continuity.node_id == node_id) {
-      return true;
-    }
-  }
-  return false;
+  return !state.view().backbone_row_continuities_for_node(node_id).empty();
 }
 
 bool makes_pole(const node& item) {

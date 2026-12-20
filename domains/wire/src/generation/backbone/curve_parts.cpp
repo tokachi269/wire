@@ -1848,11 +1848,23 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
   std::unordered_map<curve_patch_key, std::vector<std::pair<std::size_t, std::size_t>>,
                      curve_patch_key_hash, curve_patch_key_equal>
       continuity_pairs_by_patch_key{};
-  continuity_pairs_by_patch_key.reserve(state.view().backbone().row_continuities.size());
-  for (const SavedBackboneRowContinuity& continuity : state.view().backbone().row_continuities) {
-    if (!changed_spans.empty() && !affected_nodes.contains(continuity.node_id)) {
-      continue;
+  continuity_pairs_by_patch_key.reserve(endpoints.size());
+  std::vector<const SavedBackboneRowContinuity*> drawn_continuities{};
+  if (changed_spans.empty()) {
+    for (const SavedBackboneRowContinuity& held : state.view().backbone().row_continuities) {
+      drawn_continuities.push_back(&held);
     }
+  } else {
+    for (ObjectId node_id : affected_nodes) {
+      const auto held = state.view().backbone_row_continuities_for_node(node_id);
+      drawn_continuities.insert(drawn_continuities.end(), held.begin(), held.end());
+    }
+    // They all point into one array, so this is the order a reading of it gives.
+    std::sort(drawn_continuities.begin(), drawn_continuities.end(),
+              std::less<const SavedBackboneRowContinuity*>{});
+  }
+  for (const SavedBackboneRowContinuity* continuity_held : drawn_continuities) {
+    const SavedBackboneRowContinuity& continuity = *continuity_held;
     const auto a_it = endpoints_by_continuity_key.find(
         continuity_endpoint_key{continuity.node_id, continuity.a.edge_bundle_id, continuity.a.lane_index});
     const auto b_it = endpoints_by_continuity_key.find(

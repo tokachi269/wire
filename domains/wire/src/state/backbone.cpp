@@ -189,6 +189,9 @@ void CoreState::rebuild_backbone_index() {
     rebuilt.edge_bundle_ports[binding.edge_bundle_id].push_back(index);
     rebuilt.port_bindings_by_port[binding.port_id].push_back(index);
   }
+  for (std::size_t index = 0; index < graph.row_continuities.size(); ++index) {
+    rebuilt.row_continuities_by_node[graph.row_continuities[index].node_id].push_back(index);
+  }
   runtime_.backbone_index = std::move(rebuilt);
 }
 
@@ -659,10 +662,8 @@ EditResult<bool> CoreState::bind_backbone_row_continuity(ObjectId node_id,
     out.error = "backbone invalid input: invalid backbone row continuity";
     return out;
   }
-  for (const SavedBackboneRowContinuity& continuity : authoritative_.backbone.row_continuities) {
-    if (continuity.node_id != node_id) {
-      continue;
-    }
+  for (const SavedBackboneRowContinuity* held : view().backbone_row_continuities_for_node(node_id)) {
+    const SavedBackboneRowContinuity& continuity = *held;
     const bool forward = continuity.a.edge_bundle_id == edge_bundle_a &&
                          continuity.a.lane_index == lane_a &&
                          continuity.b.edge_bundle_id == edge_bundle_b &&
@@ -683,7 +684,10 @@ EditResult<bool> CoreState::bind_backbone_row_continuity(ObjectId node_id,
   continuity.a.lane_index = lane_a;
   continuity.b.edge_bundle_id = edge_bundle_b;
   continuity.b.lane_index = lane_b;
+  const std::size_t index = authoritative_.backbone.row_continuities.size();
   authoritative_.backbone.row_continuities.push_back(continuity);
+  record_index(&BackboneIndex::row_continuities_by_node, node_id);
+  runtime_.backbone_index.row_continuities_by_node[node_id].push_back(index);
   out.value = true;
   out.ok = true;
   return out;
@@ -702,6 +706,8 @@ void CoreState::remove_backbone_row_continuities_for_lanes(const std::vector<Obj
                                           return retires(continuity.a) || retires(continuity.b);
                                         }),
                          row_continuities.end());
+  // Dropping from the middle moves what the index points at.
+  rebuild_backbone_index();
 }
 
 PoleDetailInfo CoreState::GetPoleDetail(ObjectId pole_id) const {

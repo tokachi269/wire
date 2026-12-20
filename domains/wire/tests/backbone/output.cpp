@@ -11,6 +11,7 @@
 #include "../../src/generation/backbone/model_assembly.hpp"
 #include "../../src/generation/backbone/out.hpp"
 #include "../../src/geometry/detail_curve_postprocess.hpp"
+#include "../../src/support/instrumentation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -4059,34 +4060,107 @@ bool C918_a_rehearsal_leaves_the_world_it_drew_in_alone() {
   WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved_before).ok, "save the world");
   const std::size_t parts_before = state.view().visual_curve_parts().parts.size();
 
+  // Every shape of run the viewer rehearses has to leave the same world behind,
+  // whether it draws, fails, or draws a route the rules own.
+  const auto rehearse = [&](const char* what, auto&& run) {
+    city::wire::instrumentation::reset();
+    {
+      city::wire::CoreStateRehearsal rehearsal(state);
+      run(rehearsal.state());
+      rehearsal.state().take_visual_part_update();
+    }
+    WIRE_TEST_EXPECT_DIFFERENTIAL(
+        city::wire::instrumentation::snapshot().index_rebuild_count == 0,
+        std::string("a rehearsal read the whole world's indexes back: ") + what);
+    std::string saved_after{};
+    WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved_after).ok, "save the world again");
+    WIRE_TEST_EXPECT_ORACLE(saved_after == saved_before,
+                            std::string("a rehearsal changed the world: ") + what);
+    WIRE_TEST_EXPECT_ORACLE(index_signature(state) == before_indexes,
+                            std::string("a rehearsal changed the indexes: ") + what);
+    WIRE_TEST_EXPECT_ORACLE(cache_signature(state) == before_caches,
+                            std::string("a rehearsal changed the derived caches: ") + what);
+    WIRE_TEST_EXPECT_ORACLE(state.view().visual_curve_parts().parts.size() == parts_before,
+                            std::string("a rehearsal left its own parts behind: ") + what);
+    const city::wire::VisualPartUpdate left = state.take_visual_part_update();
+    WIRE_TEST_EXPECT_ORACLE(!left.whole_cache && left.added.empty() && left.removed.empty(),
+                            std::string("a rehearsal left the viewer something to apply: ") + what);
+    return true;
+  };
+
   const city::wire::ObjectId middle = first.value.generated_pole_ids[1];
   const city::wire::Pole* middle_pole = state.view().poles().find(middle);
   WIRE_TEST_EXPECT(middle_pole != nullptr, "middle pole missing");
-  {
-    city::wire::CoreStateRehearsal rehearsal(state);
-    const auto drawn = rehearsal.state().GenerateFromBackboneSpec(
-        hv_branch_req(rehearsal.state(), middle, middle_pole->world_transform.position));
-    WIRE_TEST_EXPECT(drawn.ok, drawn.error);
-    WIRE_TEST_EXPECT_PRESENCE(
-        rehearsal.state().view().visual_curve_parts().parts.size() > parts_before,
-        "the rehearsal drew nothing to put back");
-    const city::wire::VisualPartUpdate shown = rehearsal.state().take_visual_part_update();
-    WIRE_TEST_EXPECT_PRESENCE(!shown.whole_cache && !shown.added.empty(),
-                              "the rehearsal did not say which parts it drew");
+  if (!rehearse("a branch at a passing pole", [&](city::wire::CoreState& trial) {
+        const auto drawn = trial.GenerateFromBackboneSpec(
+            hv_branch_req(trial, middle, middle_pole->world_transform.position));
+        WIRE_TEST_EXPECT_PRESENCE(drawn.ok, "the rehearsed branch was refused: " + drawn.error);
+        WIRE_TEST_EXPECT_PRESENCE(trial.view().visual_curve_parts().parts.size() > parts_before,
+                                  "the rehearsal drew nothing to put back");
+        return true;
+      })) {
+    return false;
   }
 
-  std::string saved_after{};
-  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved_after).ok, "save the world again");
-  WIRE_TEST_EXPECT_ORACLE(saved_after == saved_before, "a rehearsal changed the world");
-  WIRE_TEST_EXPECT_ORACLE(index_signature(state) == before_indexes,
-                          "a rehearsal changed the indexes");
-  WIRE_TEST_EXPECT_ORACLE(cache_signature(state) == before_caches,
-                          "a rehearsal changed the derived caches");
-  WIRE_TEST_EXPECT_ORACLE(state.view().visual_curve_parts().parts.size() == parts_before,
-                          "a rehearsal left its own parts behind");
-  const city::wire::VisualPartUpdate left = state.take_visual_part_update();
-  WIRE_TEST_EXPECT_ORACLE(!left.whole_cache && left.added.empty() && left.removed.empty(),
-                          "a rehearsal left the viewer something to apply");
+  if (!rehearse("a refused run", [&](city::wire::CoreState& trial) {
+        auto refused = spec;
+        refused.path.node_specs.clear();
+        for (std::size_t i = 0; i < first.value.generated_pole_ids.size(); ++i) {
+          refused.path.node_specs.push_back(pole_spec(i, first.value.generated_pole_ids[i]));
+        }
+        WIRE_TEST_EXPECT_PRESENCE(!trial.GenerateFromBackboneSpec(refused).ok,
+                                  "the same route was rehearsed twice and accepted");
+        return true;
+      })) {
+    return false;
+  }
+
+  // The viewer draws its routes through the rules, so that path is rehearsed
+  // on a state that already carries one.
+  city::wire::CoreState route_state;
+  auto route_spec = hv_poly3_req(route_state);
+  route_spec.path.polyline = {{0, 0, 0}, {30, 0, 0}};
+  route_spec.bundles.clear();
+  route_spec.pole_type_id = 2;
+  city::wire::RouteBundleVariationInput variation{};
+  variation.route_seed = 0x918;
+  variation.preferred_side_sign = -1;
+  variation.pole_type_id = 2;
+  variation.rules = {
+      {city::wire::kDefaultHighVoltageBundleTemplateId, 1, 1, 3, 9.2, 9.2, 0.2, 0.2},
+      {city::wire::kDefaultLowVoltageBundleTemplateId, 2, 4, 1, 7.0, 7.7, 0.12, 0.52}};
+  const auto varied = route_state.GenerateBackboneBundleVariation(route_spec, variation);
+  WIRE_TEST_EXPECT(varied.ok, varied.error);
+  route_state.take_visual_part_update();
+  const city::wire::ObjectId tip = varied.value.generation.generated_pole_ids.back();
+  const city::wire::Pole* tip_pole = route_state.view().poles().find(tip);
+  WIRE_TEST_EXPECT(tip_pole != nullptr, "tip pole missing");
+  const std::string route_indexes = index_signature(route_state);
+  const std::string route_caches = cache_signature(route_state);
+  std::string route_saved{};
+  WIRE_TEST_EXPECT(route_state.SerializeAuthoritative(&route_saved).ok, "save the route world");
+  city::wire::instrumentation::reset();
+  {
+    city::wire::CoreStateRehearsal rehearsal(route_state);
+    auto onward = route_spec;
+    onward.path.polyline = {tip_pole->world_transform.position, {30, 40, 0}};
+    onward.path.node_specs = {pole_spec(0, tip)};
+    const auto extended =
+        rehearsal.state().ExtendBackboneBundleVariation(varied.value.variation_id, onward);
+    WIRE_TEST_EXPECT(extended.ok, extended.error);
+    rehearsal.state().take_visual_part_update();
+  }
+  WIRE_TEST_EXPECT_DIFFERENTIAL(
+      city::wire::instrumentation::snapshot().index_rebuild_count == 0,
+      "a rehearsed route extension read the whole world's indexes back");
+  std::string route_saved_after{};
+  WIRE_TEST_EXPECT(route_state.SerializeAuthoritative(&route_saved_after).ok, "save the route world again");
+  WIRE_TEST_EXPECT_ORACLE(route_saved_after == route_saved,
+                          "a rehearsed route extension changed the world");
+  WIRE_TEST_EXPECT_ORACLE(index_signature(route_state) == route_indexes,
+                          "a rehearsed route extension changed the indexes");
+  WIRE_TEST_EXPECT_ORACLE(cache_signature(route_state) == route_caches,
+                          "a rehearsed route extension changed the derived caches");
   return true;
 }
 

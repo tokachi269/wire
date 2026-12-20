@@ -1767,6 +1767,7 @@ void pipeline::retire_untouched(route* route) {
         CoreState::add_unique_id(route->change_set.deleted_ids, attachment_id);
       }
     }
+    state_.record_index(&RelationIndex::attachments_by_span, span_id);
     state_.runtime_.relation_index.attachments_by_span.erase(span_id);
     CoreState::add_unique_id(route->change_set.deleted_ids, span_id);
   }
@@ -1783,7 +1784,9 @@ void pipeline::retire_untouched(route* route) {
     if (port == nullptr) {
       continue;
     }
+    state_.record_index(&RelationIndex::ports_by_pole, port->owner_pole_id);
     CoreState::index_remove(state_.runtime_.relation_index.ports_by_pole, port->owner_pole_id, port_id);
+    state_.record_index(&ConnectionIndex::spans_by_port, port_id);
     state_.runtime_.connection_index.spans_by_port.erase(port_id);
     state_.authoritative_.edit_state.ports.remove(port_id);
     CoreState::add_unique_id(route->change_set.deleted_ids, port_id);

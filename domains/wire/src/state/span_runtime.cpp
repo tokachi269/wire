@@ -71,29 +71,39 @@ const SpanRuntimeState* CoreState::find_span_runtime_state(ObjectId span_id) con
 }
 
 void CoreState::remove_span_from_indexes(const Span& span) {
+  record_index(&ConnectionIndex::spans_by_port, span.port_a_id);
+  record_index(&ConnectionIndex::spans_by_port, span.port_b_id);
   index_remove(runtime_.connection_index.spans_by_port, span.port_a_id, span.id);
   index_remove(runtime_.connection_index.spans_by_port, span.port_b_id, span.id);
   if (span.anchor_a_id != kInvalidObjectId) {
+    record_index(&ConnectionIndex::spans_by_anchor, span.anchor_a_id);
     index_remove(runtime_.connection_index.spans_by_anchor, span.anchor_a_id, span.id);
   }
   if (span.anchor_b_id != kInvalidObjectId) {
+    record_index(&ConnectionIndex::spans_by_anchor, span.anchor_b_id);
     index_remove(runtime_.connection_index.spans_by_anchor, span.anchor_b_id, span.id);
   }
   if (span.bundle_id != kInvalidObjectId) {
+    record_index(&RelationIndex::spans_by_bundle, span.bundle_id);
     index_remove(runtime_.relation_index.spans_by_bundle, span.bundle_id, span.id);
   }
 }
 
 void CoreState::add_span_to_index(const Span& span) {
+  record_index(&ConnectionIndex::spans_by_port, span.port_a_id);
+  record_index(&ConnectionIndex::spans_by_port, span.port_b_id);
   index_add(runtime_.connection_index.spans_by_port, span.port_a_id, span.id);
   index_add(runtime_.connection_index.spans_by_port, span.port_b_id, span.id);
   if (span.anchor_a_id != kInvalidObjectId) {
+    record_index(&ConnectionIndex::spans_by_anchor, span.anchor_a_id);
     index_add(runtime_.connection_index.spans_by_anchor, span.anchor_a_id, span.id);
   }
   if (span.anchor_b_id != kInvalidObjectId) {
+    record_index(&ConnectionIndex::spans_by_anchor, span.anchor_b_id);
     index_add(runtime_.connection_index.spans_by_anchor, span.anchor_b_id, span.id);
   }
   if (span.bundle_id != kInvalidObjectId) {
+    record_index(&RelationIndex::spans_by_bundle, span.bundle_id);
     index_add(runtime_.relation_index.spans_by_bundle, span.bundle_id, span.id);
   }
 }
@@ -409,10 +419,12 @@ CoreState CoreState::lend_derived_state() {
   trial.runtime_.backbone_index = std::move(runtime_.backbone_index);
   trial.runtime_.cache_state = std::move(runtime_.cache_state);
   trial.runtime_.visual_part_update = std::move(runtime_.visual_part_update);
-  // A rehearsal's record of what to put back follows the caches it covers.
+  // A rehearsal's record of what to put back follows what it covers.
   trial.rehearsing_ = rehearsing_;
   trial.cache_rollback_ = std::move(cache_rollback_);
   cache_rollback_.reset();
+  trial.index_rollback_ = std::move(index_rollback_);
+  index_rollback_.reset();
   // This is the only copy of the world an edit makes, so its cost is left where
   // the generation timing can report it.
   trial.debug_.last_generation_timing.state_copy_ms =
@@ -434,14 +446,24 @@ void CoreState::take_derived_state_back(CoreState& trial, bool trial_drew_an_edi
     return;
   }
   // The trial worked the world it was lent, so the indexes follow what it tried
-  // rather than what stands here.
+  // rather than what stands here: either it kept what it overwrote, or they are
+  // read back out of this state.
+  if (trial.undo_index_rollback()) {
+    runtime_.connection_index = std::move(trial.runtime_.connection_index);
+    runtime_.relation_index = std::move(trial.runtime_.relation_index);
+    runtime_.backbone_index = std::move(trial.runtime_.backbone_index);
+    if (rehearsing_) begin_index_rollback();
+    return;
+  }
   rebuild_indexes();
+  if (rehearsing_) begin_index_rollback();
 }
 
 CoreStateRehearsal::CoreStateRehearsal(CoreState& owner)
     : owner_(owner), trial_(owner.lend_derived_state()) {
   trial_.rehearsing_ = true;
   trial_.begin_cache_rollback();
+  trial_.begin_index_rollback();
 }
 
 CoreStateRehearsal::~CoreStateRehearsal() {
@@ -452,11 +474,35 @@ CoreStateRehearsal::~CoreStateRehearsal() {
 void CoreState::publish_trial_state(CoreState& trial) {
   cache_rollback_ = std::move(trial.cache_rollback_);
   trial.cache_rollback_.reset();
+  index_rollback_ = std::move(trial.index_rollback_);
+  trial.index_rollback_.reset();
   identity_ = std::move(trial.identity_);
   authoritative_ = std::move(trial.authoritative_);
   runtime_ = std::move(trial.runtime_);
   session_ = std::move(trial.session_);
   debug_ = std::move(trial.debug_);
+}
+
+void CoreState::begin_index_rollback() {
+  if (index_rollback_.has_value()) {
+    return;
+  }
+  index_rollback_.emplace();
+}
+
+bool CoreState::undo_index_rollback() {
+  if (!index_rollback_.has_value()) {
+    return false;
+  }
+  IndexRollback record = std::move(*index_rollback_);
+  index_rollback_.reset();
+  if (record.broken) {
+    return false;
+  }
+  for (auto step = record.steps.rbegin(); step != record.steps.rend(); ++step) {
+    (*step)(runtime_.relation_index, runtime_.connection_index, runtime_.backbone_index);
+  }
+  return true;
 }
 
 void CoreState::begin_cache_rollback() {

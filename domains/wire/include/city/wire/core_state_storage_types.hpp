@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -83,6 +84,17 @@ struct CacheRollback {
   // Undone newest first, so overlapping writes put back what each one found.
   std::vector<VisualPartStep> visual_parts{};
   std::vector<ModelStep> models{};
+};
+
+// What the indexes held before a trial wrote to them. A trial that is thrown
+// away puts back what it wrote, which costs what the edit touched rather than
+// a reading of the whole world.
+struct IndexRollback {
+  using PutBack = std::function<void(RelationIndex&, ConnectionIndex&, BackboneIndex&)>;
+  // A wholesale rebuild during the trial leaves the steps no longer complete.
+  bool broken = false;
+  // Undone newest first, so overlapping writes put back what each one found.
+  std::vector<PutBack> steps{};
 };
 
 // What one undo step puts back: the state, and the per span derived data that

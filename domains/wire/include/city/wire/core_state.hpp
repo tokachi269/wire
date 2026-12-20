@@ -19,6 +19,17 @@ namespace state_internal {
 struct OverrideResolutionService;
 struct EndpointRefreshService;
 struct TemplateMutationService;
+// Picks the index a recorded step belongs to, so a step can name its table by
+// a member pointer and still find it after the state has been handed on.
+inline RelationIndex& index_for(RelationIndex*, RelationIndex& relations, ConnectionIndex&, BackboneIndex&) {
+  return relations;
+}
+inline ConnectionIndex& index_for(ConnectionIndex*, RelationIndex&, ConnectionIndex& connections, BackboneIndex&) {
+  return connections;
+}
+inline BackboneIndex& index_for(BackboneIndex*, RelationIndex&, ConnectionIndex&, BackboneIndex& backbone) {
+  return backbone;
+}
 }
 namespace generation::backbone {
 class pipeline;
@@ -210,6 +221,15 @@ private:
   void cache_visual_curve_parts(VisualCurvePartCache visual_curves);
   void cache_visual_model_instances(VisualModelInstanceCache model_instances);
 
+  // Starts keeping what the indexes held, so a trial that is thrown away does
+  // not have to read them back out of the world.
+  void begin_index_rollback();
+  // Puts back everything recorded since. False when the record cannot stand in
+  // for a rebuild, which is what a wholesale rebuild during the trial leaves.
+  [[nodiscard]] bool undo_index_rollback();
+  // Keeps what one index holds under this key, before it is written.
+  template <typename Index, typename Map>
+  void record_index(Map Index::* which, const typename Map::key_type& key);
   // Starts keeping what a rejected edit would have to put back, so the caches
   // can be handed to a trial instead of copied.
   void begin_cache_rollback();
@@ -367,6 +387,7 @@ private:
   CoreStateSessionStorage session_{};
   CoreStateDebugStorage debug_{};
   std::optional<CacheRollback> cache_rollback_{};
+  std::optional<IndexRollback> index_rollback_{};
   // A rehearsal keeps what it would have to put back until it has read what it
   // drew, so a run that succeeds does not drop the record.
   bool rehearsing_ = false;
@@ -384,6 +405,32 @@ private:
   void record_model_instances(const std::unordered_set<ObjectId>& pole_ids);
   friend class CoreStateRehearsal;
 };
+
+template <typename Index, typename Map>
+void CoreState::record_index(Map Index::* which, const typename Map::key_type& key) {
+  if (!index_rollback_.has_value() || index_rollback_->broken) {
+    return;
+  }
+  Map& live = state_internal::index_for(static_cast<Index*>(nullptr), runtime_.relation_index,
+                                        runtime_.connection_index, runtime_.backbone_index)
+                  .*which;
+  const auto found = live.find(key);
+  if (found == live.end()) {
+    index_rollback_->steps.push_back(
+        [which, key](RelationIndex& relations, ConnectionIndex& connections, BackboneIndex& backbone) {
+          (state_internal::index_for(static_cast<Index*>(nullptr), relations, connections, backbone)
+               .*which)
+              .erase(key);
+        });
+    return;
+  }
+  index_rollback_->steps.push_back(
+      [which, key, kept = found->second](RelationIndex& relations, ConnectionIndex& connections,
+                                         BackboneIndex& backbone) {
+        (state_internal::index_for(static_cast<Index*>(nullptr), relations, connections, backbone)
+             .*which)[key] = kept;
+      });
+}
 
 // A run that is always thrown away. The world is copied once and the derived
 // caches are borrowed, so a rehearsal costs what it drew, not what stands.

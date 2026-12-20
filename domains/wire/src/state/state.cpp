@@ -348,6 +348,7 @@ EditResult<ObjectId> CoreState::AddPort(ObjectId owner_pole_id, const Vec3d& wor
   apply_port_position_mode(port, PortPositionMode::kAuto, PortPlacementSourceKind::kGenerated);
   authoritative_.edit_state.ports.insert(port);
   if (owner_pole_id != kInvalidObjectId) {
+    record_index(&RelationIndex::ports_by_pole, owner_pole_id);
     index_add(runtime_.relation_index.ports_by_pole, owner_pole_id, port.id);
   }
 
@@ -378,6 +379,7 @@ EditResult<ObjectId> CoreState::AddAnchor(ObjectId owner_pole_id, const Vec3d& w
   anchor.support_strength = support_strength;
   authoritative_.edit_state.anchors.insert(anchor);
   if (owner_pole_id != kInvalidObjectId) {
+    record_index(&RelationIndex::anchors_by_pole, owner_pole_id);
     index_add(runtime_.relation_index.anchors_by_pole, owner_pole_id, anchor.id);
   }
 
@@ -527,6 +529,7 @@ EditResult<ObjectId> CoreState::AddAttachment(ObjectId span_id, double t, Attach
   attachment.kind = kind;
   attachment.display_offset_m = display_offset_m;
   authoritative_.edit_state.attachments.insert(attachment);
+  record_index(&RelationIndex::attachments_by_span, span_id);
   index_add(runtime_.relation_index.attachments_by_span, span_id, attachment.id);
   touch_span(span_id, true);
 
@@ -1413,19 +1416,23 @@ EditResult<ObjectId> CoreState::DeletePole(ObjectId pole_id) {
   }
 
   for (ObjectId port_id : owned_ports) {
+    record_index(&ConnectionIndex::spans_by_port, port_id);
     runtime_.connection_index.spans_by_port.erase(port_id);
     if (authoritative_.edit_state.ports.remove(port_id)) {
       add_unique_id(result.change_set.deleted_ids, port_id);
     }
   }
+  record_index(&RelationIndex::ports_by_pole, pole_id);
   runtime_.relation_index.ports_by_pole.erase(pole_id);
 
   for (ObjectId anchor_id : owned_anchors) {
+    record_index(&ConnectionIndex::spans_by_anchor, anchor_id);
     runtime_.connection_index.spans_by_anchor.erase(anchor_id);
     if (authoritative_.edit_state.anchors.remove(anchor_id)) {
       add_unique_id(result.change_set.deleted_ids, anchor_id);
     }
   }
+  record_index(&RelationIndex::anchors_by_pole, pole_id);
   runtime_.relation_index.anchors_by_pole.erase(pole_id);
 
   authoritative_.override_state.pole_orientation_by_pole.erase(pole_id);
@@ -1475,6 +1482,7 @@ EditResult<ObjectId> CoreState::DeleteSpan(ObjectId span_id) {
     authoritative_.edit_state.attachments.remove(attachment_id);
     add_unique_id(result.change_set.deleted_ids, attachment_id);
   }
+  record_index(&RelationIndex::attachments_by_span, span_id);
   runtime_.relation_index.attachments_by_span.erase(span_id);
 
   EditResult<bool> refreshed = refresh_model_instances_for_poles(affected_poles);
@@ -2522,6 +2530,7 @@ EditResult<bool> CoreState::ensure_default_endpoint_attachments_for_span(ObjectI
       }
       const ObjectId old_attachment_id = existing->id;
       authoritative_.edit_state.attachments.remove(old_attachment_id);
+      record_index(&RelationIndex::attachments_by_span, span_id);
       index_remove(runtime_.relation_index.attachments_by_span, span_id, old_attachment_id);
       attachment_slot = kInvalidObjectId;
       touch_span(span_id, true);

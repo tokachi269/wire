@@ -3504,19 +3504,29 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
       for (std::size_t row_id : active_rows) {
         int selected_existing_level = -1;
         int selected_existing_group_id = -1;
+        bool selected_is_merged = false;
         for (const saved_row_support& saved : existing_rows.value) {
           if (!row_matches_saved(row_id, saved)) {
             continue;
           }
-          if (selected_existing_level >= 0 &&
-              (selected_existing_level != saved.support_level ||
-               selected_existing_group_id != saved.support_group_id)) {
-            out.error =
-                "backbone unsupported: selected row support assignment is ambiguous";
-            return out;
+          if (selected_existing_level >= 0) {
+            // 合流してきた行は、この経路自身の保存済み判断を上書きしない。
+            if (selected_is_merged != saved.merged_anchor) {
+              if (!selected_is_merged) {
+                continue;
+              }
+            } else if (selected_existing_level != saved.support_level ||
+                       selected_existing_group_id != saved.support_group_id) {
+              out.error =
+                  "backbone unsupported: selected row support assignment is ambiguous";
+              return out;
+            } else {
+              continue;
+            }
           }
           selected_existing_level = saved.support_level;
           selected_existing_group_id = saved.support_group_id;
+          selected_is_merged = saved.merged_anchor;
         }
         std::size_t support_level = 0;
         if (selected_existing_level >= 0) {

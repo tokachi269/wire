@@ -601,6 +601,7 @@ EditResult<bool> CoreState::reverse_backbone_row_lanes(
     const Span before = *span;
     remove_span_from_indexes(before);
     (replace_port_a[lane] ? span->port_a_id : span->port_b_id) = new_port_id;
+    record_span_caches(span_id);
     auto rule_it = runtime_.cache_state.span_layout_cache.records_by_span.find(span_id);
     if (rule_endpoint[lane] == 0) {
       rule_it->second.rule->start.port_id = new_port_id;

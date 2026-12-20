@@ -226,6 +226,13 @@ private:
   std::string error_{};
 };
 
+// Writing never puts a key in the stream: it is the reader's error text. The
+// item key is left empty so a save does not build one per field.
+const std::string& no_key() {
+  static const std::string empty{};
+  return empty;
+}
+
 std::string child(const std::string& prefix, std::string_view field) {
   return prefix + "." + std::string(field);
 }
@@ -447,7 +454,7 @@ void write_object_store(StateWriter& writer, const std::string& prefix, const Ob
   writer.value(child(prefix, "count"), ordered.size());
   for (const T* value : ordered) writer.record_id(value->id);
   for (const T* value : ordered) {
-    write(writer, indexed(prefix, value->id), *value);
+    write(writer, no_key(), *value);
   }
 }
 
@@ -602,7 +609,7 @@ void write_id_vector(StateWriter& writer, const std::string& prefix, const std::
   writer.value(child(prefix, "count"), ordered.size());
   for (const T* value : ordered) writer.record_id(id(*value));
   for (const T* value : ordered) {
-    write(writer, indexed(prefix, id(*value)), *value);
+    write(writer, no_key(), *value);
   }
 }
 
@@ -614,7 +621,7 @@ void write_ordered_vector(StateWriter& writer, const std::string& prefix, const 
   for (const T& value : values) ordered.push_back(&value);
   std::sort(ordered.begin(), ordered.end(), [&](const T* a, const T* b) { return less(*a, *b); });
   writer.value(child(prefix, "count"), ordered.size());
-  for (std::size_t i = 0; i < ordered.size(); ++i) write(writer, indexed(prefix, i), *ordered[i]);
+  for (std::size_t i = 0; i < ordered.size(); ++i) write(writer, no_key(), *ordered[i]);
 }
 
 template <typename FieldArchive>
@@ -1007,7 +1014,7 @@ void write_map(StateWriter& writer, const std::string& prefix, const std::unorde
   writer.value(child(prefix, "count"), keys.size());
   for (K key : keys) writer.record_id(static_cast<std::uint64_t>(key));
   for (K key : keys) {
-    write(writer, indexed(prefix, key), values.at(key));
+    write(writer, no_key(), values.at(key));
   }
 }
 

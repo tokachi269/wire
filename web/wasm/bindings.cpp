@@ -1080,6 +1080,78 @@ public:
     return packed_list(count);
   }
 
+  static ObjectId object_id_of(const std::string& text) {
+    return text.empty() || text == "0" ? city::wire::kInvalidObjectId
+                                       : static_cast<ObjectId>(std::stoull(text));
+  }
+
+  void append_port(const city::wire::Port& port) {
+    append_text(std::to_string(port.id));
+    append_text(std::to_string(port.owner_pole_id));
+    list_fields_.push_back(port.world_position.x);
+    list_fields_.push_back(port.world_position.y);
+    list_fields_.push_back(port.world_position.z);
+    list_fields_.push_back(static_cast<double>(port.category));
+    list_fields_.push_back(static_cast<double>(port.template_layer));
+  }
+
+  [[nodiscard]] val ports_of_pole(const std::string& pole_id_text) {
+    list_fields_.clear();
+    list_text_.clear();
+    std::size_t count = 0;
+    const CoreView view(*state_);
+    const auto owned = view.relation_index().ports_by_pole.find(object_id_of(pole_id_text));
+    if (owned != view.relation_index().ports_by_pole.end()) {
+      for (const ObjectId port_id : owned->second) {
+        const auto* port = view.ports().find(port_id);
+        if (port == nullptr) continue;
+        append_port(*port);
+        ++count;
+      }
+    }
+    return packed_list(count);
+  }
+
+  [[nodiscard]] val unowned_ports() {
+    list_fields_.clear();
+    list_text_.clear();
+    std::size_t count = 0;
+    const CoreView view(*state_);
+    for (const city::wire::Port& port : view.ports().items()) {
+      if (view.poles().find(port.owner_pole_id) != nullptr) continue;
+      append_port(port);
+      ++count;
+    }
+    return packed_list(count);
+  }
+
+  [[nodiscard]] val spans_of_pole(const std::string& pole_id_text) {
+    list_fields_.clear();
+    list_text_.clear();
+    std::size_t count = 0;
+    const CoreView view(*state_);
+    const auto owned = view.relation_index().ports_by_pole.find(object_id_of(pole_id_text));
+    if (owned == view.relation_index().ports_by_pole.end()) return packed_list(count);
+    std::vector<ObjectId> span_ids;
+    for (const ObjectId port_id : owned->second) {
+      const auto spans_it = view.connection_index().spans_by_port.find(port_id);
+      if (spans_it == view.connection_index().spans_by_port.end()) continue;
+      span_ids.insert(span_ids.end(), spans_it->second.begin(), spans_it->second.end());
+    }
+    std::sort(span_ids.begin(), span_ids.end());
+    span_ids.erase(std::unique(span_ids.begin(), span_ids.end()), span_ids.end());
+    for (const ObjectId span_id : span_ids) {
+      const auto* span = view.spans().find(span_id);
+      if (span == nullptr) continue;
+      append_text(std::to_string(span->id));
+      append_text(std::to_string(span->port_a_id));
+      append_text(std::to_string(span->port_b_id));
+      append_text(std::to_string(span->bundle_id));
+      ++count;
+    }
+    return packed_list(count);
+  }
+
   [[nodiscard]] val port(std::size_t index) const {
     const auto* port = CoreView(*state_).ports().at_index(index);
     if (port == nullptr) {
@@ -1120,6 +1192,12 @@ public:
     if (span == nullptr) {
       throw std::out_of_range("span index is out of range");
     }
+    return span_value(*span);
+  }
+
+  [[nodiscard]] val span_by_id(const std::string& span_id_text) const {
+    const auto* span = CoreView(*state_).spans().find(object_id_of(span_id_text));
+    if (span == nullptr) return val::null();
     return span_value(*span);
   }
 
@@ -2777,6 +2855,10 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("visualSceneUpdate", &WireState::visual_scene_update)
       .function("poles", &WireState::poles)
       .function("ports", &WireState::ports)
+      .function("portsOfPole", &WireState::ports_of_pole)
+      .function("unownedPorts", &WireState::unowned_ports)
+      .function("spansOfPole", &WireState::spans_of_pole)
+      .function("spanById", &WireState::span_by_id)
       .function("spans", &WireState::spans)
       .function("supportNodes", &WireState::support_nodes)
       .function("backboneEdges", &WireState::backbone_edges)

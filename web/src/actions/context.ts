@@ -63,8 +63,6 @@ export class ViewerActionContext {
       parts: scene.parts,
       models: scene.models,
       poles: scene.poles,
-      ports: scene.ports,
-      spans: scene.spans,
       supportNodes: scene.supportNodes,
       backboneEdges: scene.backboneEdges,
       generationMs: scene.lastGenerationTiming?.totalMs ?? current.generationMs,

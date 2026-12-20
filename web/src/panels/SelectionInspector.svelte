@@ -34,7 +34,7 @@
         Clear orientation override
       </button>
     {:else if snapshot.selection.kind === "span"}
-      {@const span = snapshot.spans.find((item) => item.id === snapshot.selection?.id)}
+      {@const span = actions.spanById(snapshot.selection.id)}
       {#if span}<span>ports {span.portAId} -&gt; {span.portBId}</span>{/if}
       <button class="secondary" onclick={() => actions.clearSelectedOverride("socketA")}>Clear socket A</button>
       <button class="secondary" onclick={() => actions.clearSelectedOverride("socketB")}>Clear socket B</button>

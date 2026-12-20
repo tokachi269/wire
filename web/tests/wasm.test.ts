@@ -1668,6 +1668,8 @@ describe("wire wasm smoke", () => {
     expect(before.configureModelAssemblies(beforeBootstrap).ok).toBe(true);
     expect(before.generate(SUPPORT_DETAIL_SCENE_POINTS, [101, 102], 0, 1, [3, 1], 0, 8, []).ok).toBe(true);
     const source = before.scene();
+    const sourcePorts = before.allPorts();
+    const sourceSpans = before.allSpans();
     const saved = savedBytes(before);
     const afterBootstrap = modelBootstrap();
     const afterPart = afterBootstrap.assemblies.find((entry) => entry.id === 9905)!.parts[0];
@@ -1678,8 +1680,8 @@ describe("wire wasm smoke", () => {
     expect(loaded.ok, loaded.error).toBe(true);
     const scene = restored.scene();
     expect(scene.models.some((model) => model.modelKey === "retired_decoration_part")).toBe(false);
-    expect(scene.ports).toEqual(source.ports);
-    expect(scene.spans).toEqual(source.spans);
+    expect(restored.allPorts()).toEqual(sourcePorts);
+    expect(restored.allSpans()).toEqual(sourceSpans);
     expect(scene.models.filter((model) => !model.stableKey.startsWith("pole-decoration:")))
       .toEqual(source.models.filter((model) => !model.stableKey.startsWith("pole-decoration:")));
     const decorations = scene.models.filter((model) => model.stableKey.startsWith("pole-decoration:"));

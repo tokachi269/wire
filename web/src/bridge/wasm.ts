@@ -151,7 +151,11 @@ export interface WireStateHandle {
   lastGenerationTiming(): GenerationTiming;
   poles(): PackedList;
   ports(): PackedList;
+  portsOfPole(poleId: string): PackedList;
+  unownedPorts(): PackedList;
   spans(): PackedList;
+  spansOfPole(poleId: string): PackedList;
+  spanById(spanId: string): SpanInfo | null;
   supportNodes(): PackedList;
   backboneEdges(): PackedList;
   visualScene(): PackedVisualScene;

@@ -336,8 +336,6 @@ describe("viewer actions", () => {
       ],
       models: [],
       poles: [],
-      ports: [],
-      spans: [],
       supportNodes: [],
       backboneEdges: []
     };
@@ -611,12 +609,13 @@ function actionBridge(overrides: BridgeOverrides = {}): WireBridge {
     parts: [],
     models: [],
     poles: [],
-    ports: [],
-    spans: [],
     supportNodes: [],
     backboneEdges: []
   };
   const bridge = {
+    spanById: (spanId: string) => ({
+      id: spanId, portAId: "0", portBId: "0", bundleId: "501"
+    }),
     bundleTemplates: () => [bundleTemplate],
     cableTemplates: () => [cableTemplate],
     poleTemplates: () => [poleTemplate],
@@ -1037,14 +1036,12 @@ describe("viewport tool routing", () => {
       return { ok: true, error: "" };
     });
     const store = new ViewerStore();
-    store.update((snapshot) => ({
-      ...snapshot,
-      spans: [
-        { id: "201", portAId: "101", portBId: "102", bundleId: "301" },
-        { id: "203", portAId: "105", portBId: "106", bundleId: "302" }
-      ]
-    }));
+    const spans = [
+      { id: "201", portAId: "101", portBId: "102", bundleId: "301" },
+      { id: "203", portAId: "105", portBId: "106", bundleId: "302" }
+    ];
     const actions = new ViewerActions(actionBridge({
+      spanById: (spanId: string) => spans.find((span) => span.id === spanId) ?? null,
       backboneBundleVariationForBundle,
       backboneBundleVariation,
       applyBackboneBundleVariation
@@ -1089,8 +1086,7 @@ describe("viewport tool routing", () => {
     store.update((snapshot) => ({
       ...snapshot,
       selectedRouteVariation: { ...descriptor, variationId: "previous-route" },
-      selectedRouteVariationControls: { density: 2, heightSpread: 0.5, lateralSpread: 0.5 },
-      spans: [{ id: "205", portAId: "109", portBId: "110", bundleId: "501" }]
+      selectedRouteVariationControls: { density: 2, heightSpread: 0.5, lateralSpread: 0.5 }
     }));
     const actions = new ViewerActions(actionBridge({
       backboneBundleVariationForBundle: () => descriptor,
@@ -1131,19 +1127,11 @@ describe("viewport tool routing", () => {
       return { ok: true, error: "" };
     });
     const store = new ViewerStore();
-    store.update((snapshot) => ({
-      ...snapshot,
-      spans: [
-        { id: "207", portAId: "113", portBId: "114", bundleId: "801" },
-        { id: "208", portAId: "115", portBId: "116", bundleId: "802" }
-      ]
-    }));
     const actions = new ViewerActions(actionBridge({
       backboneBundleVariationForBundle: () => ({ ...descriptor, rules: appliedRules }),
       backboneBundleVariation: () => ({ ...descriptor, rules: appliedRules }),
       scene: () => ({
-        parts: [], models: [], poles: [], ports: [], supportNodes: [], backboneEdges: [],
-        spans: current(store).spans
+        parts: [], models: [], poles: [], supportNodes: [], backboneEdges: []
       }),
       applyBackboneBundleVariation
     }), store);

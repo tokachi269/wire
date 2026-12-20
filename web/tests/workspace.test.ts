@@ -32,7 +32,7 @@ describe("workspace persistence", () => {
     firstActions.addPathPoint([0, 0, 0]);
     firstActions.addPathPoint([20, 0, 0]);
     firstActions.generatePath();
-    expect(firstBridge.scene().spans.length).toBeGreaterThan(0);
+    expect(firstBridge.allSpans().length).toBeGreaterThan(0);
     await firstActions.flushWorkspaceCache();
     firstActions.dispose();
     firstBridge.dispose();
@@ -45,8 +45,8 @@ describe("workspace persistence", () => {
 
     expect(restoredBridge.geometrySettings().sagFactor)
       .toBeCloseTo(factorySagFactor + 0.015, 8);
-    expect(restoredBridge.scene().spans.length).toBeGreaterThan(0);
-    const restoredSpan = restoredBridge.scene().spans[0];
+    expect(restoredBridge.allSpans().length).toBeGreaterThan(0);
+    const restoredSpan = restoredBridge.allSpans()[0];
     restoredActions.select("span", restoredSpan.id);
     expect(current(restoredStore).selectedRouteVariation).toMatchObject({
       found: true,
@@ -68,7 +68,7 @@ describe("workspace persistence", () => {
     await restoredActions.resetWorkspace();
     expect(restoredBridge.geometrySettings().sagFactor)
       .toBeCloseTo(factorySagFactor, 8);
-    expect(restoredBridge.scene().spans).toEqual([]);
+    expect(restoredBridge.allSpans()).toEqual([]);
     expect(current(restoredStore)).toEqual(expect.objectContaining({
       cameraFov: 48,
       showLeftPanel: false,

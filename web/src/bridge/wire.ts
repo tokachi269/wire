@@ -59,8 +59,6 @@ export interface SceneData {
   parts: VisualPartData[];
   models: VisualModelInstanceInfo[];
   poles: PoleInfo[];
-  ports: PortInfo[];
-  spans: SpanInfo[];
   supportNodes: SupportNodeInfo[];
   backboneEdges: BackboneEdgeInfo[];
   lastGenerationTiming?: GenerationTiming | null;
@@ -501,6 +499,43 @@ export class WireBridge {
     return value;
   }
 
+  // Nothing draws ports or spans, so the whole world's worth of them is not
+  // handed over per edit; the panels that list them ask pole by pole.
+  private readonly portsByPole = new Map<string, PortInfo[]>();
+  private readonly spansByPole = new Map<string, SpanInfo[]>();
+
+  portsOfPole(poleId: string): PortInfo[] {
+    const held = this.portsByPole.get(poleId);
+    if (held !== undefined) return held;
+    const ports = decodePorts(this.state.portsOfPole(poleId));
+    this.portsByPole.set(poleId, ports);
+    return ports;
+  }
+
+  spansOfPole(poleId: string): SpanInfo[] {
+    const held = this.spansByPole.get(poleId);
+    if (held !== undefined) return held;
+    const spans = decodeSpans(this.state.spansOfPole(poleId));
+    this.spansByPole.set(poleId, spans);
+    return spans;
+  }
+
+  spanById(spanId: string): SpanInfo | null {
+    return this.state.spanById(spanId);
+  }
+
+  unownedPorts(): PortInfo[] {
+    return decodePorts(this.state.unownedPorts());
+  }
+
+  allPorts(): PortInfo[] {
+    return decodePorts(this.state.ports());
+  }
+
+  allSpans(): SpanInfo[] {
+    return decodeSpans(this.state.spans());
+  }
+
   private dropWorldPart(partKey: string): void {
     const held = this.worldParts.get(partKey);
     if (held === undefined) return;
@@ -605,20 +640,18 @@ export class WireBridge {
     // One call per list: an item accessor rebuilds the list it reads from, so
     // item by item grew with the square of the world.
     const poles = this.decodedList("poles", this.state.poles(), decodePoles);
-    const ports = this.decodedList("ports", this.state.ports(), decodePorts);
-    const spans = this.decodedList("spans", this.state.spans(), decodeSpans);
     const supportNodes =
       this.decodedList("supportNodes", this.state.supportNodes(), decodeSupportNodes);
     const backboneEdges =
       this.decodedList("backboneEdges", this.state.backboneEdges(), decodeBackboneEdges);
+    this.portsByPole.clear();
+    this.spansByPole.clear();
     const timing = this.state.lastGenerationTiming();
     const lastGenerationTiming = timing.totalMs > 0 ? timing : null;
     return {
       parts: this.scenePartList,
       models: this.sceneModelList,
       poles,
-      ports,
-      spans,
       supportNodes,
       backboneEdges,
       lastGenerationTiming

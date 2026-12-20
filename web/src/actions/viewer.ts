@@ -7,7 +7,9 @@ import type {
   LayoutSettings,
   PathPickInfo,
   PoleTemplateInfo,
+  PortInfo,
   RouteVariationControls,
+  SpanInfo,
   SceneContentSyncStats,
   VariationSettings,
   VisualSettings
@@ -165,6 +167,22 @@ export class ViewerActions {
 
   select(kind: SelectionKind, id: string): void {
     this.selection.select(kind, id);
+  }
+
+  portsOfPole(poleId: string): PortInfo[] {
+    return this.ctx.bridge.portsOfPole(poleId);
+  }
+
+  spansOfPole(poleId: string): SpanInfo[] {
+    return this.ctx.bridge.spansOfPole(poleId);
+  }
+
+  unownedPorts(): PortInfo[] {
+    return this.ctx.bridge.unownedPorts();
+  }
+
+  spanById(spanId: string): SpanInfo | null {
+    return this.ctx.bridge.spanById(spanId);
   }
 
   clearSelection(): void {

@@ -9,8 +9,6 @@ import type {
   LayoutSettings,
   PoleInfo,
   PoleTemplateInfo,
-  PortInfo,
-  SpanInfo,
   SupportNodeInfo,
   VisualModelInstanceInfo,
   VisualPartInfo,
@@ -60,8 +58,6 @@ export interface ViewerSnapshot {
   parts: VisualPart[];
   models: VisualModelInstanceInfo[];
   poles: PoleInfo[];
-  ports: PortInfo[];
-  spans: SpanInfo[];
   supportNodes: SupportNodeInfo[];
   backboneEdges: BackboneEdgeInfo[];
   error: string;
@@ -144,8 +140,6 @@ export function createViewerSnapshot(): ViewerSnapshot {
     parts: [],
     models: [],
     poles: [],
-    ports: [],
-    spans: [],
     supportNodes: [],
     backboneEdges: [],
     error: "",

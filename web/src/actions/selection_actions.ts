@@ -17,10 +17,8 @@ export class SelectionActions {
   constructor(private readonly ctx: ViewerActionContext) {}
 
   select(kind: SelectionKind, id: string): void {
-    const span = kind === "span"
-      ? this.ctx.readSnapshot().spans.find((item) => item.id === id)
-      : undefined;
-    const variation = span === undefined
+    const span = kind === "span" ? this.ctx.bridge.spanById(id) : null;
+    const variation = span === null
       ? null
       : this.ctx.bridge.backboneBundleVariationForBundle(span.bundleId);
     const selectedVariation = variation?.ok && variation.found ? variation : null;

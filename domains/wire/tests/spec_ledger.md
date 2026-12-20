@@ -625,6 +625,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C906 | Behavior | Invariant | 手動指定した低圧・通信の縦配置を守り、生成・再読込・金具の定義更新・割当変更後も線の断面中心が実際の金具の取付口に一致する | `oracle` `differential` `presence` | 支持物の共有による高さの平均化、横への移動、復元時の線と金具の分離を検出する |
 | C907 | Behavior | Invariant | 触れた電柱だけモデルを作り直しても、保持しているモデルインスタンスが全電柱を派生し直した結果と一致する。経路追加・分岐・移動・傾き・Span削除・Pole削除・退役のいずれの後でも一致し、離れた電柱のモデルは書き換わらない | `derived_equality` `differential` `presence` | 範囲外の電柱に古いモデルが残る、または範囲の取り違えでモデルが消える回帰を検出する |
 | C908 | Behavior | Invariant | 1回の設置が読む行バインディング数が、経路の長さに関係なく同じであること | `oracle` `presence` | 設置のたびに重くなる回帰（派生範囲が世界全体へ広がる変更）を検出する |
+| C919 | Behavior | Invariant | 1回の編集が丸ごと読む保存済みレコードの件数が、経路の長さに関係なく同じであること | `oracle` `presence` | 編集のたびに世界ぜんぶを走査する経路が戻る回帰を検出する |
 | C909 | Behavior | Invariant | 触れた範囲だけ描き直しても、保持しているvisual curve partが全Spanを描き直した結果と一致する。分岐・移動・傾き・Span削除のいずれの後でも一致し、離れた電柱のpartは描き直されない | `derived_equality` `differential` `presence` | 範囲外に古いpartが残る、または範囲の取り違えでpartが消える回帰を検出する |
 | C910 | Behavior | Invariant | 却下された編集が派生キャッシュと索引を一切変えない。layout・curve・bounds・visual・render・visual part・モデルインスタンス・support groupが元のままで、索引3つを作り直した結果が編集で積み上げたものと一致する | `oracle` `presence` `derived_equality` | 試行コピーをやめた分の巻き戻し漏れと、索引の作り直し漏れを検出する |
 | C911 | Behavior | Invariant | undoが、取っておいた時点のauthoritativeと派生出力の両方へ正確に戻る。取っていない分まで戻ろうとすると拒否され状態は変わらない。状態の複製は履歴を持たない。試行状態を丸ごと受け取る経路でも履歴は残る | `oracle` `presence` `derived_equality` | テキスト化をやめた履歴が、戻り先を取り違える回帰を検出する |

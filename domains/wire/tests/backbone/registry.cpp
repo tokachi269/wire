@@ -1486,6 +1486,9 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C908_placement_cost_does_not_follow_the_world_size",
                          "One placement reads the same number of row bindings however long the route is",
                          "Invariant", false, C908_placement_cost_does_not_follow_the_world_size);
+  test_registry::AddTest(tests, "C919_an_edit_reads_no_more_of_the_world_as_it_grows",
+                         "One edit walks the same number of kept records however long the route is",
+                         "Invariant", false, C919_an_edit_reads_no_more_of_the_world_as_it_grows);
   test_registry::AddTest(tests, "C909_kept_visual_parts_match_a_full_rebuild",
                          "Visual curve parts kept across edits say what drawing every span would say",
                          "Invariant", false, C909_kept_visual_parts_match_a_full_rebuild);

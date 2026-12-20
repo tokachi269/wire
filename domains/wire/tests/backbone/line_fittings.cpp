@@ -981,4 +981,61 @@ bool C908_placement_cost_does_not_follow_the_world_size() {
   return true;
 }
 
+bool C919_an_edit_reads_no_more_of_the_world_as_it_grows() {
+  CoreState state;
+  auto seed = hv_poly3_req(state);
+  seed.path.polyline = {{0, 0, 0}, {30, 0, 0}};
+  helpers::add_backbone_bundle(seed, BundleKind::kLowVoltage);
+  WIRE_TEST_EXPECT(install_full_fittings(state, seed.pole_type_id), "install fittings");
+
+  double x = 0.0;
+  ObjectId tail = kInvalidObjectId;
+  const auto extend = [&]() -> std::string {
+    auto step = seed;
+    step.path.polyline = {{x, 0, 0}, {x + 30, 0, 0}};
+    step.path.node_specs.clear();
+    if (tail != kInvalidObjectId) {
+      step.path.node_specs.push_back(pole_spec(0, tail));
+    }
+    const auto placed = state.GenerateFromBackboneSpec(step);
+    if (!placed.ok) return placed.error;
+    if (placed.value.generated_pole_ids.empty()) return "a step placed no pole";
+    tail = placed.value.generated_pole_ids.back();
+    x += 30.0;
+    return {};
+  };
+
+  // What one edit reads of the saved graph and of the kept layouts, counted
+  // where a whole container is walked.
+  const auto scan_of_one_step = [&]() -> std::size_t {
+    instrumentation::reset();
+    const std::string failed = extend();
+    if (!failed.empty()) return static_cast<std::size_t>(-1);
+    return instrumentation::snapshot().graph_scan_visit_count;
+  };
+
+  for (int step = 0; step < 4; ++step) {
+    const std::string failed = extend();
+    WIRE_TEST_EXPECT(failed.empty(), failed);
+  }
+  const std::size_t early = scan_of_one_step();
+  const std::size_t early_spans = state.view().spans().size();
+
+  for (int step = 0; step < 12; ++step) {
+    const std::string failed = extend();
+    WIRE_TEST_EXPECT(failed.empty(), failed);
+  }
+  const std::size_t late = scan_of_one_step();
+  const std::size_t late_spans = state.view().spans().size();
+
+  WIRE_TEST_EXPECT_PRESENCE(late_spans > early_spans * 2,
+                            "the route did not grow enough to tell the two apart");
+  WIRE_TEST_EXPECT_ORACLE(late == early,
+                          "an edit walked " + std::to_string(late) +
+                              " kept records in a world of " + std::to_string(late_spans) +
+                              " spans against " + std::to_string(early) + " in a world of " +
+                              std::to_string(early_spans));
+  return true;
+}
+
 } // namespace backbone_tests

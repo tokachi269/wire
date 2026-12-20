@@ -640,10 +640,9 @@ export class WireBridge {
     // One call per list: an item accessor rebuilds the list it reads from, so
     // item by item grew with the square of the world.
     const poles = this.decodedList("poles", this.state.poles(), decodePoles);
-    const supportNodes =
-      this.decodedList("supportNodes", this.state.supportNodes(), decodeSupportNodes);
-    const backboneEdges =
-      this.decodedList("backboneEdges", this.state.backboneEdges(), decodeBackboneEdges);
+    const backbone = this.state.backboneLists();
+    const supportNodes = this.decodedList("supportNodes", backbone.nodes, decodeSupportNodes);
+    const backboneEdges = this.decodedList("backboneEdges", backbone.edges, decodeBackboneEdges);
     this.portsByPole.clear();
     this.spansByPole.clear();
     const timing = this.state.lastGenerationTiming();

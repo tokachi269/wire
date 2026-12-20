@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <unordered_map>
 #include <vector>
 
@@ -1043,6 +1044,8 @@ public:
     list_fields_.push_back(transform.scale.z);
   }
 
+  std::string edge_text_{};
+
   [[nodiscard]] val packed_list(std::size_t count) const {
     val out = val::object();
     out.set("count", count);
@@ -1238,6 +1241,87 @@ public:
     output.set("y", node.position.y);
     output.set("z", node.position.z);
     return output;
+  }
+
+  // Both lists read the same saved graph. Deriving the whole backbone twice a
+  // scene, junctions and node copies included, is what made it grow with the
+  // world; nothing here needs more than the graph itself.
+  [[nodiscard]] val backbone_lists() {
+    const city::wire::SavedBackboneGraph& graph = CoreView(*state_).backbone();
+    std::unordered_map<ObjectId, std::vector<ObjectId>> bundles_by_edge{};
+    for (const city::wire::SavedBackboneEdgeBundle& edge_bundle : graph.edge_bundles) {
+      if (edge_bundle.edge_id == city::wire::kInvalidObjectId ||
+          edge_bundle.bundle_id == city::wire::kInvalidObjectId) {
+        continue;
+      }
+      bundles_by_edge[edge_bundle.edge_id].push_back(edge_bundle.bundle_id);
+    }
+    std::vector<const city::wire::SavedBackboneEdge*> live_edges{};
+    std::unordered_set<ObjectId> live_nodes{};
+    for (const city::wire::SavedBackboneEdge& edge : graph.edges) {
+      if (!bundles_by_edge.contains(edge.edge_id)) continue;
+      live_nodes.insert(edge.node_a);
+      live_nodes.insert(edge.node_b);
+      if (edge.edge_id == city::wire::kInvalidObjectId ||
+          edge.node_a == city::wire::kInvalidObjectId ||
+          edge.node_b == city::wire::kInvalidObjectId || edge.node_a == edge.node_b) {
+        continue;
+      }
+      live_edges.push_back(&edge);
+    }
+    std::sort(live_edges.begin(), live_edges.end(),
+              [](const city::wire::SavedBackboneEdge* lhs, const city::wire::SavedBackboneEdge* rhs) {
+                if (lhs->node_a != rhs->node_a) return lhs->node_a < rhs->node_a;
+                return lhs->node_b < rhs->node_b;
+              });
+
+    std::vector<const city::wire::SavedBackboneNode*> nodes{};
+    if (!bundles_by_edge.empty()) {
+      nodes.reserve(graph.nodes.size());
+      for (const city::wire::SavedBackboneNode& node : graph.nodes) {
+        if (node.node_id == city::wire::kInvalidObjectId || !live_nodes.contains(node.node_id)) continue;
+        nodes.push_back(&node);
+      }
+      std::sort(nodes.begin(), nodes.end(),
+                [](const city::wire::SavedBackboneNode* lhs, const city::wire::SavedBackboneNode* rhs) {
+                  return lhs->node_id < rhs->node_id;
+                });
+    }
+
+    list_fields_.clear();
+    list_text_.clear();
+    for (const city::wire::SavedBackboneNode* node : nodes) {
+      append_text(std::to_string(node->node_id));
+      append_text(std::to_string(node->pole_id));
+      list_fields_.push_back(static_cast<double>(node->support_kind));
+      list_fields_.push_back(node->position.x);
+      list_fields_.push_back(node->position.y);
+      list_fields_.push_back(node->position.z);
+    }
+    val out = val::object();
+    out.set("nodes", packed_list(nodes.size()));
+
+    edge_text_.clear();
+    std::string bundles{};
+    for (const city::wire::SavedBackboneEdge* edge : live_edges) {
+      edge_text_.append(std::to_string(edge->node_a)).push_back('\n');
+      edge_text_.append(std::to_string(edge->node_b)).push_back('\n');
+      std::vector<ObjectId>& ids = bundles_by_edge[edge->edge_id];
+      std::sort(ids.begin(), ids.end());
+      ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+      bundles.clear();
+      for (std::size_t index = 0; index < ids.size(); ++index) {
+        if (index != 0) bundles.push_back(',');
+        bundles.append(std::to_string(ids[index]));
+      }
+      edge_text_.append(bundles).push_back('\n');
+    }
+    val edges = val::object();
+    edges.set("count", live_edges.size());
+    edges.set("fields", val::global("Float64Array").new_(std::size_t{0}));
+    edges.set("text", edge_text_);
+    out.set("edges", edges);
+    return out;
   }
 
   [[nodiscard]] val support_nodes() {
@@ -2860,6 +2944,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("spansOfPole", &WireState::spans_of_pole)
       .function("spanById", &WireState::span_by_id)
       .function("spans", &WireState::spans)
+      .function("backboneLists", &WireState::backbone_lists)
       .function("supportNodes", &WireState::support_nodes)
       .function("backboneEdges", &WireState::backbone_edges)
       .function("configureModelAssemblies", &WireState::configure_model_assemblies)

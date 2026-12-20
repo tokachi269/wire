@@ -156,6 +156,7 @@ export interface WireStateHandle {
   spans(): PackedList;
   spansOfPole(poleId: string): PackedList;
   spanById(spanId: string): SpanInfo | null;
+  backboneLists(): { nodes: PackedList; edges: PackedList };
   supportNodes(): PackedList;
   backboneEdges(): PackedList;
   visualScene(): PackedVisualScene;

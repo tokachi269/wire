@@ -1540,6 +1540,12 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
   const SavedBackboneGraph& graph = trial.authoritative_.backbone;
   for (const SavedBackboneNode& node : graph.nodes) {
     if (node.pole_id != kInvalidObjectId) trial.runtime_.backbone_index.pole_node[node.pole_id] = node.node_id;
+    if (node.has_source_edge) {
+      trial.runtime_.backbone_index.nodes_by_source_edge[
+          {std::min(node.source_edge_node_a, node.source_edge_node_b),
+           std::max(node.source_edge_node_a, node.source_edge_node_b)}]
+          .push_back(node.node_id);
+    }
   }
   for (const SavedBackboneEdge& edge : graph.edges) {
     index_add(trial.runtime_.backbone_index.node_edges, edge.node_a, edge.edge_id);

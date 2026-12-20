@@ -143,6 +143,23 @@ std::vector<const SavedBackbonePortBinding*> CoreView::backbone_port_bindings_fo
   }
   return out;
 }
+std::vector<const SavedBackboneNode*> CoreView::backbone_nodes_on_source_edge(
+    ObjectId node_a, ObjectId node_b) const {
+  std::vector<const SavedBackboneNode*> out{};
+  if (node_a == kInvalidObjectId || node_b == kInvalidObjectId) {
+    return out;
+  }
+  const BackboneEdgeKey key{std::min(node_a, node_b), std::max(node_a, node_b)};
+  const auto held = state_.runtime_.backbone_index.nodes_by_source_edge.find(key);
+  if (held == state_.runtime_.backbone_index.nodes_by_source_edge.end()) {
+    return out;
+  }
+  out.reserve(held->second.size());
+  for (const ObjectId node_id : held->second) {
+    if (const SavedBackboneNode* node = backbone_node(node_id)) out.push_back(node);
+  }
+  return out;
+}
 std::vector<const SavedBackbonePortBinding*> CoreView::backbone_port_bindings_for_node(
     ObjectId node_id) const {
   std::vector<const SavedBackbonePortBinding*> out{};

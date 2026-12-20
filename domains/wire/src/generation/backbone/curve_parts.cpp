@@ -1616,33 +1616,73 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
                                                          VisualCurvePartScope* scope) {
   EditResult<VisualCurvePartCache> result{};
   auto changed_spans = span_set_from(scope_span_ids);
-  std::unordered_multimap<ObjectId, ObjectId> sources;
-  if (!changed_spans.empty()) {
-    for_each_visual_curve_layout(state, made, [&](const SpanLayoutEntry& entry) {
-      for (const auto* side : {&entry.start, &entry.end}) {
-        if (!side->source_projection.valid()) continue;
-        if (const auto* source = source_span_binding_for(state, side->source_projection))
-          sources.emplace(entry.span_id, source->span_id);
-      }
-    });
-    // A branch puts its clamp on the carrier and can displace a nearby enclosure.
-    for (const auto branch : scope_span_ids) {
-      const auto [first, last] = sources.equal_range(branch);
-      for (auto it = first; it != last; ++it) changed_spans.insert(it->second);
+  std::unordered_map<ObjectId, const SpanLayoutEntry*> entry_by_span{};
+  entry_by_span.reserve(made.entries.size());
+  for (const SpanLayoutEntry& entry : made.entries) entry_by_span.emplace(entry.span_id, &entry);
+  const auto layout_of = [&](ObjectId span_id) -> const SpanLayoutEntry* {
+    const auto held = entry_by_span.find(span_id);
+    if (held != entry_by_span.end()) return held->second;
+    return state.view().cache_state().span_layout_cache.layout_view(span_id).entry;
+  };
+  // What a span taps is written on the span itself.
+  const auto carriers_of = [&](ObjectId span_id) {
+    std::vector<ObjectId> out{};
+    const SpanLayoutEntry* entry = layout_of(span_id);
+    if (entry == nullptr) return out;
+    for (const auto* side : {&entry->start, &entry->end}) {
+      if (!side->source_projection.valid()) continue;
+      if (const auto* source = source_span_binding_for(state, side->source_projection))
+        out.push_back(source->span_id);
     }
+    return out;
+  };
+  // What taps a span hangs off a node the graph placed on that span's edge.
+  const auto branches_of = [&](ObjectId carrier_span_id) {
+    std::vector<ObjectId> out{};
+    const SavedBackboneSpanBinding* binding = span_binding_for(state, carrier_span_id);
+    const SavedBackboneEdgeBundle* carrier_bundle =
+        binding == nullptr ? nullptr : state.view().backbone_edge_bundle(binding->edge_bundle_id);
+    const SavedBackboneEdge* carrier_edge =
+        carrier_bundle == nullptr ? nullptr : state.view().backbone_edge(carrier_bundle->edge_id);
+    if (carrier_edge == nullptr) return out;
+    const BackboneIndex& index = state.view().backbone_index();
+    for (const SavedBackboneNode* node :
+         state.view().backbone_nodes_on_source_edge(carrier_edge->node_a, carrier_edge->node_b)) {
+      const auto edges = index.node_edges.find(node->node_id);
+      if (edges == index.node_edges.end()) continue;
+      for (ObjectId edge_id : edges->second) {
+        const auto bundles = index.edge_bundles.find(edge_id);
+        if (bundles == index.edge_bundles.end()) continue;
+        for (ObjectId edge_bundle_id : bundles->second) {
+          const auto spans = index.edge_bundle_spans.find(edge_bundle_id);
+          if (spans == index.edge_bundle_spans.end()) continue;
+          for (ObjectId span_id : spans->second) {
+            const std::vector<ObjectId> carriers = carriers_of(span_id);
+            if (std::find(carriers.begin(), carriers.end(), carrier_span_id) != carriers.end()) {
+              out.push_back(span_id);
+            }
+          }
+        }
+      }
+    }
+    return out;
+  };
+  // A branch puts its clamp on the carrier and can displace a nearby enclosure.
+  for (const auto branch : scope_span_ids) {
+    for (ObjectId carrier : carriers_of(branch)) changed_spans.insert(carrier);
   }
   const auto affected_nodes = saved_nodes_for_spans(state, changed_spans);
   auto context_spans = visual_context_spans(state, changed_spans);
   if (!context_spans.empty()) {
     // Include every takeoff on a rebuilt carrier, even if only one branch was edited.
-    for (const auto& [branch, carrier] : sources) {
-      if (changed_spans.contains(carrier)) context_spans.insert(branch);
+    const std::vector<ObjectId> carriers(changed_spans.begin(), changed_spans.end());
+    for (ObjectId carrier : carriers) {
+      for (ObjectId branch : branches_of(carrier)) context_spans.insert(branch);
     }
     std::vector<ObjectId> work(context_spans.begin(), context_spans.end());
     for (std::size_t i = 0; i < work.size(); ++i) {
-      const auto [first, last] = sources.equal_range(work[i]);
-      for (auto it = first; it != last; ++it) {
-        if (context_spans.insert(it->second).second) work.push_back(it->second);
+      for (ObjectId carrier : carriers_of(work[i])) {
+        if (context_spans.insert(carrier).second) work.push_back(carrier);
       }
     }
   }

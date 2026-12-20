@@ -40,6 +40,12 @@ ObjectId CoreState::save_backbone_node(ObjectId pole_id, const Vec3d& position, 
     node.bundle_modes = std::move(bundle_modes);
   }
   authoritative_.backbone.nodes.push_back(node);
+  if (node.has_source_edge) {
+    const BackboneEdgeKey source{std::min(node.source_edge_node_a, node.source_edge_node_b),
+                                 std::max(node.source_edge_node_a, node.source_edge_node_b)};
+    record_index(&BackboneIndex::nodes_by_source_edge, source);
+    runtime_.backbone_index.nodes_by_source_edge[source].push_back(node.node_id);
+  }
   record_index(&BackboneIndex::node_positions, node.node_id);
   runtime_.backbone_index.node_positions[node.node_id] =
       authoritative_.backbone.nodes.size() - 1;
@@ -152,6 +158,11 @@ void CoreState::rebuild_backbone_index() {
     const SavedBackboneNode& node = graph.nodes[position];
     if (node.pole_id != kInvalidObjectId) {
       rebuilt.pole_node[node.pole_id] = node.node_id;
+    }
+    if (node.has_source_edge) {
+      rebuilt.nodes_by_source_edge[{std::min(node.source_edge_node_a, node.source_edge_node_b),
+                                    std::max(node.source_edge_node_a, node.source_edge_node_b)}]
+          .push_back(node.node_id);
     }
     rebuilt.node_positions[node.node_id] = position;
   }

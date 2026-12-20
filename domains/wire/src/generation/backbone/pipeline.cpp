@@ -588,18 +588,14 @@ const SavedBackboneNode* saved_source_node_for(const CoreState& state, const Sup
       !saved_edge_is_live(state, source_edge->second)) {
     return nullptr;
   }
-  for (const SavedBackboneNode& saved : state.view().backbone().nodes) {
-    if (saved.pole_id != kInvalidObjectId || saved.support_kind != node.support_kind || !saved.has_source_edge) {
+  for (const SavedBackboneNode* saved : state.view().backbone_nodes_on_source_edge(lo, hi)) {
+    if (saved->pole_id != kInvalidObjectId || saved->support_kind != node.support_kind) {
       continue;
     }
-    if (std::min(saved.source_edge_node_a, saved.source_edge_node_b) != lo ||
-        std::max(saved.source_edge_node_a, saved.source_edge_node_b) != hi) {
-      continue;
-    }
-    if (saved_node_has_live_incident(state, saved.node_id) &&
-        std::abs(saved.source_edge_t - node.source_edge_t) <=
+    if (saved_node_has_live_incident(state, saved->node_id) &&
+        std::abs(saved->source_edge_t - node.source_edge_t) <=
             kUnitlessTolerance) {
-      return &saved;
+      return saved;
     }
   }
   return nullptr;

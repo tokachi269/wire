@@ -46,7 +46,7 @@ struct CoreStateRuntimeStorage {
   ConnectionIndex connection_index{};
   RelationIndex relation_index{};
   BackboneIndex backbone_index{};
-  std::unordered_map<ObjectId, SpanRuntimeState> span_runtime_states{};
+  ObjectStore<SpanRuntimeState> span_runtime_states{};
   CacheState cache_state{};
   VisualPartUpdate visual_part_update{};
   // Which spans this edit drew again. A route that finishes an edit only has to

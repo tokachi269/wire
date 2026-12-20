@@ -24,7 +24,7 @@ struct CoreStateTestHook {
   }
   static IdGenerator& id_generator(CoreState& state) { return state.identity_.id_generator; }
   static bool authoritative_equals(const CoreState& a, const CoreState& b) { return a.authoritative_equals(b); }
-  static std::unordered_map<ObjectId, SpanRuntimeState>& span_runtime_states(CoreState& state) {
+  static ObjectStore<SpanRuntimeState>& span_runtime_states(CoreState& state) {
     return state.runtime_.span_runtime_states;
   }
   static ValidationResult validate(CoreState& state) { return state.Validate(); }

@@ -1531,7 +1531,7 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
   for (const Span& span : trial.authoritative_.edit_state.spans.items()) {
     trial.add_span_to_index(span);
     trial.initialize_span_runtime_state(span.id);
-    trial.runtime_.span_runtime_states.at(span.id).data_version = loaded_span_data_version++;
+    trial.runtime_.span_runtime_states.find(span.id)->data_version = loaded_span_data_version++;
   }
   for (const Attachment& attachment : trial.authoritative_.edit_state.attachments.items()) {
     index_add(trial.runtime_.relation_index.attachments_by_span, attachment.span_id, attachment.id);
@@ -1664,12 +1664,12 @@ EditResult<bool> CoreState::rebuild_from_authoritative() {
   // Rebuilding runs generation, which writes to both, so put back what was read.
   identity_ = persisted_identity;
   authoritative_ = persisted_authoritative;
-  runtime_.span_runtime_states = {};
+  runtime_.span_runtime_states.clear();
   rebuild_indexes();
   std::uint64_t data_version = 1;
   for (const Span& span : authoritative_.edit_state.spans.items()) {
     initialize_span_runtime_state(span.id);
-    runtime_.span_runtime_states.at(span.id).data_version = data_version++;
+    runtime_.span_runtime_states.find(span.id)->data_version = data_version++;
   }
   EditResult<bool> out{};
   out.ok = true;
@@ -1714,7 +1714,7 @@ EditResult<bool> CoreState::UndoLastEdit() {
   std::uint64_t data_version = 1;
   for (const Span& span : trial.authoritative_.edit_state.spans.items()) {
     trial.initialize_span_runtime_state(span.id);
-    trial.runtime_.span_runtime_states.at(span.id).data_version = data_version++;
+    trial.runtime_.span_runtime_states.find(span.id)->data_version = data_version++;
   }
   const auto drawn = trial.redraw_from_caches();
   if (!drawn.ok) {

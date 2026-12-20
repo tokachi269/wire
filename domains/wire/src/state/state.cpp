@@ -1471,7 +1471,7 @@ EditResult<ObjectId> CoreState::DeleteSpan(ObjectId span_id) {
   touch_topology_related_spans_for_ports({copy.port_a_id, copy.port_b_id}, copy.id, &result.change_set);
   remove_span_from_indexes(copy);
   authoritative_.edit_state.spans.remove(span_id);
-  runtime_.span_runtime_states.erase(span_id);
+  runtime_.span_runtime_states.remove(span_id);
   remove_span_from_caches(span_id);
 
   std::vector<ObjectId> remove_attachments{};

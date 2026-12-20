@@ -70,7 +70,7 @@ bool test_span_runtime_initialized_on_add() {
   }
 
   const auto* runtime = state.view().find_span_runtime_state(span_result.value);
-  return runtime != nullptr && runtime->span_id == span_result.value && runtime->data_version > 0;
+  return runtime != nullptr && runtime->id == span_result.value && runtime->data_version > 0;
 }
 
 bool test_move_pole_dirties_only_related_span() {

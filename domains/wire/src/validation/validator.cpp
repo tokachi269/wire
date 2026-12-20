@@ -1350,29 +1350,29 @@ ValidationResult CoreState::Validate() const {
   }
 
   for (const Span& span : edit_state.spans.items()) {
-    auto it = span_runtime_states.find(span.id);
-    if (it == span_runtime_states.end()) {
+    const SpanRuntimeState* runtime = span_runtime_states.find(span.id);
+    if (runtime == nullptr) {
       result.issues.push_back(
           {ValidationSeverity::kError, "SpanRuntimeMissing", "Span runtime state missing", span.id});
       continue;
     }
-    if (it->second.span_id != span.id) {
+    if (runtime->id != span.id) {
       result.issues.push_back({ValidationSeverity::kError, "SpanRuntimeCorrupt", "Span runtime id mismatch", span.id});
     }
   }
-  for (const auto& [span_id, runtime] : span_runtime_states) {
-    if (edit_state.spans.find(span_id) == nullptr || runtime.span_id != span_id) {
+  for (const SpanRuntimeState& runtime : span_runtime_states.items()) {
+    if (edit_state.spans.find(runtime.id) == nullptr) {
       result.issues.push_back(
-          {ValidationSeverity::kError, "SpanRuntimeDangling", "Runtime state points to removed span", span_id});
+          {ValidationSeverity::kError, "SpanRuntimeDangling", "Runtime state points to removed span", runtime.id});
     }
   }
 
   for (const Span& span : edit_state.spans.items()) {
-    const auto runtime_it = span_runtime_states.find(span.id);
-    if (runtime_it == span_runtime_states.end()) {
+    const SpanRuntimeState* runtime_held = span_runtime_states.find(span.id);
+    if (runtime_held == nullptr) {
       continue;
     }
-    const SpanRuntimeState& runtime = runtime_it->second;
+    const SpanRuntimeState& runtime = *runtime_held;
 
     auto curve_it = cache_state.curve_cache.by_span.find(span.id);
     if (curve_it != cache_state.curve_cache.by_span.end()) {

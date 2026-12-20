@@ -67,11 +67,7 @@ const VisualModelInstanceCache& CoreState::visual_model_instances() const {
 }
 
 const SpanRuntimeState* CoreState::find_span_runtime_state(ObjectId span_id) const {
-  auto it = runtime_.span_runtime_states.find(span_id);
-  if (it == runtime_.span_runtime_states.end()) {
-    return nullptr;
-  }
-  return &it->second;
+  return runtime_.span_runtime_states.find(span_id);
 }
 
 void CoreState::remove_span_from_indexes(const Span& span) {
@@ -114,26 +110,28 @@ void CoreState::add_span_to_index(const Span& span) {
 
 void CoreState::initialize_span_runtime_state(ObjectId span_id) {
   SpanRuntimeState runtime{};
-  runtime.span_id = span_id;
+  runtime.id = span_id;
   runtime.data_version = 0;
   runtime.geometry_version = 0;
   runtime.bounds_version = 0;
   runtime.render_version = 0;
   runtime.raycast_version = 0;
   runtime.variation_flow_key = 0;
-  runtime_.span_runtime_states[span_id] = runtime;
+  runtime_.span_runtime_states.insert(runtime);
 }
 
 void CoreState::touch_span(ObjectId span_id, bool bump_data_version) {
   if (authoritative_.edit_state.spans.find(span_id) == nullptr) {
     return;
   }
-  SpanRuntimeState& runtime = runtime_.span_runtime_states[span_id];
-  if (runtime.span_id == kInvalidObjectId) {
-    runtime.span_id = span_id;
+  SpanRuntimeState* runtime = runtime_.span_runtime_states.find(span_id);
+  if (runtime == nullptr) {
+    SpanRuntimeState created{};
+    created.id = span_id;
+    runtime = &runtime_.span_runtime_states.insert(created);
   }
-  if (bump_data_version || runtime.data_version == 0) {
-    runtime.data_version = identity_.next_data_version++;
+  if (bump_data_version || runtime->data_version == 0) {
+    runtime->data_version = identity_.next_data_version++;
   }
 }
 

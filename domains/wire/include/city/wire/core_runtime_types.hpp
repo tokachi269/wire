@@ -402,7 +402,7 @@ struct UpdateTiming {
 
 struct SpanRuntimeState {
   // Derived runtime/version state for incremental recomputation.
-  ObjectId span_id = kInvalidObjectId;
+  ObjectId id = kInvalidObjectId;
   std::uint64_t data_version = 0;
   std::uint64_t geometry_version = 0;
   std::uint64_t bounds_version = 0;

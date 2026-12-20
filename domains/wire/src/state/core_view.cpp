@@ -310,7 +310,7 @@ const std::unordered_map<ModelAssemblyTemplateId, ModelAssemblyTemplate>& CoreVi
 const std::vector<PortResolutionDebugRecord>& CoreView::port_resolution_debug_records() const {
   return state_.debug_.port_resolution_debug_records;
 }
-const std::unordered_map<ObjectId, SpanRuntimeState>& CoreView::span_runtime_states() const {
+const ObjectStore<SpanRuntimeState>& CoreView::span_runtime_states() const {
   return state_.runtime_.span_runtime_states;
 }
 BackboneResult CoreView::saved_backbone_result() const { return state_.SavedBackboneResult(); }

@@ -1760,7 +1760,7 @@ void pipeline::retire_untouched(route* route) {
     }
     state_.remove_span_from_indexes(copy);
     state_.authoritative_.edit_state.spans.remove(span_id);
-    state_.runtime_.span_runtime_states.erase(span_id);
+    state_.runtime_.span_runtime_states.remove(span_id);
     state_.remove_span_from_caches(span_id);
     for (ObjectId attachment_id : attachment_ids) {
       if (state_.authoritative_.edit_state.attachments.remove(attachment_id)) {

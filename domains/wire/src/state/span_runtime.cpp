@@ -397,6 +397,7 @@ EditResult<UpdatePlan> CoreState::complete_update_plan(UpdatePlan plan) const {
 }
 
 CoreState CoreState::lend_derived_state() {
+  const auto started = std::chrono::steady_clock::now();
   CoreState trial;
   trial.identity_ = identity_;
   trial.authoritative_ = authoritative_;
@@ -408,25 +409,49 @@ CoreState CoreState::lend_derived_state() {
   trial.runtime_.backbone_index = std::move(runtime_.backbone_index);
   trial.runtime_.cache_state = std::move(runtime_.cache_state);
   trial.runtime_.visual_part_update = std::move(runtime_.visual_part_update);
+  // A rehearsal's record of what to put back follows the caches it covers.
+  trial.rehearsing_ = rehearsing_;
+  trial.cache_rollback_ = std::move(cache_rollback_);
+  cache_rollback_.reset();
+  // This is the only copy of the world an edit makes, so its cost is left where
+  // the generation timing can report it.
+  trial.debug_.last_generation_timing.state_copy_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
   return trial;
 }
 
 void CoreState::take_derived_state_back(CoreState& trial, bool trial_drew_an_edit) {
   runtime_.cache_state = std::move(trial.runtime_.cache_state);
   runtime_.visual_part_update = std::move(trial.runtime_.visual_part_update);
-  if (!trial_drew_an_edit) {
-    runtime_.connection_index = std::move(trial.runtime_.connection_index);
-    runtime_.relation_index = std::move(trial.runtime_.relation_index);
-    runtime_.backbone_index = std::move(trial.runtime_.backbone_index);
+  cache_rollback_ = std::move(trial.cache_rollback_);
+  trial.cache_rollback_.reset();
+  if (rehearsing_) begin_cache_rollback();
+  if (trial_drew_an_edit) {
+    // The trial drew an edit this state never took, so its derived outputs are
+    // read again from what it kept.
+    rebuild_indexes();
+    rebuild_from_authoritative();
     return;
   }
-  // The trial drew an edit this state never took, so its derived outputs are
-  // read again from what it kept.
+  // The trial worked the world it was lent, so the indexes follow what it tried
+  // rather than what stands here.
   rebuild_indexes();
-  rebuild_from_authoritative();
+}
+
+CoreStateRehearsal::CoreStateRehearsal(CoreState& owner)
+    : owner_(owner), trial_(owner.lend_derived_state()) {
+  trial_.rehearsing_ = true;
+  trial_.begin_cache_rollback();
+}
+
+CoreStateRehearsal::~CoreStateRehearsal() {
+  trial_.undo_cache_rollback();
+  owner_.take_derived_state_back(trial_, false);
 }
 
 void CoreState::publish_trial_state(CoreState& trial) {
+  cache_rollback_ = std::move(trial.cache_rollback_);
+  trial.cache_rollback_.reset();
   identity_ = std::move(trial.identity_);
   authoritative_ = std::move(trial.authoritative_);
   runtime_ = std::move(trial.runtime_);
@@ -435,6 +460,9 @@ void CoreState::publish_trial_state(CoreState& trial) {
 }
 
 void CoreState::begin_cache_rollback() {
+  // A rehearsal starts the record before the edit does, and what it already
+  // keeps is what the whole run has to put back.
+  if (cache_rollback_.has_value()) return;
   cache_rollback_.emplace();
   cache_rollback_->found_update = runtime_.visual_part_update;
 }

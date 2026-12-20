@@ -441,7 +441,7 @@ CoreState::GenerateBackboneBundleVariation(
   concrete.pole_type_id = descriptor.pole_type_id;
   concrete.bundles = resolved.value;
   EditResult<GenerateBundleFromPathResult> generated =
-      trial.GenerateFromBackboneSpec(concrete);
+      trial.generate_from_backbone_here(concrete);
   if (!generated.ok) return reject(generated.error);
   trial_drew_an_edit = true;
   if (generated.value.bundle_ids.size() != resolved.value.size()) {
@@ -608,7 +608,7 @@ CoreState::ExtendBackboneBundleVariation(
   }
 
   EditResult<GenerateBundleFromPathResult> generated =
-      trial.GenerateFromBackboneSpec(concrete);
+      trial.generate_from_backbone_here(concrete);
   if (!generated.ok) return reject(generated.error);
   trial_drew_an_edit = true;
   for (auto& [variation_index, instances] : released) {

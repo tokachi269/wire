@@ -4041,6 +4041,55 @@ bool C912_an_edit_tells_the_viewer_only_the_parts_it_changed() {
   return true;
 }
 
+bool C918_a_rehearsal_leaves_the_world_it_drew_in_alone() {
+  city::wire::CoreState state;
+  auto spec = hv_poly3_req(state);
+  spec.path.polyline = {{0, 0, 0}, {30, 0, 0}, {60, 0, 0}, {90, 6, 0}};
+  helpers::add_backbone_bundle(spec, city::wire::BundleKind::kLowVoltage);
+  const auto first = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  WIRE_TEST_EXPECT(!first.value.generated_span_ids.empty(), "the route produced no span");
+  WIRE_TEST_EXPECT(state.AddAttachment(first.value.generated_span_ids.front(), 0.4).ok,
+                   "add an attachment");
+  state.take_visual_part_update();
+
+  const std::string before_indexes = index_signature(state);
+  const std::string before_caches = cache_signature(state);
+  std::string saved_before{};
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved_before).ok, "save the world");
+  const std::size_t parts_before = state.view().visual_curve_parts().parts.size();
+
+  const city::wire::ObjectId middle = first.value.generated_pole_ids[1];
+  const city::wire::Pole* middle_pole = state.view().poles().find(middle);
+  WIRE_TEST_EXPECT(middle_pole != nullptr, "middle pole missing");
+  {
+    city::wire::CoreStateRehearsal rehearsal(state);
+    const auto drawn = rehearsal.state().GenerateFromBackboneSpec(
+        hv_branch_req(rehearsal.state(), middle, middle_pole->world_transform.position));
+    WIRE_TEST_EXPECT(drawn.ok, drawn.error);
+    WIRE_TEST_EXPECT_PRESENCE(
+        rehearsal.state().view().visual_curve_parts().parts.size() > parts_before,
+        "the rehearsal drew nothing to put back");
+    const city::wire::VisualPartUpdate shown = rehearsal.state().take_visual_part_update();
+    WIRE_TEST_EXPECT_PRESENCE(!shown.whole_cache && !shown.added.empty(),
+                              "the rehearsal did not say which parts it drew");
+  }
+
+  std::string saved_after{};
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved_after).ok, "save the world again");
+  WIRE_TEST_EXPECT_ORACLE(saved_after == saved_before, "a rehearsal changed the world");
+  WIRE_TEST_EXPECT_ORACLE(index_signature(state) == before_indexes,
+                          "a rehearsal changed the indexes");
+  WIRE_TEST_EXPECT_ORACLE(cache_signature(state) == before_caches,
+                          "a rehearsal changed the derived caches");
+  WIRE_TEST_EXPECT_ORACLE(state.view().visual_curve_parts().parts.size() == parts_before,
+                          "a rehearsal left its own parts behind");
+  const city::wire::VisualPartUpdate left = state.take_visual_part_update();
+  WIRE_TEST_EXPECT_ORACLE(!left.whole_cache && left.added.empty() && left.removed.empty(),
+                          "a rehearsal left the viewer something to apply");
+  return true;
+}
+
 bool C910_a_rejected_edit_leaves_the_derived_caches_alone() {
   city::wire::CoreState state;
   auto spec = hv_poly3_req(state);

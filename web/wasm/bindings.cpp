@@ -542,8 +542,8 @@ public:
                                double interval_m, int pole_type_id,
                                int direction_mode, double max_tilt_deg,
                                const val& node_specs = val::undefined()) {
-    CoreState trial = *state_;
-    return run_placements(trial, flat_points, val::array(), interval_m,
+    city::wire::CoreStateRehearsal rehearsal(*state_);
+    return run_placements(rehearsal.state(), flat_points, val::array(), interval_m,
                           pole_type_id, direction_mode, max_tilt_deg,
                           node_specs, true, rules, route_seed,
                           preferred_side_sign);
@@ -553,9 +553,9 @@ public:
       const std::string& variation_id, const val& flat_points,
       double interval_m, int pole_type_id, int direction_mode,
       double max_tilt_deg, const val& node_specs = val::undefined()) {
-    CoreState trial = *state_;
+    city::wire::CoreStateRehearsal rehearsal(*state_);
     return run_placements(
-        trial, flat_points, val::array(), interval_m, pole_type_id,
+        rehearsal.state(), flat_points, val::array(), interval_m, pole_type_id,
         direction_mode, max_tilt_deg, node_specs, true, val::undefined(), 0.0,
         0, static_cast<ObjectId>(std::stoull(variation_id)));
   }
@@ -563,8 +563,8 @@ public:
   val preview_placements(const val& flat_points, const val& bundle_placements, double interval_m,
                          int pole_type_id, int direction_mode, double max_tilt_deg,
                          const val& node_specs = val::undefined()) {
-    CoreState trial = *state_;
-    return run_placements(trial, flat_points, bundle_placements, interval_m, pole_type_id,
+    city::wire::CoreStateRehearsal rehearsal(*state_);
+    return run_placements(rehearsal.state(), flat_points, bundle_placements, interval_m, pole_type_id,
                           direction_mode, max_tilt_deg, node_specs, true);
   }
 
@@ -573,8 +573,8 @@ public:
   }
 
   val preview_resolve_branch_pick(const val& input, const val& selected_bundle_template_ids) {
-    CoreState trial = *state_;
-    return resolve_branch_pick_on(trial, input, selected_bundle_template_ids);
+    city::wire::CoreStateRehearsal rehearsal(*state_);
+    return resolve_branch_pick_on(rehearsal.state(), input, selected_bundle_template_ids);
   }
 
   val resolve_bundle_variation_branch_pick(
@@ -729,7 +729,11 @@ private:
     result.set("totalMs", generated.value.timing.total_ms);
     result.set("timing", generation_timing_value(generated.value.timing));
     if (include_preview_scene && generated.ok) {
-      const val scene = visual_scene_for(target, nullptr);
+      // A preview shows the lines it just drew, so it ships those instead of a
+      // reading of the whole world.
+      city::wire::VisualPartUpdate drawn = target.take_visual_part_update();
+      const val scene = drawn.whole_cache ? visual_scene_for(target, nullptr)
+                                          : visual_scene_for(target, &drawn);
       for (const char* key : {"partCount", "partFields", "partText", "modelCount",
                               "standaloneModelCount", "modelFields", "modelText", "samples"}) {
         result.set(key, scene[key]);

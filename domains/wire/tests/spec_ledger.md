@@ -634,6 +634,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C915 | Behavior | Invariant | ルートを延長したとき、描き直すのは触った所と、起点の柱に取り合う線だけ。後ろの区間は描き直さない | `oracle` `presence` | 延長のたびにルート全体を描き直して、クリックするほど重くなる回帰を検出する |
 | C916 | Behavior | Invariant | 自分の柱へ戻って輪になった線も、保存した世界をそのまま読み込める | `oracle` | 輪になった線で保存した世界が開けなくなる回帰を検出する |
 | C917 | Behavior | Invariant | バリエーションのルートを輪に閉じても、保存した世界をそのまま読み込める | `oracle` | 輪になったルートの読み込みで線の向きが合わなくなる回帰を検出する |
+| C918 | Behavior | Invariant | 下描きは線を引いたあと、世界も派生キャッシュも元のまま残す | `presence` `oracle` | 下描きが世界を汚す回帰を検出する |
 | C836 | Behavior | Invariant | 操作×状態表の各確定セルを実際の正本状態から分類し、各Observation tokenへその操作結果の独立した証拠を結び付けて実行する | `oracle` `presence` `anchor` | テストケース内の別cellやObserve自体の検証条件で未検証cellをcoverage済みにする、または接続状態だけ正しく派生frameが分裂する回帰を防ぐ |
 
 ## 廃止済み旧pipeline検査

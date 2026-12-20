@@ -1489,6 +1489,9 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C909_kept_visual_parts_match_a_full_rebuild",
                          "Visual curve parts kept across edits say what drawing every span would say",
                          "Invariant", false, C909_kept_visual_parts_match_a_full_rebuild);
+  test_registry::AddTest(tests, "C918_a_rehearsal_leaves_the_world_it_drew_in_alone",
+                         "A rehearsal leaves the world and every derived cache as it found them",
+                         "Invariant", false, C918_a_rehearsal_leaves_the_world_it_drew_in_alone);
   test_registry::AddTest(tests, "C910_a_rejected_edit_leaves_the_derived_caches_alone",
                          "A rejected edit leaves every derived cache as it found it",
                          "Invariant", false, C910_a_rejected_edit_leaves_the_derived_caches_alone);

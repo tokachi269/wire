@@ -170,6 +170,9 @@ private:
   // of what copying the world costs.
   [[nodiscard]] CoreState lend_derived_state();
   void take_derived_state_back(CoreState& trial, bool trial_drew_an_edit);
+  // Draws into this world as it stands. The caller's own trial is the way back,
+  // so a failed edit here leaves the world as the pipeline left it.
+  EditResult<GenerateBundleFromPathResult> generate_from_backbone_here(const BackboneSpec& spec);
   void publish_trial_state(CoreState& trial);
   void rebuild_backbone_index();
   // Every index is a pure reading of the authoritative state, so a rejected
@@ -364,6 +367,9 @@ private:
   CoreStateSessionStorage session_{};
   CoreStateDebugStorage debug_{};
   std::optional<CacheRollback> cache_rollback_{};
+  // A rehearsal keeps what it would have to put back until it has read what it
+  // drew, so a run that succeeds does not drop the record.
+  bool rehearsing_ = false;
   UndoHistory undo_history_{};
 
   // Reads the derived outputs back by replaying the saved routes.
@@ -376,6 +382,23 @@ private:
   void record_visual_parts(const std::unordered_set<ObjectId>& changed_spans,
                            const std::unordered_set<ObjectId>& affected_nodes);
   void record_model_instances(const std::unordered_set<ObjectId>& pole_ids);
+  friend class CoreStateRehearsal;
+};
+
+// A run that is always thrown away. The world is copied once and the derived
+// caches are borrowed, so a rehearsal costs what it drew, not what stands.
+class CoreStateRehearsal {
+public:
+  explicit CoreStateRehearsal(CoreState& owner);
+  ~CoreStateRehearsal();
+  CoreStateRehearsal(const CoreStateRehearsal&) = delete;
+  CoreStateRehearsal& operator=(const CoreStateRehearsal&) = delete;
+
+  [[nodiscard]] CoreState& state() { return trial_; }
+
+private:
+  CoreState& owner_;
+  CoreState trial_;
 };
 
 } // namespace city::wire

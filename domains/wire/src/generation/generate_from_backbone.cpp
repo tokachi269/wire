@@ -28,6 +28,17 @@ std::unordered_set<ObjectId> referenced_pending_node_ids(const BackboneSpec& spe
 } // namespace
 
 EditResult<GenerateBundleFromPathResult> CoreState::GenerateFromBackboneSpec(const BackboneSpec& spec) {
+  CoreState trial = lend_derived_state();
+  EditResult<GenerateBundleFromPathResult> out = trial.generate_from_backbone_here(spec);
+  if (!out.ok) {
+    take_derived_state_back(trial, false);
+    return out;
+  }
+  publish_trial_state(trial);
+  return out;
+}
+
+EditResult<GenerateBundleFromPathResult> CoreState::generate_from_backbone_here(const BackboneSpec& spec) {
   for (const BackboneBundleSpec& bundle : spec.bundles) {
     const ObjectId exact_id = bundle.existing_bundle_id != kInvalidObjectId
                                   ? bundle.existing_bundle_id
@@ -42,39 +53,19 @@ EditResult<GenerateBundleFromPathResult> CoreState::GenerateFromBackboneSpec(con
     }
   }
   const auto total_started = std::chrono::steady_clock::now();
-  const auto copy_started = std::chrono::steady_clock::now();
-  CoreState trial;
-  trial.identity_ = identity_;
-  trial.authoritative_ = authoritative_;
-  trial.session_ = session_;
-  trial.debug_ = debug_;
-  trial.runtime_.span_runtime_states = runtime_.span_runtime_states;
-  // The derived caches and the indexes are handed over, not copied: they are
-  // most of what copying the world costs. A rejected edit puts the caches back
-  // from what it kept, and reads the indexes out of the authoritative state.
-  trial.runtime_.connection_index = std::move(runtime_.connection_index);
-  trial.runtime_.relation_index = std::move(runtime_.relation_index);
-  trial.runtime_.backbone_index = std::move(runtime_.backbone_index);
-  trial.runtime_.cache_state = std::move(runtime_.cache_state);
-  trial.runtime_.visual_part_update = std::move(runtime_.visual_part_update);
-  trial.begin_cache_rollback();
-  struct trial_caches {
-    CoreState* owner;
-    CoreState* trial;
+  // The copy was made by whoever lent this world, which left its cost here.
+  const double state_copy_ms = debug_.last_generation_timing.state_copy_ms;
+  begin_cache_rollback();
+  struct kept_caches {
+    CoreState* state;
     bool committed = false;
-    ~trial_caches() {
-      if (committed) {
-        return;
+    ~kept_caches() {
+      if (!committed) {
+        state->undo_cache_rollback();
       }
-      trial->undo_cache_rollback();
-      owner->runtime_.cache_state = std::move(trial->runtime_.cache_state);
-      owner->runtime_.visual_part_update = std::move(trial->runtime_.visual_part_update);
-      owner->rebuild_indexes();
     }
-  } caches{this, &trial};
-  const double state_copy_ms =
-      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - copy_started).count();
-  generation::backbone::pipeline pipeline(trial, spec);
+  } caches{this};
+  generation::backbone::pipeline pipeline(*this, spec);
   const auto prepare_started = std::chrono::steady_clock::now();
   EditResult<bool> prepare_out = pipeline.prepare();
   const double prepare_ms =
@@ -104,9 +95,9 @@ EditResult<GenerateBundleFromPathResult> CoreState::GenerateFromBackboneSpec(con
   EditResult<GenerateBundleFromPathResult> out = pipeline.build(pipeline.build_input_from_spec());
   if (out.ok) {
     const std::unordered_set<ObjectId> consumed_pending =
-        referenced_pending_node_ids(spec, trial);
+        referenced_pending_node_ids(spec, *this);
     if (!consumed_pending.empty()) {
-      auto& pending = trial.session_.pending_support_nodes;
+      auto& pending = session_.pending_support_nodes;
       pending.erase(std::remove_if(pending.begin(), pending.end(),
                                    [&](const SupportNode& node) {
                                      return consumed_pending.contains(node.node_id);
@@ -118,14 +109,9 @@ EditResult<GenerateBundleFromPathResult> CoreState::GenerateFromBackboneSpec(con
     out.value.timing.check_ms = check_ms;
     out.value.timing.total_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - total_started).count();
-    trial.debug_.last_generation_timing = out.value.timing;
-    trial.cache_rollback_.reset();
+    debug_.last_generation_timing = out.value.timing;
+    if (!rehearsing_) cache_rollback_.reset();
     caches.committed = true;
-    identity_ = std::move(trial.identity_);
-    authoritative_ = std::move(trial.authoritative_);
-    runtime_ = std::move(trial.runtime_);
-    session_ = std::move(trial.session_);
-    debug_ = std::move(trial.debug_);
   } else {
     out.classify_error();
   }

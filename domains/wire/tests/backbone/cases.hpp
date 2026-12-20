@@ -498,6 +498,7 @@ bool C906_shared_support_preserves_vertical_placements();
 bool C907_scoped_model_instances_match_a_full_rebuild();
 bool C908_placement_cost_does_not_follow_the_world_size();
 bool C909_kept_visual_parts_match_a_full_rebuild();
+bool C918_a_rehearsal_leaves_the_world_it_drew_in_alone();
 bool C910_a_rejected_edit_leaves_the_derived_caches_alone();
 bool C911_undo_lands_on_the_state_that_was_kept();
 bool C912_an_edit_tells_the_viewer_only_the_parts_it_changed();

@@ -183,14 +183,33 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
     endpoint->branch_down_offset_m = down_offset;
     endpoint->automatic_branch_down_offset_m = down_offset;
   };
+  // Only the poles the affected spans end on can see their models change: a
+  // Pole reads its own ports and the plan of the spans that end on it.
+  const generation::backbone::ModelPoleScope model_scope =
+      generation::backbone::model_pole_scope(*this, plan.affected.spans);
   const auto build_reposition_context = [&]() -> EditResult<bool> {
     EditResult<bool> built{};
-    reposition_rules.reserve(runtime_.cache_state.span_layout_cache.records_by_span.size());
+    // The plan is read for the scope's poles, so only the spans that end on
+    // them carry a rule worth rebuilding.
+    std::unordered_set<ObjectId> wanted(plan.affected.spans.begin(), plan.affected.spans.end());
+    for (const ObjectId pole_id : model_scope) {
+      const auto ports = runtime_.relation_index.ports_by_pole.find(pole_id);
+      if (ports == runtime_.relation_index.ports_by_pole.end()) continue;
+      for (const ObjectId port_id : ports->second) {
+        const auto spans = runtime_.connection_index.spans_by_port.find(port_id);
+        if (spans == runtime_.connection_index.spans_by_port.end()) continue;
+        wanted.insert(spans->second.begin(), spans->second.end());
+      }
+    }
+    reposition_rules.reserve(wanted.size());
     std::vector<ObjectId> cached_span_ids{};
-    cached_span_ids.reserve(runtime_.cache_state.span_layout_cache.records_by_span.size());
-    for (const auto& [span_id, record] : runtime_.cache_state.span_layout_cache.records_by_span) {
-      const SpanLayoutRule* cached_rule = record.span_layout_rule();
-      if (cached_rule == nullptr) {
+    cached_span_ids.reserve(wanted.size());
+    for (const ObjectId span_id : wanted) {
+      const auto record = runtime_.cache_state.span_layout_cache.records_by_span.find(span_id);
+      if (record == runtime_.cache_state.span_layout_cache.records_by_span.end()) {
+        continue;
+      }
+      if (record->second.span_layout_rule() == nullptr) {
         continue;
       }
       cached_span_ids.push_back(span_id);
@@ -380,16 +399,13 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
     record_support_groups();
     runtime_.cache_state.span_layout_cache.support_groups = std::move(rebuilt_groups.value);
   }
-  // Only the poles the affected spans end on can see their models change: a
-  // Pole reads its own ports and the plan of the spans that end on it.
-  const generation::backbone::ModelPoleScope model_scope =
-      generation::backbone::model_pole_scope(*this, plan.affected.spans);
   generation::backbone::FixturePlacementPlanByPort model_fixture_plan{};
   if (plan.kind == UpdateKind::kReposition) {
     model_fixture_plan = std::move(reposition_fixture_plan);
   } else {
     EditResult<generation::backbone::FixturePlacementPlanByPort> fixture_plan =
-        generation::backbone::fixture_placement_plan_from_cache(*this);
+        generation::backbone::fixture_placement_plan_from_cache(
+            *this, model_scope.empty() ? nullptr : &model_scope);
     if (!fixture_plan.ok) {
       timing.total_ms =
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();

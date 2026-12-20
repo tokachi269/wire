@@ -143,6 +143,34 @@ std::vector<const SavedBackbonePortBinding*> CoreView::backbone_port_bindings_fo
   }
   return out;
 }
+const SavedBackboneNode* CoreView::backbone_node_at(const Vec3d& position) const {
+  const auto& by_cell = state_.runtime_.backbone_index.nodes_by_cell;
+  for (int dx = -1; dx <= 1; ++dx) {
+    for (int dy = -1; dy <= 1; ++dy) {
+      for (int dz = -1; dz <= 1; ++dz) {
+        const auto held = by_cell.find(BackboneNodeCellKey(
+            {position.x + dx, position.y + dy, position.z + dz}));
+        if (held == by_cell.end()) continue;
+        for (const ObjectId node_id : held->second) {
+          const SavedBackboneNode* node = backbone_node(node_id);
+          if (node != nullptr && DistanceSquared(position, node->position) <= 1e-18) {
+            return node;
+          }
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+ObjectId CoreView::backbone_row_route(ObjectId edge_id) const {
+  const auto& parent = state_.runtime_.backbone_index.row_route_parent;
+  ObjectId root = edge_id;
+  for (auto held = parent.find(root); held != parent.end() && held->second != root;
+       held = parent.find(root)) {
+    root = held->second;
+  }
+  return root;
+}
 std::vector<const SavedBackboneNode*> CoreView::backbone_nodes_on_source_edge(
     ObjectId node_a, ObjectId node_b) const {
   std::vector<const SavedBackboneNode*> out{};

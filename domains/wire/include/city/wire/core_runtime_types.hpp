@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -323,6 +324,13 @@ struct BackboneEdgeKeyHash {
   }
 };
 
+inline std::int64_t BackboneNodeCellKey(const Vec3d& position) {
+  const auto cell = [](double value) {
+    return static_cast<std::int64_t>(std::floor(value)) & 0x1FFFFF;
+  };
+  return (cell(position.x) << 42) | (cell(position.y) << 21) | cell(position.z);
+}
+
 struct BackboneEdgeBundleKey {
   ObjectId edge_id = kInvalidObjectId;
   ObjectId bundle_id = kInvalidObjectId;
@@ -356,8 +364,15 @@ struct BackboneIndex {
   std::unordered_map<ObjectId, std::vector<std::size_t>> edge_bundle_ports;
   std::unordered_map<ObjectId, std::vector<std::size_t>> port_bindings_by_port;
   std::unordered_map<BackboneEdgeKey, std::vector<ObjectId>, BackboneEdgeKeyHash> nodes_by_source_edge;
+  // Whether a point already carries a support is asked per point, so the nodes
+  // are kept in metre cells instead of being read in full.
+  std::unordered_map<std::int64_t, std::vector<ObjectId>> nodes_by_cell;
   std::unordered_map<ObjectId, std::vector<std::size_t>> port_bindings_by_node;
   std::unordered_map<ObjectId, std::vector<std::size_t>> row_continuities_by_node;
+  // Saved joints tie edges into through routes. A ring is a route that reaches
+  // itself, so the check asks which route an edge belongs to.
+  std::unordered_map<ObjectId, ObjectId> row_route_parent;
+  std::unordered_map<ObjectId, std::size_t> row_route_size;
   std::unordered_map<ObjectId, ObjectId> pole_node;
 };
 

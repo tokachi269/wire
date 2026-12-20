@@ -1050,14 +1050,36 @@ EditResult<std::optional<Vec3d>> resolve_row_lead_support(
   return out;
 }
 
+std::vector<ObjectId> spans_touching_scope(const CoreState& state, const ModelPoleScope& scope) {
+  const BackboneIndex& index = state.view().backbone_index();
+  std::unordered_set<ObjectId> found{};
+  for (const ObjectId pole_id : scope) {
+    const auto node = index.pole_node.find(pole_id);
+    if (node == index.pole_node.end()) continue;
+    const auto edges = index.node_edges.find(node->second);
+    if (edges == index.node_edges.end()) continue;
+    for (const ObjectId edge_id : edges->second) {
+      const auto bundles = index.edge_bundles.find(edge_id);
+      if (bundles == index.edge_bundles.end()) continue;
+      for (const ObjectId edge_bundle_id : bundles->second) {
+        const auto spans = index.edge_bundle_spans.find(edge_bundle_id);
+        if (spans == index.edge_bundle_spans.end()) continue;
+        found.insert(spans->second.begin(), spans->second.end());
+      }
+    }
+  }
+  std::vector<ObjectId> out(found.begin(), found.end());
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
 EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache(
     const CoreState& state, const ModelPoleScope* scope) {
   instrumentation::count_fixture_plan_build();
   EditResult<FixturePlacementPlanByPort> out{};
   out.ok = true;
-  state.view().cache_state().span_layout_cache.for_each_layout_record(
-      [&](ObjectId span_id, const SpanLayoutCacheRecord& record,
-          const SpanLayoutEntry&) {
+  const auto read_record =
+      [&](ObjectId span_id, const SpanLayoutCacheRecord& record) {
         if (!out.ok) {
           return;
         }
@@ -1083,7 +1105,24 @@ EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache(
         }
         append_fixture_placement_plan(&out, state, rule->start, scope);
         append_fixture_placement_plan(&out, state, rule->end, scope);
-      });
+      };
+  const SpanLayoutCache& layout_cache = state.view().cache_state().span_layout_cache;
+  if (scope == nullptr) {
+    layout_cache.for_each_layout_record(
+        [&](ObjectId span_id, const SpanLayoutCacheRecord& record, const SpanLayoutEntry&) {
+          instrumentation::count_graph_scan_visit();
+          read_record(span_id, record);
+        });
+  } else {
+    // A plan only reaches the scope's poles, so only the spans that touch them
+    // are worth reading.
+    for (const ObjectId span_id : spans_touching_scope(state, *scope)) {
+      const auto held = layout_cache.records_by_span.find(span_id);
+      if (held == layout_cache.records_by_span.end()) continue;
+      if (held->second.span_layout() == nullptr) continue;
+      read_record(span_id, held->second);
+    }
+  }
   attach_row_fixture_placement_plans(&out, state, scope);
   resolve_endpoint_fixture_placements(&out, state);
   return out;
@@ -1147,7 +1186,24 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
   EditResult<VisualModelInstanceCache> out{};
   const CoreView view = state.view();
 
-  for (const Pole& pole : view.poles().items()) {
+  std::vector<const Pole*> poles{};
+  if (scope == nullptr) {
+    poles.reserve(view.poles().size());
+    for (const Pole& pole : view.poles().items()) poles.push_back(&pole);
+  } else {
+    poles.reserve(scope->size());
+    for (const ObjectId pole_id : *scope) {
+      if (const Pole* pole = view.poles().find(pole_id)) poles.push_back(pole);
+    }
+    // Instances are compared against a full rebuild, which reads the poles in
+    // the order the store holds them.
+    std::sort(poles.begin(), poles.end(), [&](const Pole* a, const Pole* b) {
+      return view.poles().index_of(a->id) < view.poles().index_of(b->id);
+    });
+  }
+
+  for (const Pole* pole_held : poles) {
+    const Pole& pole = *pole_held;
     const auto pole_type_it = view.pole_types().find(pole.pole_type_id);
     if (pole_type_it == view.pole_types().end() ||
         pole_type_it->second.pole_visual_assembly_id == kInvalidModelAssemblyTemplateId ||
@@ -1169,10 +1225,8 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
     }
   }
 
-  for (const Pole& pole : view.poles().items()) {
-    if (!in_scope(scope, pole.id)) {
-      continue;
-    }
+  for (const Pole* pole_held : poles) {
+    const Pole& pole = *pole_held;
     const PoleDecorationPlacement decoration = pole_decoration_for(view, pole);
     if (decoration.assembly_id == kInvalidModelAssemblyTemplateId) {
       continue;

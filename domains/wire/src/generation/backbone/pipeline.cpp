@@ -281,12 +281,14 @@ EditResult<bool> pipeline::check_bundle_retirement(const route& retired) const {
       retired.retired_edge_bundle_ids.end());
   std::unordered_set<ObjectId> retired_span_ids{};
   for (const SavedBackboneSpanBinding& binding : graph.span_bindings) {
+    instrumentation::count_graph_scan_visit();
     if (retired_edge_bundle_ids.contains(binding.edge_bundle_id)) {
       retired_span_ids.insert(binding.span_id);
     }
   }
 
   for (const Span& span : state_.view().spans().items()) {
+    instrumentation::count_graph_scan_visit();
     if (retired_span_ids.contains(span.id)) continue;
     for (ObjectId endpoint_node_id :
          {span.endpoint_node_a_id, span.endpoint_node_b_id}) {
@@ -1879,11 +1881,9 @@ EditResult<bool> pipeline::prepare() {
     if (spec_by_point.find(guide_index) != spec_by_point.end()) {
       continue;
     }
-    for (const SavedBackboneNode& saved : state_.view().backbone().nodes) {
-      if (DistanceSquared(guide[guide_index], saved.position) <= 1e-18) {
-        out.error = "backbone unsupported: existing support requires an explicit node reference";
-        return out;
-      }
+    if (state_.view().backbone_node_at(guide[guide_index]) != nullptr) {
+      out.error = "backbone unsupported: existing support requires an explicit node reference";
+      return out;
     }
   }
   // guide segmentへinterval supportとavoid detourを挿入し、実際に生成する点列を作る。
@@ -2465,13 +2465,15 @@ std::optional<std::pair<std::size_t, std::size_t>> ring_closing_joint(
     }
   };
   auto slot_for_edge = [&](ObjectId edge_id) {
-    const auto found = slot_by_edge.find(edge_id);
+    // Edges the saved joints already tie together share one slot.
+    const ObjectId route = state.view().backbone_row_route(edge_id);
+    const auto found = slot_by_edge.find(route);
     if (found != slot_by_edge.end()) {
       return found->second;
     }
     const std::size_t slot = parent.size();
     parent.push_back(slot);
-    slot_by_edge.emplace(edge_id, slot);
+    slot_by_edge.emplace(route, slot);
     return slot;
   };
   auto slot_for_link = [&](std::size_t link_id) {
@@ -2485,15 +2487,6 @@ std::optional<std::pair<std::size_t, std::size_t>> ring_closing_joint(
     }
     return planned.opens[planned.rows[row_id].source.id].link;
   };
-  for (const SavedBackboneRowContinuity& continuity :
-       state.view().backbone().row_continuities) {
-    const ObjectId edge_a = edge_for_bundle(state, continuity.a.edge_bundle_id);
-    const ObjectId edge_b = edge_for_bundle(state, continuity.b.edge_bundle_id);
-    if (edge_a == kInvalidObjectId || edge_b == kInvalidObjectId) {
-      continue;
-    }
-    unite(slot_for_edge(edge_a), slot_for_edge(edge_b));
-  }
   std::vector<std::pair<std::size_t, std::size_t>> joints{};
   for (const pair& joined : planned.joins) {
     const ObjectId node_id = joined.node < made.nodes.size()

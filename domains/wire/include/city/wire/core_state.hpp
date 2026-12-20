@@ -248,6 +248,10 @@ private:
   // Span or a Pole has to ask for this: the instances belong to the poles.
   EditResult<bool> refresh_model_instances_for_poles(const std::vector<ObjectId>& pole_ids);
   void cache_support_group(SupportGroupDecision decision, LoweredSupportGroupPlacement placement);
+  SavedBackboneNode* saved_backbone_node(ObjectId node_id);
+  void join_backbone_row_route(ObjectId edge_a, ObjectId edge_b);
+  static void fill_backbone_row_routes(BackboneIndex& index, const SavedBackboneGraph& graph);
+  [[nodiscard]] const SavedBackboneNode* saved_backbone_node(ObjectId node_id) const;
   ObjectId save_backbone_node(ObjectId pole_id, const Vec3d& position,
                               SupportKind support_kind = SupportKind::kPole,
                               ObjectId source_edge_node_a = kInvalidObjectId,

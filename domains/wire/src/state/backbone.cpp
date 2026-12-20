@@ -16,6 +16,82 @@
 
 namespace city::wire {
 
+void CoreState::fill_backbone_row_routes(BackboneIndex& index, const SavedBackboneGraph& graph) {
+  const auto edge_of_bundle = [&](ObjectId edge_bundle_id) {
+    const auto held = index.edge_bundle_positions.find(edge_bundle_id);
+    return held == index.edge_bundle_positions.end() || held->second >= graph.edge_bundles.size()
+               ? kInvalidObjectId
+               : graph.edge_bundles[held->second].edge_id;
+  };
+  const auto root_of = [&](ObjectId edge_id) {
+    ObjectId root = edge_id;
+    for (auto held = index.row_route_parent.find(root);
+         held != index.row_route_parent.end() && held->second != root;
+         held = index.row_route_parent.find(root)) {
+      root = held->second;
+    }
+    return root;
+  };
+  for (const SavedBackboneRowContinuity& continuity : graph.row_continuities) {
+    const ObjectId edge_a = edge_of_bundle(continuity.a.edge_bundle_id);
+    const ObjectId edge_b = edge_of_bundle(continuity.b.edge_bundle_id);
+    if (edge_a == kInvalidObjectId || edge_b == kInvalidObjectId) continue;
+    ObjectId root_a = root_of(edge_a);
+    ObjectId root_b = root_of(edge_b);
+    if (root_a == root_b) continue;
+    std::size_t size_a = index.row_route_size.contains(root_a) ? index.row_route_size[root_a] : 1;
+    std::size_t size_b = index.row_route_size.contains(root_b) ? index.row_route_size[root_b] : 1;
+    if (size_a < size_b) {
+      std::swap(root_a, root_b);
+      std::swap(size_a, size_b);
+    }
+    index.row_route_parent[root_a] = root_a;
+    index.row_route_parent[root_b] = root_a;
+    index.row_route_size[root_a] = size_a + size_b;
+  }
+}
+
+void CoreState::join_backbone_row_route(ObjectId edge_a, ObjectId edge_b) {
+  if (edge_a == kInvalidObjectId || edge_b == kInvalidObjectId) {
+    return;
+  }
+  BackboneIndex& index = runtime_.backbone_index;
+  ObjectId root_a = view().backbone_row_route(edge_a);
+  ObjectId root_b = view().backbone_row_route(edge_b);
+  if (root_a == root_b) {
+    return;
+  }
+  const std::size_t size_a = index.row_route_size.contains(root_a) ? index.row_route_size[root_a] : 1;
+  const std::size_t size_b = index.row_route_size.contains(root_b) ? index.row_route_size[root_b] : 1;
+  if (size_a < size_b) {
+    std::swap(root_a, root_b);
+  }
+  record_index(&BackboneIndex::row_route_parent, root_a);
+  record_index(&BackboneIndex::row_route_parent, root_b);
+  record_index(&BackboneIndex::row_route_size, root_a);
+  index.row_route_parent[root_a] = root_a;
+  index.row_route_parent[root_b] = root_a;
+  index.row_route_size[root_a] = size_a + size_b;
+}
+
+SavedBackboneNode* CoreState::saved_backbone_node(ObjectId node_id) {
+  const auto held = runtime_.backbone_index.node_positions.find(node_id);
+  if (held == runtime_.backbone_index.node_positions.end() ||
+      held->second >= authoritative_.backbone.nodes.size()) {
+    return nullptr;
+  }
+  return &authoritative_.backbone.nodes[held->second];
+}
+
+const SavedBackboneNode* CoreState::saved_backbone_node(ObjectId node_id) const {
+  const auto held = runtime_.backbone_index.node_positions.find(node_id);
+  if (held == runtime_.backbone_index.node_positions.end() ||
+      held->second >= authoritative_.backbone.nodes.size()) {
+    return nullptr;
+  }
+  return &authoritative_.backbone.nodes[held->second];
+}
+
 ObjectId CoreState::save_backbone_node(ObjectId pole_id, const Vec3d& position, SupportKind support_kind,
                                        ObjectId source_edge_node_a, ObjectId source_edge_node_b,
                                        double source_edge_t, std::vector<SupportNodeBundleMode> bundle_modes) {
@@ -40,6 +116,8 @@ ObjectId CoreState::save_backbone_node(ObjectId pole_id, const Vec3d& position, 
     node.bundle_modes = std::move(bundle_modes);
   }
   authoritative_.backbone.nodes.push_back(node);
+  record_index(&BackboneIndex::nodes_by_cell, BackboneNodeCellKey(node.position));
+  runtime_.backbone_index.nodes_by_cell[BackboneNodeCellKey(node.position)].push_back(node.node_id);
   if (node.has_source_edge) {
     const BackboneEdgeKey source{std::min(node.source_edge_node_a, node.source_edge_node_b),
                                  std::max(node.source_edge_node_a, node.source_edge_node_b)};
@@ -91,14 +169,13 @@ void CoreState::cache_support_group(SupportGroupDecision decision, LoweredSuppor
 EditResult<bool> CoreState::bind_backbone_node_bundle_modes(
     ObjectId node_id, const std::vector<SupportNodeBundleMode>& bundle_modes) {
   EditResult<bool> out{};
-  auto node_it = std::find_if(authoritative_.backbone.nodes.begin(), authoritative_.backbone.nodes.end(),
-                              [&](const SavedBackboneNode& node) { return node.node_id == node_id; });
-  if (node_it == authoritative_.backbone.nodes.end()) {
+  SavedBackboneNode* node = saved_backbone_node(node_id);
+  if (node == nullptr) {
     out.error = "backbone internal: backbone graph: saved node missing for bundle policy";
     return out;
   }
-  if (node_it->support_kind == SupportKind::kExternal) {
-    node_it->bundle_modes = bundle_modes;
+  if (node->support_kind == SupportKind::kExternal) {
+    node->bundle_modes = bundle_modes;
   }
   out.ok = true;
   out.value = true;
@@ -116,13 +193,12 @@ EditResult<bool> CoreState::ClearPendingSupportNodes() {
 
 EditResult<bool> CoreState::bind_backbone_node_path_point_index(ObjectId node_id, int path_point_index) {
   EditResult<bool> out{};
-  auto node_it = std::find_if(authoritative_.backbone.nodes.begin(), authoritative_.backbone.nodes.end(),
-                              [&](const SavedBackboneNode& node) { return node.node_id == node_id; });
-  if (node_it == authoritative_.backbone.nodes.end()) {
+  SavedBackboneNode* node = saved_backbone_node(node_id);
+  if (node == nullptr) {
     out.error = "backbone internal: backbone graph: saved node missing for route index";
     return out;
   }
-  node_it->path_point_index = path_point_index;
+  node->path_point_index = path_point_index;
   out.ok = true;
   out.value = true;
   return out;
@@ -164,6 +240,7 @@ void CoreState::rebuild_backbone_index() {
                                     std::max(node.source_edge_node_a, node.source_edge_node_b)}]
           .push_back(node.node_id);
     }
+    rebuilt.nodes_by_cell[BackboneNodeCellKey(node.position)].push_back(node.node_id);
     rebuilt.node_positions[node.node_id] = position;
   }
   for (std::size_t position = 0; position < graph.edges.size(); ++position) {
@@ -204,19 +281,21 @@ void CoreState::rebuild_backbone_index() {
   for (std::size_t index = 0; index < graph.row_continuities.size(); ++index) {
     rebuilt.row_continuities_by_node[graph.row_continuities[index].node_id].push_back(index);
   }
+  fill_backbone_row_routes(rebuilt, graph);
   runtime_.backbone_index = std::move(rebuilt);
 }
 
 void CoreState::cleanup_orphan_backbone_skeleton(ChangeSet* change_set) {
   SavedBackboneGraph& graph = authoritative_.backbone;
+  std::unordered_set<ObjectId> edges_with_bundles{};
+  edges_with_bundles.reserve(graph.edge_bundles.size());
+  for (const SavedBackboneEdgeBundle& edge_bundle : graph.edge_bundles) {
+    edges_with_bundles.insert(edge_bundle.edge_id);
+  }
   graph.edges.erase(
       std::remove_if(graph.edges.begin(), graph.edges.end(),
                      [&](const SavedBackboneEdge& edge) {
-                       const bool live = std::ranges::any_of(
-                           graph.edge_bundles,
-                           [&](const SavedBackboneEdgeBundle& edge_bundle) {
-                             return edge_bundle.edge_id == edge.edge_id;
-                           });
+                       const bool live = edges_with_bundles.contains(edge.edge_id);
                        if (!live && change_set != nullptr) {
                          add_unique_id(change_set->deleted_ids, edge.edge_id);
                        }
@@ -702,6 +781,11 @@ EditResult<bool> CoreState::bind_backbone_row_continuity(ObjectId node_id,
   authoritative_.backbone.row_continuities.push_back(continuity);
   record_index(&BackboneIndex::row_continuities_by_node, node_id);
   runtime_.backbone_index.row_continuities_by_node[node_id].push_back(index);
+  const SavedBackboneEdgeBundle* bundle_a = view().backbone_edge_bundle(edge_bundle_a);
+  const SavedBackboneEdgeBundle* bundle_b = view().backbone_edge_bundle(edge_bundle_b);
+  if (bundle_a != nullptr && bundle_b != nullptr) {
+    join_backbone_row_route(bundle_a->edge_id, bundle_b->edge_id);
+  }
   out.value = true;
   out.ok = true;
   return out;
@@ -850,13 +934,9 @@ CoreState::ResolveBranchPick(const PickResult& pick, const ResolveBranchPickOpti
       *out_position = pole->world_transform.position;
       return true;
     }
-    const auto saved_it = std::find_if(authoritative_.backbone.nodes.begin(), authoritative_.backbone.nodes.end(),
-                                       [&](const SavedBackboneNode& node) {
-                                         return node.node_id == node_id;
-                                       });
-    if (saved_it != authoritative_.backbone.nodes.end()) {
-      *out_kind = saved_it->support_kind;
-      *out_position = saved_it->position;
+    if (const SavedBackboneNode* saved = saved_backbone_node(node_id)) {
+      *out_kind = saved->support_kind;
+      *out_position = saved->position;
       return true;
     }
     return false;
@@ -1005,10 +1085,8 @@ CoreState::ResolveBranchPick(const PickResult& pick, const ResolveBranchPickOpti
     result.value.resolution = PickBranchResolutionKind::kNode;
     result.value.position = pick.hit_pos_world;
     result.value.support_kind = SupportKind::kPole;
-    const auto saved_by_node_id =
-        std::find_if(authoritative_.backbone.nodes.begin(), authoritative_.backbone.nodes.end(),
-                     [&](const SavedBackboneNode& node) { return node.node_id == pick.hit_id; });
-    if (saved_by_node_id != authoritative_.backbone.nodes.end()) {
+    const SavedBackboneNode* saved_by_node_id = saved_backbone_node(pick.hit_id);
+    if (saved_by_node_id != nullptr) {
       result.value.resolved_node_id = saved_by_node_id->node_id;
       result.value.support_kind = saved_by_node_id->support_kind;
       result.value.position = saved_by_node_id->position;
@@ -1033,12 +1111,12 @@ CoreState::ResolveBranchPick(const PickResult& pick, const ResolveBranchPickOpti
 
     const Pole* pole = authoritative_.edit_state.poles.find(pick.hit_id);
     if (pole != nullptr) {
-      const auto saved_pole_it =
-          std::find_if(authoritative_.backbone.nodes.begin(), authoritative_.backbone.nodes.end(),
-                       [&](const SavedBackboneNode& saved) {
-                         return saved.pole_id == pole->id && saved.support_kind == SupportKind::kPole;
-                       });
-      if (saved_pole_it != authoritative_.backbone.nodes.end()) {
+      const auto pole_node_it = runtime_.backbone_index.pole_node.find(pole->id);
+      const SavedBackboneNode* saved_pole_it =
+          pole_node_it == runtime_.backbone_index.pole_node.end()
+              ? nullptr
+              : saved_backbone_node(pole_node_it->second);
+      if (saved_pole_it != nullptr) {
         result.value.resolved_node_id = saved_pole_it->node_id;
         result.value.support_kind = SupportKind::kPole;
         result.value.position = saved_pole_it->position;
@@ -1102,13 +1180,9 @@ CoreState::ResolveBranchPick(const PickResult& pick, const ResolveBranchPickOpti
       SupportKind resolved_kind = SupportKind::kPole;
       Vec3d resolved_position = use_a ? endpoint_a : endpoint_b;
       (void)resolve_node_info(resolved_node_id, &resolved_kind, &resolved_position);
-      const auto saved_it = std::find_if(authoritative_.backbone.nodes.begin(), authoritative_.backbone.nodes.end(),
-                                         [&](const SavedBackboneNode& node) {
-                                           return node.node_id == resolved_node_id &&
-                                                  node.pole_id != kInvalidObjectId &&
-                                                  resolved_kind == SupportKind::kPole;
-                                         });
-      if (saved_it != authoritative_.backbone.nodes.end()) {
+      const SavedBackboneNode* saved_it = saved_backbone_node(resolved_node_id);
+      if (saved_it != nullptr && saved_it->pole_id != kInvalidObjectId &&
+          resolved_kind == SupportKind::kPole) {
         resolved_node_id = saved_it->node_id;
         resolved_position = saved_it->position;
       }
@@ -1346,11 +1420,8 @@ std::vector<ObjectId> CoreState::FindSavedBackboneRoute(ObjectId start_node_id, 
     if (id == kInvalidObjectId) {
       return kInvalidObjectId;
     }
-    const auto saved_it =
-        std::find_if(authoritative_.backbone.nodes.begin(), authoritative_.backbone.nodes.end(),
-                     [&](const SavedBackboneNode& node) { return node.node_id == id; });
-    if (saved_it != authoritative_.backbone.nodes.end()) {
-      return saved_it->node_id;
+    if (const SavedBackboneNode* saved = saved_backbone_node(id)) {
+      return saved->node_id;
     }
     const auto pole_it = runtime_.backbone_index.pole_node.find(id);
     return pole_it == runtime_.backbone_index.pole_node.end() ? kInvalidObjectId : pole_it->second;
@@ -1418,10 +1489,8 @@ std::vector<ObjectId> CoreState::FindSavedBackboneRoute(ObjectId start_node_id, 
           std::vector<ObjectId> path{};
           path.reserve(saved_path.size());
           for (ObjectId node_id : saved_path) {
-            const auto node_it =
-                std::find_if(authoritative_.backbone.nodes.begin(), authoritative_.backbone.nodes.end(),
-                             [&](const SavedBackboneNode& node) { return node.node_id == node_id; });
-            if (node_it != authoritative_.backbone.nodes.end() && node_it->pole_id != kInvalidObjectId) {
+            const SavedBackboneNode* node_it = saved_backbone_node(node_id);
+            if (node_it != nullptr && node_it->pole_id != kInvalidObjectId) {
               path.push_back(node_it->pole_id);
             } else {
               path.push_back(node_id);

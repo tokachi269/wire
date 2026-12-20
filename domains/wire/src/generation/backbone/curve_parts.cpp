@@ -12,6 +12,7 @@
 
 #include <bit>
 #include "../../support/hash_mix.hpp"
+#include "../../support/instrumentation.hpp"
 #include "out.hpp"
 #include "model_assembly.hpp"
 #include "model_placement_rules.hpp"
@@ -1407,6 +1408,7 @@ void for_each_visual_curve_layout(const CoreState& state, const layout& made, Vi
   }
   state.view().cache_state().span_layout_cache.for_each_layout_record(
       [&](ObjectId, const SpanLayoutCacheRecord&, const SpanLayoutEntry& existing) {
+        instrumentation::count_graph_scan_visit();
         if (!replaced.contains(existing.span_id)) visit(existing);
       });
 }

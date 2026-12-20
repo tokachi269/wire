@@ -1538,7 +1538,10 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
   }
 
   const SavedBackboneGraph& graph = trial.authoritative_.backbone;
-  for (const SavedBackboneNode& node : graph.nodes) {
+  for (std::size_t position = 0; position < graph.nodes.size(); ++position) {
+    const SavedBackboneNode& node = graph.nodes[position];
+    trial.runtime_.backbone_index.node_positions[node.node_id] = position;
+    trial.runtime_.backbone_index.nodes_by_cell[BackboneNodeCellKey(node.position)].push_back(node.node_id);
     if (node.pole_id != kInvalidObjectId) trial.runtime_.backbone_index.pole_node[node.pole_id] = node.node_id;
     if (node.has_source_edge) {
       trial.runtime_.backbone_index.nodes_by_source_edge[
@@ -1547,7 +1550,9 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
           .push_back(node.node_id);
     }
   }
-  for (const SavedBackboneEdge& edge : graph.edges) {
+  for (std::size_t position = 0; position < graph.edges.size(); ++position) {
+    const SavedBackboneEdge& edge = graph.edges[position];
+    trial.runtime_.backbone_index.edge_positions[edge.edge_id] = position;
     index_add(trial.runtime_.backbone_index.node_edges, edge.node_a, edge.edge_id);
     index_add(trial.runtime_.backbone_index.node_edges, edge.node_b, edge.edge_id);
     const BackboneEdgeKey key{std::min(edge.node_a, edge.node_b), std::max(edge.node_a, edge.node_b)};
@@ -1585,21 +1590,22 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
   for (std::size_t i = 0; i < graph.row_continuities.size(); ++i) {
     trial.runtime_.backbone_index.row_continuities_by_node[graph.row_continuities[i].node_id].push_back(i);
   }
+  CoreState::fill_backbone_row_routes(trial.runtime_.backbone_index, graph);
+  const BackboneIndex& index = trial.runtime_.backbone_index;
   auto saved_node_exists = [&](ObjectId node_id) {
-    return std::any_of(graph.nodes.begin(), graph.nodes.end(),
-                       [&](const SavedBackboneNode& node) { return node.node_id == node_id; });
+    return index.node_positions.contains(node_id);
   };
   auto graph_edge_by_id = [&](ObjectId edge_id) -> const SavedBackboneEdge* {
-    const auto found = std::find_if(graph.edges.begin(), graph.edges.end(),
-                                    [&](const SavedBackboneEdge& edge) { return edge.edge_id == edge_id; });
-    return found == graph.edges.end() ? nullptr : &*found;
+    const auto found = index.edge_positions.find(edge_id);
+    return found == index.edge_positions.end() || found->second >= graph.edges.size()
+               ? nullptr
+               : &graph.edges[found->second];
   };
   auto saved_edge_bundle_for = [&](ObjectId edge_bundle_id) -> const SavedBackboneEdgeBundle* {
-    const auto found = std::find_if(graph.edge_bundles.begin(), graph.edge_bundles.end(),
-                                    [&](const SavedBackboneEdgeBundle& edge_bundle) {
-                                      return edge_bundle.edge_bundle_id == edge_bundle_id;
-                                    });
-    return found == graph.edge_bundles.end() ? nullptr : &*found;
+    const auto found = index.edge_bundle_positions.find(edge_bundle_id);
+    return found == index.edge_bundle_positions.end() || found->second >= graph.edge_bundles.size()
+               ? nullptr
+               : &graph.edge_bundles[found->second];
   };
   auto edge_bundle_incident_to_node = [&](ObjectId edge_bundle_id, ObjectId node_id) {
     const SavedBackboneEdgeBundle* edge_bundle = saved_edge_bundle_for(edge_bundle_id);
@@ -1608,8 +1614,13 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
     return edge != nullptr && (edge->node_a == node_id || edge->node_b == node_id);
   };
   auto edge_bundle_has_lane = [&](ObjectId edge_bundle_id, std::size_t lane) {
-    for (const SavedBackboneSpanBinding& binding : graph.span_bindings) {
-      if (binding.edge_bundle_id == edge_bundle_id && binding.lane_index == lane) {
+    const auto held = index.edge_bundle_span_bindings.find(edge_bundle_id);
+    if (held == index.edge_bundle_span_bindings.end()) {
+      return false;
+    }
+    for (const std::size_t position : held->second) {
+      if (position < graph.span_bindings.size() &&
+          graph.span_bindings[position].lane_index == lane) {
         return true;
       }
     }

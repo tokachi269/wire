@@ -66,6 +66,7 @@ struct RowLeadSupportScratch {
   bool built = false;
   RowFixtureContexts contexts{};
   std::unordered_map<std::string, const VisualModelInstance*> instance_by_key{};
+  std::unordered_map<ObjectId, std::vector<std::size_t>> rows_by_port{};
 };
 
 struct RowFixturePlacementPlan {
@@ -105,7 +106,8 @@ using FixturePlacementPlanByPort = std::unordered_map<ObjectId, FixturePlacement
 // they have to ask here. An absent socket is not an error: most rows carry none.
 [[nodiscard]] EditResult<std::optional<Vec3d>> resolve_row_lead_support(
     const CoreState& state, const Port& port, const std::string& connect_socket_name,
-    const VisualModelInstanceCache& model_instances, RowLeadSupportScratch& scratch);
+    const VisualModelInstanceCache& model_instances, const ModelPoleScope* scope,
+    RowLeadSupportScratch& scratch);
 
 [[nodiscard]] EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rules(
     const CoreState& state, const std::vector<SpanLayoutRule>& rules,

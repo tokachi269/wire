@@ -801,6 +801,7 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
                                             ObjectId node_id,
                                             const node_taps& taps,
                                             const VisualModelInstanceCache& model_instances,
+                                            const ModelPoleScope* scope,
                                             RowLeadSupportScratch* scratch,
                                             VisualCurvePartCache* out) {
   if (out == nullptr) {
@@ -893,7 +894,7 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
     if (target_port != nullptr) {
       const EditResult<std::optional<Vec3d>> resolved =
           resolve_row_lead_support(state, *target_port, socket_ref.socket->name, model_instances,
-                                   *scratch);
+                                   scope, *scratch);
       if (!resolved.ok) {
         out->diagnostics.push_back({node_id, target.port_id, target.bundle_template_id,
                                     socket_ref.index, resolved.error});
@@ -962,6 +963,10 @@ void append_pole_decoration_curves(const CoreState& state,
                                    const VisualModelInstanceCache& model_instances,
                                    VisualCurvePartCache* out) {
   RowLeadSupportScratch scratch{};
+  ModelPoleScope poles{};
+  for (const ObjectId node_id : scoped_nodes) {
+    if (const Pole* pole = pole_for_saved_node(state, node_id)) poles.insert(pole->id);
+  }
   std::unordered_map<ObjectId, std::size_t> bodies;
   for (std::size_t i = 0; i < out->parts.size(); ++i) {
     const VisualCurvePart& part = out->parts[i];
@@ -986,7 +991,8 @@ void append_pole_decoration_curves(const CoreState& state,
     by_node[endpoint.node_id].emplace(span_id, tap_side{&endpoint, tap, room});
   }
   for (const auto& [node_id, taps] : by_node) {
-    append_pole_decoration_curves_for_node(state, node_id, taps, model_instances, &scratch, out);
+    append_pole_decoration_curves_for_node(state, node_id, taps, model_instances,
+                                           poles.empty() ? nullptr : &poles, &scratch, out);
   }
 }
 

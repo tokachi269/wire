@@ -972,7 +972,8 @@ EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rules(
 
 EditResult<std::optional<Vec3d>> resolve_row_lead_support(
     const CoreState& state, const Port& port, const std::string& connect_socket_name,
-    const VisualModelInstanceCache& model_instances, RowLeadSupportScratch& scratch) {
+    const VisualModelInstanceCache& model_instances, const ModelPoleScope* scope,
+    RowLeadSupportScratch& scratch) {
   EditResult<std::optional<Vec3d>> out{};
   out.ok = true;
   static constexpr std::string_view kConnectPrefix = "connect_";
@@ -1005,7 +1006,7 @@ EditResult<std::optional<Vec3d>> resolve_row_lead_support(
   }
 
   if (!scratch.built) {
-    EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state);
+    EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state, scope);
     if (!contexts.ok) {
       out.ok = false;
       out.error = contexts.error;
@@ -1013,20 +1014,29 @@ EditResult<std::optional<Vec3d>> resolve_row_lead_support(
     }
     scratch.contexts = std::move(contexts.value);
     for (const VisualModelInstance& instance : model_instances.instances) {
+      // Only the drawn poles' fittings can hold these wires, and keying the
+      // rest would cost what the whole world holds.
+      if (scope != nullptr && !scope->contains(instance.owner_pole_id)) continue;
       scratch.instance_by_key.emplace(instance.stable_key, &instance);
+    }
+    for (std::size_t i = 0; i < scratch.contexts.rows.size(); ++i) {
+      for (const RowFixtureContext::Member& member : scratch.contexts.rows[i].members) {
+        for (const ObjectId port_id : member.port_ids) {
+          scratch.rows_by_port[port_id].push_back(i);
+        }
+      }
     }
     scratch.built = true;
   }
+  const auto held_rows = scratch.rows_by_port.find(port.id);
+  if (held_rows == scratch.rows_by_port.end()) {
+    return out;
+  }
   // The wire reads the fitting that was actually placed, so it cannot drift
   // from it when the row moves or the row placement is resolved elsewhere.
-  for (const RowFixtureContext& row : scratch.contexts.rows) {
-    const bool holds_port = std::any_of(
-        row.members.begin(), row.members.end(),
-        [&](const RowFixtureContext::Member& member) {
-          return std::find(member.port_ids.begin(), member.port_ids.end(), port.id) !=
-                 member.port_ids.end();
-        });
-    if (!holds_port || row.pole == nullptr) {
+  for (const std::size_t row_index : held_rows->second) {
+    const RowFixtureContext& row = scratch.contexts.rows[row_index];
+    if (row.pole == nullptr) {
       continue;
     }
     const std::string key = "row:" + std::to_string(row.pole->id) + ":" +

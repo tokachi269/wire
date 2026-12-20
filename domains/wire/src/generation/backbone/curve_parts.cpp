@@ -1449,15 +1449,18 @@ std::unordered_set<ObjectId> visual_context_spans(
   if (nodes.empty()) {
     return spans;
   }
-  const SavedBackboneGraph& graph = state.view().backbone();
-  for (const SavedBackboneSpanBinding& binding : graph.span_bindings) {
-    const SavedBackboneEdgeBundle* edge_bundle = state.view().backbone_edge_bundle(binding.edge_bundle_id);
-    const SavedBackboneEdge* edge = edge_bundle == nullptr ? nullptr : state.view().backbone_edge(edge_bundle->edge_id);
-    if (edge == nullptr) {
-      continue;
-    }
-    if (nodes.contains(edge->node_a) || nodes.contains(edge->node_b)) {
-      spans.insert(binding.span_id);
+  const BackboneIndex& index = state.view().backbone_index();
+  for (ObjectId node_id : nodes) {
+    const auto edges = index.node_edges.find(node_id);
+    if (edges == index.node_edges.end()) continue;
+    for (ObjectId edge_id : edges->second) {
+      const auto bundles = index.edge_bundles.find(edge_id);
+      if (bundles == index.edge_bundles.end()) continue;
+      for (ObjectId edge_bundle_id : bundles->second) {
+        const auto held = index.edge_bundle_spans.find(edge_bundle_id);
+        if (held == index.edge_bundle_spans.end()) continue;
+        spans.insert(held->second.begin(), held->second.end());
+      }
     }
   }
   return spans;
@@ -1466,9 +1469,31 @@ std::unordered_set<ObjectId> visual_context_spans(
 layout visual_curve_layouts_for(const CoreState& state, const layout& made,
                                 const std::unordered_set<ObjectId>& span_ids) {
   layout filtered{};
-  for_each_visual_curve_layout(state, made, [&](const SpanLayoutEntry& entry) {
-    if (span_ids.empty() || span_ids.contains(entry.span_id)) filtered.entries.push_back(entry);
-  });
+  if (span_ids.empty()) {
+    for_each_visual_curve_layout(state, made, [&](const SpanLayoutEntry& entry) {
+      filtered.entries.push_back(entry);
+    });
+    return filtered;
+  }
+  // The wanted spans are known, so each kept layout is looked up rather than
+  // found by reading every layout the world holds.
+  std::unordered_set<ObjectId> taken{};
+  taken.reserve(made.entries.size());
+  for (const SpanLayoutEntry& entry : made.entries) {
+    if (!span_ids.contains(entry.span_id)) continue;
+    taken.insert(entry.span_id);
+    filtered.entries.push_back(entry);
+  }
+  std::vector<ObjectId> kept{};
+  kept.reserve(span_ids.size());
+  for (ObjectId span_id : span_ids) {
+    if (!taken.contains(span_id)) kept.push_back(span_id);
+  }
+  std::sort(kept.begin(), kept.end());
+  for (ObjectId span_id : kept) {
+    const SpanLayoutView view = state.view().cache_state().span_layout_cache.layout_view(span_id);
+    if (view.entry != nullptr) filtered.entries.push_back(*view.entry);
+  }
   return filtered;
 }
 

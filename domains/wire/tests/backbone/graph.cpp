@@ -4595,7 +4595,7 @@ bool C791_backbone_large_route_add_has_bounded_fixture_pipeline_counters() {
 
   return out.ok &&
          counters.fixture_rule_merge_count == 1 &&
-         counters.last_fixture_rule_count == 13 &&
+         counters.last_fixture_rule_count == 1 &&
          counters.fixture_plan_build_count == 1 &&
          counters.model_materialization_count == 1 &&
          counters.endpoint_placement_fallback_count == 0 &&

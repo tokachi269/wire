@@ -444,7 +444,33 @@ EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state,
   std::map<endpoint_key, std::size_t> endpoint_index{};
   std::map<row_key, std::size_t> row_index{};
   const BackboneRowContinuityIndex continuities{state};
-  for (const SavedBackbonePortBinding& binding : view.backbone().port_bindings) {
+  // Only the bindings at the scope's poles survive the filter below, so they
+  // are gathered through the index rather than by reading the world's.
+  const std::vector<SavedBackbonePortBinding>& all_bindings = view.backbone().port_bindings;
+  std::vector<std::size_t> binding_positions{};
+  if (scope == nullptr) {
+    binding_positions.resize(all_bindings.size());
+    for (std::size_t index = 0; index < all_bindings.size(); ++index) {
+      binding_positions[index] = index;
+    }
+  } else {
+    for (const ObjectId pole_id : *scope) {
+      const auto ports = view.relation_index().ports_by_pole.find(pole_id);
+      if (ports == view.relation_index().ports_by_pole.end()) continue;
+      for (const ObjectId port_id : ports->second) {
+        const auto positions = view.backbone_index().port_bindings_by_port.find(port_id);
+        if (positions == view.backbone_index().port_bindings_by_port.end()) continue;
+        for (const std::size_t position : positions->second) {
+          if (position < all_bindings.size()) binding_positions.push_back(position);
+        }
+      }
+    }
+    std::sort(binding_positions.begin(), binding_positions.end());
+    binding_positions.erase(std::unique(binding_positions.begin(), binding_positions.end()),
+                            binding_positions.end());
+  }
+  for (const std::size_t binding_position : binding_positions) {
+    const SavedBackbonePortBinding& binding = all_bindings[binding_position];
     const Port* port = view.ports().find(binding.port_id);
     const Pole* pole = port == nullptr ? nullptr : view.poles().find(port->owner_pole_id);
     const auto bundle_it = view.bundle_templates().find(binding.bundle_template_id);
@@ -1073,13 +1099,34 @@ EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache_with_ru
   // The cached rules are only read here, so the merge keeps pointers: a rule
   // owns a hash map, and copying every one of them cost more than the plan.
   std::unordered_map<ObjectId, const SpanLayoutRule*> rule_by_span{};
-  state.view().cache_state().span_layout_cache.for_each_layout_record(
-      [&](ObjectId span_id, const SpanLayoutCacheRecord& record, const SpanLayoutEntry&) {
-        const SpanLayoutRule* cached_rule = record.span_layout_rule();
-        if (cached_rule != nullptr) {
-          rule_by_span[span_id] = cached_rule;
+  const CoreView view = state.view();
+  const SpanLayoutCache& layout_cache = view.cache_state().span_layout_cache;
+  // A rule whose ends are both outside the scope is dropped by the plan anyway,
+  // so only the spans that reach the scope's poles are worth reading.
+  if (scope == nullptr) {
+    layout_cache.for_each_layout_record(
+        [&](ObjectId span_id, const SpanLayoutCacheRecord& record, const SpanLayoutEntry&) {
+          const SpanLayoutRule* cached_rule = record.span_layout_rule();
+          if (cached_rule != nullptr) {
+            rule_by_span[span_id] = cached_rule;
+          }
+        });
+  } else {
+    for (const ObjectId pole_id : *scope) {
+      const auto ports = view.relation_index().ports_by_pole.find(pole_id);
+      if (ports == view.relation_index().ports_by_pole.end()) continue;
+      for (const ObjectId port_id : ports->second) {
+        const auto spans = view.connection_index().spans_by_port.find(port_id);
+        if (spans == view.connection_index().spans_by_port.end()) continue;
+        for (const ObjectId span_id : spans->second) {
+          const SpanLayoutRule* cached_rule = layout_cache.rules_view(span_id).rule;
+          if (cached_rule != nullptr) {
+            rule_by_span[span_id] = cached_rule;
+          }
         }
-      });
+      }
+    }
+  }
   for (const SpanLayoutRule& rule : rules) {
     if (rule.span_id != kInvalidObjectId) {
       rule_by_span[rule.span_id] = &rule;

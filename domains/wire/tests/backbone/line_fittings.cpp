@@ -970,6 +970,9 @@ bool C908_placement_cost_does_not_follow_the_world_size() {
 
   WIRE_TEST_EXPECT_PRESENCE(late_bindings > early_bindings * 2,
                             "the route did not grow enough to tell the two apart");
+  // Without these the row reads a placement makes would not be measured at all.
+  WIRE_TEST_EXPECT_PRESENCE(!state.view().backbone().row_continuities.empty(),
+                            "the route joined no row across its poles");
   WIRE_TEST_EXPECT_ORACLE(late == early,
                           "a placement read " + std::to_string(late) +
                               " row bindings in a world of " + std::to_string(late_bindings) +

@@ -4461,10 +4461,18 @@ EditResult<bool> pipeline::save_graph(const topo& made, const pairs& ps,
   }
   auto edge_bundle_lane_port_binding_count_at_node =
       [&](ObjectId edge_bundle_id, std::size_t lane, ObjectId node_id) {
+    const BackboneIndex& index = state_.view().backbone_index();
+    const SavedBackboneGraph& graph = state_.view().backbone();
+    const auto held = index.edge_bundle_ports.find(edge_bundle_id);
     std::size_t count = 0;
-    for (const SavedBackbonePortBinding& binding : state_.view().backbone().port_bindings) {
-      if (binding.edge_bundle_id == edge_bundle_id && binding.lane_index == lane &&
-          binding.row_key.node_id == node_id) {
+    if (held == index.edge_bundle_ports.end()) {
+      return count;
+    }
+    for (const std::size_t position : held->second) {
+      if (position >= graph.port_bindings.size()) continue;
+      instrumentation::count_row_binding_visit();
+      const SavedBackbonePortBinding& binding = graph.port_bindings[position];
+      if (binding.lane_index == lane && binding.row_key.node_id == node_id) {
         ++count;
       }
     }
@@ -4472,10 +4480,18 @@ EditResult<bool> pipeline::save_graph(const topo& made, const pairs& ps,
   };
   auto edge_bundle_lane_binding_matches_span_at_node =
       [&](ObjectId edge_bundle_id, std::size_t lane, ObjectId node_id) {
+    const BackboneIndex& index = state_.view().backbone_index();
+    const SavedBackboneGraph& graph = state_.view().backbone();
     ObjectId bound_port_id = kInvalidObjectId;
-    for (const SavedBackbonePortBinding& binding : state_.view().backbone().port_bindings) {
-      if (binding.edge_bundle_id == edge_bundle_id && binding.lane_index == lane &&
-          binding.row_key.node_id == node_id) {
+    const auto ports = index.edge_bundle_ports.find(edge_bundle_id);
+    if (ports != index.edge_bundle_ports.end()) {
+      for (const std::size_t position : ports->second) {
+        if (position >= graph.port_bindings.size()) continue;
+        instrumentation::count_row_binding_visit();
+        const SavedBackbonePortBinding& binding = graph.port_bindings[position];
+        if (binding.lane_index != lane || binding.row_key.node_id != node_id) {
+          continue;
+        }
         if (bound_port_id != kInvalidObjectId) {
           return false;
         }
@@ -4487,16 +4503,22 @@ EditResult<bool> pipeline::save_graph(const topo& made, const pairs& ps,
     }
     std::size_t span_binding_count = 0;
     bool endpoint_matches = false;
-    for (const SavedBackboneSpanBinding& binding : state_.view().backbone().span_bindings) {
-      if (binding.edge_bundle_id != edge_bundle_id || binding.lane_index != lane) {
-        continue;
+    const auto spans = index.edge_bundle_span_bindings.find(edge_bundle_id);
+    if (spans != index.edge_bundle_span_bindings.end()) {
+      for (const std::size_t position : spans->second) {
+        if (position >= graph.span_bindings.size()) continue;
+        instrumentation::count_row_binding_visit();
+        const SavedBackboneSpanBinding& binding = graph.span_bindings[position];
+        if (binding.lane_index != lane) {
+          continue;
+        }
+        ++span_binding_count;
+        const Span* span = state_.view().spans().find(binding.span_id);
+        endpoint_matches =
+            span != nullptr &&
+            (span->port_a_id == bound_port_id ||
+             span->port_b_id == bound_port_id);
       }
-      ++span_binding_count;
-      const Span* span = state_.view().spans().find(binding.span_id);
-      endpoint_matches =
-          span != nullptr &&
-          (span->port_a_id == bound_port_id ||
-           span->port_b_id == bound_port_id);
     }
     return span_binding_count == 1 && endpoint_matches;
   };

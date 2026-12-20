@@ -1156,9 +1156,9 @@ bool has_saved_open_row_for_edge(const CoreState& state, ObjectId node_id, Objec
   if (node_id == kInvalidObjectId || edge_id == kInvalidObjectId) {
     return false;
   }
-  for (const SavedBackbonePortBinding& binding : state.view().backbone().port_bindings) {
-    if (is_open_row_for_edge(binding.row_key, node_id, edge_id) &&
-        !binding_is_connected(state, binding)) {
+  for (const SavedBackbonePortBinding* binding : state.view().backbone_port_bindings_for_node(node_id)) {
+    if (is_open_row_for_edge(binding->row_key, node_id, edge_id) &&
+        !binding_is_connected(state, *binding)) {
       return true;
     }
   }
@@ -1169,9 +1169,8 @@ bool has_saved_open_row_at_node(const CoreState& state, ObjectId node_id) {
   if (node_id == kInvalidObjectId) {
     return false;
   }
-  for (const SavedBackbonePortBinding& binding : state.view().backbone().port_bindings) {
-    if (binding.row_key.node_id == node_id &&
-        !binding_is_connected(state, binding)) {
+  for (const SavedBackbonePortBinding* binding : state.view().backbone_port_bindings_for_node(node_id)) {
+    if (!binding_is_connected(state, *binding)) {
       return true;
     }
   }
@@ -3150,13 +3149,20 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
   };
   // 保存済みsupport groupを予約し、新規group idが衝突しない開始位置を求める。
   std::unordered_map<ObjectId, int> next_support_group_id_by_node{};
-  for (const SavedBackbonePortBinding& binding :
-       state_.view().backbone().port_bindings) {
-    if (binding.support_group_id >= 0) {
-      int& next = next_support_group_id_by_node[binding.row_key.node_id];
-      next = std::max(next, binding.support_group_id + 1);
+  auto next_support_group_id = [&](ObjectId node_id) {
+    auto held = next_support_group_id_by_node.find(node_id);
+    if (held == next_support_group_id_by_node.end()) {
+      int next = 0;
+      for (const SavedBackbonePortBinding* binding :
+           state_.view().backbone_port_bindings_for_node(node_id)) {
+        if (binding->support_group_id >= 0) {
+          next = std::max(next, binding->support_group_id + 1);
+        }
+      }
+      held = next_support_group_id_by_node.emplace(node_id, next).first;
     }
-  }
+    return held->second++;
+  };
   std::vector<const BundleTemplate*> bundle_templates(active_bundle_indices_.size(), nullptr);
   for (std::size_t bundle = 0; bundle < active_bundle_indices_.size(); ++bundle) {
     const std::size_t spec_index = active_bundle_indices_[bundle];
@@ -3289,9 +3295,9 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
     const BundleTemplateId bundle_template_id = bundle_spec.bundle_template_id;
     const std::uint64_t placement_key = bundle_spec.placement_key;
     EditResult<std::vector<saved_row_support>> out{};
-    for (const SavedBackbonePortBinding& binding : state_.view().backbone().port_bindings) {
-      if (binding.row_key.node_id != node_id ||
-          binding.bundle_template_id != bundle_template_id) {
+    for (const SavedBackbonePortBinding* held : state_.view().backbone_port_bindings_for_node(node_id)) {
+      const SavedBackbonePortBinding& binding = *held;
+      if (binding.bundle_template_id != bundle_template_id) {
         continue;
       }
       const SavedBackboneEdgeBundle* edge_bundle =
@@ -3445,8 +3451,9 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
       }
       // Reserve physical space across route identities without making those
       // rows eligible for topology or support-group reuse below.
-      for (const SavedBackbonePortBinding& binding : state_.view().backbone().port_bindings) {
-        if (binding.row_key.node_id != node_id || binding.bundle_template_id != tmpl->id) {
+      for (const SavedBackbonePortBinding* held : state_.view().backbone_port_bindings_for_node(node_id)) {
+        const SavedBackbonePortBinding& binding = *held;
+        if (binding.bundle_template_id != tmpl->id) {
           continue;
         }
         const SavedBackboneEdgeBundle* edge_bundle =
@@ -3534,7 +3541,7 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
         const int support_group_id =
             selected_existing_level >= 0 && selected_existing_group_id >= 0
                 ? selected_existing_group_id
-                : next_support_group_id_by_node[node_id]++;
+                : next_support_group_id(node_id);
         add_row_intent(row_id, bundle, intent_reason::conflicting_rows,
                        support_level, support_group_id);
       }

@@ -45,6 +45,8 @@ public:
   [[nodiscard]] std::vector<const SavedBackbonePortBinding*> backbone_port_bindings_for_port(ObjectId port_id) const;
   [[nodiscard]] std::vector<const SavedBackbonePortBinding*> backbone_port_bindings_for_edge_bundle(
       ObjectId edge_bundle_id) const;
+  [[nodiscard]] std::vector<const SavedBackbonePortBinding*> backbone_port_bindings_for_node(
+      ObjectId node_id) const;
   [[nodiscard]] std::vector<const SavedBackbonePortBinding*> backbone_port_bindings_for_row(
       const SavedBackboneRowKey& row_key, std::size_t lane_index) const;
   [[nodiscard]] std::vector<const SavedBackboneRowContinuity*> backbone_row_continuities_for_node(

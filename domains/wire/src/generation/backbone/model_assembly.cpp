@@ -179,10 +179,8 @@ std::optional<double> decoration_target_yaw_deg(const CoreView& view,
     return std::nullopt;
   }
   const SavedBackbonePortBinding* chosen = nullptr;
-  for (const SavedBackbonePortBinding& binding : view.backbone().port_bindings) {
-    if (binding.row_key.node_id != node->node_id) {
-      continue;
-    }
+  for (const SavedBackbonePortBinding* held : view.backbone_port_bindings_for_node(node->node_id)) {
+    const SavedBackbonePortBinding& binding = *held;
     const auto bundle_it = view.bundle_templates().find(binding.bundle_template_id);
     if (bundle_it == view.bundle_templates().end()) {
       continue;

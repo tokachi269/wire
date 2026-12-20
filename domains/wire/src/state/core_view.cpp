@@ -143,12 +143,27 @@ std::vector<const SavedBackbonePortBinding*> CoreView::backbone_port_bindings_fo
   }
   return out;
 }
+std::vector<const SavedBackbonePortBinding*> CoreView::backbone_port_bindings_for_node(
+    ObjectId node_id) const {
+  std::vector<const SavedBackbonePortBinding*> out{};
+  const auto held = state_.runtime_.backbone_index.port_bindings_by_node.find(node_id);
+  if (held == state_.runtime_.backbone_index.port_bindings_by_node.end()) {
+    return out;
+  }
+  const std::vector<SavedBackbonePortBinding>& all = state_.authoritative_.backbone.port_bindings;
+  out.reserve(held->second.size());
+  for (const std::size_t position : held->second) {
+    if (position < all.size()) out.push_back(&all[position]);
+  }
+  return out;
+}
 std::vector<const SavedBackbonePortBinding*> CoreView::backbone_port_bindings_for_row(
     const SavedBackboneRowKey& row_key, std::size_t lane_index) const {
   std::vector<const SavedBackbonePortBinding*> out{};
-  for (const SavedBackbonePortBinding& binding : state_.authoritative_.backbone.port_bindings) {
+  for (const SavedBackbonePortBinding* held : backbone_port_bindings_for_node(row_key.node_id)) {
+    const SavedBackbonePortBinding& binding = *held;
     if (binding.row_key == row_key && binding.lane_index == lane_index) {
-      out.push_back(&binding);
+      out.push_back(held);
     }
   }
   return out;

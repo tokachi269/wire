@@ -1574,6 +1574,7 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
     const SavedBackbonePortBinding& binding = graph.port_bindings[i];
     trial.runtime_.backbone_index.edge_bundle_ports[binding.edge_bundle_id].push_back(i);
     trial.runtime_.backbone_index.port_bindings_by_port[binding.port_id].push_back(i);
+    trial.runtime_.backbone_index.port_bindings_by_node[binding.row_key.node_id].push_back(i);
   }
   for (std::size_t i = 0; i < graph.row_continuities.size(); ++i) {
     trial.runtime_.backbone_index.row_continuities_by_node[graph.row_continuities[i].node_id].push_back(i);

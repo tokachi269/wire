@@ -188,6 +188,7 @@ void CoreState::rebuild_backbone_index() {
     const SavedBackbonePortBinding& binding = graph.port_bindings[index];
     rebuilt.edge_bundle_ports[binding.edge_bundle_id].push_back(index);
     rebuilt.port_bindings_by_port[binding.port_id].push_back(index);
+    rebuilt.port_bindings_by_node[binding.row_key.node_id].push_back(index);
   }
   for (std::size_t index = 0; index < graph.row_continuities.size(); ++index) {
     rebuilt.row_continuities_by_node[graph.row_continuities[index].node_id].push_back(index);
@@ -440,6 +441,8 @@ EditResult<bool> CoreState::bind_backbone_port(ObjectId edge_bundle_id, const Sa
   authoritative_.backbone.port_bindings.push_back(binding);
   record_index(&BackboneIndex::edge_bundle_ports, edge_bundle_id);
   runtime_.backbone_index.edge_bundle_ports[edge_bundle_id].push_back(index);
+  record_index(&BackboneIndex::port_bindings_by_node, row_key.node_id);
+  runtime_.backbone_index.port_bindings_by_node[row_key.node_id].push_back(index);
   record_index(&BackboneIndex::port_bindings_by_port, port_id);
   runtime_.backbone_index.port_bindings_by_port[port_id].push_back(index);
   out.value = true;

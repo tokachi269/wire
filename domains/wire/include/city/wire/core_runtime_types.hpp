@@ -235,6 +235,9 @@ struct VisualCurvePartStats {
 };
 
 struct VisualCurvePartCache {
+  // An edit appends what it drew and leaves the order to whoever reads the
+  // world, so a click does not move every part that stands.
+  bool ordered = true;
   std::vector<VisualCurvePart> parts{};
   std::vector<VisualCurveDiagnostic> diagnostics{};
   std::vector<CablePopulationDiagnostic> population_diagnostics{};

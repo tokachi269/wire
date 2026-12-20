@@ -21,6 +21,9 @@ namespace city::wire::generation::backbone {
     VisualCurvePartCache cache, const std::unordered_set<ObjectId>& changed_spans,
     const std::unordered_set<ObjectId>& affected_nodes);
 
+// Puts the parts in reading order if an edit has appended what it drew.
+void order_visual_parts(VisualCurvePartCache* cache);
+
 // Takes over the named spans' and nodes' share from a run that rebuilt only
 // those, and leaves every other part in the cache standing.
 void replace_affected_visual_parts(VisualCurvePartCache* cache,

@@ -1544,6 +1544,7 @@ void sort_visual_parts(VisualCurvePartCache* cache) {
     return;
   }
   std::sort(cache->parts.begin(), cache->parts.end(), visual_part_less);
+  cache->ordered = true;
 }
 
 bool visual_part_touches(const VisualCurvePart& part,
@@ -2356,6 +2357,13 @@ VisualCurvePartCache affected_visual_parts(VisualCurvePartCache rebuilt,
   return rebuilt;
 }
 
+void order_visual_parts(VisualCurvePartCache* cache) {
+  if (cache == nullptr || cache->ordered) {
+    return;
+  }
+  sort_visual_parts(cache);
+}
+
 void replace_affected_visual_parts(VisualCurvePartCache* cache,
                                    const std::unordered_set<ObjectId>& changed_spans,
                                    const std::unordered_set<ObjectId>& affected_nodes,
@@ -2382,14 +2390,11 @@ void replace_affected_visual_parts(VisualCurvePartCache* cache,
     write += 1;
   }
   cache->parts.resize(write);
-  const std::size_t boundary = cache->parts.size();
-  cache->parts.insert(cache->parts.end(), std::make_move_iterator(rebuilt.parts.begin()),
-                      std::make_move_iterator(rebuilt.parts.end()));
-  // Both halves already run in part order, so one merge leaves the viewer a
-  // sorted list without sorting every part in the world again.
-  std::inplace_merge(cache->parts.begin(),
-                     cache->parts.begin() + static_cast<std::ptrdiff_t>(boundary),
-                     cache->parts.end(), visual_part_less);
+  if (!rebuilt.parts.empty()) {
+    cache->parts.insert(cache->parts.end(), std::make_move_iterator(rebuilt.parts.begin()),
+                        std::make_move_iterator(rebuilt.parts.end()));
+    cache->ordered = false;
+  }
   std::size_t diagnostic_write = 0;
   for (std::size_t read = 0; read < cache->diagnostics.size(); ++read) {
     VisualCurveDiagnostic& diagnostic = cache->diagnostics[read];

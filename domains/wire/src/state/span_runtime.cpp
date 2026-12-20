@@ -55,7 +55,11 @@ const SpanRenderCacheEntry* CoreState::find_span_render_cache(ObjectId span_id) 
 }
 
 const VisualCurvePartCache& CoreState::visual_curve_parts() const {
-  return runtime_.cache_state.visual_curve_part_cache;
+  // Reading the world is where the order is wanted; edits only append.
+  VisualCurvePartCache& cache =
+      const_cast<CoreState*>(this)->runtime_.cache_state.visual_curve_part_cache;
+  generation::backbone::order_visual_parts(&cache);
+  return cache;
 }
 
 const VisualModelInstanceCache& CoreState::visual_model_instances() const {
@@ -821,16 +825,17 @@ void CoreState::remove_span_from_caches(ObjectId span_id) {
   runtime_.cache_state.visual_cache.by_span.erase(span_id);
   runtime_.cache_state.render_cache.by_span.erase(span_id);
   auto& parts = runtime_.cache_state.visual_curve_part_cache.parts;
-  std::vector<VisualCurvePart> kept{};
-  kept.reserve(parts.size());
-  for (VisualCurvePart& part : parts) {
+  std::size_t write = 0;
+  for (std::size_t read = 0; read < parts.size(); ++read) {
+    VisualCurvePart& part = parts[read];
     if (part.source_span_id == span_id) {
       runtime_.visual_part_update.removed.push_back(std::move(part));
-    } else {
-      kept.push_back(std::move(part));
+      continue;
     }
+    if (write != read) parts[write] = std::move(part);
+    write += 1;
   }
-  parts = std::move(kept);
+  parts.resize(write);
 }
 
 EditResult<bool> CoreState::merge_cached_span_outputs_from(

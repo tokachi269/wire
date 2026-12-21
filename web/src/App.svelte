@@ -49,6 +49,7 @@
     | null = null;
 
   const generationTimingRows: Array<[string, keyof GenerationTiming]> = [
+    ["state copy", "stateCopyMs"],
     ["prepare", "prepareMs"],
     ["check", "checkMs"],
     ["pairs", "pairsMs"],
@@ -61,6 +62,8 @@
     ["layout", "layoutMs"],
     ["geom", "geomMs"],
     ["draw", "drawMs"],
+    ["cache store", "cacheMs"],
+    ["finish", "finishMs"],
     ["total", "totalMs"]
   ];
 
@@ -271,6 +274,14 @@
       <button class="secondary mini-action" type="button" onclick={() => actions.clearActiveTool()}>
         Clear
       </button>
+      <label class="mini-toggle">
+        <input
+          type="checkbox"
+          checked={snapshot.autoSaveWorkspace}
+          onchange={(event) => actions.setAutoSaveWorkspace(event.currentTarget.checked)}
+        />
+        Auto save
+      </label>
       <button class="secondary mini-action" type="button" onclick={() => void actions.exportWorkspaceFile()}>
         Export
       </button>
@@ -552,8 +563,28 @@
             <strong>{formatMs(snapshot.sceneUpdateMs)}</strong>
           </span>
           <span class="metric-line">
+            <span>scene read</span>
+            <strong>{formatMs(snapshot.sceneReadMs)}</strong>
+          </span>
+          <span class="metric-line">
             <span>generate action total</span>
             <strong>{formatMs(snapshot.viewerUpdateMs)}</strong>
+          </span>
+          <span class="metric-line">
+            <span>mesh build</span>
+            <strong>{formatMs(snapshot.sceneApplyMs)}</strong>
+          </span>
+          <span class="metric-line">
+            <span>parts redrawn</span>
+            <strong>
+              {snapshot.sceneRedrawnParts === null
+                ? "—"
+                : `${snapshot.sceneRedrawnParts} / ${snapshot.scenePartCount ?? 0}`}
+            </strong>
+          </span>
+          <span class="metric-line">
+            <span>workspace save</span>
+            <strong>{formatMs(snapshot.workspaceSaveMs)}</strong>
           </span>
           <span class="metric-line">
             <span>core pipeline</span>

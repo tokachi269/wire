@@ -45,6 +45,12 @@ public:
   [[nodiscard]] std::vector<const SavedBackbonePortBinding*> backbone_port_bindings_for_port(ObjectId port_id) const;
   [[nodiscard]] std::vector<const SavedBackbonePortBinding*> backbone_port_bindings_for_edge_bundle(
       ObjectId edge_bundle_id) const;
+  [[nodiscard]] const SavedBackboneNode* backbone_node_at(const Vec3d& position) const;
+  [[nodiscard]] ObjectId backbone_row_route(ObjectId edge_id) const;
+  [[nodiscard]] std::vector<const SavedBackboneNode*> backbone_nodes_on_source_edge(
+      ObjectId node_a, ObjectId node_b) const;
+  [[nodiscard]] std::vector<const SavedBackbonePortBinding*> backbone_port_bindings_for_node(
+      ObjectId node_id) const;
   [[nodiscard]] std::vector<const SavedBackbonePortBinding*> backbone_port_bindings_for_row(
       const SavedBackboneRowKey& row_key, std::size_t lane_index) const;
   [[nodiscard]] std::vector<const SavedBackboneRowContinuity*> backbone_row_continuities_for_node(
@@ -71,7 +77,7 @@ public:
   [[nodiscard]] const std::unordered_map<ModelAssemblyTemplateId, ModelAssemblyTemplate>& model_assembly_templates() const;
   [[nodiscard]] const std::vector<PortResolutionDebugRecord>& port_resolution_debug_records() const;
   [[nodiscard]] const UpdateTiming& last_update_timing() const;
-  [[nodiscard]] const std::unordered_map<ObjectId, SpanRuntimeState>& span_runtime_states() const;
+  [[nodiscard]] const ObjectStore<SpanRuntimeState>& span_runtime_states() const;
   [[nodiscard]] BackboneResult saved_backbone_result() const;
   [[nodiscard]] const SpanRuntimeState* find_span_runtime_state(ObjectId span_id) const;
   [[nodiscard]] const CurveCacheEntry* find_curve_cache(ObjectId span_id) const;

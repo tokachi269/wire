@@ -6,11 +6,13 @@ import type { BundlePlacement } from "../model";
 
 export const WORKSPACE_CACHE_KEY = "wire.workspace.v1";
 const WORKSPACE_VERSION = 1;
-const COMPRESSED_WORKSPACE_PREFIX = "wire.workspace.deflate.v1:";
+const CACHE_RECORD_MAGIC = "wire.workspace.bytes.v1\n";
+
+export type WorkspaceRecord = Uint8Array;
 
 export interface WorkspaceStorage {
-  get(key: string): Promise<string | null>;
-  set(key: string, value: string): Promise<void>;
+  get(key: string): Promise<WorkspaceRecord | null>;
+  set(key: string, value: WorkspaceRecord): Promise<void>;
   remove(key: string): Promise<void>;
 }
 
@@ -20,13 +22,13 @@ const WORKSPACE_STORE_NAME = "documents";
 export class IndexedDbWorkspaceStorage implements WorkspaceStorage {
   private database: Promise<IDBDatabase> | null = null;
 
-  async get(key: string): Promise<string | null> {
+  async get(key: string): Promise<WorkspaceRecord | null> {
     const store = await this.store("readonly");
     const value = await requestResult(store.get(key));
-    return typeof value === "string" ? value : null;
+    return value instanceof Uint8Array ? value : null;
   }
 
-  async set(key: string, value: string): Promise<void> {
+  async set(key: string, value: WorkspaceRecord): Promise<void> {
     const store = await this.store("readwrite");
     await requestResult(store.put(value, key));
   }
@@ -66,6 +68,7 @@ export interface WorkspacePreferences {
   selectionIncludeSpans: boolean;
   showLeftPanel: boolean;
   showRightPanel: boolean;
+  autoSaveWorkspace?: boolean;
   rightPanelMode?: "wire" | "road";
   activeTool?: "wire" | "road";
   workspaceLeftWidth: number;
@@ -74,13 +77,13 @@ export interface WorkspacePreferences {
 
 export interface WorkspaceDocument {
   version: 1;
-  coreState: string;
+  coreState: Uint8Array;
   roadState?: string;
   viewer: WorkspacePreferences;
 }
 
 export function createWorkspaceDocument(
-  coreState: string,
+  coreState: Uint8Array,
   snapshot: ViewerSnapshot,
   roadState?: string
 ): WorkspaceDocument {
@@ -90,15 +93,6 @@ export function createWorkspaceDocument(
     ...(roadState === undefined ? {} : { roadState }),
     viewer: captureWorkspacePreferences(snapshot)
   };
-}
-
-export async function serializeWorkspaceDocument(document: WorkspaceDocument): Promise<string> {
-  return encodeWorkspaceText(JSON.stringify(document));
-}
-
-export async function parseWorkspaceDocument(text: string): Promise<WorkspaceDocument | null> {
-  const value: unknown = JSON.parse(await decodeWorkspaceText(text));
-  return isWorkspaceDocument(value) ? value : null;
 }
 
 export function captureWorkspacePreferences(
@@ -126,11 +120,40 @@ export function captureWorkspacePreferences(
     selectionIncludeSpans: snapshot.selectionIncludeSpans,
     showLeftPanel: snapshot.showLeftPanel,
     showRightPanel: snapshot.showRightPanel,
+    autoSaveWorkspace: snapshot.autoSaveWorkspace,
     rightPanelMode: snapshot.rightPanelMode,
     activeTool: snapshot.activeTool,
     workspaceLeftWidth: snapshot.workspaceLeftWidth,
     workspaceWidth: snapshot.workspaceWidth
   };
+}
+
+// A workspace is the saved state's own bytes with a short header in front, so
+// storing one neither builds a JavaScript string nor packs one into JSON.
+export function encodeWorkspaceRecord(document: WorkspaceDocument): Uint8Array {
+  const { coreState, ...rest } = document;
+  const header = JSON.stringify(rest);
+  const front = new TextEncoder().encode(`${CACHE_RECORD_MAGIC}${header}\n`);
+  const record = new Uint8Array(front.length + coreState.length);
+  record.set(front);
+  record.set(coreState, front.length);
+  return record;
+}
+
+export function decodeWorkspaceRecord(record: Uint8Array): WorkspaceDocument | null {
+  const magic = new TextEncoder().encode(CACHE_RECORD_MAGIC);
+  if (record.length < magic.length) return null;
+  for (let i = 0; i < magic.length; ++i) {
+    if (record[i] !== magic[i]) return null;
+  }
+  const headerEnd = record.indexOf(10, magic.length);
+  if (headerEnd < 0) return null;
+  const decoder = new TextDecoder();
+  const value: unknown = JSON.parse(decoder.decode(record.subarray(magic.length, headerEnd)));
+  if (typeof value !== "object" || value === null) return null;
+  const header = value as Omit<WorkspaceDocument, "coreState">;
+  const document = { ...header, coreState: record.subarray(headerEnd + 1) };
+  return isWorkspaceDocument(document) ? document : null;
 }
 
 export class WorkspaceCache {
@@ -139,16 +162,16 @@ export class WorkspaceCache {
   constructor(private readonly storage: WorkspaceStorage) {}
 
   async read(): Promise<WorkspaceDocument | null> {
-    let text: string | null;
+    let record: WorkspaceRecord | null;
     try {
       await this.pending;
-      text = await this.storage.get(WORKSPACE_CACHE_KEY);
+      record = await this.storage.get(WORKSPACE_CACHE_KEY);
     } catch {
       return null;
     }
-    if (text === null) return null;
+    if (record === null) return null;
     try {
-      const document = await parseWorkspaceDocument(text);
+      const document = decodeWorkspaceRecord(record);
       if (document === null) {
         void this.clear();
         return null;
@@ -160,13 +183,10 @@ export class WorkspaceCache {
     }
   }
 
-  write(coreState: string, snapshot: ViewerSnapshot, roadState?: string): Promise<void> {
+  write(coreState: Uint8Array, snapshot: ViewerSnapshot, roadState?: string): Promise<void> {
     if (coreState.length === 0) return Promise.resolve();
-    const document = createWorkspaceDocument(coreState, snapshot, roadState);
-    return this.enqueue(async () => {
-      const text = await serializeWorkspaceDocument(document);
-      await this.storage.set(WORKSPACE_CACHE_KEY, text);
-    });
+    const record = encodeWorkspaceRecord(createWorkspaceDocument(coreState, snapshot, roadState));
+    return this.enqueue(() => this.storage.set(WORKSPACE_CACHE_KEY, record));
   }
 
   clear(): Promise<void> {
@@ -178,53 +198,6 @@ export class WorkspaceCache {
     this.pending = next.catch(() => undefined);
     return next;
   }
-}
-
-export async function encodeWorkspaceText(text: string): Promise<string> {
-  if (text.length === 0 || typeof CompressionStream === "undefined") {
-    return text;
-  }
-  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("deflate"));
-  const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
-  return `${COMPRESSED_WORKSPACE_PREFIX}${bytesToBase64(compressed)}`;
-}
-
-export async function decodeWorkspaceText(text: string): Promise<string> {
-  if (!text.startsWith(COMPRESSED_WORKSPACE_PREFIX)) {
-    return text;
-  }
-  if (typeof DecompressionStream === "undefined") {
-    throw new Error("workspace deflate is not supported by this browser");
-  }
-  const payload = text.slice(COMPRESSED_WORKSPACE_PREFIX.length);
-  const bytes = base64ToBytes(payload);
-  const stream = new Blob([ownedArrayBuffer(bytes)]).stream().pipeThrough(new DecompressionStream("deflate"));
-  return await new Response(stream).text();
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    const chunk = bytes.subarray(offset, offset + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(text: string): Uint8Array {
-  const binary = atob(text);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
-}
-
-function ownedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return copy.buffer;
 }
 
 function openWorkspaceDatabase(): Promise<IDBDatabase> {
@@ -252,7 +225,7 @@ function isWorkspaceDocument(value: unknown): value is WorkspaceDocument {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Partial<WorkspaceDocument>;
   return candidate.version === WORKSPACE_VERSION &&
-    typeof candidate.coreState === "string" &&
+    candidate.coreState instanceof Uint8Array &&
     candidate.coreState.length > 0 &&
     (candidate.roadState === undefined || typeof candidate.roadState === "string") &&
     typeof candidate.viewer === "object" &&

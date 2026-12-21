@@ -271,6 +271,16 @@ export function materializeWirePattern(
   const section = wirePatternSection(part.kind);
   const sourceLength = cache.asset(section, family, 1).sourceLength;
   const pieces = planWirePatternPieces(table.total, sourceLength, part.partKey, family);
+  // A straight pattern has no displacement. Resampling it at asset stations
+  // would cut across bends and skip the exact lead support or tap.
+  const followsAxis = (asset: WirePatternAsset) => asset.points.every((p, i, points) =>
+    p.y === 0 && p.z === 0 && (i === 0 || p.x >= points[i - 1].x));
+  if (family === "straight") {
+    const variants = new Set(pieces.map((piece) => piece.variant));
+    if (Array.from(variants).every((variant) => followsAxis(cache.asset(section, family, variant)))) {
+      return coreSamples;
+    }
+  }
   const result: number[] = [];
   for (const piece of pieces) {
     const deformed = deformWirePattern(cache.asset(section, family, piece.variant), coreSamples, piece);

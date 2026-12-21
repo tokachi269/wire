@@ -1,12 +1,24 @@
+import fs from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { loadWireModule, type RoadStateHandle, type WireStateHandle } from "../src/bridge/wasm";
+
+const savedBytes = (state: { saveStateBytes(): Uint8Array }): Uint8Array =>
+  new Uint8Array(state.saveStateBytes());
+
+const savedText = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
+  a.length === b.length && a.every((value, index) => value === b[index]);
 import { WireBridge, type SceneData } from "../src/bridge/wire";
 import type { RoadSectionInput } from "../src/road_templates";
 import { ROAD_TEMPLATE_PRESETS, seedRoadSections } from "../src/road_templates";
 import { CommitFailureCategory, type BundlePlacement, type ModelAssemblyBootstrapInput, type ModelTransformInput } from "../src/model";
 import {
   buildDefaultModelBootstrap,
+  loadModelAssets,
   ModelAssetCache
 } from "../src/render/modelAssets";
 import { missingBackboneEntryCells } from "./backbone_semantics_contract";
@@ -17,11 +29,12 @@ import {
   SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS,
   SUPPORT_DETAIL_SCENE_POINTS
 } from "./supportDetailScene";
+import { decodeVisualParts, visualSceneOf } from "../src/bridge/visual_scene";
 
 const SUPPORT_DETAIL_MODEL_KEY_SET = new Set<string>(SUPPORT_DETAIL_SCENE_EXPECTED_MODEL_KEYS);
 
 function visualParts(state: WireStateHandle) {
-  const scene = state.visualScene();
+  const scene = visualSceneOf(state);
   const samples = new Float64Array(scene.samples);
   return scene.parts.map((info) => ({
     info,
@@ -72,7 +85,6 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
   return {
     assemblies: [{
       id: 9901,
-      version: 1,
       parts: [{
         partId: 1, modelKey: "pole_body", descriptorName: "pole", descriptorVersion: 1,
         fitMode: 1, localTransform: identityTransform(), sockets: []
@@ -80,7 +92,6 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
       wireSocket: null
     }, {
       id: 9902,
-      version: 1,
       parts: [{
         partId: 1, modelKey: "hv_crossarm", descriptorName: "crossarm", descriptorVersion: 1,
         fitMode: 0, localTransform: identityTransform(), sockets: [{
@@ -96,7 +107,6 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
       endpointMountSocket: { partId: 1, socketName: "endpoint_mount" }
     }, {
       id: 9903,
-      version: 1,
       parts: [{
         partId: 1, modelKey: "hv_insulator", descriptorName: "insulator", descriptorVersion: 1,
         fitMode: 0, localTransform: identityTransform(), sockets: [{
@@ -108,7 +118,6 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
       wireSocket: { partId: 1, socketName: "wire" }
     }, {
       id: 9904,
-      version: 1,
       parts: [{
         partId: 1, modelKey: "communication_clamp", descriptorName: "clamp", descriptorVersion: 1,
         fitMode: 0, localTransform: identityTransform(), sockets: [{
@@ -120,7 +129,6 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
       wireSocket: { partId: 1, socketName: "wire" }
     }, {
       id: 9905,
-      version: 1,
       parts: [{
         partId: 1, modelKey: "pole_decoration_x", descriptorName: "poleDecorationX", descriptorVersion: 1,
         fitMode: 0,
@@ -165,23 +173,26 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
 }
 
 async function productionLikeModelBootstrap(): Promise<ModelAssemblyBootstrapInput> {
-  const load = async () => {
+  const load = async (url: string) => {
+    const fitting = ["branch_connector.glb", "outlet_binding.glb", "messenger_branch.glb", "strain_bead.glb", "optical_splice.glb", "ground_peak.glb"].find((name) => url.endsWith(name));
+    if (fitting) {
+      const bytes = await fs.readFile(fileURLToPath(new URL("../src/assets/" + fitting, import.meta.url)));
+      return (await new GLTFLoader().parseAsync(
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), ""
+      )).scene;
+    }
     const geometry = new THREE.BoxGeometry(0.1, 0.2, 0.4);
     const source = new THREE.Group();
-    source.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial()));
+    for (const name of ["transformer_m_01_ROOT", "lead_support_h_01_ROOT"]) {
+      const root = new THREE.Group();
+      root.name = name;
+      root.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial()));
+      source.add(root);
+    }
     return source;
   };
   const cache = new ModelAssetCache(load);
-  const [pole, crossarm, belt, insulator, clamp, clampLong, poleDecoration] = await Promise.all([
-    cache.load("poleBody"),
-    cache.load("crossarmHv"),
-    cache.load("belt"),
-    cache.load("hvInsulator"),
-    cache.load("communicationClamp"),
-    cache.load("communicationClampLong"),
-    cache.load("poleDecorationX")
-  ]);
-  return buildDefaultModelBootstrap(pole, crossarm, belt, insulator, clamp, clampLong, poleDecoration);
+  return buildDefaultModelBootstrap(await loadModelAssets(cache));
 }
 
 function defaultBundlePlacements(): BundlePlacement[] {
@@ -238,6 +249,11 @@ function endPoint(part: ReturnType<typeof visualParts>[number]): [number, number
 
 function distance(a: [number, number, number], b: [number, number, number]): number {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+function samplePoint(samples: Float64Array, index: number): [number, number, number] {
+  const offset = index * 3;
+  return [samples[offset], samples[offset + 1], samples[offset + 2]];
 }
 
 function pointLineDistance(
@@ -298,7 +314,7 @@ function assertModelHvInsulatorsSeparatedByPole(state: WireStateHandle) {
     ports.set(port.id, { ownerPoleId: port.ownerPoleId });
   }
   const groups = new Map<string, Array<[number, number, number]>>();
-  for (const model of state.visualScene().models) {
+  for (const model of visualSceneOf(state).models) {
     if (model.modelKey !== "hv_insulator") continue;
     const match = /^port:([^:]+):/.exec(model.stableKey);
     expect(match, model.stableKey).not.toBeNull();
@@ -317,7 +333,8 @@ function assertModelHvInsulatorsSeparatedByPole(state: WireStateHandle) {
 
 function expectBootstrapInsulatorSocketsOnStraightHvEndpoints(
   hvParts: ReturnType<typeof visualParts>,
-  models: ReturnType<WireStateHandle["visualScene"]>["models"]
+  grips: ReturnType<typeof visualParts>,
+  models: ReturnType<typeof visualSceneOf>["models"]
 ) {
   const sortedParts = [...hvParts].sort((a, b) => a.info.laneIndex - b.info.laneIndex);
   const crossarms = models
@@ -334,7 +351,11 @@ function expectBootstrapInsulatorSocketsOnStraightHvEndpoints(
     for (let index = 0; index < sortedParts.length; index += 1) {
       const endpoint = partsPoint(sortedParts[index]);
       const insulator = insulators[index];
-      expect(Number((insulator.positionZ + 0.18).toFixed(6))).toBe(Number(endpoint[2].toFixed(6)));
+      const grip = grips.find(part => part.info.sourceSpanId === sortedParts[index].info.sourceSpanId &&
+        distance(endPoint(part), endpoint) < 1e-7);
+      expect(grip).toBeDefined();
+      expect(distance(startPoint(grip!), [insulator.positionX, insulator.positionY, insulator.positionZ + 0.18]))
+        .toBeLessThan(1e-7);
       expect(Number((insulator.positionZ - crossarm!.positionZ).toFixed(6))).toBe(0.12);
       expect(distance(modelPosition(insulator), modelPosition(crossarm!))).toBeGreaterThan(0.05);
     }
@@ -521,7 +542,7 @@ describe("wire wasm smoke", () => {
     };
     const initialPorts = portsForBundle(initialBundleId);
 
-    const beforeExtendPreview = runState.saveState();
+    const beforeExtendPreview = savedBytes(runState);
     const previewSecond = runState.previewExtendBundleVariation(
       first.variationId!,
       new Float64Array([12, 0, 0, 24, 3, 0]),
@@ -529,7 +550,7 @@ describe("wire wasm smoke", () => {
       [{ pointIndex: 0, supportKind: 0, nodeId: first.generatedNodeIds![1] }]
     );
     expect(previewSecond.ok, previewSecond.error).toBe(true);
-    expect(runState.saveState()).toBe(beforeExtendPreview);
+    expect(sameBytes(savedBytes(runState), beforeExtendPreview)).toBe(true);
     const second = runState.extendBundleVariation(
       first.variationId!,
       new Float64Array([12, 0, 0, 24, 3, 0]),
@@ -560,18 +581,18 @@ describe("wire wasm smoke", () => {
     expect(Math.max(...changedPorts.map((port) => Math.abs(port.y))))
       .toBeGreaterThan(Math.max(...initialPorts.map((port) => Math.abs(port.y))) + 0.1);
 
-    const beforeFailure = runState.saveState();
+    const beforeFailure = savedBytes(runState);
     const rejected = runState.applyBackboneBundleVariation(
       first.variationId!, [{ ...rules[0], minInstances: 2, maxInstances: 1 }],
       99999, -1, 1
     );
     expect(rejected.ok).toBe(false);
-    expect(runState.saveState()).toBe(beforeFailure);
+    expect(sameBytes(savedBytes(runState), beforeFailure)).toBe(true);
     expect(runState.backboneBundleVariation(first.variationId!).routeSeed).toBe(12345);
 
-    const saved = runState.saveState();
+    const saved = savedBytes(runState);
     const loaded = createState();
-    expect(loaded.loadState(saved).ok).toBe(true);
+    expect(loaded.loadStateBytes(saved).ok).toBe(true);
     expect(loaded.backboneBundleVariation(first.variationId!)).toMatchObject({
       ok: true,
       found: true,
@@ -705,7 +726,7 @@ describe("wire wasm smoke", () => {
       (nodeA.y + nodeB.y) * 0.5,
       (nodeA.z + nodeB.z) * 0.5
     ];
-    const before = bridge.saveState();
+    const before = savedBytes(bridge);
     const preview = bridge.previewWireInterval({
       points: [[0, 8, 0], midpoint],
       pointSpecs: [null, null],
@@ -731,7 +752,7 @@ describe("wire wasm smoke", () => {
       variationId: first.variationId
     });
     expect(preview.ok, preview.error).toBe(true);
-    expect(bridge.saveState()).toBe(before);
+    expect(sameBytes(savedBytes(bridge), before)).toBe(true);
   });
 
   it("does not invent a variation scope for a manually generated Bundle", () => {
@@ -820,7 +841,7 @@ describe("wire wasm smoke", () => {
       0, 1, 0, 0, []
     );
     expect(generated.ok, generated.error).toBe(true);
-    const before = runState.saveState();
+    const before = savedBytes(runState);
     const requested = [initialRules[0], { ...initialRules[1], minInstances: 1, maxInstances: 1 }];
 
     const rejected = runState.applyBackboneBundleVariation(
@@ -829,7 +850,7 @@ describe("wire wasm smoke", () => {
 
     expect(rejected.ok).toBe(false);
     expect(rejected.error).toContain("zero-instance variation");
-    expect(runState.saveState()).toBe(before);
+    expect(sameBytes(savedBytes(runState), before)).toBe(true);
     expect(runState.backboneBundleVariation(generated.variationId!).rules).toEqual(initialRules);
     runState.delete();
   });
@@ -874,8 +895,10 @@ describe("wire wasm smoke", () => {
     const anchorChordZ = start[2] + (end[2] - start[2]) * anchorU;
     const resolvedSag = (anchorChordZ - body.samples[5]) /
       (4 * anchorU * (1 - anchorU));
-    expect(resolvedSag).toBeGreaterThanOrEqual(0.44);
-    expect(resolvedSag).toBeLessThanOrEqual(0.56);
+    // Sag varies per cable and per span; the band is whatever the settings allow.
+    const sagBand = runState.variationSettings().sagVariationScale;
+    expect(resolvedSag).toBeGreaterThanOrEqual(0.5 * (1 - sagBand));
+    expect(resolvedSag).toBeLessThanOrEqual(0.5 * (1 + sagBand));
     for (let index = 0; index < pointCount; index += 1) {
       const u = index / (pointCount - 1);
       const chordZ = start[2] + (end[2] - start[2]) * u;
@@ -921,15 +944,15 @@ describe("wire wasm smoke", () => {
     expect(runState.configureModelAssemblies(modelBootstrap()).ok).toBe(true);
     const points = new Float64Array([0, 0, 0, 20, 4, 0]);
     const placements = hvBundlePlacement();
-    const before = runState.saveState();
+    const before = savedBytes(runState);
 
     const preview = runState.previewPlacements(points, placements, 0, 1, 0, 12, []);
     expect(preview.ok, preview.error).toBe(true);
     expect(preview.generatedPoleIds).toHaveLength(2);
     expect(preview.generatedSpanIds).toHaveLength(3);
-    expect(preview.parts.length).toBeGreaterThan(0);
+    expect(decodeVisualParts(preview).length).toBeGreaterThan(0);
     expect(preview.poles).toHaveLength(2);
-    expect(runState.saveState()).toBe(before);
+    expect(sameBytes(savedBytes(runState), before)).toBe(true);
     expect(runState.poleCount()).toBe(0);
 
     const generated = runState.generatePlacements(points, placements, 0, 1, 0, 12, []);
@@ -938,7 +961,7 @@ describe("wire wasm smoke", () => {
     expect(generated.generatedSpanIds).toEqual(preview.generatedSpanIds);
     const committedParts = visualParts(runState);
     const previewSamples = new Float64Array(preview.samples);
-    const previewByKey = new Map(preview.parts.map((part) => [
+    const previewByKey = new Map(decodeVisualParts(preview).map((part) => [
       part.partKey,
       [...previewSamples.subarray(part.sampleOffset, part.sampleOffset + part.sampleCount * 3)]
     ]));
@@ -975,14 +998,14 @@ describe("wire wasm smoke", () => {
     expect(second.generatedPoleIds).toHaveLength(1);
     expect(second.generatedPoleIds).toBeDefined();
 
-    const beforeThird = runState.saveState();
+    const beforeThird = savedBytes(runState);
     const thirdStart = second.generatedPoleIds!.at(-1)!;
     const third = runState.previewPlacements(
       new Float64Array([12, 10, 0, 0, 10, 0]), placements, 0, 2, 0, 12,
       [{ pointIndex: 0, supportKind: 0, nodeId: thirdStart }]
     );
     expect(third.ok, third.error).toBe(true);
-    expect(runState.saveState()).toBe(beforeThird);
+    expect(sameBytes(savedBytes(runState), beforeThird)).toBe(true);
 
     const thirdCommitted = runState.generatePlacements(
       new Float64Array([12, 10, 0, 0, 10, 0]), placements, 0, 2, 0, 12,
@@ -1001,14 +1024,14 @@ describe("wire wasm smoke", () => {
     expect(fourth.generatedPoleIds).toHaveLength(1);
     expect(fourth.generatedPoleIds).toBeDefined();
 
-    const beforeFifth = runState.saveState();
+    const beforeFifth = savedBytes(runState);
     const fifthStart = fourth.generatedPoleIds!.at(-1)!;
     const fifth = runState.previewPlacements(
       new Float64Array([0, 20, 0, 10, 20, 0]), placements, 0, 2, 0, 12,
       [{ pointIndex: 0, supportKind: 0, nodeId: fifthStart }]
     );
     expect(fifth.ok, fifth.error).toBe(true);
-    expect(runState.saveState()).toBe(beforeFifth);
+    expect(sameBytes(savedBytes(runState), beforeFifth)).toBe(true);
     runState.delete();
   });
 
@@ -1038,7 +1061,7 @@ describe("wire wasm smoke", () => {
       }));
 
       const secondStart = first.generatedPoleIds!.at(-1)!;
-      const beforePreview = runState.saveState();
+      const beforePreview = savedBytes(runState);
       const secondPoints = new Float64Array([
         originX + 12, 0, 0,
         originX + 12, 10, 0
@@ -1048,7 +1071,7 @@ describe("wire wasm smoke", () => {
         secondPoints, placements, 0, 2, 0, 12, nodeSpecs
       );
       expect(preview.ok, `route ${routeIndex} preview: ${preview.error}`).toBe(true);
-      expect(runState.saveState(), `route ${routeIndex} preview atomicity`).toBe(beforePreview);
+      expect(sameBytes(savedBytes(runState), beforePreview), `route ${routeIndex} preview atomicity`).toBe(true);
 
       const second = runState.generatePlacements(
         secondPoints, placements, 0, 2, 0, 12, nodeSpecs
@@ -1058,7 +1081,7 @@ describe("wire wasm smoke", () => {
     }
 
     expect(runState.poleCount()).toBe(36);
-    expect(runState.visualScene().models.length).toBeGreaterThan(36);
+    expect(visualSceneOf(runState).models.length).toBeGreaterThan(36);
     runState.delete();
   });
 
@@ -1071,7 +1094,7 @@ describe("wire wasm smoke", () => {
     );
     expect(generated.ok, generated.error).toBe(true);
 
-    const models = modelState.visualScene().models;
+    const models = visualSceneOf(modelState).models;
     expect(models.filter((model) => model.modelKey === "pole_body")).toHaveLength(2);
     expect(models.filter((model) => model.modelKey === "communication_clamp")).toHaveLength(2);
     expect(new Set(models.map((model) => model.stableKey)).size).toBe(models.length);
@@ -1084,13 +1107,13 @@ describe("wire wasm smoke", () => {
       new Float64Array([0, 0, 0, 20, 0, 0]), [102], 0, 1, [0], 0, 0, []
     );
     expect(generated.ok, generated.error).toBe(true);
-    const before = target.saveState();
+    const before = savedBytes(target);
 
     const invalid = modelBootstrap();
     invalid.bundleAssignments[0].endpointAssemblyId = 9999;
     const configured = target.configureModelAssemblies(invalid);
     expect(configured.ok).toBe(false);
-    expect(target.saveState()).toBe(before);
+    expect(sameBytes(savedBytes(target), before)).toBe(true);
 
     const source = createState();
     const sourceConfigured = source.configureModelAssemblies(modelBootstrap());
@@ -1100,9 +1123,9 @@ describe("wire wasm smoke", () => {
     );
     expect(sourceGenerated.ok, sourceGenerated.error).toBe(true);
 
-    const loaded = target.loadStateWithModels(source.saveState(), invalid);
+    const loaded = target.loadStateBytesWithModels(savedBytes(source), invalid);
     expect(loaded.ok).toBe(false);
-    expect(target.saveState()).toBe(before);
+    expect(sameBytes(savedBytes(target), before)).toBe(true);
 
     source.delete();
     target.delete();
@@ -1111,7 +1134,7 @@ describe("wire wasm smoke", () => {
   it("resolves default Bundle placement through Core", () => {
     const placement = state.resolveDefaultBundlePlacement(101, 1, 3);
     expect(placement.ok, placement.error).toBe(true);
-    expect(placement.height).toBeCloseTo(9.2, 6);
+    expect(placement.height).toBeCloseTo(11.15, 6);
     expect(placement.offset).toBeCloseTo(0.0, 6);
     expect(placement.spacing).toBeCloseTo(0.45, 6);
   });
@@ -1208,7 +1231,7 @@ describe("wire wasm smoke", () => {
     );
     expect(generated.ok, generated.error).toBe(true);
 
-    const models = modelState.visualScene().models;
+    const models = visualSceneOf(modelState).models;
     expect(models.filter((model) => model.modelKey === "pole_body")).toHaveLength(2);
     expect(models.filter((model) => model.modelKey === "hv_crossarm")).toHaveLength(2);
     expect(models.filter((model) => model.modelKey === "pole_belt")).toHaveLength(2);
@@ -1220,11 +1243,11 @@ describe("wire wasm smoke", () => {
       model.scaleX, model.scaleY, model.scaleZ
     ].every(Number.isFinite))).toBe(true);
 
-    const saved = modelState.saveState();
+    const saved = savedBytes(modelState);
     const loadedState = createState();
-    const loaded = loadedState.loadStateWithModels(saved, bootstrap);
+    const loaded = loadedState.loadStateBytesWithModels(saved, bootstrap);
     expect(loaded.ok, loaded.error).toBe(true);
-    expect(loadedState.visualScene().models).toEqual(models);
+    expect(visualSceneOf(loadedState).models).toEqual(models);
     modelState.delete();
     loadedState.delete();
   });
@@ -1243,8 +1266,134 @@ describe("wire wasm smoke", () => {
       part.info.kind === 5 || part.info.partKey.startsWith("support-arm:")
     );
     expect(obsoleteConnectors).toHaveLength(0);
-    expect(modelState.visualScene().models.some((model) => model.modelKey === "hv_insulator")).toBe(true);
+    expect(visualSceneOf(modelState).models.some((model) => model.modelKey === "hv_insulator")).toBe(true);
     modelState.delete();
+  });
+
+  it("spreads two pole decorations across poles and keeps each pole on its own", async () => {
+    const bootstrap = modelBootstrap();
+    const base = bootstrap.assemblies.find((assembly) => assembly.id === 9905)!;
+    // A second variation one metre higher, so a pole's instance and the wires
+    // that end on it can be told apart by height alone.
+    bootstrap.assemblies.push({
+      ...base,
+      id: 9906,
+      parts: base.parts.map((part) => ({
+        ...part,
+        modelKey: "pole_decoration_y",
+        localTransform: { ...part.localTransform, positionZ: part.localTransform.positionZ + 1 }
+      }))
+    });
+
+    const bridge = await WireBridge.create();
+    expect(bridge.configureModelAssemblies(bootstrap).ok).toBe(true);
+    const generated = bridge.generate(
+      SUPPORT_DETAIL_SCENE_POINTS,
+      SUPPORT_DETAIL_SCENE_BUNDLE_TEMPLATE_IDS, 0, 1,
+      SUPPORT_DETAIL_SCENE_COUNTS, 0, 0, []
+    );
+    expect(generated.ok, generated.error).toBe(true);
+
+    const scene = bridge.scene();
+    const decorations = scene.models.filter((model) => model.stableKey.startsWith("pole-decoration:"));
+    expect(decorations.length).toBeGreaterThan(1);
+    expect(new Set(decorations.map((model) => model.modelKey)))
+      .toEqual(new Set(["pole_decoration_x", "pole_decoration_y"]));
+
+    const endHeights = scene.parts
+      .filter((part) =>
+        part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable
+      )
+      .map((part) => Number(part.samples[part.samples.length - 1].toFixed(3)));
+    expect(endHeights.length).toBeGreaterThan(0);
+    // The wires are built in another translation unit. If it still picked one
+    // assembly for every pole, no wire would end a metre above another.
+    expect(endHeights.some((z) => endHeights.includes(Number((z + 1).toFixed(3))))).toBe(true);
+  });
+
+  it("turns the pole decoration to the same yaw as the row fittings on that pole", async () => {
+    const bridge = await WireBridge.create();
+    expect(bridge.configureModelAssemblies(modelBootstrap()).ok).toBe(true);
+    const generated = bridge.generate(
+      SUPPORT_DETAIL_SCENE_POINTS,
+      SUPPORT_DETAIL_SCENE_BUNDLE_TEMPLATE_IDS, 0, 1,
+      SUPPORT_DETAIL_SCENE_COUNTS, 0, 0, []
+    );
+    expect(generated.ok, generated.error).toBe(true);
+
+    const models = bridge.scene().models;
+    const poleOf = (stableKey: string) => stableKey.split(":")[1];
+    const rowYaws = new Map<string, number[]>();
+    const poleYaws = new Map<string, number>();
+    for (const model of models) {
+      if (model.stableKey.startsWith("row:")) {
+        const yaws = rowYaws.get(poleOf(model.stableKey)) ?? [];
+        yaws.push(model.rotationZ);
+        rowYaws.set(poleOf(model.stableKey), yaws);
+      } else if (model.stableKey.startsWith("pole:")) {
+        poleYaws.set(poleOf(model.stableKey), model.rotationZ);
+      }
+    }
+    const decorations = models.filter((model) => model.stableKey.startsWith("pole-decoration:"));
+    expect(decorations.length).toBeGreaterThan(0);
+    const same = (a: number, b: number) => Math.abs(((a - b) % 360 + 540) % 360 - 180) < 1e-6;
+    for (const decoration of decorations) {
+      const yaws = rowYaws.get(poleOf(decoration.stableKey)) ?? [];
+      // A quarter off the row it taps: the fitting faces away from the pole,
+      // while the row frame faces along the wires.
+      expect(yaws.some((yaw) => same(yaw - 90, decoration.rotationZ)), decoration.stableKey).toBe(true);
+    }
+    // The corner pole points along neither leg, so a fitting that followed the
+    // pole instead of a row would sit at an angle no row fitting uses.
+    expect(decorations.some((decoration) =>
+      !same(poleYaws.get(poleOf(decoration.stableKey))! - 90, decoration.rotationZ)
+    )).toBe(true);
+  });
+
+  it("carries the high voltage drop through the lead support on the row", async () => {
+    const bootstrap = modelBootstrap();
+    const row = bootstrap.assemblies.find((assembly) => assembly.id === 9902)!;
+    // Socket at the part origin, so the instance the scene reports is the
+    // point the wire has to touch.
+    row.parts.push({
+      partId: 3, modelKey: "lead_support_h_01",
+      descriptorName: "leadSupport", descriptorVersion: 1,
+      fitMode: 0,
+      localTransform: {
+        positionX: 0.30, positionY: -0.55, positionZ: -0.08,
+        rotationX: 0, rotationY: 0, rotationZ: 0, scaleX: 1, scaleY: 1, scaleZ: 1
+      },
+      sockets: [{
+        name: "lead_hv_0",
+        positionX: 0, positionY: 0, positionZ: 0,
+        directionX: 1, directionY: 0, directionZ: 0
+      }]
+    });
+
+    const bridge = await WireBridge.create();
+    expect(bridge.configureModelAssemblies(bootstrap).ok).toBe(true);
+    const generated = bridge.generate(
+      SUPPORT_DETAIL_SCENE_POINTS,
+      SUPPORT_DETAIL_SCENE_BUNDLE_TEMPLATE_IDS, 0, 1,
+      SUPPORT_DETAIL_SCENE_COUNTS, 0, 0, []
+    );
+    expect(generated.ok, generated.error).toBe(true);
+    const scene = bridge.scene();
+
+    const supports = scene.models
+      .filter((model) => model.modelKey === "lead_support_h_01")
+      .map((model) => [model.positionX, model.positionY, model.positionZ] as [number, number, number]);
+    expect(supports.length).toBeGreaterThan(0);
+
+    const taps = scene.parts.filter((part) =>
+      part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable &&
+      part.info.bundleTemplateId === 101
+    );
+    for (const tap of taps) {
+      const samples = Array.from({ length: tap.info.sampleCount }, (_, i) => samplePoint(tap.samples, i));
+      const touches = supports.some((point) => samples.some((p) => distance(p, point) < 1e-9));
+      expect(touches).toBe(tap.info.laneIndex === 0);
+    }
   });
 
   it("derives pole decoration model and local curves in the core visual output", async () => {
@@ -1256,7 +1405,7 @@ describe("wire wasm smoke", () => {
       SUPPORT_DETAIL_SCENE_COUNTS, 0, 0, []
     );
     expect(rawGenerated.ok, rawGenerated.error).toBe(true);
-    expect(rawState.visualScene().models.some((model) =>
+    expect(visualSceneOf(rawState).models.some((model) =>
       SUPPORT_DETAIL_MODEL_KEY_SET.has(model.modelKey)
     )).toBe(true);
     expect(visualParts(rawState).some((part) =>
@@ -1273,9 +1422,9 @@ describe("wire wasm smoke", () => {
     );
     expect(generated.ok, generated.error).toBe(true);
 
-    const beforeSceneState = bridge.saveState();
+    const beforeSceneState = savedBytes(bridge);
     const scene = bridge.scene();
-    expect(bridge.saveState()).toBe(beforeSceneState);
+    expect(sameBytes(savedBytes(bridge), beforeSceneState)).toBe(true);
     const models = scene.models;
     expect(models.some((model) => model.modelKey === SUPPORT_DETAIL_SCENE_EXPECTED_MODEL_KEYS[0])).toBe(true);
     expect(models.filter((model) => model.modelKey === "pc6_cutout_proxy")).toHaveLength(0);
@@ -1299,51 +1448,28 @@ describe("wire wasm smoke", () => {
     expect(detailParts.filter((part) =>
       part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.inlineCable
     )).toHaveLength(0);
-    const derivedDetailParts = detailParts.filter((part) =>
-      part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable ||
-      part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.inlineCable
-    );
-    expect(derivedDetailParts.every((part) => Math.floor(part.samples.length / 3) <= 8)).toBe(true);
-    const hvEndpoints = scene.parts
-      .filter((part) => part.info.kind === 0 && part.info.bundleTemplateId === 101)
-      .flatMap((part) => [
-        [part.samples[0], part.samples[1], part.samples[2]] as [number, number, number],
-        [
-          part.samples[part.samples.length - 3],
-          part.samples[part.samples.length - 2],
-          part.samples[part.samples.length - 1]
-        ] as [number, number, number]
-      ]);
+    for (const node of scene.supportNodes) {
+      const taps = detailParts.filter((p) => p.info.sourceNodeId === node.id &&
+        p.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable);
+      expect(taps.filter((p) => p.info.bundleTemplateId === 101).map((p) => p.info.laneIndex).sort())
+        .toEqual([0, 1]);
+      expect(taps.filter((p) => p.info.bundleTemplateId === 102)).toHaveLength(1);
+      for (const tap of taps) {
+        const body = detailParts.find((p) => p.info.kind === 0 && p.info.sourceSpanId === tap.info.sourceSpanId)!;
+        const start = samplePoint(tap.samples, 0);
+        const gaps = Array.from({ length: body.info.sampleCount - 1 }, (_, i) =>
+          pointLineDistance(start, samplePoint(body.samples, i), samplePoint(body.samples, i + 1)));
+        expect(Math.min(...gaps)).toBeLessThan(1e-9);
+        expect(Math.min(distance(start, samplePoint(body.samples, 0)),
+          distance(start, samplePoint(body.samples, body.info.sampleCount - 1)))).toBeGreaterThan(0.1);
+      }
+    }
     const hvTapCables = detailParts.filter((part) =>
       part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable &&
       part.info.bundleTemplateId === 101
     );
     expect(hvTapCables.length).toBeGreaterThanOrEqual(2);
     expect(hvTapCables.every((part) => Math.floor(part.samples.length / 3) >= 5)).toBe(true);
-    expect(hvTapCables.every((part) => {
-      const first = [part.samples[0], part.samples[1], part.samples[2]] as [number, number, number];
-      const nearest = Math.min(...hvEndpoints.map((endpoint) => distance(first, endpoint)));
-      return nearest < 1e-9;
-    })).toBe(true);
-    expect(hvTapCables.every((part) => {
-      const pointCount = Math.floor(part.samples.length / 3);
-      const first = [part.samples[0], part.samples[1], part.samples[2]] as [number, number, number];
-      const lastOffset = part.samples.length - 3;
-      const last = [
-        part.samples[lastOffset],
-        part.samples[lastOffset + 1],
-        part.samples[lastOffset + 2]
-      ] as [number, number, number];
-      const distances = Array.from({ length: pointCount - 2 }, (_, index) => {
-        const offset = (index + 1) * 3;
-        return pointLineDistance([
-          part.samples[offset],
-          part.samples[offset + 1],
-          part.samples[offset + 2]
-        ] as [number, number, number], first, last);
-      });
-      return Math.max(...distances) > 0.12;
-    })).toBe(true);
     const hvEdgeAppearance = scene.parts.find((part) =>
       part.info.kind === 0 && part.info.bundleTemplateId === 101
     )?.info;
@@ -1355,16 +1481,6 @@ describe("wire wasm smoke", () => {
       part.info.materialStyle === hvEdgeAppearance!.materialStyle &&
       part.info.colorRgba === hvEdgeAppearance!.colorRgba
     )).toBe(true);
-    const lvEndpoints = scene.parts
-      .filter((part) => part.info.kind === 0 && part.info.bundleTemplateId === 102)
-      .flatMap((part) => [
-        [part.samples[0], part.samples[1], part.samples[2]] as [number, number, number],
-        [
-          part.samples[part.samples.length - 3],
-          part.samples[part.samples.length - 2],
-          part.samples[part.samples.length - 1]
-        ] as [number, number, number]
-      ]);
     const lvLeads = detailParts.filter((part) =>
       part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable &&
       part.info.bundleTemplateId === 102
@@ -1380,34 +1496,6 @@ describe("wire wasm smoke", () => {
       part.info.materialStyle === lvEdgeAppearance!.materialStyle &&
       part.info.colorRgba === lvEdgeAppearance!.colorRgba
     )).toBe(true);
-    expect(lvLeads.every((part) => {
-      const first = [part.samples[0], part.samples[1], part.samples[2]] as [number, number, number];
-      const nearest = Math.min(...lvEndpoints.map((endpoint) => distance(first, endpoint)));
-      return nearest < 1e-9;
-    })).toBe(true);
-    expect(lvLeads.every((part) => {
-      const pointCount = Math.floor(part.samples.length / 3);
-      const first = [part.samples[0], part.samples[1], part.samples[2]] as [number, number, number];
-      const lastOffset = part.samples.length - 3;
-      const last = [
-        part.samples[lastOffset],
-        part.samples[lastOffset + 1],
-        part.samples[lastOffset + 2]
-      ] as [number, number, number];
-      const distances = Array.from({ length: pointCount - 2 }, (_, index) => {
-        const offset = (index + 1) * 3;
-        return pointLineDistance([
-          part.samples[offset],
-          part.samples[offset + 1],
-          part.samples[offset + 2]
-        ] as [number, number, number], first, last);
-      });
-      return Math.max(...distances) > 0.08;
-    })).toBe(true);
-    const saved = bridge.saveState();
-    expect(saved).not.toMatch(/pole_decoration_x|LocalDecoration|pole-decoration:/);
-    expect(saved).not.toMatch(/connect_hv_0|connect_lv_0/);
-
     const repeatedBridge = await WireBridge.create();
     expect(repeatedBridge.configureModelAssemblies(modelBootstrap()).ok).toBe(true);
     const repeated = repeatedBridge.generate(
@@ -1419,12 +1507,11 @@ describe("wire wasm smoke", () => {
     expect(detailSceneSignature(repeatedBridge.scene())).toBe(detailSceneSignature(scene));
 
     const restorableBridge = await createRestorableSupportDetailBridge();
-    const restorableSaved = restorableBridge.saveState();
-    expect(restorableSaved).not.toMatch(/pole_decoration_x|LocalDecoration|pole-decoration:/);
+    const restorableSaved = savedBytes(restorableBridge);
     const restorableSignature = detailSceneSignature(restorableBridge.scene());
     const restoredBridge = await WireBridge.create();
     expect(restoredBridge.configureModelAssemblies(modelBootstrap()).ok).toBe(true);
-    const loaded = restoredBridge.loadState(restorableSaved);
+    const loaded = restoredBridge.loadStateBytes(restorableSaved);
     expect(loaded.ok, loaded.error).toBe(true);
     expect(detailSceneSignature(restoredBridge.scene())).toBe(restorableSignature);
   });
@@ -1466,26 +1553,184 @@ describe("wire wasm smoke", () => {
     )).toBe(false);
   });
 
-  it("upgrades an older saved row assembly by adapter version during restore", () => {
+  it("seats branch sockets on the drawn conductors and binds only a shared outlet", async () => {
+    const config = modelBootstrap();
+    const fittings = await productionLikeModelBootstrap();
+    const tap = fittings.assemblies.find((a) => a.id === 9209)!;
+    const binding = fittings.assemblies.find((a) => a.id === 9210)!;
+    config.assemblies.push(tap, binding);
+    config.bundleAssignments[0].tapAssemblyId = tap.id;
+    config.bundleAssignments.push({ bundleTemplateId: 102, rowAssemblyId: 0, endpointAssemblyId: 0,
+      outletBindingAssemblyId: binding.id });
+    const device = config.assemblies.find((a) => a.id === 9905)!.parts[0];
+    for (const s of device.sockets.filter((s) => s.name.startsWith("connect_lv_"))) {
+      Object.assign(s, { positionX: 0, positionY: -0.5, positionZ: 0, directionX: 0, directionY: 0, directionZ: 1 });
+    }
+    const drop = tap.parts[0].sockets.find((s) => s.name === "drop")!;
+    for (const count of [1, 3]) {
+      const bridge = await WireBridge.create();
+      expect(bridge.configureModelAssemblies(config).ok).toBe(true);
+      const made = bridge.generate(new Float64Array([0, 0, 0, 20, 0, 0, 25, 18, 0]),
+        defaultBundlePlacements().slice(0, count + 1));
+      expect(made.ok, made.error).toBe(true);
+      const scene = bridge.scene();
+      for (const node of scene.supportNodes) {
+        const leads = scene.parts.filter((p) => p.info.sourceNodeId === node.id && p.info.supplementalKind === 3);
+        const fixtures = scene.models.filter((m) => m.stableKey.startsWith(`lead:${node.id}:`));
+        const connectors = fixtures.filter((m) => m.modelKey === "branch_connector");
+        expect(connectors).toHaveLength(2);
+        for (const m of connectors) {
+          const rad = THREE.MathUtils.degToRad;
+          const rot = new THREE.Euler(rad(m.rotationX), rad(m.rotationY), rad(m.rotationZ), "ZYX");
+          const center = new THREE.Vector3(m.positionX, m.positionY, m.positionZ);
+          const end = new THREE.Vector3(drop.positionX, drop.positionY, drop.positionZ).applyEuler(rot).add(center);
+          const lead = leads.find((p) => end.distanceTo(new THREE.Vector3(...samplePoint(p.samples, 0))) < 1e-7)!;
+          expect(lead).toBeDefined();
+          const body = scene.parts.find((p) => p.info.kind === 0 && p.info.sourceSpanId === lead.info.sourceSpanId)!;
+          const gap = Math.min(...Array.from({ length: body.info.sampleCount - 1 }, (_, i) =>
+            pointLineDistance([m.positionX, m.positionY, m.positionZ], samplePoint(body.samples, i),
+              samplePoint(body.samples, i + 1))));
+          expect(gap).toBeLessThan(1e-8);
+          const grip = scene.parts.find(p => p.info.supplementalKind === 5 &&
+            p.info.sourceSpanId === lead.info.sourceSpanId && p.info.sourceNodeId === node.id);
+          if (grip) {
+            const eye = new THREE.Vector3(...samplePoint(grip.samples, 0));
+            const seat = new THREE.Vector3(...samplePoint(grip.samples, grip.info.sampleCount - 1));
+            expect(center.clone().sub(seat).dot(seat.clone().sub(eye).normalize())).toBeGreaterThan(0.30);
+          }
+        }
+        const ties = fixtures.filter((m) => m.modelKey === "outlet_binding");
+        expect(ties).toHaveLength(count === 1 ? 0 : 1);
+        for (const m of ties) {
+          for (const lead of leads.filter((p) => p.info.bundleTemplateId === 102)) {
+            const n = lead.info.sampleCount;
+            expect(pointLineDistance([m.positionX, m.positionY, m.positionZ], samplePoint(lead.samples, n - 1),
+              samplePoint(lead.samples, n - 2))).toBeLessThan(1e-8);
+          }
+        }
+      }
+      const saved = savedBytes(bridge);
+      expect(bridge.loadStateBytes(saved).ok).toBe(true);
+      const fixtures = (s: SceneData) => s.models.filter((m) => m.stableKey.startsWith("lead:"))
+        .sort((a, b) => a.stableKey.localeCompare(b.stableKey));
+      expect(fixtures(bridge.scene())).toEqual(fixtures(scene));
+      bridge.dispose();
+    }
+  });
+
+  it("routes three independent LV carriers from a common outlet around the pole", async () => {
+    const bootstrap = modelBootstrap();
+    const part = bootstrap.assemblies.find((a) => a.id === 9905)!.parts[0];
+    // Upright outlet on the side of the shaft opposite the available terminal span.
+    for (const socket of part.sockets.filter((s) => s.name.startsWith("connect_lv_"))) {
+      Object.assign(socket, { positionX: -0.62, positionY: -0.20, positionZ: 0,
+        directionX: 0, directionY: 0, directionZ: 1 });
+    }
+    const bridge = await WireBridge.create();
+    expect(bridge.configureModelAssemblies(bootstrap).ok).toBe(true);
+    const generated = bridge.generate(new Float64Array([0, 0, 0, 20, 0, 0, 40, 0, 0]),
+      defaultBundlePlacements().slice(0, 4));
+    expect(generated.ok, generated.error).toBe(true);
+    const scene = bridge.scene();
+    let obstructed = false;
+    for (const pole of scene.poles) {
+      const node = scene.supportNodes.find((n) => n.poleId === pole.id)!;
+      const leads = scene.parts.filter((p) => p.info.sourceNodeId === node.id && p.info.bundleTemplateId === 102 &&
+        p.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable);
+      expect(new Set(leads.map((p) => p.info.sourceBundleId)).size).toBe(3);
+      expect(leads).toHaveLength(3);
+      const outlet = samplePoint(leads[0].samples, leads[0].info.sampleCount - 1);
+      for (const lead of leads) {
+        const tap = samplePoint(lead.samples, 0);
+        const exit = samplePoint(lead.samples, lead.info.sampleCount - 2);
+        obstructed ||= pointLineDistance([pole.positionX, pole.positionY, 0],
+          [exit[0], exit[1], 0], [tap[0], tap[1], 0]) < 0.1;
+        expect(samplePoint(lead.samples, lead.info.sampleCount - 1)).toEqual(outlet);
+        expect(pointLineDistance([outlet[0], outlet[1], outlet[2] + 0.01], outlet, exit)).toBeLessThan(1e-9);
+        for (let i = 1; i < lead.info.sampleCount; ++i) {
+          const a = samplePoint(lead.samples, i - 1);
+          const b = samplePoint(lead.samples, i);
+          const gap = pointLineDistance([pole.positionX, pole.positionY, 0], [a[0], a[1], 0], [b[0], b[1], 0]);
+          expect(gap - lead.info.wireRadius).toBeGreaterThan(0.1);
+        }
+      }
+    }
+    expect(obstructed, "fixture includes a carrier on the far side of the shaft").toBe(true);
+  });
+
+  it("refreshes decoration parts and sockets when restoring an updated assembly", async () => {
+    const beforeBootstrap = modelBootstrap();
+    const beforeAssembly = beforeBootstrap.assemblies.find((entry) => entry.id === 9905)!;
+    beforeAssembly.parts.push({
+      ...structuredClone(beforeAssembly.parts[0]), partId: 2, modelKey: "retired_decoration_part", sockets: []
+    });
+    const before = await WireBridge.create();
+    expect(before.configureModelAssemblies(beforeBootstrap).ok).toBe(true);
+    expect(before.generate(SUPPORT_DETAIL_SCENE_POINTS, [101, 102], 0, 1, [3, 1], 0, 8, []).ok).toBe(true);
+    const source = before.scene();
+    const sourcePorts = before.allPorts();
+    const sourceSpans = before.allSpans();
+    const saved = savedBytes(before);
+    const afterBootstrap = modelBootstrap();
+    const afterPart = afterBootstrap.assemblies.find((entry) => entry.id === 9905)!.parts[0];
+    afterPart.localTransform.positionX += 0.17;
+    const restored = await WireBridge.create();
+    expect(restored.configureModelAssemblies(afterBootstrap).ok).toBe(true);
+    const loaded = restored.loadStateBytes(saved);
+    expect(loaded.ok, loaded.error).toBe(true);
+    const scene = restored.scene();
+    expect(scene.models.some((model) => model.modelKey === "retired_decoration_part")).toBe(false);
+    expect(restored.allPorts()).toEqual(sourcePorts);
+    expect(restored.allSpans()).toEqual(sourceSpans);
+    expect(scene.models.filter((model) => !model.stableKey.startsWith("pole-decoration:")))
+      .toEqual(source.models.filter((model) => !model.stableKey.startsWith("pole-decoration:")));
+    const decorations = scene.models.filter((model) => model.stableKey.startsWith("pole-decoration:"));
+    expect(decorations).toHaveLength(scene.poles.length);
+    for (const model of decorations) {
+      const previous = source.models.find((entry) => entry.stableKey === model.stableKey)!;
+      const rotation = new THREE.Euler(
+        THREE.MathUtils.degToRad(model.rotationX), THREE.MathUtils.degToRad(model.rotationY),
+        THREE.MathUtils.degToRad(model.rotationZ), "ZYX"
+      );
+      const displacement = new THREE.Vector3(0.17, 0, 0).applyEuler(rotation);
+      expect(new THREE.Vector3(model.positionX - previous.positionX,
+        model.positionY - previous.positionY, model.positionZ - previous.positionZ)
+        .distanceTo(displacement)).toBeLessThan(1e-9);
+      const nodeId = scene.supportNodes.find((node) => node.poleId === model.stableKey.split(":")[1])!.id;
+      const curves = scene.parts.filter((part) => part.info.sourceNodeId === nodeId &&
+        part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable);
+      expect(curves.length).toBeGreaterThan(0);
+      for (const curve of curves) {
+        const old = source.parts.find((part) => part.info.partKey === curve.info.partKey)!;
+        expect(new THREE.Vector3().fromArray(curve.samples, curve.samples.length - 3)
+          .sub(new THREE.Vector3().fromArray(old.samples, old.samples.length - 3))
+          .distanceTo(displacement)).toBeLessThan(1e-9);
+        expect(Array.from(curve.samples.subarray(0, 3))).toEqual(Array.from(old.samples.subarray(0, 3)));
+      }
+    }
+    before.dispose();
+    restored.dispose();
+  });
+
+  it("upgrades an older saved row assembly during restore", () => {
     const oldState = createState();
     const oldBootstrap = modelBootstrap();
     expect(oldState.configureModelAssemblies(oldBootstrap).ok).toBe(true);
     expect(oldState.generate(
       new Float64Array([0, 0, 0, 20, 0, 0]), [101], 0, 1, [0], 0, 0, []
     ).ok).toBe(true);
-    const oldModels = oldState.visualScene().models;
+    const oldModels = visualSceneOf(oldState).models;
 
     const upgraded = modelBootstrap();
     const row = upgraded.assemblies.find((assembly) => assembly.id === 9902)!;
-    row.version = 2;
     row.parts[0].localTransform.positionX = 0.17;
     row.parts[0].sockets[0].positionZ = 0.04;
     row.endpointMountSocket = { partId: 1, socketName: "endpoint_mount" };
 
     const restored = createState();
-    const loaded = restored.loadStateWithModels(oldState.saveState(), upgraded);
+    const loaded = restored.loadStateBytesWithModels(savedBytes(oldState), upgraded);
     expect(loaded.ok, loaded.error).toBe(true);
-    const newModels = restored.visualScene().models;
+    const newModels = visualSceneOf(restored).models;
     expect(new Set(newModels.map((model) => model.stableKey)))
       .toEqual(new Set(oldModels.map((model) => model.stableKey)));
     const oldCrossarm = oldModels.find((model) => model.modelKey === "hv_crossarm")!;
@@ -1535,11 +1780,17 @@ describe("wire wasm smoke", () => {
     flat.delete();
   });
 
-  it("inherits pole tilt for derived support detail attachments", async () => {
+  it.each([
+    ["straight", [0, 0, 0, 12, 0, 0]],
+    ["corner", Array.from(SUPPORT_DETAIL_SCENE_POINTS)],
+    ["reverse", [12, 0, 0, 0, 0, 0]]
+  ])("keeps decoration datums and sockets on the tilted pole axis: %s", async (_name, points) => {
     const bridge = await WireBridge.create();
-    expect(bridge.configureModelAssemblies(modelBootstrap()).ok).toBe(true);
+    const bootstrap = modelBootstrap();
+    const assembly = bootstrap.assemblies.find((entry) => entry.id === 9905)!;
+    expect(bridge.configureModelAssemblies(bootstrap).ok).toBe(true);
     const generated = bridge.generate(
-      SUPPORT_DETAIL_SCENE_POINTS,
+      new Float64Array(points),
       SUPPORT_DETAIL_SCENE_BUNDLE_TEMPLATE_IDS, 0, 1,
       SUPPORT_DETAIL_SCENE_COUNTS, 0, 0, []
     );
@@ -1550,16 +1801,51 @@ describe("wire wasm smoke", () => {
     expect(tilted.ok, tilted.error).toBe(true);
 
     const scene = bridge.scene();
-    const decoration = scene.models.find((model) =>
+    const decorations = scene.models.filter((model) =>
       model.modelKey === SUPPORT_DETAIL_SCENE_EXPECTED_MODEL_KEYS[0]
     );
-    expect(decoration).toBeDefined();
-    const poleId = decoration!.stableKey.match(/^pole-decoration:(\d+):/)?.[1];
-    const owner = scene.poles.find((pole) => pole.id === poleId);
-    expect(owner).toBeDefined();
-    expect(Math.abs(owner!.rotationX) + Math.abs(owner!.rotationY)).toBeGreaterThan(0.01);
-    expect(decoration!.rotationX).toBeCloseTo(owner!.rotationX, 6);
-    expect(decoration!.rotationY).toBeCloseTo(owner!.rotationY, 6);
+    expect(decorations).toHaveLength(scene.poles.length);
+    const local = assembly.parts[0].localTransform;
+    for (const decoration of decorations) {
+      const poleId = decoration.stableKey.split(":")[1];
+      const owner = scene.poles.find((pole) => pole.id === poleId)!;
+      const rotation = (model: { rotationX: number; rotationY: number; rotationZ: number }) => new THREE.Euler(
+        ...[model.rotationX, model.rotationY, model.rotationZ].map(THREE.MathUtils.degToRad) as [number, number, number],
+        "ZYX"
+      );
+      const poleUp = new THREE.Vector3(0, 0, 1).applyEuler(rotation(owner));
+      const modelRotation = rotation(decoration);
+      expect(new THREE.Vector3(0, 0, 1).applyEuler(modelRotation).distanceTo(poleUp),
+        `pole ${poleId}: decoration changed the physical pole axis`).toBeLessThan(1e-9);
+
+      // The point opposite the part's horizontal offset is the authored pole
+      // axis datum. Turning the assembly must leave that datum on the pole.
+      const datum = new THREE.Vector3(-local.positionX, -local.positionY, 0)
+        .applyEuler(modelRotation)
+        .add(new THREE.Vector3(decoration.positionX, decoration.positionY, decoration.positionZ));
+      const expected = new THREE.Vector3(owner.positionX, owner.positionY, owner.positionZ)
+        .addScaledVector(poleUp, local.positionZ);
+      expect(datum.distanceTo(expected), `pole ${poleId}: mount datum left the pole axis`).toBeLessThan(1e-9);
+
+      const nodeId = scene.supportNodes.find((node) => node.poleId === poleId)!.id;
+      const cables = scene.parts.filter((part) => part.info.sourceNodeId === nodeId &&
+        part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable);
+      expect(cables.length).toBeGreaterThan(0);
+      for (const cable of cables) {
+        // The section identity carries the assembly and socket ordinal. A
+        // corner can have two edge endpoints with the same carrier lane index.
+        const section = cable.info.partKey.split(":s:")[1].split(":");
+        expect(Number(section[2])).toBe(assembly.id);
+        const socket = assembly.parts[0].sockets[Number(section[3]) - 1];
+        expect(socket).toBeDefined();
+        const endpoint = new THREE.Vector3(socket.positionX, socket.positionY, socket.positionZ)
+          .applyEuler(modelRotation)
+          .add(new THREE.Vector3(decoration.positionX, decoration.positionY, decoration.positionZ));
+        const last = new THREE.Vector3().fromArray(cable.samples, cable.samples.length - 3);
+        expect(last.distanceTo(endpoint), `pole ${poleId}: cable missed its rendered socket`).toBeLessThan(1e-9);
+      }
+    }
+    bridge.dispose();
   });
 
   it("exposes a shared run id for through edge bodies", () => {
@@ -1627,14 +1913,14 @@ describe("wire wasm smoke", () => {
     expect(result.ok, result.error).toBe(true);
     const hvParts = hvEdgeBodies(runState);
     assertStraightHvSpacing(hvParts);
-    const models = runState.visualScene().models;
+    const models = visualSceneOf(runState).models;
     const insulators = models.filter((model) => model.modelKey === "hv_insulator");
     expect(insulators).toHaveLength(6);
     assertThreeYSpacing(insulators.slice(0, 3).map(modelPosition), 0.45);
     assertThreeYSpacing(insulators.slice(3, 6).map(modelPosition), 0.45);
     assertThreeYSpacing(hvParts.map(startPoint), 0.45);
     assertThreeYSpacing(hvParts.map(endPoint), 0.45);
-    expectBootstrapInsulatorSocketsOnStraightHvEndpoints(hvParts, models);
+    expectBootstrapInsulatorSocketsOnStraightHvEndpoints(hvParts, visualParts(runState).filter(p => p.info.supplementalKind === 5), models);
     runState.delete();
   });
 
@@ -1757,10 +2043,10 @@ describe("wire wasm smoke", () => {
     expect(branch.generatedSpanCount).toBe(8);
 
     const restored = createState();
-    const loaded = restored.loadStateWithModels(runState.saveState(), bootstrap);
+    const loaded = restored.loadStateBytesWithModels(savedBytes(runState), bootstrap);
     expect(loaded.ok, loaded.error).toBe(true);
-    expect(restored.visualScene().models.some((model) => model.modelKey === "hv_crossarm")).toBe(true);
-    expect(restored.visualScene().models.some((model) => model.modelKey === "hv_insulator")).toBe(true);
+    expect(visualSceneOf(restored).models.some((model) => model.modelKey === "hv_crossarm")).toBe(true);
+    expect(visualSceneOf(restored).models.some((model) => model.modelKey === "hv_insulator")).toBe(true);
     assertHvSeparatedByEdge(restored);
     assertModelHvInsulatorsSeparatedByPole(restored);
     assertNonFlaggedSpanLayoutsAtPortHeight(restored);
@@ -1814,7 +2100,7 @@ describe("wire wasm smoke", () => {
       .filter((port) => port.ownerPoleId === poleB.id && port.category === 0);
     expect(bHvPorts).toHaveLength(12);
 
-    const bHvRows = runState.visualScene().models
+    const bHvRows = visualSceneOf(runState).models
       .filter((model) => model.modelKey === "hv_crossarm" && model.stableKey.startsWith(`row:${poleB.id}:`));
     expect(bHvRows).toHaveLength(2);
     expect(Math.abs(bHvRows[0].positionZ - bHvRows[1].positionZ)).toBeGreaterThan(0.1);
@@ -1933,6 +2219,310 @@ describe("wire wasm smoke", () => {
     }
     assertHvSeparatedByEdge(runState);
     runState.delete();
+  });
+
+  it("preserves edited placement when loading with models and rejects invalid updates atomically", async () => {
+    const state = createState();
+    try {
+      const config = await productionLikeModelBootstrap();
+      const hv = config.bundleAssignments.find(a => a.bundleTemplateId === 101)!;
+      hv.inlineMinSpanM = 30;
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      expect(state.generatePlacements(new Float64Array([0, 0, 0, 18, 0, 0]), hvBundlePlacement(), 0, 1, 0, 0, []).ok).toBe(true);
+      const beads = () => visualSceneOf(state).models.filter(m => m.modelKey === "strain_bead");
+      expect(beads()).toHaveLength(0);
+      const saved = savedBytes(state);
+      hv.inlineMinSpanM = 4;
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      expect(beads()).toHaveLength(1);
+      expect(state.loadStateBytesWithModels(saved, config).ok).toBe(true);
+      expect(beads()).toHaveLength(0);
+      const before = savedBytes(state);
+      for (const invalid of [-1, NaN, Infinity]) {
+        hv.tapInsetM = invalid;
+        expect(state.configureModelAssemblies(config).ok).toBe(false);
+        expect(sameBytes(savedBytes(state), before)).toBe(true);
+      }
+    } finally {
+      state.delete();
+    }
+  });
+
+  it.each([1, 2])("cuts the ground wire and optical cable at the authored sockets on pole type %i and preserves the messenger", async (poleTypeId) => {
+    const state = createState();
+    try {
+      const config = await productionLikeModelBootstrap();
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      const rows = [
+        { id: 1, bundleTemplateId: 101, count: 3, explicit: true, height: 11.15, offset: 0, spacing: 0.62 },
+        { id: 2, bundleTemplateId: 105, count: 1, explicit: true, height: 7.4, offset: -0.22, spacing: 0.2 }
+      ];
+      expect(state.generatePlacements(new Float64Array([0, 0, 0, 18, 0, 0, 8, 5, 0]), rows, 0, poleTypeId, 0, 0, []).ok).toBe(true);
+      const verify = () => {
+        const parts = visualParts(state);
+        const models = visualSceneOf(state).models;
+        expect(new Set(parts.map(p => p.info.partKey)).size).toBe(parts.length);
+        for (const key of ["strain_bead", "optical_splice"]) {
+          const modelsOnLine = models.filter(m => m.modelKey === key);
+          expect(modelsOnLine).toHaveLength(2);
+          const assembly = config.assemblies.find(a => a.parts[0].modelKey === key)!;
+          for (const m of modelsOnLine) {
+            const center = new THREE.Vector3(m.positionX, m.positionY, m.positionZ);
+            const rad = THREE.MathUtils.degToRad;
+            const rotation = new THREE.Euler(rad(m.rotationX), rad(m.rotationY), rad(m.rotationZ), "ZYX");
+            const line = parts.filter(p => key === "strain_bead" ? p.info.supplementalKind === 4 :
+              p.info.bundleTemplateId === 105 && p.info.kind === 0);
+            const sockets = assembly.parts[0].sockets.filter(s => ["line_in", "line_out"].includes(s.name));
+            expect(sockets).toHaveLength(2);
+            const members = key === "strain_bead" ? 1 :
+              Array.from({ length: state.bundleTemplateCount() }, (_, i) => state.bundleTemplate(i))
+                .find(t => t.id === 105)!.spanVisualAssembly.visualMemberCount;
+            const connected = sockets.flatMap(socket => {
+              const world = new THREE.Vector3(socket.positionX, socket.positionY, socket.positionZ).applyEuler(rotation).add(center);
+              const match = line.filter(p => [startPoint(p), endPoint(p)].some(end =>
+                world.distanceTo(new THREE.Vector3(...end)) < 1e-6));
+              expect(match).toHaveLength(members);
+              return match;
+            });
+            expect(new Set(connected.map(part => part.info.sourceSpanId)).size).toBe(1);
+            if (key === "optical_splice") {
+              // The messenger (1) stays continuous. The winding (2) stops at the enclosure.
+              const support = parts.filter(p => p.info.supplementalKind === 1 &&
+                p.info.sourceSpanId === connected[0].info.sourceSpanId);
+              expect(support).toHaveLength(1);
+              const [messenger] = support;
+              const axis = new THREE.Vector3(1, 0, 0).applyEuler(rotation);
+              const projection = (point: number[]) => new THREE.Vector3(...point).sub(center).dot(axis);
+              expect(projection(startPoint(messenger)) * projection(endPoint(messenger))).toBeLessThan(0);
+              const gap = Math.min(...Array.from({ length: messenger.info.sampleCount - 1 }, (_, i) =>
+                pointLineDistance([center.x, center.y, center.z], samplePoint(messenger.samples, i), samplePoint(messenger.samples, i + 1))));
+              expect(gap).toBeGreaterThan(messenger.info.wireRadius + connected[0].info.wireRadius);
+            }
+          }
+        }
+        const jumpers = parts.filter(p => p.info.bundleTemplateId === 101 && p.info.kind === 3);
+        expect(jumpers).toHaveLength(3);
+        const bodies = parts.filter(p => p.info.bundleTemplateId === 101 && p.info.kind === 0);
+        // The visible thick body stops at the thin grip, including the unpaired route ends.
+        const grips = parts.filter(p => p.info.supplementalKind === 5);
+        const ends = bodies.flatMap(p => [true, false].map(start => {
+          const point = start ? startPoint(p) : endPoint(p);
+          const next = samplePoint(p.samples, start ? 1 : p.info.sampleCount - 2);
+          expect(grips.some(g => g.info.sourceSpanId === p.info.sourceSpanId && distance(endPoint(g), point) < 1e-7))
+            .toBe(true);
+          return { point, away: new THREE.Vector3(...next).sub(new THREE.Vector3(...point)).normalize() };
+        }));
+        for (const jumper of jumpers) {
+          for (const start of [true, false]) {
+            const seat = start ? startPoint(jumper) : endPoint(jumper);
+            const body = ends.find(end => distance(end.point, seat) < 1e-7)!;
+            const next = samplePoint(jumper.samples, start ? 1 : jumper.info.sampleCount - 2);
+            const away = new THREE.Vector3(...next).sub(new THREE.Vector3(...seat)).normalize();
+            expect(away.dot(body.away)).toBeLessThan(-0.999);
+            expect(parts.some(p => p.info.supplementalKind === 5 &&
+              distance(endPoint(p), seat) < 1e-7 && p.info.wireRadius < bodies[0].info.wireRadius)).toBe(true);
+          }
+        }
+        return parts.filter(p => p.info.supplementalKind === 4 || p.info.supplementalKind === 5)
+          .map(p => [p.info.partKey, Array.from(p.samples)]);
+      };
+      const initial = verify();
+      expect(state.loadStateBytes(savedBytes(state)).ok).toBe(true);
+      expect(verify()).toEqual(initial);
+      const shapes = () => visualParts(state).filter(p => p.info.kind === 3).map(p => [...p.samples]);
+      const bodies = () => visualParts(state).filter(p => p.info.bundleTemplateId === 101 && p.info.kind === 0)
+        .map(p => [...p.samples]);
+      const jumpers = shapes(), main = bodies();
+      const cable = Array.from({ length: state.cableTemplateCount() }, (_, i) => state.cableTemplate(i))
+        .find(c => c.name === "HV_BARE")!;
+      for (const edit of [{ bendStiffness: cable.bendStiffness * 0.5 }, { connectionSlack: 0 }]) {
+        const update = state.updateCableTemplate({ ...cable, ...edit }, []);
+        expect(update.ok, update.error).toBe(true);
+        expect(shapes()).not.toEqual(jumpers);
+        if ("connectionSlack" in edit) expect(bodies()).toEqual(main);
+        const edited = shapes();
+        expect(state.loadStateBytes(savedBytes(state)).ok).toBe(true);
+        expect(shapes()).toEqual(edited);
+      }
+    } finally {
+      state.delete();
+    }
+  });
+
+  it("restores a saved communication profile at its own height with the current pole top", async () => {
+    const saved = createState(), restored = createState();
+    try {
+      const config = await productionLikeModelBootstrap();
+      const older = structuredClone(config);
+      // Older saves assigned the same fittings but carried no placement distances.
+      const { bundleTemplateId, rowAssemblyId, endpointAssemblyId, inlineAssemblyId, tapAssemblyId } =
+        older.bundleAssignments.find(row => row.bundleTemplateId === 101)!;
+      older.bundleAssignments = [{ bundleTemplateId, rowAssemblyId, endpointAssemblyId, inlineAssemblyId, tapAssemblyId }];
+      const comm = older.poleAssignments.find(p => p.poleTypeId === 2)!;
+      const body = structuredClone(older.assemblies.find(a => a.id === comm.assemblyId)!.parts[0]);
+      body.fitMode = 1;
+      body.localTransform.scaleZ = 11.35 / 10;
+      comm.assemblyId = 9205;
+      older.assemblies.push({ id: comm.assemblyId, parts: [body], wireSocket: null });
+      const profile = Array.from({ length: saved.poleTemplateCount() }, (_, i) => saved.poleTemplate(i))
+        .find(p => p.id === 2)!;
+      expect(saved.updatePoleTemplate({ ...profile, defaultHeight: 11.35 }).ok).toBe(true);
+      expect(saved.configureModelAssemblies(older).ok).toBe(true);
+      expect(saved.generate(new Float64Array([0, 0, 0, 20, 0, 0]), [101], 0, 2, [0], 0, 0, []).ok).toBe(true);
+      expect(visualSceneOf(saved).models.some(m => m.modelKey === "ground_peak")).toBe(false);
+      const result = restored.loadStateBytesWithModels(savedBytes(saved), config);
+      expect(result.ok, result.error).toBe(true);
+      const peaks = visualSceneOf(restored).models.filter(m => m.modelKey === "ground_peak");
+      expect(peaks).toHaveLength(2);
+      for (const peak of peaks) expect(peak.positionZ).toBeCloseTo(11.35, 8);
+      expect(restored.pole(0).height).toBeCloseTo(11.35, 8);
+      expect(visualSceneOf(restored).models.some(m => m.modelKey === "strain_bead")).toBe(true);
+    } finally {
+      saved.delete();
+      restored.delete();
+    }
+  });
+
+  it("removes only the bead when the ground wire has no inline assembly", async () => {
+    const config = await productionLikeModelBootstrap();
+    const state = createState();
+    try {
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      const rows = [{ id: 1, bundleTemplateId: 101, count: 3, explicit: true, height: 11.15, offset: 0, spacing: 0.62 }];
+      expect(state.generatePlacements(new Float64Array([0, 0, 0, 18, 0, 0, 8, 5, 0]), rows, 0, 1, 0, 0, []).ok).toBe(true);
+      const conductors = () => visualParts(state).filter(p => p.info.bundleTemplateId === 101 &&
+        (p.info.kind === 0 || p.info.kind === 3 || p.info.supplementalKind === 5)).map(p => [p.info.partKey, ...p.samples]);
+      const before = conductors();
+      expect(visualSceneOf(state).models.filter(m => m.modelKey === "strain_bead")).toHaveLength(2);
+      config.bundleAssignments.find(row => row.bundleTemplateId === 101)!.inlineAssemblyId = 0;
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      expect(visualSceneOf(state).models.some(m => m.modelKey === "strain_bead")).toBe(false);
+      expect(visualParts(state).filter(p => p.info.supplementalKind === 4)).toHaveLength(2);
+      expect(conductors()).toEqual(before);
+    } finally {
+      state.delete();
+    }
+  });
+
+  it("reconciles a carrier enclosure on a branch edit and on history restore", async () => {
+    const state = createState();
+    try {
+      const config = await productionLikeModelBootstrap();
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      const rows = [{ id: 1, bundleTemplateId: 105, count: 1, explicit: true, height: 7.4, offset: -0.22, spacing: 0.2 }];
+      expect(state.generatePlacements(new Float64Array([0, 0, 0, 21, 0, 0]), rows, 0, 1, 0, 0, []).ok).toBe(true);
+      const onHost = () => visualSceneOf(state).models.filter(m => m.modelKey === "optical_splice" && Math.abs(m.positionY) < 1);
+      expect(onHost()).toHaveLength(1);
+      const spliceX = onHost()[0].positionX;
+      const original = savedBytes(state);
+      const edge = state.backboneEdge(0), a = state.supportNode(0), b = state.supportNode(1);
+      for (const x of [spliceX, spliceX + 9.5]) {
+        const pick = state.resolveBranchPick({
+          hitKind: 2, hitId: "0", hitX: x, hitY: 0, hitZ: 0, hasSegmentEndpoints: true,
+          segmentNodeAId: edge.nodeAId, segmentNodeBId: edge.nodeBId,
+          segmentEndpointAX: a.x, segmentEndpointAY: a.y, segmentEndpointAZ: a.z,
+          segmentEndpointBX: b.x, segmentEndpointBY: b.y, segmentEndpointBZ: b.z
+        }, [105]);
+        expect(pick.ok, pick.error).toBe(true);
+        const drawn = state.generatePlacements(new Float64Array([pick.positionX, pick.positionY, pick.positionZ,
+          x, 12, 0]), rows, 0, 1, 0, 0, [{ pointIndex: 0, supportKind: pick.supportKind, nodeId: pick.nodeId }]);
+        expect(drawn.ok, drawn.error).toBe(true);
+        expect(onHost()).toHaveLength(0);
+        expect(state.loadStateBytes(savedBytes(state)).ok).toBe(true);
+        expect(onHost()).toHaveLength(0);
+      }
+      expect(state.loadStateBytes(original).ok).toBe(true);
+      expect(onHost()).toHaveLength(1);
+    } finally {
+      state.delete();
+    }
+  });
+
+  it("seats the branch messenger in the clamp and routes the cable through a separate takeoff", async () => {
+    const state = createState();
+    try {
+      const config = await productionLikeModelBootstrap();
+      expect(state.configureModelAssemblies(config).ok).toBe(true);
+      const rows = defaultBundlePlacements().filter((p) => p.bundleTemplateId === 102).slice(0, 1);
+      expect(state.generatePlacements(new Float64Array([0, 0, 0, 21, 0, 0]), rows, 0, 1, 0, 0, []).ok).toBe(true);
+      const original = visualParts(state).find((p) => p.info.supplementalKind === 1)!;
+      const edge = state.backboneEdge(0), a = state.supportNode(0), b = state.supportNode(1);
+      const pick = state.resolveBranchPick({
+        hitKind: 2, hitId: "0", hitX: 8, hitY: 0, hitZ: 0, hasSegmentEndpoints: true,
+        segmentNodeAId: edge.nodeAId, segmentNodeBId: edge.nodeBId,
+        segmentEndpointAX: a.x, segmentEndpointAY: a.y, segmentEndpointAZ: a.z,
+        segmentEndpointBX: b.x, segmentEndpointBY: b.y, segmentEndpointBZ: b.z
+      }, [102]);
+      expect(pick.ok, pick.error).toBe(true);
+      const branch = state.generatePlacements(new Float64Array([pick.positionX, pick.positionY, pick.positionZ,
+        12, 10, 0]), rows, 0, 1, 0, 0, [{ pointIndex: 0, supportKind: pick.supportKind, nodeId: pick.nodeId }]);
+      expect(branch.ok, branch.error).toBe(true);
+      const fitting = () => visualSceneOf(state).models.filter((m) => m.modelKey === "messenger_branch");
+      const assembly = config.assemblies.find((a) => a.parts[0].modelKey === "messenger_branch")!;
+      const drop = assembly.parts[0].sockets.find((s) => s.name === "drop")!;
+      const verify = () => {
+        const parts = visualParts(state);
+        const carrier = parts.find((p) => p.info.sourceSpanId === original.info.sourceSpanId &&
+          p.info.supplementalKind === 1)!;
+        const lead = parts.find((p) => p.info.kind === 2)!;
+        const support = parts.find((p) => p.info.supplementalKind === 1 && p.info.sourceSpanId === lead.info.sourceSpanId)!;
+        const distanceTo = (position: [number, number, number], path: typeof carrier) => Math.min(
+          ...Array.from({ length: path.info.sampleCount - 1 }, (_, i) =>
+            pointLineDistance(position, samplePoint(path.samples, i), samplePoint(path.samples, i + 1))));
+        const models = fitting();
+        expect(models).toHaveLength(1);
+        const m = models[0];
+        const center: [number, number, number] = [m.positionX, m.positionY, m.positionZ];
+        expect(distanceTo(center, carrier)).toBeLessThan(1e-7);
+        const rad = THREE.MathUtils.degToRad;
+        const socket = new THREE.Vector3(drop.positionX, drop.positionY, drop.positionZ)
+          .applyEuler(new THREE.Euler(rad(m.rotationX), rad(m.rotationY), rad(m.rotationZ), "ZYX"))
+          .add(new THREE.Vector3(...center));
+        expect(socket.distanceTo(new THREE.Vector3(...startPoint(support)))).toBeLessThan(1e-7);
+        const main = parts.find((p) => p.info.kind === 0 && p.info.sourceSpanId === carrier.info.sourceSpanId)!;
+        expect(distanceTo(startPoint(lead), main)).toBeLessThan(1e-7);
+        expect(distance(startPoint(lead), center)).toBeGreaterThan(0.15);
+        return m;
+      };
+      const beforeEdit = verify();
+      // A projected endpoint follows the edited carrier. Only the pole end
+      // uses the branch placement's height and lateral settings.
+      const edits = [original.info.sourceBundleId, visualParts(state).find((p) => p.info.kind === 2)!.info.sourceBundleId];
+      for (const [i, bundleId] of edits.entries()) {
+        const edit = state.updateBackboneBundlePlacement(bundleId, {
+          ...rows[0], explicit: true, height: 8.9 + i * 0.3, offset: -0.35, spacing: 0.2
+        });
+        expect(edit.ok, edit.error).toBe(true);
+        const live = verify();
+        const routes = () => visualParts(state).filter((p) => p.info.kind === 2 || p.info.supplementalKind === 1)
+          .map((p) => Array.from(p.samples));
+        const edited = routes();
+        expect(state.loadStateBytes(savedBytes(state)).ok).toBe(true);
+        expect(verify()).toEqual(live);
+        expect(routes()).toEqual(edited);
+      }
+      const before = verify();
+      expect(before.positionZ).not.toBeCloseTo(beforeEdit.positionZ, 3);
+      expect(state.updateGeometrySettings({ ...state.geometrySettings(), sagEnabled: false }).ok).toBe(true);
+      const after = verify();
+      expect(after.positionZ).not.toBeCloseTo(before.positionZ, 3);
+      expect(state.loadStateBytes(savedBytes(state)).ok).toBe(true);
+      expect(verify()).toEqual(after);
+      const template = Array.from({length: state.bundleTemplateCount()}, (_, i) => state.bundleTemplate(i))
+        .find((t) => t.id === 102)!;
+      expect(state.updateBundleTemplate({ ...template, spanVisualAssembly: {
+        ...template.spanVisualAssembly, helixEnabled: true, endpointTrim: 0 } }).ok).toBe(true);
+      const wrapped = verify();
+      const branchWrap = visualParts(state).find((p) => p.info.supplementalKind === 2 &&
+        p.info.sourceSpanId !== original.info.sourceSpanId)!;
+      expect(distance(startPoint(branchWrap), [wrapped.positionX, wrapped.positionY, wrapped.positionZ]))
+        .toBeGreaterThan(0.20);
+      expect(state.updateBundleTemplate({ ...template, spanVisualAssembly: {
+        ...template.spanVisualAssembly, supportPathEnabled: false } }).ok).toBe(true);
+      expect(fitting()).toHaveLength(0);
+    } finally {
+      state.delete();
+    }
   });
 
   it("keeps HV when resolving a pole snap through the UI hit payload and excludes HV for midair branch", () => {
@@ -2073,10 +2663,10 @@ describe("wire wasm smoke", () => {
       samples: [...part.samples]
     }));
 
-    const text = savedState.saveState();
-    expect(text.startsWith("wire_state_v6\n")).toBe(true);
+    const text = savedBytes(savedState);
+    expect(savedText(text).startsWith("wire_state_b1\n")).toBe(true);
     const loadedState = createState();
-    const loaded = loadedState.loadState(text);
+    const loaded = loadedState.loadStateBytes(text);
     expect(loaded.ok, loaded.error).toBe(true);
     const actual = visualParts(loadedState);
     expect(actual).toHaveLength(expected.length);

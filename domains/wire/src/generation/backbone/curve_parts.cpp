@@ -1,11 +1,21 @@
+#include "city/wire/line_fitting.hpp"
+
 #include "curve_parts.hpp"
+#include "../../geometry/curve_support.hpp"
+#include "../../geometry/connection_bend.hpp"
 
 #include "city/wire/core_view.hpp"
 #include "city/wire/support/numeric_tolerances.hpp"
 #include "city/wire/coord_utils.hpp"
 
+#include "city/wire/variation.hpp"
+
+#include <bit>
 #include "../../support/hash_mix.hpp"
+#include "../../support/instrumentation.hpp"
 #include "out.hpp"
+#include "model_assembly.hpp"
+#include "model_placement_rules.hpp"
 #include "mount_graph.hpp"
 #include "row_representation.hpp"
 #include "span_visual_assembly.hpp"
@@ -14,6 +24,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
+#include <tuple>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -26,7 +38,6 @@ constexpr double kNodePatchHorizontalLengthM = 0.35;
 constexpr double kNodePatchMaxSpanFraction = 0.25;
 constexpr double kPatchMetersPerSegment = 0.08;
 constexpr double kPatchRadiansPerSegment = 0.17453292519943295;
-constexpr double kLocalDecorationCurveOffsetM = 0.18;
 
 struct curve_endpoint_ref {
   CableSectionKey section_key{};
@@ -36,6 +47,7 @@ struct curve_endpoint_ref {
   ObjectId bundle_id = kInvalidObjectId;
   ObjectId port_id = kInvalidObjectId;
   ObjectId jumper_peer_port_id = kInvalidObjectId;
+  ObjectId continuation_span_id = kInvalidObjectId;
   BundleTemplateId bundle_template_id = kInvalidBundleTemplateId;
   std::size_t lane_index = 0;
   PoleTypeId pole_type_id = kInvalidPoleTypeId;
@@ -48,6 +60,7 @@ struct curve_endpoint_ref {
   std::size_t source_curve_index = std::numeric_limits<std::size_t>::max();
   bool has_curve_tangent = false;
   bool is_start = true;
+  std::optional<double> grip_distance_m;
 };
 
 struct curve_patch_key {
@@ -145,83 +158,20 @@ struct decoration_socket_ref {
   std::size_t ordinal = 0;
 };
 
-bool is_connect_socket_name(const std::string& name) {
-  return name.rfind("connect_", 0) == 0;
-}
-
-std::optional<ConnectionCategory> connection_category_from_socket_name(const std::string& name) {
-  if (name.rfind("connect_hv_", 0) == 0) {
-    return ConnectionCategory::kHighVoltage;
-  }
-  if (name.rfind("connect_lv_", 0) == 0) {
-    return ConnectionCategory::kLowVoltage;
-  }
-  if (name.rfind("connect_comm_", 0) == 0) {
-    return ConnectionCategory::kCommunication;
-  }
-  if (name.rfind("connect_optical_", 0) == 0) {
-    return ConnectionCategory::kOptical;
-  }
-  return std::nullopt;
-}
-
-std::optional<std::size_t> socket_index_from_name(const std::string& name) {
-  const std::size_t pos = name.find_last_of('_');
-  if (pos == std::string::npos || pos + 1 >= name.size()) {
-    return std::nullopt;
-  }
-  std::size_t value = 0;
-  for (std::size_t i = pos + 1; i < name.size(); ++i) {
-    if (name[i] < '0' || name[i] > '9') {
-      return std::nullopt;
-    }
-    value = value * 10 + static_cast<std::size_t>(name[i] - '0');
-  }
-  return value;
-}
-
 std::vector<decoration_socket_ref> decoration_sockets(const ModelAssemblyTemplate& assembly) {
   std::vector<decoration_socket_ref> out{};
   std::size_t ordinal = 0;
   for (const ModelAssemblyPart& part : assembly.parts) {
     for (const ModelAssemblySocket& socket : part.sockets) {
-      const std::optional<ConnectionCategory> category =
-          connection_category_from_socket_name(socket.name);
-      const std::optional<std::size_t> index = socket_index_from_name(socket.name);
-      if (!category.has_value() || !index.has_value()) {
-        continue;
-      }
-      out.push_back({&assembly, &part, &socket, *category, *index, ordinal++});
+      const auto connection = connection_socket(socket.name);
+      if (!connection) continue;
+      out.push_back({&assembly, &part, &socket, connection->category, connection->index, ordinal++});
     }
   }
   return out;
 }
 
-const ModelAssemblyTemplate* first_pole_decoration_candidate(const CoreView& view) {
-  const ModelAssemblyTemplate* best = nullptr;
-  for (const auto& [id, assembly] : view.model_assembly_templates()) {
-    static_cast<void>(id);
-    bool has_connect_socket = false;
-    for (const ModelAssemblyPart& part : assembly.parts) {
-      for (const ModelAssemblySocket& socket : part.sockets) {
-        if (is_connect_socket_name(socket.name)) {
-          has_connect_socket = true;
-          break;
-        }
-      }
-      if (has_connect_socket) {
-        break;
-      }
-    }
-    if (!has_connect_socket) {
-      continue;
-    }
-    if (best == nullptr || assembly.id < best->id) {
-      best = &assembly;
-    }
-  }
-  return best;
-}
+
 
 CableRunId run_id_from_canonical_section(const CableSectionKey& key) {
   std::uint64_t hash = hash_combine(0, static_cast<std::uint64_t>(key.edge_bundle_id));
@@ -655,12 +605,9 @@ std::size_t patch_segment_count(const Vec3d& a, const Vec3d& start_direction, co
                     std::size_t{32});
 }
 
-void append_patch_section(const Vec3d& a, const Vec3d& start_direction, const Vec3d& b,
-                          const Vec3d& end_direction, bool include_start, std::vector<Vec3d>* controls,
+void append_cubic_section(const Vec3d& a, const Vec3d& start_tangent, const Vec3d& b,
+                          const Vec3d& end_tangent, bool include_start, std::vector<Vec3d>* controls,
                           std::vector<Vec3d>* samples) {
-  const double control_distance = cubic_control_distance(a, start_direction, b, end_direction);
-  const Vec3d start_tangent = ScaleVec(safe_unit(start_direction, b - a), control_distance * 3.0);
-  const Vec3d end_tangent = ScaleVec(safe_unit(end_direction, b - a), control_distance * 3.0);
   const std::vector<Vec3d> section_controls{
       a,
       a + ScaleVec(start_tangent, 1.0 / 3.0),
@@ -668,10 +615,58 @@ void append_patch_section(const Vec3d& a, const Vec3d& start_direction, const Ve
       b,
   };
   controls->insert(controls->end(), section_controls.begin() + (include_start ? 0 : 1), section_controls.end());
-  const std::size_t segments = patch_segment_count(a, start_direction, b, end_direction);
+  const std::size_t segments = patch_segment_count(a, start_tangent, b, end_tangent);
   for (std::size_t index = include_start ? 0 : 1; index <= segments; ++index) {
     const double t = static_cast<double>(index) / static_cast<double>(segments);
     samples->push_back(cubic_hermite(a, start_tangent, b, end_tangent, t));
+  }
+}
+
+void append_patch_section(const Vec3d& a, const Vec3d& start_direction, const Vec3d& b,
+                          const Vec3d& end_direction, bool include_start, std::vector<Vec3d>* controls,
+                          std::vector<Vec3d>* samples) {
+  const double control_distance = cubic_control_distance(a, start_direction, b, end_direction);
+  const Vec3d start_tangent = ScaleVec(safe_unit(start_direction, b - a), control_distance * 3.0);
+  const Vec3d end_tangent = ScaleVec(safe_unit(end_direction, b - a), control_distance * 3.0);
+  append_cubic_section(a, start_tangent, b, end_tangent, include_start, controls, samples);
+}
+
+// The crossing is where a cable is left long, not pulled tight. The offset and
+// its slope both vanish at the two joins, so the spans either side keep their
+// position and their direction.
+void apply_connection_slack(const CoreState& state, BundleTemplateId template_id,
+                            ObjectId bundle_id, std::vector<Vec3d>* samples) {
+  if (samples == nullptr || samples->size() < 3) return;
+  const auto found = state.view().bundle_templates().find(template_id);
+  if (found == state.view().bundle_templates().end() ||
+      found->second.category == ConnectionCategory::kHighVoltage) {
+    return;
+  }
+  const VariationSettings& settings = state.view().variation_settings();
+  const double chord = Length(samples->back() - samples->front());
+  if (chord <= kLengthToleranceM || settings.connection_slack_variation_scale <= 0.0) return;
+
+  const Bundle* bundle = state.view().bundles().find(bundle_id);
+  VariationContext context{};
+  // Keyed on where the crossing is, never on an id, so a rebuild finds the same
+  // slack. The world layer makes one stretch of road loop more than the next.
+  context.world_position = ScaleVec(samples->front() + samples->back(), 0.5);
+  context.flow_key = bundle == nullptr ? static_cast<std::uint64_t>(template_id)
+                                       : bundle->placement_key;
+  context.local_key = context.flow_key;
+  for (const double component : {context.world_position.x, context.world_position.y,
+                                 context.world_position.z}) {
+    context.local_key = support::hash_combine(context.local_key,
+                                              std::bit_cast<std::uint64_t>(component));
+  }
+  const double draw = EvaluateHierarchicalVariation(settings, context).final_value;
+  const double slack = chord * settings.connection_slack_variation_scale * (0.5 + 0.5 * draw);
+  if (slack <= kLengthToleranceM) return;
+  const double last = static_cast<double>(samples->size() - 1);
+  for (std::size_t index = 1; index + 1 < samples->size(); ++index) {
+    const double t = static_cast<double>(index) / last;
+    const double shape = std::sin(3.14159265358979323846 * t);
+    (*samples)[index] = (*samples)[index] - ScaleVec(WorldUp(), slack * shape * shape);
   }
 }
 
@@ -695,13 +690,6 @@ const Pole* pole_for_saved_node(const CoreState& state, ObjectId node_id) {
   return state.view().poles().find(node->pole_id);
 }
 
-ConnectionCategory category_for_endpoint(const CoreState& state, const curve_endpoint_ref& endpoint) {
-  const auto bundle_it = state.view().bundle_templates().find(endpoint.bundle_template_id);
-  return bundle_it == state.view().bundle_templates().end()
-      ? ConnectionCategory::kLowVoltage
-      : bundle_it->second.category;
-}
-
 Vec3d socket_direction_world(const Transformd& part_world, Vec3d local_direction) {
   const Vec3d scaled{
       local_direction.x * part_world.scale.x,
@@ -715,29 +703,106 @@ Vec3d socket_direction_world(const Transformd& part_world, Vec3d local_direction
   return out;
 }
 
-std::vector<Vec3d> local_decoration_samples(const Vec3d& target,
-                                            const Vec3d& target_out,
-                                            const Vec3d& socket,
-                                            const Vec3d& socket_out,
-                                            const PoleFrame& frame,
-                                            std::uint64_t seed) {
-  Vec3d chord = socket - target;
-  if (!Normalize(&chord)) {
-    chord = frame.forward;
+// Draw the free section as a quadratic bend. When its projection crosses the
+// shaft, interpolate around the pole axis instead; both mount points stay put.
+void append_lead_section(const Vec3d& end, const Vec3d& control, const PoleFrame& frame,
+                         double clearance, std::vector<Vec3d>* points) {
+  const Vec3d start = points->back();
+  const auto radial = [&](const Vec3d& point) {
+    const Vec3d delta = point - frame.origin;
+    return delta - ScaleVec(frame.up, Dot(delta, frame.up));
+  };
+  const Vec3d a = radial(start);
+  const Vec3d b = radial(end);
+  // A socket on a fitting can sit closer than the nominal shaft envelope.
+  const double radius = std::min({clearance, Length(a), Length(b)});
+  const int segments = static_cast<int>(std::max<std::size_t>(8,
+      patch_segment_count(start, control - start, end, end - control)));
+  const std::size_t first = points->size();
+  Vec3d previous = a;
+  bool crosses = false;
+  for (int i = 1; i <= segments; ++i) {
+    const double t = static_cast<double>(i) / segments;
+    const double u = 1.0 - t;
+    const Vec3d p = ScaleVec(start, u * u) + ScaleVec(control, 2.0 * t * u) + ScaleVec(end, t * t);
+    const Vec3d next = radial(p);
+    crosses |= DistanceSquaredToSegment({}, previous, next) < radius * radius - kLengthSquaredToleranceM2;
+    points->push_back(p);
+    previous = next;
   }
-  const double sign = (seed & 1ull) == 0 ? 1.0 : -1.0;
-  const Vec3d lateral = ScaleVec(frame.lateral, sign * kLocalDecorationCurveOffsetM);
-  const Vec3d lift = ScaleVec(frame.up, ((seed >> 1ull) & 1ull) == 0 ? 0.06 : -0.04);
-  const Vec3d guide_a = target + ScaleVec(target_out, 0.12) + lateral;
-  const Vec3d guide_b = target + ScaleVec(chord, 0.50) + lateral + lift;
-  const Vec3d guide_c = socket + ScaleVec(socket_out, 0.12) + ScaleVec(lateral, 0.35);
-  return {target, guide_a, guide_b, guide_c, socket};
+  if (!crosses) return;
+
+  const double angle = std::atan2(Dot(Cross(a, b), frame.up), Dot(a, b));
+  const Vec3d x = safe_unit(a, frame.forward);
+  const Vec3d y = Cross(frame.up, x);
+  // Leave enough margin that the chords between samples clear the shaft too.
+  const double arc_radius = clearance / std::cos(angle / (2 * segments));
+  for (int i = 1; i < segments; ++i) {
+    const double t = static_cast<double>(i) / segments;
+    Vec3d& p = (*points)[first + i - 1];
+    const double r = std::max(arc_radius, (1.0 - t) * Length(a) + t * Length(b));
+    p = p - radial(p) + ScaleVec(x, r * std::cos(t * angle)) + ScaleVec(y, r * std::sin(t * angle));
+  }
 }
+
+std::vector<Vec3d> local_decoration_samples(const Vec3d& tap, const Vec3d& socket,
+                                            const Vec3d& socket_out, const PoleFrame& frame,
+                                            double clearance, const std::optional<Vec3d>& support,
+                                            const std::optional<Vec3d>& branch_out,
+                                            const std::optional<Vec3d>& bend, const CableTemplate& cable) {
+  const double tip_length = std::min(0.035, Length(support.value_or(socket) - tap) * 0.15);
+  const Vec3d tip = branch_out ? tap + ScaleVec(*branch_out, tip_length) : tap;
+  const Vec3d first_anchor = support.value_or(tip);
+  const double reach = Length(first_anchor - socket);
+  const Vec3d exit = socket + ScaleVec(socket_out, std::min(0.12, reach * 0.25));
+  std::vector<Vec3d> points{socket, exit};
+  append_lead_section(first_anchor, bend.value_or(exit + ScaleVec(socket_out, std::min(0.25, reach * 0.4))),
+                      frame, clearance, &points);
+  if (support) {
+    const double distance = Length(tip - *support);
+    const Vec3d from_support = safe_unit(points.back() - points[points.size() - 2], socket_out);
+    const Vec3d into_tip = branch_out ? ScaleVec(*branch_out, -1) : safe_unit(tip - *support, from_support);
+    const Vec3d bow = ScaleVec(frame.up, -std::min(cable.connection_slack_m, distance * 0.25));
+    auto free_lead = connection_bend(*support, from_support, tip, into_tip, cable, bow);
+    clear_pole_shaft(free_lead, frame, clearance);
+    points.insert(points.end(), free_lead.begin() + 1, free_lead.end());
+  }
+  if (branch_out) points.push_back(tap);
+  std::reverse(points.begin(), points.end());
+  return points;
+}
+
+struct tap_side {
+  const curve_endpoint_ref* endpoint;
+  path_sample tap;
+  double room_m;
+};
+
+struct shared_outlet {
+  ModelAssemblyTemplateId assembly_id;
+  std::uint32_t device_part_id;
+  Vec3d position;
+  Vec3d direction;
+  double shared_length;
+  std::size_t first_lead;
+  std::size_t count;
+  std::string key;
+};
+
+LineFitting fitting_for(const CoreState& state, ModelAssemblyTemplateId id) {
+  const auto& assemblies = state.view().model_assembly_templates();
+  const auto it = assemblies.find(id);
+  return it == assemblies.end() ? LineFitting{} : line_fitting(it->second);
+}
+
+using node_taps = std::unordered_map<ObjectId, tap_side>;
 
 void append_pole_decoration_curves_for_node(const CoreState& state,
                                             ObjectId node_id,
-                                            const std::vector<curve_endpoint_ref>& endpoints,
-                                            const ModelAssemblyTemplate& assembly,
+                                            const node_taps& taps,
+                                            const VisualModelInstanceCache& model_instances,
+                                            const ModelPoleScope* scope,
+                                            RowLeadSupportScratch* scratch,
                                             VisualCurvePartCache* out) {
   if (out == nullptr) {
     return;
@@ -746,31 +811,39 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
   if (pole == nullptr) {
     return;
   }
-  const PoleFrame frame = BuildPoleFrame(pole->world_transform, pole->world_transform.rotation_euler_deg.z);
+  const auto placed = model_instances.pole_decorations.find(pole->id);
+  if (placed == model_instances.pole_decorations.end()) return;
+  const auto& decoration = placed->second;
+  const ModelAssemblyTemplate& assembly = state.view().model_assembly_templates().at(decoration.assembly_id);
+
+  const PoleFrame frame =
+      BuildPoleFrame(pole->world_transform, decoration.root.rotation_euler_deg.z);
   const std::vector<decoration_socket_ref> sockets = decoration_sockets(assembly);
   if (sockets.empty()) {
     return;
   }
-  std::unordered_map<int, std::vector<const curve_endpoint_ref*>> endpoints_by_category{};
-  for (const curve_endpoint_ref& endpoint : endpoints) {
-    if (endpoint.node_id != node_id) {
+  std::unordered_map<ConnectionCategory, std::vector<const tap_side*>> carriers;
+  for (const auto& [span_id, side] : taps) {
+    const curve_endpoint_ref& endpoint = *side.endpoint;
+    // Count a paired carrier once, keeping the lane order on the earlier side
+    // even when the saved continuity reverses lane order on the other edge.
+    if (const auto peer = taps.find(endpoint.continuation_span_id);
+        peer != taps.end() && peer->second.endpoint->edge_bundle_id < endpoint.edge_bundle_id) {
       continue;
     }
-    const int category_key = static_cast<int>(category_for_endpoint(state, endpoint));
-    endpoints_by_category[category_key].push_back(&endpoint);
+    carriers[state.view().bundle_templates().at(endpoint.bundle_template_id).category].push_back(&side);
   }
-  for (auto& [category_key, refs] : endpoints_by_category) {
-    static_cast<void>(category_key);
-    std::sort(refs.begin(), refs.end(), [](const curve_endpoint_ref* a, const curve_endpoint_ref* b) {
-      if (a->lane_index != b->lane_index) return a->lane_index < b->lane_index;
-      if (a->edge_bundle_id != b->edge_bundle_id) return a->edge_bundle_id < b->edge_bundle_id;
-      return a->section_key.logical_span_id < b->section_key.logical_span_id;
+  for (auto& [category, sides] : carriers) {
+    std::sort(sides.begin(), sides.end(), [](const tap_side* a, const tap_side* b) {
+      return std::tie(a->endpoint->lane_index, a->endpoint->edge_bundle_id) <
+             std::tie(b->endpoint->lane_index, b->endpoint->edge_bundle_id);
     });
   }
 
+  std::vector<shared_outlet> outlets;
   for (const decoration_socket_ref& socket_ref : sockets) {
-    const auto endpoints_it = endpoints_by_category.find(static_cast<int>(socket_ref.category));
-    if (endpoints_it == endpoints_by_category.end() ||
+    const auto endpoints_it = carriers.find(socket_ref.category);
+    if (endpoints_it == carriers.end() ||
         socket_ref.index >= endpoints_it->second.size()) {
       continue;
     }
@@ -779,10 +852,17 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
                                   "pole decoration connect socket requires a rigid part"});
       continue;
     }
-    const curve_endpoint_ref& target = *endpoints_it->second[socket_ref.index];
-    const Transformd part_world = compose_mount_transform(pole->world_transform, socket_ref.part->local_transform);
+    const tap_side* side = endpoints_it->second[socket_ref.index];
+    const Transformd part_world =
+        compose_mount_transform(decoration.root, socket_ref.part->local_transform);
     const Vec3d socket_world = transform_mount_point(part_world, socket_ref.socket->local_position);
     const Vec3d socket_out = socket_direction_world(part_world, socket_ref.socket->local_direction);
+    const auto peer = taps.find(side->endpoint->continuation_span_id);
+    if (peer != taps.end() && DistanceSquared(socket_world, peer->second.tap.point) <
+                              DistanceSquared(socket_world, side->tap.point)) {
+      side = &peer->second;
+    }
+    const curve_endpoint_ref& target = *side->endpoint;
     std::uint64_t seed = hash_combine(0, static_cast<std::uint64_t>(node_id));
     seed = hash_combine(seed, static_cast<std::uint64_t>(assembly.id));
     seed = hash_combine(seed, static_cast<std::uint64_t>(socket_ref.part->part_id));
@@ -803,45 +883,507 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
     part.section_key.rule_id = static_cast<CableSectionRuleId>(socket_ref.ordinal + 1);
     part.section_key.instance_index = socket_ref.index;
     add_unique_incident(target.edge_id, &part.incident_edge_ids);
-    part.boundary_a = target.point;
+    part.boundary_a = side->tap.point;
     part.boundary_b = socket_world;
-    part.tangent_a = target.away_from_node;
+    part.tangent_a = target.is_start ? side->tap.tangent : ScaleVec(side->tap.tangent, -1.0);
     part.tangent_b = ScaleVec(socket_out, -1.0);
     copy_span_appearance(state, target.section_key.logical_span_id, &part);
     part.source_version = hash_combine(span_source_version(state, target.section_key.logical_span_id), seed);
-    part.samples = local_decoration_samples(target.point, target.away_from_node, socket_world, part.tangent_b,
-                                            frame, seed);
+    std::optional<Vec3d> support{};
+    const Port* target_port = state.view().ports().find(target.port_id);
+    if (target_port != nullptr) {
+      const EditResult<std::optional<Vec3d>> resolved =
+          resolve_row_lead_support(state, *target_port, socket_ref.socket->name, model_instances,
+                                   scope, *scratch);
+      if (!resolved.ok) {
+        out->diagnostics.push_back({node_id, target.port_id, target.bundle_template_id,
+                                    socket_ref.index, resolved.error});
+        continue;
+      }
+      support = resolved.value;
+    }
+    const double height = Dot(socket_world - frame.origin, frame.up);
+    const double clearance = state.view().pole_radius_at_height_m(*pole, height) + part.wire_radius_m;
+    const auto& bundle = state.view().bundle_templates().at(target.bundle_template_id);
+    const LineFitting tap = fitting_for(state, bundle.tap_assembly_id);
+    const std::string key = "lead:" + std::to_string(node_id) + ":" + std::to_string(assembly.id) +
+                            ":" + std::to_string(socket_ref.part->part_id) + ":" + socket_ref.socket->name;
+    std::optional<Vec3d> branch_out;
+    if (tap.outlet && side->room_m >= std::max(tap.before_m(), tap.after_m())) {
+      const Vec3d toward = support.value_or(socket_world) - side->tap.point;
+      Vec3d axis = part.tangent_a;
+      if (Dot(toward, axis) < 0.0) axis = ScaleVec(axis, -1);
+      auto instance = place_line_model(*tap.part, side->tap.point, axis, toward, key + ":tap");
+      part.boundary_a = transform_mount_point(instance.world_transform, tap.outlet->local_position);
+      branch_out = socket_direction_world(instance.world_transform, tap.outlet->local_direction);
+      part.tangent_a = *branch_out;
+      part.fittings.push_back(std::move(instance));
+    }
+    std::optional<Vec3d> bend;
+    const auto guide = std::find_if(socket_ref.part->sockets.begin(), socket_ref.part->sockets.end(),
+        [&](const ModelAssemblySocket& s) { return s.name == "bend_" + socket_ref.socket->name; });
+    if (guide != socket_ref.part->sockets.end()) bend = transform_mount_point(part_world, guide->local_position);
+    part.samples = local_decoration_samples(part.boundary_a, socket_world, socket_out, frame,
+                                            clearance, support, branch_out, bend,
+                                            state.view().cable_templates().at(bundle.cable_template_id));
     part.bounds = curve_part_bounds(part.samples);
     if (part.samples.size() >= 2 && finite_point(part.samples.front()) &&
         finite_point(part.samples.back())) {
+      if (bundle.outlet_binding_assembly_id != kInvalidModelAssemblyTemplateId) {
+        const double length = Length(part.samples[part.samples.size() - 2] - socket_world);
+        const auto group = std::find_if(outlets.begin(), outlets.end(), [&](const shared_outlet& g) {
+          return g.assembly_id == bundle.outlet_binding_assembly_id && g.device_part_id == socket_ref.part->part_id &&
+                 DistanceSquared(g.position, socket_world) <= kLengthSquaredToleranceM2 &&
+                 Dot(g.direction, socket_out) >= 1.0 - kUnitlessTolerance;
+        });
+        if (group == outlets.end()) {
+          outlets.push_back({bundle.outlet_binding_assembly_id, socket_ref.part->part_id, socket_world,
+                             socket_out, length, out->parts.size(), 1, key});
+        } else {
+          ++group->count;
+          group->shared_length = std::min(group->shared_length, length);
+        }
+      }
       out->parts.push_back(std::move(part));
     }
+  }
+  for (const auto& group : outlets) {
+    if (group.count < 2) continue;
+    const auto fit = fitting_for(state, group.assembly_id);
+    if (!fit.part || fit.before_m() + fit.after_m() > group.shared_length) continue;
+    const Vec3d position = group.position + ScaleVec(group.direction, group.shared_length - fit.after_m());
+    out->parts[group.first_lead].fittings.push_back(
+        place_line_model(*fit.part, position, group.direction, frame.up, group.key + ":binding"));
   }
 }
 
 void append_pole_decoration_curves(const CoreState& state,
                                    const std::vector<curve_endpoint_ref>& endpoints,
                                    const std::unordered_set<ObjectId>& scoped_nodes,
+                                   const VisualModelInstanceCache& model_instances,
                                    VisualCurvePartCache* out) {
-  const ModelAssemblyTemplate* assembly = first_pole_decoration_candidate(state.view());
-  if (assembly == nullptr) {
-    return;
+  RowLeadSupportScratch scratch{};
+  ModelPoleScope poles{};
+  for (const ObjectId node_id : scoped_nodes) {
+    if (const Pole* pole = pole_for_saved_node(state, node_id)) poles.insert(pole->id);
   }
-  std::unordered_set<ObjectId> node_ids{};
+  std::unordered_map<ObjectId, std::size_t> bodies;
+  for (std::size_t i = 0; i < out->parts.size(); ++i) {
+    const VisualCurvePart& part = out->parts[i];
+    if (part.kind == VisualCurvePartKind::kEdgeBody && part.has_section_key && part.section_key.is_base()) {
+      bodies.emplace(part.source_span_id, i);
+    }
+  }
+  std::map<ObjectId, node_taps> by_node;
   for (const curve_endpoint_ref& endpoint : endpoints) {
-    if (endpoint.node_id == kInvalidObjectId) {
+    if (!endpoint.section_key.is_base() || endpoint.node_id == kInvalidObjectId ||
+        (!scoped_nodes.empty() && !scoped_nodes.contains(endpoint.node_id))) continue;
+    const ObjectId span_id = endpoint.section_key.logical_span_id;
+    const auto body = bodies.find(span_id);
+    if (body == bodies.end()) continue;
+    const auto& samples = out->parts[body->second].samples;
+    const double length = PolylineLength(samples);
+    const auto& tap_bundle = state.view().bundle_templates().at(endpoint.bundle_template_id);
+    const double grip = endpoint.grip_distance_m.value_or(0.0);
+    const double inset = std::clamp(tap_bundle.tap_inset_m, grip, std::max(grip, length * 0.25));
+    const double room = inset - grip;
+    const path_sample tap = sample_at_distance(samples, endpoint.is_start ? inset : length - inset);
+    by_node[endpoint.node_id].emplace(span_id, tap_side{&endpoint, tap, room});
+  }
+  for (const auto& [node_id, taps] : by_node) {
+    append_pole_decoration_curves_for_node(state, node_id, taps, model_instances,
+                                           poles.empty() ? nullptr : &poles, &scratch, out);
+  }
+}
+
+// Distance on one already-bound visible curve. The projection never selects a span or a member.
+double distance_on_path(const std::vector<Vec3d>& points, const Vec3d& position) {
+  double distance = 0.0;
+  double best = std::numeric_limits<double>::infinity();
+  double along = 0.0;
+  for (std::size_t i = 1; i < points.size(); ++i) {
+    const Vec3d delta = points[i] - points[i - 1];
+    const double length = Length(delta);
+    if (length <= kLengthToleranceM) continue;
+    const double t = std::clamp(Dot(position - points[i - 1], delta) / (length * length), 0.0, 1.0);
+    const double gap = DistanceSquared(position, points[i - 1] + ScaleVec(delta, t));
+    if (gap < best) {
+      best = gap;
+      along = distance + t * length;
+    }
+    distance += length;
+  }
+  return along;
+}
+
+struct branch_paths {
+  VisualCurvePart* support = nullptr;
+  VisualCurvePart* helix = nullptr;
+  std::map<std::size_t, VisualCurvePart*> bodies{};
+  std::vector<VisualCurvePart*> leads{};
+};
+
+// Splice the end of an already sampled path, retaining every sample beyond the cut.
+void splice_path_end(VisualCurvePart& path, bool start, double cut, const ModelAssemblySocket* outlet,
+                     const Transformd& mount) {
+  auto& points = path.samples;
+  if (!start) std::reverse(points.begin(), points.end());
+  const auto anchor = sample_at_distance(points, cut);
+  std::size_t i = 1;
+  double distance = 0;
+  while (i < points.size()) {
+    distance += Length(points[i] - points[i - 1]);
+    if (distance > cut + kLengthToleranceM) break;
+    ++i;
+  }
+  std::vector<Vec3d> samples, controls;
+  if (outlet) {
+    append_patch_section(transform_mount_point(mount, outlet->local_position),
+                         socket_direction_world(mount, outlet->local_direction),
+                         anchor.point, anchor.tangent, true, &controls, &samples);
+  } else {
+    samples.push_back(anchor.point);
+  }
+  samples.insert(samples.end(), points.begin() + i, points.end());
+  if (!start) std::reverse(samples.begin(), samples.end());
+  points = std::move(samples);
+  path.boundary_a = points.front();
+  path.boundary_b = points.back();
+  path.tangent_a = safe_unit(points[1] - points.front(), path.tangent_a);
+  path.tangent_b = safe_unit(points[points.size() - 2] - points.back(), path.tangent_b);
+  path.bounds = curve_part_bounds(points);
+}
+
+using Takeoffs = std::unordered_map<ObjectId, std::vector<Vec3d>>;
+
+Takeoffs fit_midspan_branches(const CoreState& state, const std::vector<source_lead_spec>& specs,
+                               VisualCurvePartCache& cache) {
+  if (specs.empty()) return {};
+  std::unordered_map<ObjectId, branch_paths> paths;
+  for (auto& part : cache.parts) {
+    if (part.supplemental_kind == VisualSupplementalKind::kSupportPath) {
+      paths[part.source_span_id].support = &part;
+    } else if (part.supplemental_kind == VisualSupplementalKind::kHelix) {
+      paths[part.source_span_id].helix = &part;
+    } else if (part.has_section_key && part.section_key.rule_owner_id == 0 && part.section_key.rule_id == 0) {
+      if (part.kind == VisualCurvePartKind::kLead) paths[part.source_span_id].leads.push_back(&part);
+      if (part.kind == VisualCurvePartKind::kEdgeBody) {
+        paths[part.source_span_id].bodies.emplace(part.section_key.instance_index, &part);
+      }
+    }
+  }
+  for (const auto& spec : specs) {
+    const auto& endpoint = spec.endpoint;
+    if (!endpoint.section_key.is_base()) continue;
+    const auto branch_it = paths.find(endpoint.section_key.logical_span_id);
+    const auto source_it = paths.find(spec.source_span_id);
+    if (branch_it == paths.end() || source_it == paths.end()) continue;
+    auto& branch = branch_it->second;
+    const auto& source = source_it->second;
+    if (!branch.support || !source.support || branch.support->samples.size() < 2) continue;
+    const auto& bundle = state.view().bundle_templates().at(endpoint.bundle_template_id);
+    const auto fit = fitting_for(state, bundle.support_branch_assembly_id);
+    if (!fit.outlet) continue;
+    const auto& host = source.support->samples;
+    const double along = distance_on_path(host, spec.source_point);
+    const auto anchor = sample_at_distance(host, along);
+    const double sign = Dot(anchor.tangent, spec.source_tangent) < 0.0 ? -1.0 : 1.0;
+    const double room = std::min(along, PolylineLength(host) - along);
+    if (room < std::max(fit.before_m(), fit.after_m())) continue;
+    const Vec3d axis = ScaleVec(anchor.tangent, sign);
+    const auto& support = branch.support->samples;
+    const Vec3d toward = (endpoint.is_start ? support.back() : support.front()) - anchor.point;
+    if (Length(toward) < Length(fit.outlet->local_position) * 2) continue;
+    const std::string key = "messenger:" + std::to_string(endpoint.node_id) + ":" +
+                            std::to_string(endpoint.section_key.logical_span_id);
+    auto model = place_line_model(*fit.part, anchor.point, axis, toward, key);
+    const double join = std::min(0.30, PolylineLength(support) * 0.25);
+    const double trim = bundle.span_visual_assembly.endpoint_trim_m;
+    if (branch.helix && trim + kLengthToleranceM < join) {
+      const double cut = std::min(join - trim, PolylineLength(branch.helix->samples) * 0.5);
+      if (cut > kLengthToleranceM) {
+        splice_path_end(*branch.helix, endpoint.is_start, cut, nullptr, model.world_transform);
+      }
+    }
+    splice_path_end(*branch.support, endpoint.is_start, join, fit.outlet, model.world_transform);
+    for (VisualCurvePart* lead : branch.leads) {
+      if (lead->source_node_id != endpoint.node_id) continue;
+      const auto member = lead->section_key.instance_index;
+      const auto body = branch.bodies.find(member);
+      const auto feeder = source.bodies.find(member);
+      if (body == branch.bodies.end() || feeder == source.bodies.end()) continue;
+      const auto& main = feeder->second->samples;
+      const auto& outgoing = body->second->samples;
+      // Leave the cable before the clamp, then curve toward its own branch member.
+      const double limit = room - std::max(fit.before_m(), fit.after_m());
+      const double offset =
+          fit.route_start ? std::clamp(fit.route_start->local_position.x, -limit, limit) : 0.0;
+      const auto takeoff = sample_at_distance(main, distance_on_path(main, spec.source_point) + sign * offset);
+      lead->boundary_a = lead->attachment_point = takeoff.point;
+      lead->tangent_a = ScaleVec(takeoff.tangent, sign);
+      lead->boundary_b = endpoint.is_start ? outgoing.front() : outgoing.back();
+      lead->tangent_b = endpoint.is_start ? safe_unit(outgoing[1] - outgoing.front(), lead->tangent_b)
+                                          : safe_unit(outgoing[outgoing.size() - 2] - outgoing.back(), lead->tangent_b);
+      lead->samples.clear();
+      lead->bezier_control_points.clear();
+      if (fit.route_start && fit.route_end && fit.start_handle && fit.end_handle) {
+        // Carry the two edited handle offsets on the actual wire endpoints.
+        const auto vector_world = [&](const Vec3d& v) { return RotateEulerXYZDeg(v, model.world_transform.rotation_euler_deg); };
+        const Vec3d outgoing_axis = vector_world({0, 0, 1});
+        const Vec3d h1 = fit.start_handle->local_position - fit.route_start->local_position;
+        const Vec3d h2 = fit.route_end->local_position - fit.end_handle->local_position;
+        const Vec3d start_handle = vector_world(h1) + ScaleVec(lead->tangent_a - axis, h1.x);
+        const Vec3d end_handle = vector_world(h2) + ScaleVec(lead->tangent_b - outgoing_axis, h2.z);
+        append_cubic_section(lead->boundary_a, ScaleVec(start_handle, 3), lead->boundary_b, ScaleVec(end_handle, 3),
+                             true, &lead->bezier_control_points, &lead->samples);
+      } else {
+        append_patch_section(lead->boundary_a, lead->tangent_a, lead->boundary_b, lead->tangent_b,
+                             true, &lead->bezier_control_points, &lead->samples);
+      }
+      lead->bounds = curve_part_bounds(lead->samples);
+    }
+    branch.support->fittings.push_back(std::move(model));
+  }
+  Takeoffs takeoffs;
+  for (const auto& spec : specs) {
+    if (!spec.endpoint.section_key.is_base()) continue;
+    const auto path = paths.find(spec.endpoint.section_key.logical_span_id);
+    if (path == paths.end()) continue;
+    for (const auto* lead : path->second.leads) {
+      if (lead->source_node_id == spec.endpoint.node_id && lead->has_attachment_point)
+        takeoffs[spec.source_span_id].push_back(lead->attachment_point);
+    }
+  }
+  return takeoffs;
+}
+
+std::vector<Vec3d> slice_path(const std::vector<Vec3d> &path, double a, double b) {
+  std::vector<Vec3d> result{sample_at_distance(path, a).point};
+  double s = 0;
+  for (std::size_t i = 1; i < path.size(); ++i) {
+    s += Length(path[i] - path[i - 1]);
+    if (s >= b - kLengthToleranceM)
+      break;
+    if (s > a + kLengthToleranceM)
+      result.push_back(path[i]);
+  }
+  result.push_back(sample_at_distance(path, b).point);
+  return result;
+}
+
+void set_path(VisualCurvePart &part, std::vector<Vec3d> points) {
+  part.bezier_control_points.clear();
+  part.samples = std::move(points);
+  part.boundary_a = part.samples.front();
+  part.boundary_b = part.samples.back();
+  part.tangent_a = safe_unit(part.samples[1] - part.boundary_a, part.tangent_a);
+  part.tangent_b = safe_unit(part.samples[part.samples.size() - 2] - part.boundary_b, part.tangent_b);
+  part.bounds = curve_part_bounds(part.samples);
+}
+
+// The model carries the line through its own sockets, so the carrier is only
+// cut back far enough for the join to meet them squarely.
+constexpr double kInlineJoinM = 0.025;
+
+// A displayed member may already be trimmed or offset. Compare on its bound
+// source curve, in the same arc-length coordinates as the saved intervals.
+bool overlaps_hidden_interval(const DetailCurve& source, const LineFitting& fit, const Vec3d& point) {
+  if (source.hidden_intervals.empty()) return false;
+  const auto cut = attachment_interval(source.Length(), distance_on_path(source.sample_points, point),
+                                       fit.entry->local_position, fit.exit->local_position);
+  return std::ranges::any_of(source.hidden_intervals, [&](const auto& used) {
+    return attachment_intervals_overlap(used, cut);
+  });
+}
+
+// Place one derived Attachment on its displayed carrier. The messenger stays
+// continuous. All optical members enter the same enclosure below it.
+void insert_inline_attachment(const LineFitting &fit, const std::vector<VisualCurvePart *> &members, const path_sample& axis,
+                              const CableTemplate& cable, ModelAssemblyTemplateId template_id,
+                              std::vector<VisualCurvePart> &extra) {
+  auto &carrier = *members.front();
+  auto pose =
+      place_line_model(*fit.part, axis.point, axis.tangent, WorldUp(),
+                       "inline:" + std::to_string(carrier.source_span_id) + ":" + std::to_string(template_id));
+  const Vec3d entry = transform_mount_point(pose.world_transform, fit.entry->local_position);
+  const Vec3d exit = transform_mount_point(pose.world_transform, fit.exit->local_position);
+  const double ramp = kInlineJoinM;
+  struct MemberCut {
+    VisualCurvePart* member;
+    double total;
+    CurveLengthInterval cut;
+  };
+  std::vector<MemberCut> cuts;
+  for (auto* member : members) {
+    const auto& points = member->samples;
+    const double total = PolylineLength(points);
+    const auto cut = attachment_interval(total, distance_on_path(points, axis.point),
+                                         fit.entry->local_position, fit.exit->local_position);
+    if (cut.start_m <= ramp || total - cut.end_m <= ramp) return;
+    cuts.push_back({member, total, cut});
+  }
+  for (const auto& [member, total, cut] : cuts) {
+    const auto& points = member->samples;
+    const bool wrap = member->supplemental_kind == VisualSupplementalKind::kHelix;
+    auto left = slice_path(points, 0, std::max(0.0, cut.start_m - ramp));
+    auto right = slice_path(points, std::min(total, cut.end_m + ramp), total);
+    if (!wrap) {
+      const Vec3d entry_direction = sample_at_distance(points, cut.start_m - ramp).tangent;
+      const Vec3d exit_direction = sample_at_distance(points, cut.end_m + ramp).tangent;
+      const Vec3d bow{};
+      auto approach = connection_bend(left.back(), entry_direction, entry, axis.tangent, cable, bow);
+      left.insert(left.end(), approach.begin() + 1, approach.end());
+      auto join = connection_bend(exit, axis.tangent, right.front(), exit_direction, cable, bow);
+      join.insert(join.end(), right.begin() + 1, right.end());
+      right = std::move(join);
+    }
+    VisualCurvePart tail = *member;
+    tail.piece_index = 1;
+    tail.fittings.clear();
+    set_path(tail, std::move(right));
+    set_path(*member, std::move(left));
+    extra.push_back(std::move(tail));
+  }
+  carrier.fittings.push_back(std::move(pose));
+}
+
+using GripSeats = std::unordered_map<ObjectId, std::vector<path_sample>>;
+
+GripSeats add_span_equipment(const CoreState& state, const std::vector<curve_endpoint_ref>& endpoints,
+                             const std::vector<DetailCurve>& source_curves, const Takeoffs& takeoffs,
+                             VisualCurvePartCache& cache) {
+  GripSeats seats;
+  std::unordered_set<ObjectId> suspended;
+  std::map<ObjectId, std::vector<VisualCurvePart *>> carriers;
+  for (auto &part : cache.parts) {
+    if (part.kind == VisualCurvePartKind::kEdgeBody && part.has_section_key && part.section_key.rule_id == 0 &&
+        part.section_key.rule_owner_id == 0)
+      carriers[part.source_span_id].push_back(&part);
+    if (part.supplemental_kind == VisualSupplementalKind::kSupportPath)
+      suspended.insert(part.source_span_id);
+    if (part.supplemental_kind == VisualSupplementalKind::kHelix)
+      carriers[part.source_span_id].push_back(&part);
+  }
+  std::vector<VisualCurvePart> extra;
+  const auto first_high_voltage_row = [&](const curve_endpoint_ref &endpoint) {
+    const auto view = state.view();
+    const auto &rows = view.backbone_index().edge_bundles.at(endpoint.edge_id);
+    for (const auto id : rows) {
+      const auto *row = view.backbone_edge_bundle(id);
+      const auto *bundle = row ? view.bundles().find(row->bundle_id) : nullptr;
+      if (bundle &&
+          view.bundle_templates().at(bundle->bundle_template_id).category == ConnectionCategory::kHighVoltage)
+        return id == endpoint.edge_bundle_id;
+    }
+    return false;
+  };
+  for (const auto &ep : endpoints) {
+    if (!ep.section_key.is_base())
+      continue;
+    const auto &tpl = state.view().bundle_templates().at(ep.bundle_template_id);
+    auto fit = fitting_for(state, tpl.inline_assembly_id);
+    const auto it = carriers.find(ep.section_key.logical_span_id);
+    if (it == carriers.end())
+      continue;
+    auto &body = *it->second.front();
+    const double length = PolylineLength(body.samples);
+    if (length < kLengthToleranceM)
+      continue;
+    const auto *edge = state.view().backbone_edge(ep.edge_id);
+    if (!edge)
+      continue;
+    const auto place_inline = [&](const std::vector<VisualCurvePart*>& members) {
+      if (!fit.part) return;
+      const auto& carrier = *members.front();
+      if (carrier.samples.size() < 2) return;
+      // Keyed on where the span runs, never on an id, so a rebuild puts the
+      // fitting back in the same place. The world layer makes one stretch of
+      // road carry its closures differently from the next.
+      VariationContext context{};
+      context.world_position = ScaleVec(carrier.samples.front() + carrier.samples.back(), 0.5);
+      context.flow_key = static_cast<std::uint64_t>(tpl.id);
+      context.local_key = context.flow_key;
+      for (const double component : {context.world_position.x, context.world_position.y,
+                                     context.world_position.z}) {
+        context.local_key = support::hash_combine(context.local_key,
+                                                  std::bit_cast<std::uint64_t>(component));
+      }
+      const double draw =
+          EvaluateHierarchicalVariation(state.view().variation_settings(), context).final_value;
+      const auto along = inline_placement(tpl, PolylineLength(carrier.samples), draw);
+      if (!along) return;
+      const auto anchor = sample_at_distance(carrier.samples, *along);
+      // The ground wire shares the span ID, but not the conductor's cuts.
+      if (carrier.kind == VisualCurvePartKind::kEdgeBody &&
+          overlaps_hidden_interval(source_curves.at(ep.source_curve_index), fit, anchor.point)) return;
+      const auto nearby = takeoffs.find(carrier.source_span_id);
+      const double clear = tpl.inline_clearance_m;
+      if (clear > 0 && nearby != takeoffs.end()) {
+        if (std::ranges::any_of(nearby->second, [&](const Vec3d& p) {
+              return DistanceSquared(p, anchor.point) < clear * clear;
+            })) return;
+      }
+      insert_inline_attachment(fit, members, anchor, state.view().cable_templates().at(tpl.cable_template_id),
+                               tpl.inline_assembly_id, extra);
+    };
+    if (tpl.category != ConnectionCategory::kHighVoltage) {
+      if (ep.is_start && suspended.contains(body.source_span_id))
+        place_inline(it->second);
       continue;
     }
-    if (!scoped_nodes.empty() && !scoped_nodes.contains(endpoint.node_id)) {
-      continue;
+    if (ep.is_start && ep.lane_index == 0 && first_high_voltage_row(ep)) {
+      const auto tip = [&](ObjectId node) -> std::optional<Vec3d> {
+        const auto *pole = pole_for_saved_node(state, node);
+        return pole ? pole_model_socket(state, *pole, "peak_tip") : std::nullopt;
+      };
+      const auto a = tip(edge->node_a), b = tip(edge->node_b);
+      if (a && b) {
+        VisualCurvePart ground = body;
+        ground.kind = VisualCurvePartKind::kSupplemental;
+        ground.supplemental_kind = VisualSupplementalKind::kGroundWire;
+        apply_support_wire_appearance(state, &ground);
+        ground.fittings.clear();
+        std::vector<Vec3d> points;
+        const double sag = state.view().geometry_settings().sag_enabled ? std::min(0.65, length * 0.017) : 0.0;
+        for (int j = 0; j <= 24; ++j) {
+          double t = j / 24.0;
+          points.push_back(*a + ScaleVec(*b - *a, t) - ScaleVec(WorldUp(), 4 * t * (1 - t) * sag));
+        }
+        set_path(ground, std::move(points));
+        place_inline({&ground});
+        extra.push_back(std::move(ground));
+      }
     }
-    node_ids.insert(endpoint.node_id);
+    if (!ep.grip_distance_m) continue;
+    const Pole* pole = pole_for_saved_node(state, ep.node_id);
+    if (!pole) continue;
+    const auto frame = BuildPoleFrame(pole->world_transform, 0);
+    for (auto* member : it->second) {
+      if (member->kind != VisualCurvePartKind::kEdgeBody) continue;
+      const auto& points = member->samples;
+      const double total = PolylineLength(points);
+      const double inset = *ep.grip_distance_m;
+      const Vec3d eye = ep.is_start ? points.front() : points.back();
+      auto grip = *member;
+      grip.kind = VisualCurvePartKind::kSupplemental;
+      grip.supplemental_kind = VisualSupplementalKind::kGripWire;
+      grip.source_node_id = ep.node_id;
+      grip.fittings.clear();
+      apply_support_wire_appearance(state, &grip);
+      set_path(*member, ep.is_start ? slice_path(points, inset, total) : slice_path(points, 0, total - inset));
+      const path_sample seat = ep.is_start ? path_sample{member->boundary_a, member->tangent_a}
+                                           : path_sample{member->boundary_b, member->tangent_b};
+      if (ep.jumper_peer_port_id != kInvalidObjectId) seats[ep.port_id].push_back(seat);
+      const double clearance = state.view().pole_radius_at_height_m(*pole, eye.z - frame.origin.z) + grip.wire_radius_m;
+      std::vector<Vec3d> support{eye};
+      append_lead_section(seat.point, ScaleVec(eye + seat.point, 0.5), frame, clearance, &support);
+      set_path(grip, std::move(support));
+      extra.push_back(std::move(grip));
+    }
   }
-  std::vector<ObjectId> ordered_nodes(node_ids.begin(), node_ids.end());
-  std::sort(ordered_nodes.begin(), ordered_nodes.end());
-  for (ObjectId node_id : ordered_nodes) {
-    append_pole_decoration_curves_for_node(state, node_id, endpoints, *assembly, out);
-  }
+  cache.parts.insert(cache.parts.end(), std::make_move_iterator(extra.begin()),
+                     std::make_move_iterator(extra.end()));
+  return seats;
 }
 
 std::uint64_t span_source_version(const CoreState& state, ObjectId span_id) {
@@ -860,19 +1402,21 @@ std::uint64_t body_source_version(std::uint64_t span_version, double start_u, do
   return version == 0 ? 1 : version;
 }
 
-layout merged_visual_curve_layouts(const CoreState& state, const layout& made) {
-  layout merged{};
-  merged.entries = made.entries;
+// This run's layouts, then every other span's kept layout. Visiting them in
+// place keeps a draw off a copy of the whole world's entries.
+template <typename Visit>
+void for_each_visual_curve_layout(const CoreState& state, const layout& made, Visit visit) {
+  std::unordered_set<ObjectId> replaced{};
+  replaced.reserve(made.entries.size());
+  for (const SpanLayoutEntry& entry : made.entries) {
+    replaced.insert(entry.span_id);
+    visit(entry);
+  }
   state.view().cache_state().span_layout_cache.for_each_layout_record(
       [&](ObjectId, const SpanLayoutCacheRecord&, const SpanLayoutEntry& existing) {
-        const bool replaced = std::any_of(made.entries.begin(), made.entries.end(), [&](const SpanLayoutEntry& entry) {
-          return entry.span_id == existing.span_id;
-        });
-        if (!replaced) {
-          merged.entries.push_back(existing);
-        }
+        instrumentation::count_graph_scan_visit();
+        if (!replaced.contains(existing.span_id)) visit(existing);
       });
-  return merged;
 }
 
 std::unordered_set<ObjectId> span_set_from(const std::vector<ObjectId>& span_ids) {
@@ -913,29 +1457,50 @@ std::unordered_set<ObjectId> visual_context_spans(
   if (nodes.empty()) {
     return spans;
   }
-  const SavedBackboneGraph& graph = state.view().backbone();
-  for (const SavedBackboneSpanBinding& binding : graph.span_bindings) {
-    const SavedBackboneEdgeBundle* edge_bundle = state.view().backbone_edge_bundle(binding.edge_bundle_id);
-    const SavedBackboneEdge* edge = edge_bundle == nullptr ? nullptr : state.view().backbone_edge(edge_bundle->edge_id);
-    if (edge == nullptr) {
-      continue;
-    }
-    if (nodes.contains(edge->node_a) || nodes.contains(edge->node_b)) {
-      spans.insert(binding.span_id);
+  const BackboneIndex& index = state.view().backbone_index();
+  for (ObjectId node_id : nodes) {
+    const auto edges = index.node_edges.find(node_id);
+    if (edges == index.node_edges.end()) continue;
+    for (ObjectId edge_id : edges->second) {
+      const auto bundles = index.edge_bundles.find(edge_id);
+      if (bundles == index.edge_bundles.end()) continue;
+      for (ObjectId edge_bundle_id : bundles->second) {
+        const auto held = index.edge_bundle_spans.find(edge_bundle_id);
+        if (held == index.edge_bundle_spans.end()) continue;
+        spans.insert(held->second.begin(), held->second.end());
+      }
     }
   }
   return spans;
 }
 
-layout filter_layouts_to_spans(const layout& placed, const std::unordered_set<ObjectId>& span_ids) {
-  if (span_ids.empty()) {
-    return placed;
-  }
+layout visual_curve_layouts_for(const CoreState& state, const layout& made,
+                                const std::unordered_set<ObjectId>& span_ids) {
   layout filtered{};
-  for (const SpanLayoutEntry& entry : placed.entries) {
-    if (span_ids.contains(entry.span_id)) {
+  if (span_ids.empty()) {
+    for_each_visual_curve_layout(state, made, [&](const SpanLayoutEntry& entry) {
       filtered.entries.push_back(entry);
-    }
+    });
+    return filtered;
+  }
+  // The wanted spans are known, so each kept layout is looked up rather than
+  // found by reading every layout the world holds.
+  std::unordered_set<ObjectId> taken{};
+  taken.reserve(made.entries.size());
+  for (const SpanLayoutEntry& entry : made.entries) {
+    if (!span_ids.contains(entry.span_id)) continue;
+    taken.insert(entry.span_id);
+    filtered.entries.push_back(entry);
+  }
+  std::vector<ObjectId> kept{};
+  kept.reserve(span_ids.size());
+  for (ObjectId span_id : span_ids) {
+    if (!taken.contains(span_id)) kept.push_back(span_id);
+  }
+  std::sort(kept.begin(), kept.end());
+  for (ObjectId span_id : kept) {
+    const SpanLayoutView view = state.view().cache_state().span_layout_cache.layout_view(span_id);
+    if (view.entry != nullptr) filtered.entries.push_back(*view.entry);
   }
   return filtered;
 }
@@ -1003,7 +1568,8 @@ bool visual_part_less(const VisualCurvePart& a, const VisualCurvePart& b) {
   if (a.cable_run_id != b.cable_run_id) {
     return a.cable_run_id < b.cable_run_id;
   }
-  return false;
+  if (a.supplemental_kind != b.supplemental_kind) return a.supplemental_kind < b.supplemental_kind;
+  return a.piece_index < b.piece_index;
 }
 
 void sort_visual_parts(VisualCurvePartCache* cache) {
@@ -1011,7 +1577,120 @@ void sort_visual_parts(VisualCurvePartCache* cache) {
     return;
   }
   std::sort(cache->parts.begin(), cache->parts.end(), visual_part_less);
+  cache->indexed = false;
+  cache->ordered = true;
 }
+
+void each_part_key(const VisualCurvePart& part, auto&& on_span, auto&& on_node) {
+  if (part.source_span_id != kInvalidObjectId) on_span(part.source_span_id);
+  if (part.has_section_key && part.section_key.logical_span_id != kInvalidObjectId &&
+      part.section_key.logical_span_id != part.source_span_id) {
+    on_span(part.section_key.logical_span_id);
+  }
+  if (part.source_node_id != kInvalidObjectId) on_node(part.source_node_id);
+}
+
+void register_part_slot(VisualCurvePartCache* cache, std::size_t slot) {
+  each_part_key(
+      cache->parts[slot],
+      [&](ObjectId span_id) { cache->parts_by_span[span_id].push_back(slot); },
+      [&](ObjectId node_id) { cache->parts_by_node[node_id].push_back(slot); });
+}
+
+void forget_part_slot(VisualCurvePartCache* cache, std::size_t slot) {
+  const auto drop = [&](auto& by, ObjectId key) {
+    const auto held = by.find(key);
+    if (held == by.end()) return;
+    std::erase(held->second, slot);
+    if (held->second.empty()) by.erase(held);
+  };
+  each_part_key(
+      cache->parts[slot], [&](ObjectId span_id) { drop(cache->parts_by_span, span_id); },
+      [&](ObjectId node_id) { drop(cache->parts_by_node, node_id); });
+}
+
+void renumber_part_slot(VisualCurvePartCache* cache, std::size_t from, std::size_t to) {
+  const auto move = [&](auto& by, ObjectId key) {
+    const auto held = by.find(key);
+    if (held == by.end()) return;
+    for (std::size_t& slot : held->second) {
+      if (slot == from) slot = to;
+    }
+  };
+  each_part_key(
+      cache->parts[to], [&](ObjectId span_id) { move(cache->parts_by_span, span_id); },
+      [&](ObjectId node_id) { move(cache->parts_by_node, node_id); });
+}
+
+void index_visual_parts(VisualCurvePartCache* cache) {
+  if (cache->indexed) return;
+  cache->parts_by_span.clear();
+  cache->parts_by_node.clear();
+  for (std::size_t slot = 0; slot < cache->parts.size(); ++slot) register_part_slot(cache, slot);
+  cache->indexed = true;
+}
+
+std::vector<std::size_t> part_slots_for(VisualCurvePartCache* cache,
+                                        const std::unordered_set<ObjectId>& changed_spans,
+                                        const std::unordered_set<ObjectId>& affected_nodes) {
+  index_visual_parts(cache);
+  std::vector<std::size_t> slots{};
+  const auto take = [&](const auto& by, ObjectId key) {
+    const auto held = by.find(key);
+    if (held == by.end()) return;
+    slots.insert(slots.end(), held->second.begin(), held->second.end());
+  };
+  for (ObjectId span_id : changed_spans) take(cache->parts_by_span, span_id);
+  for (ObjectId node_id : affected_nodes) take(cache->parts_by_node, node_id);
+  std::sort(slots.begin(), slots.end());
+  slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+  return slots;
+}
+
+// Highest slot first, so what moves into a freed slot is always a part that stays.
+void drop_part_slots(VisualCurvePartCache* cache, const std::vector<std::size_t>& slots,
+                     auto&& on_removed) {
+  for (auto it = slots.rbegin(); it != slots.rend(); ++it) {
+    const std::size_t slot = *it;
+    forget_part_slot(cache, slot);
+    on_removed(std::move(cache->parts[slot]));
+    const std::size_t last = cache->parts.size() - 1;
+    if (slot != last) {
+      cache->parts[slot] = std::move(cache->parts[last]);
+      renumber_part_slot(cache, last, slot);
+      // What moved up came from the end, so the list no longer reads in order.
+      cache->ordered = false;
+    }
+    cache->parts.pop_back();
+  }
+}
+
+void append_visual_part(VisualCurvePartCache* cache, VisualCurvePart part) {
+  cache->parts.push_back(std::move(part));
+  if (cache->indexed) register_part_slot(cache, cache->parts.size() - 1);
+}
+
+bool visual_part_touches(const VisualCurvePart& part,
+                         const std::unordered_set<ObjectId>& changed_spans,
+                         const std::unordered_set<ObjectId>& affected_nodes) {
+  if (part.source_span_id != kInvalidObjectId && changed_spans.contains(part.source_span_id)) {
+    return true;
+  }
+  if (part.has_section_key && changed_spans.contains(part.section_key.logical_span_id)) {
+    return true;
+  }
+  return part.source_node_id != kInvalidObjectId && affected_nodes.contains(part.source_node_id);
+}
+
+bool visual_diagnostic_touches(const VisualCurveDiagnostic& diagnostic,
+                               const std::unordered_set<ObjectId>& changed_spans,
+                               const std::unordered_set<ObjectId>& affected_nodes) {
+  return (diagnostic.source_span_id != kInvalidObjectId &&
+          changed_spans.contains(diagnostic.source_span_id)) ||
+         (diagnostic.source_node_id != kInvalidObjectId &&
+          affected_nodes.contains(diagnostic.source_node_id));
+}
+
 
 VisualCurvePartCache merge_visual_changes(const CoreState& state, VisualCurvePartCache rebuilt,
                                           const std::unordered_set<ObjectId>& changed_spans,
@@ -1020,52 +1699,10 @@ VisualCurvePartCache merge_visual_changes(const CoreState& state, VisualCurvePar
     sort_visual_parts(&rebuilt);
     return rebuilt;
   }
-  const auto part_is_affected = [&](const VisualCurvePart& part) {
-    if (part.source_span_id != kInvalidObjectId &&
-        changed_spans.contains(part.source_span_id)) {
-      return true;
-    }
-    if (part.has_section_key &&
-        changed_spans.contains(part.section_key.logical_span_id)) {
-      return true;
-    }
-    return part.source_node_id != kInvalidObjectId &&
-           affected_nodes.contains(part.source_node_id);
-  };
-  rebuilt.parts.erase(
-      std::remove_if(rebuilt.parts.begin(), rebuilt.parts.end(),
-                     [&](const VisualCurvePart& part) {
-                       return !part_is_affected(part);
-                     }),
-      rebuilt.parts.end());
   VisualCurvePartCache merged = state.view().visual_curve_parts();
-  merged.parts.erase(
-      std::remove_if(merged.parts.begin(), merged.parts.end(), part_is_affected),
-      merged.parts.end());
-  merged.parts.insert(merged.parts.end(), std::make_move_iterator(rebuilt.parts.begin()),
-                      std::make_move_iterator(rebuilt.parts.end()));
-  const auto diagnostic_is_affected = [&](const VisualCurveDiagnostic& diagnostic) {
-    return (diagnostic.source_span_id != kInvalidObjectId &&
-            changed_spans.contains(diagnostic.source_span_id)) ||
-           (diagnostic.source_node_id != kInvalidObjectId &&
-            affected_nodes.contains(diagnostic.source_node_id));
-  };
-  rebuilt.diagnostics.erase(
-      std::remove_if(rebuilt.diagnostics.begin(), rebuilt.diagnostics.end(),
-                     [&](const VisualCurveDiagnostic& diagnostic) {
-                       return !diagnostic_is_affected(diagnostic);
-                     }),
-      rebuilt.diagnostics.end());
-  merged.diagnostics.erase(
-      std::remove_if(merged.diagnostics.begin(), merged.diagnostics.end(),
-                     diagnostic_is_affected),
-      merged.diagnostics.end());
-  merged.diagnostics.insert(
-      merged.diagnostics.end(),
-      std::make_move_iterator(rebuilt.diagnostics.begin()),
-      std::make_move_iterator(rebuilt.diagnostics.end()));
-  merged.stats = rebuilt.stats;
-  sort_visual_parts(&merged);
+  replace_affected_visual_parts(
+      &merged, changed_spans, affected_nodes,
+      affected_visual_parts(std::move(rebuilt), changed_spans, affected_nodes));
   return merged;
 }
 
@@ -1073,15 +1710,81 @@ VisualCurvePartCache merge_visual_changes(const CoreState& state, VisualCurvePar
 
 EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state, const layout& made,
                                                          const std::vector<ObjectId>& scope_span_ids,
-                                                         const curve* built_curves) {
+                                                         const curve* built_curves,
+                                                         VisualCurvePartScope* scope) {
   EditResult<VisualCurvePartCache> result{};
-  const layout merged_layout = merged_visual_curve_layouts(state, made);
-  const std::unordered_set<ObjectId> changed_spans = span_set_from(scope_span_ids);
-  const std::unordered_set<ObjectId> affected_nodes =
-      saved_nodes_for_spans(state, changed_spans);
-  const std::unordered_set<ObjectId> context_spans =
-      visual_context_spans(state, changed_spans);
-  const layout placed = filter_layouts_to_spans(merged_layout, context_spans);
+  auto changed_spans = span_set_from(scope_span_ids);
+  std::unordered_map<ObjectId, const SpanLayoutEntry*> entry_by_span{};
+  entry_by_span.reserve(made.entries.size());
+  for (const SpanLayoutEntry& entry : made.entries) entry_by_span.emplace(entry.span_id, &entry);
+  const auto layout_of = [&](ObjectId span_id) -> const SpanLayoutEntry* {
+    const auto held = entry_by_span.find(span_id);
+    if (held != entry_by_span.end()) return held->second;
+    return state.view().cache_state().span_layout_cache.layout_view(span_id).entry;
+  };
+  // What a span taps is written on the span itself.
+  const auto carriers_of = [&](ObjectId span_id) {
+    std::vector<ObjectId> out{};
+    const SpanLayoutEntry* entry = layout_of(span_id);
+    if (entry == nullptr) return out;
+    for (const auto* side : {&entry->start, &entry->end}) {
+      if (!side->source_projection.valid()) continue;
+      if (const auto* source = source_span_binding_for(state, side->source_projection))
+        out.push_back(source->span_id);
+    }
+    return out;
+  };
+  // What taps a span hangs off a node the graph placed on that span's edge.
+  const auto branches_of = [&](ObjectId carrier_span_id) {
+    std::vector<ObjectId> out{};
+    const SavedBackboneSpanBinding* binding = span_binding_for(state, carrier_span_id);
+    const SavedBackboneEdgeBundle* carrier_bundle =
+        binding == nullptr ? nullptr : state.view().backbone_edge_bundle(binding->edge_bundle_id);
+    const SavedBackboneEdge* carrier_edge =
+        carrier_bundle == nullptr ? nullptr : state.view().backbone_edge(carrier_bundle->edge_id);
+    if (carrier_edge == nullptr) return out;
+    const BackboneIndex& index = state.view().backbone_index();
+    for (const SavedBackboneNode* node :
+         state.view().backbone_nodes_on_source_edge(carrier_edge->node_a, carrier_edge->node_b)) {
+      const auto edges = index.node_edges.find(node->node_id);
+      if (edges == index.node_edges.end()) continue;
+      for (ObjectId edge_id : edges->second) {
+        const auto bundles = index.edge_bundles.find(edge_id);
+        if (bundles == index.edge_bundles.end()) continue;
+        for (ObjectId edge_bundle_id : bundles->second) {
+          const auto spans = index.edge_bundle_spans.find(edge_bundle_id);
+          if (spans == index.edge_bundle_spans.end()) continue;
+          for (ObjectId span_id : spans->second) {
+            const std::vector<ObjectId> carriers = carriers_of(span_id);
+            if (std::find(carriers.begin(), carriers.end(), carrier_span_id) != carriers.end()) {
+              out.push_back(span_id);
+            }
+          }
+        }
+      }
+    }
+    return out;
+  };
+  // A branch puts its clamp on the carrier and can displace a nearby enclosure.
+  for (const auto branch : scope_span_ids) {
+    for (ObjectId carrier : carriers_of(branch)) changed_spans.insert(carrier);
+  }
+  const auto affected_nodes = saved_nodes_for_spans(state, changed_spans);
+  auto context_spans = visual_context_spans(state, changed_spans);
+  if (!context_spans.empty()) {
+    // Include every takeoff on a rebuilt carrier, even if only one branch was edited.
+    const std::vector<ObjectId> carriers(changed_spans.begin(), changed_spans.end());
+    for (ObjectId carrier : carriers) {
+      for (ObjectId branch : branches_of(carrier)) context_spans.insert(branch);
+    }
+    std::vector<ObjectId> work(context_spans.begin(), context_spans.end());
+    for (std::size_t i = 0; i < work.size(); ++i) {
+      for (ObjectId carrier : carriers_of(work[i])) {
+        if (context_spans.insert(carrier).second) work.push_back(carrier);
+      }
+    }
+  }
+  const layout placed = visual_curve_layouts_for(state, made, context_spans);
   std::unordered_map<ObjectId, const DetailCurve*> built_curve_by_span{};
   if (built_curves != nullptr) {
     built_curve_by_span.reserve(built_curves->data.size());
@@ -1283,11 +1986,23 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
   std::unordered_map<curve_patch_key, std::vector<std::pair<std::size_t, std::size_t>>,
                      curve_patch_key_hash, curve_patch_key_equal>
       continuity_pairs_by_patch_key{};
-  continuity_pairs_by_patch_key.reserve(state.view().backbone().row_continuities.size());
-  for (const SavedBackboneRowContinuity& continuity : state.view().backbone().row_continuities) {
-    if (!changed_spans.empty() && !affected_nodes.contains(continuity.node_id)) {
-      continue;
+  continuity_pairs_by_patch_key.reserve(endpoints.size());
+  std::vector<const SavedBackboneRowContinuity*> drawn_continuities{};
+  if (changed_spans.empty()) {
+    for (const SavedBackboneRowContinuity& held : state.view().backbone().row_continuities) {
+      drawn_continuities.push_back(&held);
     }
+  } else {
+    for (ObjectId node_id : affected_nodes) {
+      const auto held = state.view().backbone_row_continuities_for_node(node_id);
+      drawn_continuities.insert(drawn_continuities.end(), held.begin(), held.end());
+    }
+    // They all point into one array, so this is the order a reading of it gives.
+    std::sort(drawn_continuities.begin(), drawn_continuities.end(),
+              std::less<const SavedBackboneRowContinuity*>{});
+  }
+  for (const SavedBackboneRowContinuity* continuity_held : drawn_continuities) {
+    const SavedBackboneRowContinuity& continuity = *continuity_held;
     const auto a_it = endpoints_by_continuity_key.find(
         continuity_endpoint_key{continuity.node_id, continuity.a.edge_bundle_id, continuity.a.lane_index});
     const auto b_it = endpoints_by_continuity_key.find(
@@ -1332,6 +2047,10 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
         const curve_endpoint_ref& endpoint_b = endpoints[endpoint_b_index];
         if (endpoint_a.edge_id == endpoint_b.edge_id) {
           continue;
+        }
+        if (endpoint_a.section_key.is_base() && endpoint_b.section_key.is_base()) {
+          endpoints[endpoint_a_index].continuation_span_id = endpoint_b.section_key.logical_span_id;
+          endpoints[endpoint_b_index].continuation_span_id = endpoint_a.section_key.logical_span_id;
         }
         const curve_patch_key key = patch_key_for(endpoint_a);
         if (!same_key(key, patch_key_for(endpoint_b))) {
@@ -1472,8 +2191,11 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
       source_tangent = endpoint.away_from_node;
     }
 
-    const double lead_len =
-        std::min(kNodePatchHorizontalLengthM, endpoint.span_length_m * kNodePatchMaxSpanFraction);
+    const auto& bundle_template = state.view().bundle_templates().at(endpoint.bundle_template_id);
+    const auto fitting = fitting_for(state, bundle_template.support_branch_assembly_id);
+    const double join = bundle_template.span_visual_assembly.support_path_enabled && fitting.route_end
+                            ? fitting.route_end->local_position.z : kNodePatchHorizontalLengthM;
+    const double lead_len = std::min(join, endpoint.span_length_m * kNodePatchMaxSpanFraction);
     if (lead_len <= kLengthToleranceM) {
       continue;
     }
@@ -1652,9 +2374,37 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
                                     span_source_version(state, spec.b.section_key.logical_span_id));
     append_patch_section(a_boundary.point, incoming, b_boundary.point, outgoing, true,
                          &patch.bezier_control_points, &patch.samples);
+    apply_connection_slack(state, spec.key.bundle_template_id, spec.a.bundle_id, &patch.samples);
     patch.bounds = curve_part_bounds(patch.samples);
     out.parts.push_back(std::move(patch));
   }
+  // Endpoint ownership is known before display offsets are applied. A member's
+  // lateral distance from its logical endpoint is not a continuity signal.
+  for (auto& ep : endpoints) {
+    if (!ep.section_key.is_base() || !ep.has_curve_tangent || ep.source_projection.valid() ||
+        (ep.continuation_span_id != kInvalidObjectId && ep.jumper_peer_port_id == kInvalidObjectId)) continue;
+    const auto& tpl = state.view().bundle_templates().at(ep.bundle_template_id);
+    if (tpl.category == ConnectionCategory::kHighVoltage &&
+        tpl.endpoint_fixture_assembly_id != kInvalidModelAssemblyTemplateId && pole_for_saved_node(state, ep.node_id))
+      ep.grip_distance_m = std::min(0.48, ep.span_length_m * 0.12);
+  }
+  RouteMemberCounts member_counts;
+  const auto current = state.view();
+  for (const auto& route : current.backbone_bundle_variations()) {
+    for (const auto& instance : route.instances) {
+      if (auto count = route_member_count(current, instance.bundle_id))
+        member_counts.emplace(instance.bundle_id, *count);
+    }
+  }
+  apply_span_visual_assemblies(state, member_counts, assembly_endpoints, &out);
+  const auto takeoffs = fit_midspan_branches(state, source_lead_specs, out);
+  // Every caller saves its models before drawing, so the saved cache is the one
+  // placement these wires may read; assembling a second one here would copy the
+  // whole world on every edit. These wires look their fittings up by key, so the
+  // cache is read as it stands rather than put in order first.
+  append_pole_decoration_curves(state, endpoints, affected_nodes,
+                                state.view().cache_state().visual_model_instance_cache, &out);
+  const auto seats = add_span_equipment(state, endpoints, source_curves, takeoffs, out);
   std::vector<ObjectId> emitted_jumper_ports{};
   for (const curve_endpoint_ref& endpoint : endpoints) {
     if (endpoint.port_id == kInvalidObjectId || endpoint.jumper_peer_port_id == kInvalidObjectId ||
@@ -1690,20 +2440,51 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
     copy_span_appearance(state, endpoint.section_key.logical_span_id, &jumper_part);
     jumper_part.source_version = std::max(span_source_version(state, endpoint.section_key.logical_span_id),
                                           span_source_version(state, peer->section_key.logical_span_id));
-    append_patch_section(jumper_part.boundary_a, start_direction, jumper_part.boundary_b,
-                         end_direction, true, &jumper_part.bezier_control_points,
-                         &jumper_part.samples);
-    jumper_part.bounds = curve_part_bounds(jumper_part.samples);
-    if (jumper_part.samples.size() >= 2 && finite_point(jumper_part.samples.front()) &&
-        finite_point(jumper_part.samples.back())) {
-      out.parts.push_back(std::move(jumper_part));
-      emitted_jumper_ports.push_back(endpoint.port_id);
-      emitted_jumper_ports.push_back(peer->port_id);
+    const auto &bundle = state.view().bundle_templates().at(endpoint.bundle_template_id);
+    const auto *pole = pole_for_saved_node(state, endpoint.node_id);
+    const auto first = seats.find(endpoint.port_id);
+    const auto second = seats.find(peer->port_id);
+    if (first != seats.end() || second != seats.end()) {
+      if (!pole || first == seats.end() || second == seats.end() || first->second.size() != second->second.size()) {
+        fail("backbone internal: jumper grip members disagree");
+        return result;
+      }
+      jumper_part.section_count = first->second.size();
+      for (std::size_t i = 0; i < jumper_part.section_count; ++i) {
+        jumper_part.section_key.instance_index = i;
+        const auto& a = first->second[i];
+        const auto& b = second->second[i];
+        const auto& cable = state.view().cable_templates().at(bundle.cable_template_id);
+        const double chord = Length(b.point - a.point);
+        const double rise = b.point.z - a.point.z;
+        const double peak = 0.5 + 0.25 * std::clamp(rise / std::max(chord * 0.5, kLengthToleranceM), -1.0, 1.0);
+        const Vec3d bow = ScaleVec(WorldUp(), std::min(cable.connection_slack_m, chord * 0.5));
+        jumper_part.samples = connection_bend(a.point, ScaleVec(a.tangent, -1), b.point, b.tangent, cable, bow, peak);
+        const PoleFrame frame = BuildPoleFrame(pole->world_transform, 0);
+        const double height = Dot(a.point - frame.origin, frame.up);
+        clear_pole_shaft(jumper_part.samples, frame, state.view().pole_radius_at_height_m(*pole, height) + jumper_part.wire_radius_m);
+        set_path(jumper_part, std::move(jumper_part.samples));
+        out.parts.push_back(jumper_part);
+      }
+    } else {
+      append_patch_section(jumper_part.boundary_a, start_direction, jumper_part.boundary_b, end_direction, true,
+                           &jumper_part.bezier_control_points, &jumper_part.samples);
+      if (jumper_part.samples.size() < 2 || !finite_point(jumper_part.samples.front()) ||
+          !finite_point(jumper_part.samples.back())) continue;
+      append_connection_members(member_counts, bundle.span_visual_assembly, jumper_part, &out.parts);
     }
+    emitted_jumper_ports.push_back(endpoint.port_id);
+    emitted_jumper_ports.push_back(peer->port_id);
   }
-  apply_span_visual_assemblies(state, assembly_endpoints, &out);
-  append_pole_decoration_curves(state, endpoints, affected_nodes, &out);
   if (!changed_spans.empty()) {
+    if (scope != nullptr) {
+      // The caller puts this share into the cache, so nothing re-sorts the world.
+      scope->changed_spans = changed_spans;
+      scope->affected_nodes = affected_nodes;
+      result.value = affected_visual_parts(std::move(out), changed_spans, affected_nodes);
+      result.ok = true;
+      return result;
+    }
     result.value = merge_visual_changes(
         state, std::move(out), changed_spans, affected_nodes);
     result.ok = true;
@@ -1713,6 +2494,104 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
   result.value = std::move(out);
   result.ok = true;
   return result;
+}
+
+VisualCurvePartCache visual_parts_share(VisualCurvePartCache* cache,
+                                       const std::unordered_set<ObjectId>& changed_spans,
+                                       const std::unordered_set<ObjectId>& affected_nodes) {
+  VisualCurvePartCache out{};
+  if (cache == nullptr) return out;
+  for (std::size_t slot : part_slots_for(cache, changed_spans, affected_nodes)) {
+    out.parts.push_back(cache->parts[slot]);
+  }
+  for (const VisualCurveDiagnostic& diagnostic : cache->diagnostics) {
+    if (visual_diagnostic_touches(diagnostic, changed_spans, affected_nodes)) {
+      out.diagnostics.push_back(diagnostic);
+    }
+  }
+  // Put back by the same call that overwrote them.
+  out.stats = cache->stats;
+  return out;
+}
+
+VisualCurvePartCache affected_visual_parts(VisualCurvePartCache rebuilt,
+                                          const std::unordered_set<ObjectId>& changed_spans,
+                                          const std::unordered_set<ObjectId>& affected_nodes) {
+  rebuilt.parts.erase(std::remove_if(rebuilt.parts.begin(), rebuilt.parts.end(),
+                                     [&](const VisualCurvePart& part) {
+                                       return !visual_part_touches(part, changed_spans,
+                                                                   affected_nodes);
+                                     }),
+                      rebuilt.parts.end());
+  rebuilt.diagnostics.erase(
+      std::remove_if(rebuilt.diagnostics.begin(), rebuilt.diagnostics.end(),
+                     [&](const VisualCurveDiagnostic& diagnostic) {
+                       return !visual_diagnostic_touches(diagnostic, changed_spans,
+                                                         affected_nodes);
+                     }),
+      rebuilt.diagnostics.end());
+  sort_visual_parts(&rebuilt);
+  return rebuilt;
+}
+
+void drop_span_visual_parts(VisualCurvePartCache* cache, ObjectId span_id,
+                            VisualPartUpdate* update) {
+  if (cache == nullptr) return;
+  std::vector<std::size_t> slots{};
+  for (std::size_t slot : part_slots_for(cache, {span_id}, {})) {
+    if (cache->parts[slot].source_span_id == span_id) slots.push_back(slot);
+  }
+  drop_part_slots(cache, slots, [&](VisualCurvePart part) {
+    if (update != nullptr) update->removed.push_back(std::move(part));
+  });
+}
+
+void order_visual_parts(VisualCurvePartCache* cache) {
+  if (cache == nullptr || cache->ordered) {
+    return;
+  }
+  sort_visual_parts(cache);
+}
+
+void replace_affected_visual_parts(VisualCurvePartCache* cache,
+                                   const std::unordered_set<ObjectId>& changed_spans,
+                                   const std::unordered_set<ObjectId>& affected_nodes,
+                                   VisualCurvePartCache rebuilt,
+                                   VisualPartUpdate* update,
+                                   VisualCurvePartCache* taken) {
+  if (cache == nullptr) {
+    return;
+  }
+  if (update != nullptr) {
+    update->added.insert(update->added.end(), rebuilt.parts.begin(), rebuilt.parts.end());
+  }
+  // What the edit redrew is looked up, so a click does not read every part that
+  // stands: what goes is handed to the viewer and to what puts the edit back.
+  drop_part_slots(cache, part_slots_for(cache, changed_spans, affected_nodes),
+                  [&](VisualCurvePart part) {
+                    if (taken != nullptr) taken->parts.push_back(part);
+                    if (update != nullptr) update->removed.push_back(std::move(part));
+                  });
+  if (!rebuilt.parts.empty()) {
+    for (VisualCurvePart& part : rebuilt.parts) append_visual_part(cache, std::move(part));
+    cache->ordered = false;
+  }
+  std::size_t diagnostic_write = 0;
+  for (std::size_t read = 0; read < cache->diagnostics.size(); ++read) {
+    VisualCurveDiagnostic& diagnostic = cache->diagnostics[read];
+    if (visual_diagnostic_touches(diagnostic, changed_spans, affected_nodes)) {
+      if (taken != nullptr) taken->diagnostics.push_back(diagnostic);
+      continue;
+    }
+    if (diagnostic_write != read) cache->diagnostics[diagnostic_write] = std::move(diagnostic);
+    diagnostic_write += 1;
+  }
+  cache->diagnostics.resize(diagnostic_write);
+  cache->diagnostics.insert(cache->diagnostics.end(),
+                            std::make_move_iterator(rebuilt.diagnostics.begin()),
+                            std::make_move_iterator(rebuilt.diagnostics.end()));
+  if (taken != nullptr) taken->stats = cache->stats;
+  cache->stats = rebuilt.stats;
 }
 
 } // namespace city::wire::generation::backbone

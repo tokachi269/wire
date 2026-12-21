@@ -15,12 +15,17 @@ export class ViewerActionContext {
   private interactionFrames: number[] = [];
   private interactionActive = false;
   private suppressNextCommit = false;
-  private factoryCoreState = "";
+  private factoryCoreState: Uint8Array = new Uint8Array();
   private factoryRoadState = "";
   private workspaceSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private workspaceSubscription: (() => void) | null = null;
   private persistencePaused = true;
   private pendingSceneSyncStats: SceneContentSyncStats | null = null;
+  private sceneReadMs: number | null = null;
+  private sceneApplyMs: number | null = null;
+  private sceneRedrawnParts: number | null = null;
+  private scenePartCount: number | null = null;
+  private workspaceSaveMs: number | null = null;
 
   constructor(
     readonly bridge: WireBridge,
@@ -50,16 +55,17 @@ export class ViewerActionContext {
   }
 
   refreshScene(): void {
+    const readStart = performance.now();
     const scene = this.bridge.scene();
+    this.sceneReadMs = performance.now() - readStart;
     this.store.update((current) => ({
       ...current,
       parts: scene.parts,
       models: scene.models,
       poles: scene.poles,
-      ports: scene.ports,
-      spans: scene.spans,
       supportNodes: scene.supportNodes,
       backboneEdges: scene.backboneEdges,
+      sceneRevision: scene.sceneRevision,
       generationMs: scene.lastGenerationTiming?.totalMs ?? current.generationMs,
       generationTiming: scene.lastGenerationTiming ?? current.generationTiming
     }));
@@ -103,7 +109,7 @@ export class ViewerActionContext {
   }
 
   saveFactoryCoreState(): void {
-    this.factoryCoreState = this.bridge.saveState();
+    this.factoryCoreState = this.bridge.saveStateBytes();
     this.factoryRoadState = this.bridge.roadSaveState();
   }
 
@@ -112,13 +118,13 @@ export class ViewerActionContext {
   }
 
   loadFactoryCoreState(): OperationResult {
-    const wire = this.bridge.loadState(this.factoryCoreState);
+    const wire = this.bridge.loadStateBytes(this.factoryCoreState);
     if (!wire.ok) return wire;
     return this.bridge.roadLoadState(this.factoryRoadState);
   }
 
-  currentCoreState(): string {
-    return this.bridge.saveState();
+  currentCoreStateBytes(): Uint8Array {
+    return this.bridge.saveStateBytes();
   }
 
   currentRoadState(): string {
@@ -136,7 +142,7 @@ export class ViewerActionContext {
   async writeWorkspaceCache(): Promise<void> {
     if (this.workspaceCache === null) return;
     await this.workspaceCache.write(
-      this.currentCoreState(),
+      this.currentCoreStateBytes(),
       this.readSnapshot(),
       this.currentRoadState()
     );
@@ -312,8 +318,33 @@ export class ViewerActionContext {
     }
   }
 
+  // The renderer runs on a store update, so writing a timing back into the
+  // store would start it over: the edit that asked for it picks these up.
   recordSceneContentSync(stats: SceneContentSyncStats): void {
     this.pendingSceneSyncStats = stats;
+    this.sceneApplyMs = stats.syncMs;
+    this.sceneRedrawnParts = stats.rebuilt + stats.removed;
+    this.scenePartCount = stats.total;
+  }
+
+  recordWorkspaceSave(durationMs: number): void {
+    this.workspaceSaveMs = durationMs;
+  }
+
+  consumeTimings(): {
+    sceneReadMs: number | null;
+    sceneApplyMs: number | null;
+    sceneRedrawnParts: number | null;
+    scenePartCount: number | null;
+    workspaceSaveMs: number | null;
+  } {
+    return {
+      sceneReadMs: this.sceneReadMs,
+      sceneApplyMs: this.sceneApplyMs,
+      sceneRedrawnParts: this.sceneRedrawnParts,
+      scenePartCount: this.scenePartCount,
+      workspaceSaveMs: this.workspaceSaveMs
+    };
   }
 
   private clearWorkspaceSaveTimer(): void {

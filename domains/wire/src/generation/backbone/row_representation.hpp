@@ -2,6 +2,9 @@
 
 #include "city/wire/core_state.hpp"
 
+#include <unordered_map>
+#include <vector>
+
 namespace city::wire::generation::backbone {
 
 struct DerivedBackboneRowKey {

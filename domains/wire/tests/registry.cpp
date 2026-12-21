@@ -359,7 +359,7 @@ bool ValidateSpecLedger(const TestRegistry& tests, std::string* error) {
 }
 
 bool ValidateRecordedEvidence(const TestRegistry& tests, std::string* error) {
-  // Evidence列は実行時に記録したassertion種別と一致させる (宣言だけの付与と種別を失う回帰を防ぐ)
+  // ValidateSpecLedger checks every ID before filtering. Compare evidence for the selected cases.
   std::ifstream in(WIRE_TEST_SPEC_LEDGER_PATH);
   if (!in.is_open()) {
     if (error != nullptr) {
@@ -393,6 +393,10 @@ bool ValidateRecordedEvidence(const TestRegistry& tests, std::string* error) {
       continue;
     }
     const std::string id = match[1].str();
+    const auto family_it = family_by_case.find(id);
+    if (family_it == family_by_case.end()) {
+      continue;
+    }
     const std::vector<std::string> cells = LedgerRowCells(line);
     if (cells.size() < 5) {
       problems.push_back(id + ": ledger row has no evidence cell");
@@ -413,15 +417,15 @@ bool ValidateRecordedEvidence(const TestRegistry& tests, std::string* error) {
     if (unknown) {
       continue;
     }
-    if (declared.contains("legacy_unclassified")) {
-      if (declared.size() != 1) {
-        problems.push_back(id + ": legacy_unclassified must stand alone");
-      }
+    if (declared.contains("legacy_unclassified") && declared.size() != 1) {
+      problems.push_back(id + ": legacy_unclassified must stand alone");
       continue;
     }
-    const auto family_it = family_by_case.find(id);
-    const bool source_guard_family =
-        family_it != family_by_case.end() && family_it->second == TestFamily::kSourceGuard;
+    const bool source_guard_family = family_it->second == TestFamily::kSourceGuard;
+    if (cells[1] != (source_guard_family ? "SourceGuard" : "Behavior")) {
+      problems.push_back(id + ": ledger family does not match the registered test family");
+      continue;
+    }
     if (declared.contains("source_guard") != source_guard_family) {
       problems.push_back(id + (source_guard_family
                                    ? ": source_guard family is not declared"
@@ -434,19 +438,13 @@ bool ValidateRecordedEvidence(const TestRegistry& tests, std::string* error) {
         declared_runtime.insert(token);
       }
     }
-    if (declared_runtime.empty()) {
+    const auto recorded_it = recorded_by_case.find(id);
+    if (recorded_it == recorded_by_case.end()) {
+      problems.push_back(id + ": no execution record");
       continue;
     }
-    const auto recorded_it = recorded_by_case.find(id);
-    const std::set<std::string> recorded =
-        recorded_it == recorded_by_case.end() ? std::set<std::string>{} : recorded_it->second;
-    std::set<std::string> missing{};
-    for (const std::string& token : declared_runtime) {
-      if (!recorded.contains(token)) {
-        missing.insert(token);
-      }
-    }
-    if (!missing.empty()) {
+    const auto& recorded = recorded_it->second;
+    if (declared_runtime != recorded) {
       problems.push_back(id + ": declared [" + JoinAspects(declared_runtime) + "] but recorded [" +
                          JoinAspects(recorded) + "]");
     }

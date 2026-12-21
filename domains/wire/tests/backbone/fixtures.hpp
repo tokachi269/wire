@@ -10,6 +10,10 @@
 
 namespace backbone_tests {
 
+std::string visual_part_signature(const city::wire::VisualCurvePart& part);
+std::vector<std::string> visual_part_signatures(const city::wire::VisualCurvePartCache& cache);
+bool visual_parts_match_full_rebuild(city::wire::CoreState& state, std::string* why);
+
 struct CurveSnapshot {
   std::vector<city::wire::Vec3d> points{};
   std::vector<double> lengths{};

@@ -8,10 +8,14 @@ import { seedRoadSections } from "../road_templates";
 import { createViewerSnapshot } from "../store/viewer";
 import {
   createWorkspaceDocument,
-  parseWorkspaceDocument,
-  serializeWorkspaceDocument,
+  decodeWorkspaceRecord,
+  encodeWorkspaceRecord,
   type WorkspacePreferences
 } from "../store/workspace";
+
+// Writing the world costs the whole world, so it waits for the drawing to stop
+// instead of running after every click.
+export const WORKSPACE_SAVE_IDLE_MS = 1500;
 
 export class WorkspaceActions {
   // What the road sections registered for this workspace are called, and which
@@ -122,7 +126,7 @@ export class WorkspaceActions {
   async restoreWorkspace(): Promise<void> {
     const cached = await this.ctx.readWorkspaceCache();
     if (cached !== null) {
-      const result = this.ctx.bridge.loadState(cached.coreState);
+      const result = this.ctx.bridge.loadStateBytes(cached.coreState);
       const roadResult = result.ok && cached.roadState !== undefined
         ? this.ctx.bridge.roadLoadState(cached.roadState)
         : { ok: true, error: "" };
@@ -149,21 +153,20 @@ export class WorkspaceActions {
     this.startWorkspacePersistence();
   }
 
-  async exportWorkspaceText(): Promise<string> {
-    const document = createWorkspaceDocument(
-      this.ctx.currentCoreState(),
+  exportWorkspaceRecord(): Uint8Array {
+    return encodeWorkspaceRecord(createWorkspaceDocument(
+      this.ctx.currentCoreStateBytes(),
       this.ctx.readSnapshot(),
       this.ctx.currentRoadState()
-    );
-    return serializeWorkspaceDocument(document);
+    ));
   }
 
   async exportWorkspaceFile(): Promise<void> {
-    const text = await this.exportWorkspaceText();
-    const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    const record = this.exportWorkspaceRecord();
+    const url = URL.createObjectURL(new Blob([record.slice().buffer], { type: "application/octet-stream" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = `wire-workspace-${new Date().toISOString().replace(/[:.]/g, "-")}.txt`;
+    link.download = `wire-workspace-${new Date().toISOString().replace(/[:.]/g, "-")}.wire`;
     document.body.append(link);
     link.click();
     link.remove();
@@ -174,13 +177,13 @@ export class WorkspaceActions {
     }));
   }
 
-  async importWorkspaceText(text: string): Promise<void> {
-    const document = await parseWorkspaceDocument(text);
+  async importWorkspace(data: Uint8Array): Promise<void> {
+    const document = decodeWorkspaceRecord(data);
     if (document === null) {
       this.ctx.store.setError("Workspace import failed: invalid workspace document");
       return;
     }
-    const result = this.ctx.bridge.loadState(document.coreState);
+    const result = this.ctx.bridge.loadStateBytes(document.coreState);
     if (!result.ok) {
       this.ctx.store.setError(`Workspace import failed: ${result.error}`);
       return;
@@ -225,6 +228,7 @@ export class WorkspaceActions {
       ...createViewerSnapshot(),
       showLeftPanel: beforeReset.showLeftPanel,
       showRightPanel: beforeReset.showRightPanel,
+      autoSaveWorkspace: beforeReset.autoSaveWorkspace,
       workspaceLeftWidth: beforeReset.workspaceLeftWidth,
       workspaceWidth: beforeReset.workspaceWidth
     });
@@ -241,10 +245,18 @@ export class WorkspaceActions {
     await this.flushWorkspaceCache();
   }
 
+  setAutoSave(enabled: boolean): void {
+    this.ctx.store.update((current) => ({ ...current, autoSaveWorkspace: enabled }));
+    // Switching off is itself worth saving, or a reload would come back on.
+    if (!enabled) void this.flushWorkspaceCache();
+  }
+
   async flushWorkspaceCache(): Promise<void> {
     if (!this.ctx.hasWorkspaceCache() || this.ctx.isPersistencePaused()) return;
     try {
+      const writeStart = performance.now();
       await this.ctx.writeWorkspaceCache();
+      this.ctx.recordWorkspaceSave(performance.now() - writeStart);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.ctx.pausePersistence();
@@ -360,10 +372,10 @@ export class WorkspaceActions {
   private startWorkspacePersistence(): void {
     if (!this.ctx.hasWorkspaceCache() || this.ctx.hasWorkspacePersistence()) return;
     this.ctx.subscribeWorkspacePersistence(() => {
-      if (this.ctx.isPersistencePaused()) return;
+      if (this.ctx.isPersistencePaused() || !this.ctx.readSnapshot().autoSaveWorkspace) return;
       this.ctx.scheduleWorkspaceSave(() => {
         void this.flushWorkspaceCache();
-      }, 250);
+      }, WORKSPACE_SAVE_IDLE_MS);
     });
   }
 }

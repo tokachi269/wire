@@ -18,105 +18,15 @@
 namespace city::wire {
 
 EditResult<bool> CoreState::DeriveGeneratedSpanOutputs(ObjectId span_id) {
-  EditResult<bool> out{};
-  const Span* span = authoritative_.edit_state.spans.find(span_id);
-  if (span == nullptr) {
-    out.error = "backbone internal: backbone derive: span not found";
-    return out;
+  // Use the same layout, curve and display refresh as a span edit. An attachment
+  // can change the visible cuts even when neither endpoint has moved.
+  const auto plan = make_update_plan({UpdateKind::kReposition, UpdateTargetKind::kSpan, span_id});
+  if (!plan.ok) {
+    EditResult<bool> result{};
+    result.error = plan.error;
+    return result;
   }
-  const SpanLayoutRulesView rule_view = runtime_.cache_state.span_layout_cache.rules_view(span_id);
-  if (!rule_view.has_rule()) {
-    out.error = "backbone internal: backbone derive: span layout rule not found";
-    return out;
-  }
-  SpanLayoutRule rule = *rule_view.rule;
-  auto hydrate_grouped_endpoint = [&](EndpointLayoutRule* endpoint) {
-    if (endpoint == nullptr || !UsesAuthoritativeGroupedLoweredSupport(endpoint->semantic)) {
-      return;
-    }
-    const LoweredSupportGroupKey key = LoweredSupportGroupKeyFromDecision(endpoint->semantic);
-    const auto group_it = runtime_.cache_state.span_layout_cache.support_groups.decision.by_key.find(key);
-    if (group_it == runtime_.cache_state.span_layout_cache.support_groups.decision.by_key.end()) {
-      return;
-    }
-    const SupportGroupDecision& group = group_it->second;
-    CopyLayoutSemantic(endpoint->semantic, group);
-    endpoint->side = group.side;
-    endpoint->origin = group.origin;
-    endpoint->order_decision_policy = group.order_decision_policy;
-    endpoint->order_decision_choice = group.order_decision_choice;
-    endpoint->order_decision_choice_reason = group.order_decision_choice_reason;
-    endpoint->chosen_side = group.chosen_side;
-    endpoint->used_junction_pair_side_assignment = group.used_junction_pair_side_assignment;
-  };
-  hydrate_grouped_endpoint(&rule.start);
-  hydrate_grouped_endpoint(&rule.end);
-  const SpanRuntimeState* runtime = find_span_runtime_state(span_id);
-  std::vector<SpanLayoutRule> plan_rules{};
-  plan_rules.reserve(runtime_.cache_state.span_layout_cache.records_by_span.size());
-  bool found_plan_rule = false;
-  std::vector<ObjectId> cached_span_ids{};
-  cached_span_ids.reserve(runtime_.cache_state.span_layout_cache.records_by_span.size());
-  for (const auto& [cached_span_id, record] : runtime_.cache_state.span_layout_cache.records_by_span) {
-    const SpanLayoutRule* cached_rule = record.span_layout_rule();
-    if (cached_rule == nullptr) {
-      continue;
-    }
-    cached_span_ids.push_back(cached_span_id);
-  }
-  std::sort(cached_span_ids.begin(), cached_span_ids.end());
-  for (ObjectId cached_span_id : cached_span_ids) {
-    const auto record_it = runtime_.cache_state.span_layout_cache.records_by_span.find(cached_span_id);
-    if (record_it == runtime_.cache_state.span_layout_cache.records_by_span.end()) {
-      continue;
-    }
-    const SpanLayoutRule* cached_rule = record_it->second.span_layout_rule();
-    if (cached_rule == nullptr) {
-      continue;
-    }
-    SpanLayoutRule plan_rule = cached_span_id == span_id ? rule : *cached_rule;
-    hydrate_grouped_endpoint(&plan_rule.start);
-    hydrate_grouped_endpoint(&plan_rule.end);
-    found_plan_rule = found_plan_rule || cached_span_id == span_id;
-    plan_rules.push_back(std::move(plan_rule));
-  }
-  if (!found_plan_rule) {
-    plan_rules.push_back(rule);
-  }
-  EditResult<generation::backbone::FixturePlacementPlanByPort> fixture_plan =
-      generation::backbone::fixture_placement_plan_from_rules(*this, plan_rules);
-  if (!fixture_plan.ok) {
-    out.error = fixture_plan.error;
-    return out;
-  }
-  const auto endpoint_resolver = [&](const EndpointLayoutRule& endpoint) {
-    return generation::backbone::resolve_span_layout_endpoint(
-        *this, authoritative_.edit_state, endpoint, &fixture_plan.value);
-  };
-  EditResult<SpanLayoutEntry> layout = generation::backbone::derive_span_layout(
-      rule, endpoint_resolver, (runtime == nullptr) ? 0 : runtime->data_version);
-  if (!layout.ok) {
-    out.error = layout.error;
-    return out;
-  }
-
-  EditResult<DetailCurve> curve = generation::backbone::make_curve(*this, span_id, layout.value);
-  if (!curve.ok) {
-    out.error = curve.error;
-    return out;
-  }
-  BoundsCacheEntry bounds = generation::backbone::bounds(curve.value, layout.value.source_version);
-  SpanVisualCacheEntry visual = generation::backbone::visual(authoritative_.visual_settings, layout.value);
-  SpanRenderCacheEntry render = generation::backbone::render(*this, span_id, curve.value);
-
-  cache_span_layout(std::move(layout.value));
-  cache_span_curve(span_id, std::move(curve.value));
-  cache_span_bounds(span_id, std::move(bounds));
-  cache_span_visual(span_id, std::move(visual));
-  cache_span_render(span_id, std::move(render));
-  out.value = true;
-  out.ok = true;
-  return out;
+  return execute_update_plan(plan.value);
 }
 
 EditResult<bool> CoreState::derive_generated_span_shape_outputs(ObjectId span_id) {
@@ -170,6 +80,34 @@ EditResult<bool> CoreState::derive_generated_span_draw_outputs(ObjectId span_id)
   SpanRenderCacheEntry render = generation::backbone::render(*this, span_id, curve->detail);
   cache_span_visual(span_id, std::move(visual));
   cache_span_render(span_id, std::move(render));
+  out.value = true;
+  out.ok = true;
+  return out;
+}
+
+EditResult<bool> CoreState::refresh_model_instances_for_poles(
+    const std::vector<ObjectId>& pole_ids) {
+  EditResult<bool> out{};
+  generation::backbone::ModelPoleScope scope{pole_ids.begin(), pole_ids.end()};
+  scope.erase(kInvalidObjectId);
+  if (scope.empty()) {
+    out.value = true;
+    out.ok = true;
+    return out;
+  }
+  EditResult<generation::backbone::FixturePlacementPlanByPort> fixture_plan =
+      generation::backbone::fixture_placement_plan_from_cache(*this);
+  if (!fixture_plan.ok) {
+    out.error = fixture_plan.error;
+    return out;
+  }
+  EditResult<VisualModelInstanceCache> model_instances =
+      generation::backbone::materialize_model_assemblies(*this, fixture_plan.value, &scope);
+  if (!model_instances.ok) {
+    out.error = model_instances.error;
+    return out;
+  }
+  cache_visual_model_instances_for_poles(scope, std::move(model_instances.value));
   out.value = true;
   out.ok = true;
   return out;
@@ -245,14 +183,33 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
     endpoint->branch_down_offset_m = down_offset;
     endpoint->automatic_branch_down_offset_m = down_offset;
   };
+  // Only the poles the affected spans end on can see their models change: a
+  // Pole reads its own ports and the plan of the spans that end on it.
+  const generation::backbone::ModelPoleScope model_scope =
+      generation::backbone::model_pole_scope(*this, plan.affected.spans);
   const auto build_reposition_context = [&]() -> EditResult<bool> {
     EditResult<bool> built{};
-    reposition_rules.reserve(runtime_.cache_state.span_layout_cache.records_by_span.size());
+    // The plan is read for the scope's poles, so only the spans that end on
+    // them carry a rule worth rebuilding.
+    std::unordered_set<ObjectId> wanted(plan.affected.spans.begin(), plan.affected.spans.end());
+    for (const ObjectId pole_id : model_scope) {
+      const auto ports = runtime_.relation_index.ports_by_pole.find(pole_id);
+      if (ports == runtime_.relation_index.ports_by_pole.end()) continue;
+      for (const ObjectId port_id : ports->second) {
+        const auto spans = runtime_.connection_index.spans_by_port.find(port_id);
+        if (spans == runtime_.connection_index.spans_by_port.end()) continue;
+        wanted.insert(spans->second.begin(), spans->second.end());
+      }
+    }
+    reposition_rules.reserve(wanted.size());
     std::vector<ObjectId> cached_span_ids{};
-    cached_span_ids.reserve(runtime_.cache_state.span_layout_cache.records_by_span.size());
-    for (const auto& [span_id, record] : runtime_.cache_state.span_layout_cache.records_by_span) {
-      const SpanLayoutRule* cached_rule = record.span_layout_rule();
-      if (cached_rule == nullptr) {
+    cached_span_ids.reserve(wanted.size());
+    for (const ObjectId span_id : wanted) {
+      const auto record = runtime_.cache_state.span_layout_cache.records_by_span.find(span_id);
+      if (record == runtime_.cache_state.span_layout_cache.records_by_span.end()) {
+        continue;
+      }
+      if (record->second.span_layout_rule() == nullptr) {
         continue;
       }
       cached_span_ids.push_back(span_id);
@@ -439,29 +396,16 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
       out.error = rebuilt_groups.error;
       return out;
     }
+    record_support_groups();
     runtime_.cache_state.span_layout_cache.support_groups = std::move(rebuilt_groups.value);
-  }
-  VisualCurvePartCache rebuilt_visual_curves{};
-  bool has_rebuilt_visual_curves = false;
-  if (plan.kind == UpdateKind::kReposition || plan.kind == UpdateKind::kReshape) {
-    EditResult<VisualCurvePartCache> visual_curves =
-        generation::backbone::make_visual_curve_parts(*this, {}, plan.affected.spans);
-    if (!visual_curves.ok) {
-      timing.total_ms =
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-      debug_.last_update_timing = timing;
-      out.error = visual_curves.error;
-      return out;
-    }
-    rebuilt_visual_curves = std::move(visual_curves.value);
-    has_rebuilt_visual_curves = true;
   }
   generation::backbone::FixturePlacementPlanByPort model_fixture_plan{};
   if (plan.kind == UpdateKind::kReposition) {
     model_fixture_plan = std::move(reposition_fixture_plan);
   } else {
     EditResult<generation::backbone::FixturePlacementPlanByPort> fixture_plan =
-        generation::backbone::fixture_placement_plan_from_cache(*this);
+        generation::backbone::fixture_placement_plan_from_cache(
+            *this, model_scope.empty() ? nullptr : &model_scope);
     if (!fixture_plan.ok) {
       timing.total_ms =
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
@@ -472,7 +416,8 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
     model_fixture_plan = std::move(fixture_plan.value);
   }
   EditResult<VisualModelInstanceCache> model_instances =
-      generation::backbone::materialize_model_assemblies(*this, model_fixture_plan);
+      generation::backbone::materialize_model_assemblies(
+          *this, model_fixture_plan, model_scope.empty() ? nullptr : &model_scope);
   if (!model_instances.ok) {
     timing.total_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
@@ -480,10 +425,34 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
     out.error = model_instances.error;
     return out;
   }
-  if (has_rebuilt_visual_curves) {
-    cache_visual_curve_parts(std::move(rebuilt_visual_curves));
+  // Models first: a drop wire that lands on a fitting reads where that
+  // fitting ended up, so it cannot be drawn against an older placement.
+  cache_visual_model_instances_for_poles(model_scope, std::move(model_instances.value));
+  VisualCurvePartCache rebuilt_visual_curves{};
+  generation::backbone::VisualCurvePartScope rebuilt_visual_scope{};
+  bool has_rebuilt_visual_curves = false;
+  if (plan.kind == UpdateKind::kReposition || plan.kind == UpdateKind::kReshape) {
+    EditResult<VisualCurvePartCache> visual_curves = generation::backbone::make_visual_curve_parts(
+        *this, {}, plan.affected.spans, nullptr, &rebuilt_visual_scope);
+    if (!visual_curves.ok) {
+      timing.total_ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+      debug_.last_update_timing = timing;
+      out.error = visual_curves.error;
+      return out;
+    }
+    rebuilt_visual_curves = std::move(visual_curves.value);
+    has_rebuilt_visual_curves = true;
   }
-  cache_visual_model_instances(std::move(model_instances.value));
+  if (has_rebuilt_visual_curves) {
+    if (rebuilt_visual_scope.changed_spans.empty()) {
+      cache_visual_curve_parts(std::move(rebuilt_visual_curves));
+    } else {
+      merge_visual_curve_parts(rebuilt_visual_scope.changed_spans,
+                               rebuilt_visual_scope.affected_nodes,
+                               std::move(rebuilt_visual_curves));
+    }
+  }
   timing.total_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
   debug_.last_update_timing = timing;

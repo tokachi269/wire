@@ -26,6 +26,10 @@ node / bundleテンプレート / lane / 保存済みplacement band単位でpatc
 
 境界では`EdgeBodyCurve`のparabolic sag実接線とG1接続する。attachmentは参照として保持し、insulator/clampへの接続は別`LeadCurve`が所有する。
 
+高圧の引留柱でジャンパ線が続く場合は、引留位置における被覆本線の接線を両端で引き継ぐ。行先のない終端は引留位置で止める。変圧器の取り出し口は引留位置より径間側の本線上に置く。
+
+短い接続線の曲げにはケーブルの曲げ剛性と最小曲げ半径を目安として使う。引留ジャンパーは引留位置と本線の接線を保ったまま曲がり、同じ柱の各相で共通のケーブル設定を使う。`connection_slack_m`は自由に曲げられる短い接続部のふくらみ量（m）で、径間のたるみ比とは独立して調整できる。モデルに記録した出口・支持点・曲げガイドの位置は維持する。
+
 `EdgeBodyCurve`は正式`CableCurve`とadaptive tessellationを共有する。attachmentは動かさず、境界はmain spanの外向き実接線を所定の水平距離まで延長した位置へ置く。短いspanでは水平距離をspan長の25%以下に制限する。
 
 branch自体やfixture境界は、明示的なfixture/lead/jumper仕様が入るまでpatchを推測しない。source-edge途中分岐のsource projectionは`SavedBackboneSpanBinding`から解決した派生curveを評価し、port間chordで補間しない。
@@ -58,11 +62,15 @@ span visual assemblyは表示用の派生出力であり、authoritative topolog
 
 membersはbase sectionと、そのlogical cableをつなぐNodePatch / Lead / Jumperから派生する表示用の構成要素である。線種ごとの`SpanVisualAssemblyTemplate`が固定member数と基準間隔を所有する。
 
+Route Variationで生成した独立した束だけは、保存済みの所属とplacement keyから表示断面を決める。複数本を基準とする場合は本数を基準の前後に散らし、表示線径と間隔を同じ比率で変える。手動配置・高圧・単線指定・吊架付きはテンプレートの本数と線径を保つ。手動で同じplacement keyを使ってもRoute Variationの対象にしない。
+
+表示断面は本線、柱を回る接続、分岐、ジャンパーで共通とし、延長・同じseedでの密度変更・保存復元で存続する束の断面を引き直さない。変化するのは断面内の各線で、線の中心経路・金具・たるみの計算は元の定義に従う。
+
 logical cable centerlineは通常のsag curveを維持し、束全体または個別memberへ見た目だけのrandom wander、phase、twistを加えない。
 
 main spanのsupport pathとmembersはhelixの内側に置き、support pathは内周上部に接し、membersは下側に配置する。helixはendpoint trim区間だけ生成し、電柱やattachmentへ接続しない。
 
-visual memberの断面はcenter curveに直交するlateral/up 2次元平面へcompactに配置する。1本はcenter、2本は対向、3本は三角形、4本は正方形相当、5本以上は小さな決定的円形配置とし、packing solverは持たない。`visual_member_spacing_m`はmember中心間隔であり、実際の間隔はCableTemplateの外径以上にclampする。
+visual memberの断面はcenter curveに直交するlateral/up 2次元平面へcompactに配置する。1本はcenter、2本は対向、3本は三角形、4本は正方形相当、5本以上は小さな決定的円形配置とし、packing solverは持たない。`visual_member_spacing_m`はmember中心間隔であり、実際の間隔は表示線径以上にclampする。
 
 初期テンプレートでは線径に小さなclearanceを加えた密な配置とする。
 

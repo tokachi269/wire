@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -192,10 +193,19 @@ struct bounds {
   std::vector<std::pair<ObjectId, BoundsCacheEntry>> data{};
 };
 
+// The spans and nodes a run rebuilt the visual parts for. A caller that asks
+// for it is handed only that share, and puts it into the cache itself.
+struct VisualCurvePartScope {
+  std::unordered_set<ObjectId> changed_spans{};
+  std::unordered_set<ObjectId> affected_nodes{};
+};
+
 struct geom {
   curve curves{};
   bounds boxes{};
   VisualCurvePartCache visual_curves{};
+  VisualCurvePartScope visual_scope{};
+  bool visual_curves_built = true;
 };
 
 struct draw {
@@ -217,6 +227,9 @@ public:
     std::vector<std::size_t> active_bundle_indices{};
     std::vector<std::size_t> local_by_input{};
     GenerationTiming* timing = nullptr;
+    // A load draws the whole world once at the end, so the parts a route would
+    // draw here are thrown away.
+    bool with_visual_curves = true;
     bool retire_untouched = true;
     bool write_row_continuity = true;
     std::optional<std::vector<row_continuity_constraint>>
@@ -260,6 +273,7 @@ private:
     std::vector<ObjectId> scope_edge_bundle_ids{};
     std::vector<ObjectId> touched_span_ids{};
     std::vector<ObjectId> touched_port_ids{};
+    std::vector<ObjectId> retired_pole_ids{};
     ObjectId retired_bundle_id = kInvalidObjectId;
     std::vector<ObjectId> retired_edge_bundle_ids{};
   };
@@ -280,7 +294,8 @@ private:
                                             const groups& placement, ChangeSet* changes);
   [[nodiscard]] EditResult<bool> emit_spans(topo* made, const pairs& ps, ChangeSet* changes);
   [[nodiscard]] rules make(const topo& made, const pairs& ps, const groups& placement) const;
-  [[nodiscard]] EditResult<layout> make(const rules& made) const;
+  [[nodiscard]] EditResult<layout> make(const rules& made,
+                                       const std::unordered_set<ObjectId>& pole_scope) const;
   [[nodiscard]] EditResult<geom> make(const layout& made) const;
   [[nodiscard]] draw make(const layout& placed, const geom& shaped) const;
   void save(const rules& made);
@@ -300,6 +315,7 @@ private:
   std::vector<ObjectId> saved_node_by_input_{};
   std::vector<PromotionPlanEntry> promotion_plan_{};
   bool write_row_continuity_ = true;
+  bool with_visual_curves_ = true;
   std::optional<std::vector<row_continuity_constraint>>
       row_continuity_input_{};
 };

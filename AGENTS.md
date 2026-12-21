@@ -36,6 +36,7 @@ Code Modeでは、範囲を区切った各工程で、互いに独立しfunction
 - production変更なしの作業が続いたら停止し、逃げの整理フェーズに入っていないか確認する。
 
 ## 検証
+- Coreの挙動を変えるときは、対応するドメインテストと仕様台帳を同じ作業単位で更新する。不具合修正では先に失敗を確認する。既存の検証で足りる場合は、該当する台帳IDと確認結果を示す。
 - verification policyの正本は`docs/testing.md`とする。テストやledgerを設計上の意味の正本として扱わない。
 - bug fix終了時に、incident reproducerを永久保存する必要があるか`docs/testing.md`のregression lifecycleで評価する。
 - 検証は変更範囲に見合うものを選ぶ。docsだけの変更で全件テストを回さない。

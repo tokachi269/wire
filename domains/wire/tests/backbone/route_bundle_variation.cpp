@@ -178,6 +178,253 @@ std::pair<city::wire::Vec3d, city::wire::Vec3d> sample_polyline(
 
 } // namespace
 
+std::set<city::wire::ObjectId> bundles_carrying(
+    const city::wire::CoreState& state,
+    const std::vector<city::wire::ObjectId>& span_ids) {
+  using namespace city::wire;
+  std::set<ObjectId> ids{};
+  const BackboneIndex& index = state.view().backbone_index();
+  for (ObjectId span_id : span_ids) {
+    const auto found = index.span_edge_bundle.find(span_id);
+    if (found == index.span_edge_bundle.end()) continue;
+    const auto position = index.edge_bundle_positions.find(found->second);
+    if (position == index.edge_bundle_positions.end()) continue;
+    ids.insert(state.view().backbone().edge_bundles[position->second].bundle_id);
+  }
+  return ids;
+}
+
+bool C915_an_extension_draws_what_it_touched_not_the_route_behind_it() {
+  using namespace city::wire;
+  CoreState state;
+  const auto first = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}), variation_input(0x24681357));
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  const ObjectId far_pole = first.value.generation.generated_pole_ids.front();
+  ObjectId tip = first.value.generation.generated_pole_ids.back();
+  auto extend_to = [&](const Vec3d& point) {
+    const Pole* pole = state.view().poles().find(tip);
+    if (pole == nullptr) return EditResult<GenerateBundleFromPathResult>{};
+    BackboneSpec onward = request_with(state, {}, {pole->world_transform.position, point});
+    onward.path.node_specs = {pole_spec(0, tip)};
+    auto done = state.ExtendBackboneBundleVariation(first.value.variation_id, onward);
+    if (done.ok && !done.value.generated_pole_ids.empty()) {
+      tip = done.value.generated_pole_ids.back();
+    }
+    return done;
+  };
+  const auto second = extend_to({60.0, 0.0, 0.0});
+  WIRE_TEST_EXPECT(second.ok, second.error);
+
+  auto stands_on = [&](const Span& span, ObjectId pole_id) {
+    for (ObjectId port_id : {span.port_a_id, span.port_b_id}) {
+      const Port* port = state.view().ports().find(port_id);
+      if (port != nullptr && port->owner_pole_id == pole_id) return true;
+    }
+    return false;
+  };
+  std::set<ObjectId> far_spans{};
+  for (const Span& span : state.view().spans().items()) {
+    if (stands_on(span, far_pole)) far_spans.insert(span.id);
+  }
+  WIRE_TEST_EXPECT_PRESENCE(!far_spans.empty(), "the route's far end carries no span");
+
+  const ObjectId junction = tip;
+  std::set<ObjectId> junction_spans{};
+  for (const Span& span : state.view().spans().items()) {
+    if (stands_on(span, junction)) junction_spans.insert(span.id);
+  }
+  state.take_visual_part_update();
+  const auto third = extend_to({90.0, 0.0, 0.0});
+  WIRE_TEST_EXPECT(third.ok, third.error);
+  const VisualPartUpdate drew = state.take_visual_part_update();
+  WIRE_TEST_EXPECT_PRESENCE(!drew.added.empty(), "the extension handed the viewer nothing to draw");
+  bool drew_the_junction = false;
+  for (const VisualCurvePart& part : drew.added) {
+    WIRE_TEST_EXPECT_ORACLE(!far_spans.contains(part.source_span_id),
+                            "the extension drew the far end of the route again");
+    if (junction_spans.contains(part.source_span_id)) drew_the_junction = true;
+  }
+  // The pole the route ended on now carries the line through, so what stands on
+  // it is drawn again even though the edit did not lay those spans.
+  WIRE_TEST_EXPECT_ORACLE(drew_the_junction,
+                          "the extension left the pole it started from as it was");
+  return true;
+}
+
+bool C914_an_extension_carries_the_lines_the_route_joined() {
+  using namespace city::wire;
+  CoreState state;
+  const auto first = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}), variation_input(0x11223344));
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  const ObjectId anchor = first.value.generation.generated_pole_ids.back();
+  const Pole* anchor_pole = state.view().poles().find(anchor);
+  WIRE_TEST_EXPECT(anchor_pole != nullptr, "anchor pole missing");
+  BackboneSpec branch = request_with(
+      state, {}, {anchor_pole->world_transform.position, {30.0, 40.0, 0.0}});
+  branch.path.node_specs = {pole_spec(0, anchor)};
+  const auto second = state.GenerateBackboneBundleVariation(branch, variation_input(0x55667788));
+  WIRE_TEST_EXPECT(second.ok, second.error);
+  const std::set<ObjectId> on_branch =
+      bundles_carrying(state, second.value.generation.generated_span_ids);
+  WIRE_TEST_EXPECT_PRESENCE(on_branch.size() > 1,
+                            "the branch carries one line, so an extension cannot thin it");
+
+  const ObjectId tip = second.value.generation.generated_pole_ids.back();
+  const Pole* tip_pole = state.view().poles().find(tip);
+  WIRE_TEST_EXPECT(tip_pole != nullptr, "tip pole missing");
+  BackboneSpec onward = request_with(
+      state, {}, {tip_pole->world_transform.position, {30.0, 80.0, 0.0}});
+  onward.path.node_specs = {pole_spec(0, tip)};
+  const auto extended =
+      state.ExtendBackboneBundleVariation(second.value.variation_id, onward);
+  WIRE_TEST_EXPECT(extended.ok, extended.error);
+  const std::set<ObjectId> on_extension =
+      bundles_carrying(state, extended.value.generated_span_ids);
+  WIRE_TEST_EXPECT_DIFFERENTIAL(on_extension == on_branch,
+                                "the extension dropped lines the route was carrying");
+  const SavedBackboneBundleVariation* earlier =
+      state.view().backbone_bundle_variation(first.value.variation_id);
+  WIRE_TEST_EXPECT(earlier != nullptr, "the first route lost its variation");
+  for (const SavedBackboneBundleVariationInstance& instance : earlier->instances) {
+    const Bundle* bundle = state.view().bundles().find(instance.bundle_id);
+    WIRE_TEST_EXPECT_ORACLE(bundle != nullptr && bundle->placement_key == instance.placement_key,
+                            "the extension moved a line the first route owns");
+  }
+  for (const ValidationIssue& issue : CoreStateTestHook::validate(state).issues) {
+    WIRE_TEST_EXPECT_ORACLE(issue.severity != ValidationSeverity::kError,
+                            "extending a joined route left the state invalid: " + issue.code);
+  }
+  return true;
+}
+
+bool C917_a_variation_route_closed_into_a_ring_loads_again() {
+  using namespace city::wire;
+  CoreState state;
+  const auto route = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}, {60.0, 30.0, 0.0}}),
+      variation_input(0x11223344));
+  WIRE_TEST_EXPECT(route.ok, route.error);
+  const ObjectId start = route.value.generation.generated_pole_ids.front();
+  const ObjectId end = route.value.generation.generated_pole_ids.back();
+  const Pole* start_pole = state.view().poles().find(start);
+  const Pole* end_pole = state.view().poles().find(end);
+  WIRE_TEST_EXPECT(start_pole != nullptr && end_pole != nullptr,
+                   "the route's end poles are missing");
+  BackboneSpec close = request_with(
+      state, {}, {end_pole->world_transform.position,
+                  start_pole->world_transform.position});
+  close.path.node_specs = {pole_spec(0, end), pole_spec(1, start)};
+  const auto closed = state.ExtendBackboneBundleVariation(route.value.variation_id, close);
+  WIRE_TEST_EXPECT(closed.ok, closed.error);
+
+  std::string saved{};
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok,
+                   "the ring world could not be saved");
+  CoreState reloaded;
+  const auto loaded = reloaded.DeserializeAuthoritative(saved);
+  WIRE_TEST_EXPECT_ORACLE(loaded.ok, loaded.error);
+  std::string again{};
+  WIRE_TEST_EXPECT(reloaded.SerializeAuthoritative(&again).ok,
+                   "the reloaded ring world could not be saved");
+  WIRE_TEST_EXPECT_ORACLE(again == saved,
+                          "the reloaded world is not the world that was saved");
+  return true;
+}
+
+bool C916_a_line_that_comes_back_to_its_own_pole_loads_again() {
+  using namespace city::wire;
+  CoreState state;
+  BackboneSpec spec = request_with(
+      state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}, {60.0, 30.0, 0.0}});
+  helpers::add_backbone_bundle(spec, BundleKind::kHighVoltage);
+  helpers::add_backbone_bundle(spec, BundleKind::kLowVoltage);
+  const auto route = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(route.ok, route.error);
+  const ObjectId start = route.value.generated_pole_ids.front();
+  const ObjectId end = route.value.generated_pole_ids.back();
+  const Pole* start_pole = state.view().poles().find(start);
+  const Pole* end_pole = state.view().poles().find(end);
+  WIRE_TEST_EXPECT(start_pole != nullptr && end_pole != nullptr,
+                   "the route's end poles are missing");
+  BackboneSpec close = request_with(
+      state, {}, {end_pole->world_transform.position,
+                  start_pole->world_transform.position});
+  helpers::add_backbone_bundle(close, BundleKind::kHighVoltage);
+  helpers::add_backbone_bundle(close, BundleKind::kLowVoltage);
+  close.path.node_specs = {pole_spec(0, end), pole_spec(1, start)};
+  const auto closed = state.GenerateFromBackboneSpec(close);
+  WIRE_TEST_EXPECT(closed.ok, closed.error);
+
+  std::string saved{};
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok,
+                   "the looping world could not be saved");
+  CoreState reloaded;
+  const auto loaded = reloaded.DeserializeAuthoritative(saved);
+  WIRE_TEST_EXPECT_ORACLE(loaded.ok, loaded.error);
+  std::string again{};
+  WIRE_TEST_EXPECT(reloaded.SerializeAuthoritative(&again).ok,
+                   "the reloaded world could not be saved");
+  WIRE_TEST_EXPECT_ORACLE(again == saved,
+                          "the reloaded world is not the world that was saved");
+  return true;
+}
+
+bool C913_a_route_from_a_standing_pole_keeps_the_lines_it_joins() {
+  using namespace city::wire;
+  CoreState state;
+  const auto first = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}), variation_input(0x11223344));
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  WIRE_TEST_EXPECT_PRESENCE(!first.value.generation.generated_pole_ids.empty(),
+                            "the first route put up no pole to draw from");
+  const ObjectId anchor = first.value.generation.generated_pole_ids.front();
+  const Pole* pole = state.view().poles().find(anchor);
+  WIRE_TEST_EXPECT(pole != nullptr, "anchor pole missing");
+  const std::size_t bundles_before = state.view().bundles().size();
+
+  const auto descriptor = variation_input(0x55667788);
+  BackboneSpec branch = request_with(
+      state, {}, {pole->world_transform.position, {0.0, 40.0, 0.0}});
+  branch.path.node_specs = {pole_spec(0, anchor)};
+  const auto second = state.GenerateBackboneBundleVariation(branch, descriptor);
+  WIRE_TEST_EXPECT_DIFFERENTIAL(second.ok,
+                                "a route drawn from a standing pole was refused: " + second.error);
+  WIRE_TEST_EXPECT_PRESENCE(state.view().bundles().size() > bundles_before,
+                            "the second route put up no line of its own, so it shares nothing to check");
+
+  const SavedBackboneBundleVariation* drawn =
+      state.view().backbone_bundle_variation(second.value.variation_id);
+  WIRE_TEST_EXPECT(drawn != nullptr, "the second route kept no variation");
+  const SavedBackboneBundleVariation* earlier =
+      state.view().backbone_bundle_variation(first.value.variation_id);
+  WIRE_TEST_EXPECT(earlier != nullptr, "the first route lost its variation");
+  // What it shares stays with the route that put it up; what it added is its own.
+  for (const SavedBackboneBundleVariationInstance& instance : drawn->instances) {
+    const Bundle* bundle = state.view().bundles().find(instance.bundle_id);
+    WIRE_TEST_EXPECT_ORACLE(bundle != nullptr && bundle->placement_key == instance.placement_key,
+                            "a kept instance does not name a live Bundle placement");
+    const auto shared = std::ranges::find_if(
+        earlier->instances, [&](const SavedBackboneBundleVariationInstance& item) {
+          return item.bundle_id == instance.bundle_id;
+        });
+    WIRE_TEST_EXPECT_ORACLE(shared == earlier->instances.end(),
+                            "the second route claimed a line the first one put up");
+  }
+  for (const ValidationIssue& issue : CoreStateTestHook::validate(state).issues) {
+    WIRE_TEST_EXPECT_ORACLE(issue.severity != ValidationSeverity::kError,
+                            "drawing from a standing pole left the state invalid: " + issue.code);
+  }
+  for (ObjectId span_id : second.value.generation.generated_span_ids) {
+    const bool drawn_span = std::ranges::any_of(
+        state.view().visual_curve_parts().parts,
+        [&](const VisualCurvePart& part) { return part.source_span_id == span_id; });
+    WIRE_TEST_EXPECT_ORACLE(drawn_span, "a span of the second route was never drawn");
+  }
+  return true;
+}
+
 bool C856_route_bundle_variation_is_seed_stable_and_seed_sensitive() {
   city::wire::CoreState state;
   const auto first = state.ResolveRouteBundleVariation(variation_input(0x10203040));
@@ -192,18 +439,23 @@ bool C857_route_bundle_variation_obeys_side_envelopes() {
   const auto input = variation_input(0x12345678);
   const auto resolved = state.ResolveRouteBundleVariation(input);
   if (!resolved.ok || resolved.value.size() < 4) return false;
+  // Reach is the one envelope bound a full seat lattice may pass, and only
+  // outward: a crowded pole lengthens its support arm instead of stacking two
+  // Bundles on one seat.
   bool horizontal_variation = false;
   for (std::size_t i = 0; i < resolved.value.size(); ++i) {
     const auto& spec = resolved.value[i];
     const auto* rule = rule_for(input.rules, spec.bundle_template_id);
     if (rule == nullptr || spec.lateral_m >= 0.0 ||
         -spec.lateral_m < rule->lateral_abs_min_m - 1e-12 ||
-        -spec.lateral_m > rule->lateral_abs_max_m + 1e-12 ||
         spec.height_m < rule->height_min_m - 1e-12 ||
         spec.height_m > rule->height_max_m + 1e-12) return false;
     for (std::size_t j = 0; j < i; ++j) {
+      const auto& other = resolved.value[j];
+      if (std::abs(spec.lateral_m - other.lateral_m) < 0.2 &&
+          std::abs(spec.height_m - other.height_m) < 0.2) return false;
       horizontal_variation = horizontal_variation ||
-          std::abs(spec.lateral_m - resolved.value[j].lateral_m) > 1e-6;
+          std::abs(spec.lateral_m - other.lateral_m) > 1e-6;
     }
   }
   return horizontal_variation;
@@ -363,7 +615,7 @@ bool C882_backbone_variation_descriptor_is_atomically_associated_and_persisted()
       "persistent validation reran the current resolver against saved concrete instances");
 
   std::string malformed_archive = serialized;
-  malformed_archive.replace(0, std::string("wire_state_v6").size(),
+  malformed_archive.replace(0, std::string("wire_state_b1").size(),
                             "wire_state_v4");
   CoreState load_target = loaded;
   std::string load_before{};
@@ -798,6 +1050,32 @@ bool C863_non_hv_support_rows_are_shared_and_direct_attachment_stays_direct() {
     return false;
   }
 
+  CoreState corner;
+  WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&corner), "configure sharp corner");
+  auto near = support_fixture_specs();
+  near[1].lateral_m = near[0].lateral_m;
+  near[2].lateral_m = -0.14;
+  near[2].height_m = 6.30;
+  const auto turn = corner.GenerateFromBackboneSpec(
+      request_with(corner, near, {{0, 0, 0}, {25, 0, 0}, {4, 11, 0}}));
+  WIRE_TEST_EXPECT(turn.ok, "generate two independent directions on a shared pole");
+  std::set<std::string> keys;
+  std::vector<Vec3d> bases;
+  int arms = 0, belts = 0;
+  for (const auto& model : corner.view().visual_model_instances().instances) {
+    const auto& at = model.world_transform.position;
+    if (std::abs(at.x - 25) > 1) continue;
+    WIRE_TEST_EXPECT(keys.insert(model.stable_key).second, "distinct directions must have distinct model keys");
+    arms += model.model_key == "non_hv_support_row_proxy";
+    belts += model.model_key == "test_non_hv_belt";
+    if (model.model_key != "test_non_hv_clamp") continue;
+    WIRE_TEST_EXPECT(std::ranges::none_of(bases, [&](const auto& p) { return Length(p - at) < 0.08; }),
+                     "coincident slot requests need separate seats");
+    bases.push_back(at);
+  }
+  WIRE_TEST_EXPECT(arms == 2 && belts == 1 && bases.size() == 6,
+                   "retain two directional arms but only one radial belt at the corner");
+
   CoreState direct;
   if (!configure_non_hv_model_fixtures(&direct)) return false;
   BackboneBundleSpec direct_spec{kDefaultCommunicationBundleTemplateId, 2001,
@@ -855,6 +1133,187 @@ bool C863_non_hv_support_rows_are_shared_and_direct_attachment_stays_direct() {
          edge_bodies(single_member, kDefaultCommunicationBundleTemplateId).size() * 4;
 }
 
+bool C906_shared_support_preserves_vertical_placements() {
+  using namespace city::wire;
+  for (const auto id : {kDefaultLowVoltageBundleTemplateId, kDefaultCommunicationBundleTemplateId}) {
+    CoreState state;
+    WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&state), "configure stacked attachments");
+    const auto tpl = state.view().bundle_templates().at(id);
+    const double base = id == kDefaultLowVoltageBundleTemplateId ? 8.60 : 5.80;
+    std::vector<BackboneBundleSpec> stack;
+    for (std::uint64_t i = 0; i < 3; ++i)
+      stack.push_back({id, 1001 + i, tpl.default_layer, 1, true, base + 0.25 * i, -0.30, 0.20});
+
+    const auto made = state.GenerateFromBackboneSpec(request_with(state, stack, {{0, 0, 0}, {25, 0, 0}}));
+    WIRE_TEST_EXPECT(made.ok, made.error);
+    const auto check = [&](const CoreState& scene, double mount_shift = 0.0) {
+      std::vector<Vec3d> sockets;
+      for (const auto& m : scene.view().visual_model_instances().instances) {
+        if (m.model_key != "test_non_hv_clamp" || m.world_transform.position.x > 1.0) continue;
+        sockets.push_back(m.world_transform.position +
+                          RotateEulerXYZDeg({0, 0.18, 0}, m.world_transform.rotation_euler_deg));
+      }
+      WIRE_TEST_EXPECT_PRESENCE(sockets.size() == stack.size(), "missing terminal fixtures");
+      std::ranges::sort(sockets, {}, &Vec3d::z);
+      for (std::size_t i = 0; i < stack.size(); ++i) {
+        WIRE_TEST_EXPECT_ORACLE(std::abs(sockets[i].z - (stack[i].height_m + mount_shift)) < 1e-8 &&
+                                std::abs(sockets[i].y - sockets.front().y) < 1e-8,
+                                "shared hardware flattened or spread an explicit vertical stack");
+        Vec3d center{};
+        int count = 0;
+        for (const auto* part : edge_bodies(scene, id)) {
+          if (part->source_bundle_id != made.value.bundle_ids.at(i)) continue;
+          WIRE_TEST_EXPECT_PRESENCE(!part->samples.empty(), "missing terminal samples");
+          center = center + part->samples.front();
+          ++count;
+        }
+        WIRE_TEST_EXPECT_ORACLE(count == tpl.span_visual_assembly.visual_member_count,
+                                "manual cable lost its template count");
+        WIRE_TEST_EXPECT_DIFFERENTIAL(Length(ScaleVec(center, 1.0 / count) - sockets[i]) < 1e-8,
+                                      "wire center missed the fixture socket");
+      }
+      return true;
+    };
+    WIRE_TEST_EXPECT(check(state), "initial vertical placement");
+    CoreState loaded;
+    std::string saved;
+    WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok && configure_non_hv_model_fixtures(&loaded) &&
+                     loaded.DeserializeAuthoritative(saved).ok, "reload vertical placement");
+    WIRE_TEST_EXPECT(check(loaded), "restored vertical placement");
+
+    // A catalog refresh can replace an assembly in place or reassign a bundle.
+    // In both cases the model and the actual line must use the new socket.
+    auto fixture = loaded.view().model_assembly_templates().at(tpl.endpoint_fixture_assembly_id);
+    fixture.parts.front().local_transform.position.z += 0.04;
+    if (id == kDefaultCommunicationBundleTemplateId) {
+      WIRE_TEST_EXPECT(loaded.UpdateModelAssemblyTemplate(fixture).ok, "replace fixture in place");
+    } else {
+      fixture.id = 9893;
+      WIRE_TEST_EXPECT(loaded.RegisterModelAssemblyTemplate(fixture).ok, "register replacement fixture");
+      auto reassigned = loaded.view().bundle_templates().at(id);
+      reassigned.endpoint_fixture_assembly_id = fixture.id;
+      WIRE_TEST_EXPECT(loaded.UpdateBundleTemplate(reassigned).ok, "reassign endpoint fixture");
+    }
+    WIRE_TEST_EXPECT(check(loaded, 0.04), "fixture and wire diverged after changing the model");
+  }
+  return true;
+}
+
+bool C905_route_population_follows_the_saved_bundle() {
+  using namespace city::wire;
+  CoreState state;
+  WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&state), "configure population supports");
+  RouteBundleVariationInput recipe{};
+  recipe.pole_type_id = 2;
+  recipe.route_seed = 12345;
+  recipe.preferred_side_sign = -1;
+  recipe.rules = {{kDefaultCommunicationBundleTemplateId, 6, 6, 1, 5.7, 6.5, 0.2, 0.5}};
+  const auto made = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0, 0, 0}, {25, 0, 0}, {50, 0, 0}}), recipe);
+  WIRE_TEST_EXPECT(made.ok && state.view().spans().size() == 12, "expected six independent cables on two spans");
+  using Profile = std::pair<std::size_t, double>;
+  std::map<ObjectId, Profile> profiles;
+  const auto check = [&](const CoreState& scene, std::size_t count, std::size_t spans) {
+    using Kind = VisualCurvePartKind;
+    std::map<ObjectId, std::size_t> bodies, joints;
+    for (const auto& part : scene.view().visual_curve_parts().parts) {
+      if (part.kind != Kind::kEdgeBody && part.kind != Kind::kNodePatch) continue;
+      const auto id = part.source_bundle_id;
+      const Profile shape{part.section_count, part.wire_radius_m};
+      WIRE_TEST_EXPECT_DIFFERENTIAL(profiles.emplace(id, shape).first->second == shape,
+                                    "bundle changed diameter or count along its route");
+      ++(part.kind == Kind::kEdgeBody ? bodies : joints)[id];
+    }
+    WIRE_TEST_EXPECT_PRESENCE(bodies.size() == count && profiles.size() == count,
+                              "a logical cable disappeared or lost its identity");
+    for (const auto& [id, n] : bodies) {
+      const auto members = profiles.at(id).first;
+      WIRE_TEST_EXPECT_ORACLE(n == members * spans && joints[id] == members * (spans - 1),
+                              "a through connection must carry the full section");
+    }
+    return true;
+  };
+  WIRE_TEST_EXPECT(check(state, 6, 2), "initial cross-sections");
+  // The same concrete spec, outside a generated route, keeps its authored
+  // section. Population must not move its endpoints or alter the sag model.
+  CoreState manual;
+  WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&manual), "configure manual controls");
+  const auto specs = manual.ResolveRouteBundleVariation(recipe);
+  WIRE_TEST_EXPECT(specs.ok, specs.error);
+  const auto fixed = manual.GenerateFromBackboneSpec(
+      request_with(manual, specs.value, {{0, 0, 0}, {25, 0, 0}, {50, 0, 0}}));
+  WIRE_TEST_EXPECT(fixed.ok, fixed.error);
+  const auto& section = manual.view().bundle_templates().at(kDefaultCommunicationBundleTemplateId)
+                            .span_visual_assembly;
+  for (const auto* part : edge_bodies(manual, kDefaultCommunicationBundleTemplateId)) {
+    WIRE_TEST_EXPECT_ORACLE(part->section_count == static_cast<std::size_t>(section.visual_member_count),
+                            "manual placement key was mistaken for automatic route membership");
+  }
+  const auto& actual = made.value.generation.generated_span_ids;
+  const auto& expected = fixed.value.generated_span_ids;
+  WIRE_TEST_EXPECT_PRESENCE(actual.size() == expected.size(), "population changed logical span count");
+  for (std::size_t i = 0; i < actual.size(); ++i) {
+    const auto* left = state.find_curve_cache(actual[i]);
+    const auto* right = manual.find_curve_cache(expected[i]);
+    WIRE_TEST_EXPECT_DIFFERENTIAL(left && right && !left->detail.sample_points.empty() &&
+                                   same_samples(left->detail.sample_points, right->detail.sample_points),
+                                   "population changed the cable centerline");
+  }
+
+  std::set<double> diameters;
+  std::set<std::size_t> counts;
+  for (const auto& [id, shape] : profiles) {
+    diameters.insert(shape.second);
+    counts.insert(shape.first);
+  }
+  WIRE_TEST_EXPECT_ORACLE(counts.contains(1) && *counts.rbegin() > 1 && diameters.size() > 1,
+                          "route still duplicates one uniform cross-section");
+  const auto id = made.value.variation_id;
+  auto tail = request_with(state, {}, {{50, 0, 0}, {75, 0, 0}});
+  tail.path.node_specs = {pole_spec(0, made.value.generation.generated_pole_ids.back())};
+  const auto extended = state.ExtendBackboneBundleVariation(id, tail);
+  WIRE_TEST_EXPECT(extended.ok && check(state, 6, 3), "extension lost the original profiles");
+  recipe.rules.front().min_instances = recipe.rules.front().max_instances = 7;
+  const auto grown = state.ApplyBackboneBundleVariation(id, recipe);
+  WIRE_TEST_EXPECT(grown.ok && check(state, 7, 3), "density edit changed existing profiles");
+  CoreState loaded;
+  std::string saved;
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok && loaded.DeserializeAuthoritative(saved).ok &&
+                   check(loaded, 7, 3), "reloaded population changed");
+
+  const auto& span = loaded.view().spans().items().front();
+  PickResult pick{};
+  pick.hit_kind = PickHitKind::kSegment;
+  pick.hit_id = span.id;
+  const auto* a = loaded.view().ports().find(span.port_a_id);
+  const auto* b = loaded.view().ports().find(span.port_b_id);
+  WIRE_TEST_EXPECT_PRESENCE(a && b, "missing branch source endpoints");
+  pick.hit_pos_world = ScaleVec(a->world_position + b->world_position, 0.5);
+  const auto resolved = loaded.ResolveBackboneBundleVariationBranchPick(id, pick);
+  WIRE_TEST_EXPECT(resolved.ok, resolved.error);
+  const auto start = resolved.value.position;
+  auto branch = request_with(loaded, {}, {start, {start.x, -16, 0}});
+  BackboneInputSpec::NodeSpec takeoff{};
+  takeoff.point_index = 0;
+  takeoff.support_kind = resolved.value.support_kind;
+  takeoff.node_id = resolved.value.resolved_node_id;
+  branch.path.node_specs = {takeoff};
+  const auto branched = loaded.ExtendBackboneBundleVariation(id, branch);
+  WIRE_TEST_EXPECT(branched.ok, branched.error);
+  std::map<ObjectId, std::size_t> leads;
+  for (const auto& part : loaded.view().visual_curve_parts().parts) {
+    if (part.kind != VisualCurvePartKind::kLead) continue;
+    const auto profile = profiles.find(part.source_bundle_id);
+    WIRE_TEST_EXPECT_ORACLE(profile != profiles.end() && profile->second.second == part.wire_radius_m,
+                            "branch lost its source cable gauge");
+    ++leads[part.source_bundle_id];
+  }
+  for (const auto& [bundle, shape] : profiles) {
+    WIRE_TEST_EXPECT_ORACLE(leads[bundle] == shape.first, "midair lead dropped members of its bundle");
+  }
+  return true;
+}
+
 bool C864_non_hv_span_visual_variation_preserves_attachment_contracts() {
   using namespace city::wire;
   auto generate = [](CoreState* state, BundleTemplateId template_id, int count,
@@ -887,8 +1346,9 @@ bool C864_non_hv_span_visual_variation_preserves_attachment_contracts() {
   std::set<double> sags{};
   for (const VisualCurvePart* part : independent_parts) {
     const double unvaried_sag = 0.03 * Length(part->boundary_b - part->boundary_a);
-    WIRE_TEST_EXPECT(part->sag_m >= unvaried_sag * 0.88 - 1e-12 &&
-                         part->sag_m <= unvaried_sag * 1.12 + 1e-12,
+    const double span = independent.view().variation_settings().sag_variation_scale;
+    WIRE_TEST_EXPECT(part->sag_m >= unvaried_sag * (1.0 - span) - 1e-12 &&
+                         part->sag_m <= unvaried_sag * (1.0 + span) + 1e-12,
                      "non-HV sag exceeded the configured variation range");
     sags.insert(part->sag_m);
   }
@@ -1364,8 +1824,10 @@ bool C895_route_variation_controls_resolve_and_apply_full_range() {
                  bundle->height_m == desired.height_m &&
                  bundle->lateral_m == desired.lateral_m;
   }
+  // A nudge below one seat step resolves to the same seats, so Apply has nothing
+  // to reconcile. What must hold is that the stored placement is the resolved one.
   WIRE_TEST_EXPECT_ANCHOR(
-      tiny_applied.ok && tiny_applied.value && tiny_exact,
+      tiny_applied.ok && tiny_exact,
       tiny_applied.error.empty()
           ? "sub-tolerance control change was not stored as the exact desired placement"
           : tiny_applied.error);

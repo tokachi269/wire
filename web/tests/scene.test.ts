@@ -303,7 +303,7 @@ describe("backbone pick payload", () => {
 });
 
 describe("scene part reuse", () => {
-  it("rebuilds only the part whose stable key version changed", () => {
+  it("rebuilds only the part the core redrew", () => {
     const patternSpy = vi.spyOn(wirePatternAssetCache, "asset").mockReturnValue({
       points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)),
       minX: 0, maxX: 4, sourceLength: 4
@@ -334,7 +334,8 @@ describe("scene part reuse", () => {
         laneIndex: 0,
         runId: 1,
         sampleCount: 2,
-        resolvedHelixRadius: 0
+        resolvedHelixRadius: 0,
+        fittingCount: 0
       },
       samples: new Float64Array([0, 0, 0, 10, 0, 0])
     }, {
@@ -355,13 +356,14 @@ describe("scene part reuse", () => {
         laneIndex: 0,
         runId: 2,
         sampleCount: 2,
-        resolvedHelixRadius: 0
+        resolvedHelixRadius: 0,
+        fittingCount: 0
       },
       samples: new Float64Array([0, 1, 0, 10, 1, 0])
     }];
 
     expect(scene.syncContent(snapshot)).toBe(true);
-    expect(scene.contentSyncStats).toEqual({
+    expect(scene.contentSyncStats).toMatchObject({
       total: 2, reused: 0, rebuilt: 2, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
@@ -369,17 +371,20 @@ describe("scene part reuse", () => {
     const second = scene.partMeshes.get("edge:2:lane:0").mesh;
     snapshot.logs.push("unrelated store update");
     expect(scene.syncContent(snapshot)).toBe(false);
-    expect(scene.contentSyncStats).toEqual({
+    expect(scene.contentSyncStats).toMatchObject({
       total: 2, reused: 2, rebuilt: 0, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
     expect(scene.partMeshes.get("edge:1:lane:0").mesh).toBe(first);
 
     const firstGeometry = first.geometry;
-    snapshot.parts[0].info.sourceVersion = "11";
-    snapshot.parts[0].samples = new Float64Array([0, 2, 0, 10, 2, 0]);
+    // A redrawn part comes back as a new object; the rest keep theirs.
+    snapshot.parts[0] = {
+      info: { ...snapshot.parts[0].info, sourceVersion: "11" },
+      samples: new Float64Array([0, 2, 0, 10, 2, 0])
+    };
     expect(scene.syncContent(snapshot)).toBe(true);
-    expect(scene.contentSyncStats).toEqual({
+    expect(scene.contentSyncStats).toMatchObject({
       total: 2, reused: 1, rebuilt: 1, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
@@ -391,7 +396,10 @@ describe("scene part reuse", () => {
     first.geometry.boundingBox!.getCenter(center);
     expect(center.y).toBeCloseTo(2, 2);
 
-    snapshot.parts[0].samples = new Float64Array([0, 3, 0, 10, 3, 0]);
+    snapshot.parts[0] = {
+      info: snapshot.parts[0].info,
+      samples: new Float64Array([0, 3, 0, 10, 3, 0])
+    };
     expect(scene.syncContent(snapshot)).toBe(true);
     expect(scene.partMeshes.get("edge:1:lane:0").mesh).toBe(first);
     first.geometry.computeBoundingBox();
@@ -400,7 +408,7 @@ describe("scene part reuse", () => {
 
     snapshot.parts.splice(1, 1);
     expect(scene.syncContent(snapshot)).toBe(true);
-    expect(scene.contentSyncStats).toEqual({
+    expect(scene.contentSyncStats).toMatchObject({
       total: 1, reused: 1, rebuilt: 0, removed: 1,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
@@ -438,7 +446,8 @@ describe("scene part reuse", () => {
         laneIndex: 0,
         runId: 1,
         sampleCount: 2,
-        resolvedHelixRadius: 0
+        resolvedHelixRadius: 0,
+        fittingCount: 0
       },
       samples: new Float64Array([0, y, 0, 10, y, 0])
     });
@@ -457,7 +466,10 @@ describe("scene part reuse", () => {
     expect(supportA.color.getHex()).toBe(mainMaterial.color.getHex());
     expect(supportB.color.getHex()).not.toBe(supportA.color.getHex());
 
-    snapshot.parts[1].info.sourceVersion = "2";
+    snapshot.parts[1] = {
+      info: { ...snapshot.parts[1].info, sourceVersion: "2" },
+      samples: snapshot.parts[1].samples
+    };
     expect(scene.syncContent(snapshot)).toBe(true);
     const rebuiltSupportA = scene.partMeshes.get("support-a").mesh.material as THREE.MeshStandardMaterial;
     expect(rebuiltSupportA).not.toBe(supportB);
@@ -488,13 +500,11 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
   return {
     assemblies: [{
       id: 9901,
-      version: 1,
       parts: [{ partId: 1, modelKey: "pole_body", descriptorName: "pole", descriptorVersion: 1,
         fitMode: 1, localTransform: identityTransform(), sockets: [] }],
       wireSocket: null
     }, {
       id: 9902,
-      version: 1,
       parts: [{
         partId: 1, modelKey: "hv_crossarm", descriptorName: "crossarm", descriptorVersion: 1,
         fitMode: 0, localTransform: identityTransform(),
@@ -505,7 +515,6 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
       endpointMountSocket: { partId: 1, socketName: "endpoint_mount" }
     }, {
       id: 9903,
-      version: 1,
       parts: [{
         partId: 1, modelKey: "hv_insulator", descriptorName: "insulator", descriptorVersion: 1,
         fitMode: 0, localTransform: identityTransform(),
@@ -694,21 +703,28 @@ describe("scene model reuse", () => {
     expect(scene.syncContent(snapshot)).toBe(true);
     expect(scene.content.children).toHaveLength(1);
     expect(scene.content.children[0]).toBeInstanceOf(THREE.InstancedMesh);
-    expect(scene.modelBatches.get("pole_body")!.capacity).toBe(2);
-    expect(scene.contentSyncStats).toEqual({
+    expect(scene.modelBatches.get("pole_body")!.used).toBe(2);
+    expect((scene.content.children[0] as THREE.InstancedMesh).count).toBe(2);
+    expect(scene.contentSyncStats).toMatchObject({
       total: 0, reused: 0, rebuilt: 0, removed: 0,
       modelTotal: 2, modelReused: 0, modelUpdated: 0, modelRebuilt: 2, modelRemoved: 0
     });
 
     expect(scene.syncContent(snapshot)).toBe(false);
-    expect(scene.contentSyncStats).toEqual({
+    expect(scene.contentSyncStats).toMatchObject({
       total: 0, reused: 0, rebuilt: 0, removed: 0,
       modelTotal: 2, modelReused: 2, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
     (modelAssetCache as any).loaded.delete("poleBody");
   });
 
-  it("keeps unfinished pole decorations out of viewer content", () => {
+  it("draws pole decoration drop wires and keeps the retired proxies out", () => {
+    const patternSpy = vi.spyOn(wirePatternAssetCache, "asset").mockReturnValue({
+      points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)),
+      minX: 0,
+      maxX: 4,
+      sourceLength: 4
+    });
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
     scene.partMeshes = new Map();
@@ -735,7 +751,8 @@ describe("scene model reuse", () => {
         laneIndex: 0,
         runId: 1,
         sampleCount: 2,
-        resolvedHelixRadius: 0
+        resolvedHelixRadius: 0,
+        fittingCount: 0
       },
       samples: new Float64Array([0, 0, 0, 1, 0, 0])
     }];
@@ -754,15 +771,135 @@ describe("scene model reuse", () => {
       scaleZ: 0.8
     }];
 
-    expect(scene.syncContent(snapshot)).toBe(false);
+    expect(scene.syncContent(snapshot)).toBe(true);
+    expect(scene.partMeshes.size).toBe(1);
+    expect(scene.content.children).toHaveLength(1);
     expect(scene.pendingModelKeys.size).toBe(0);
-    expect(scene.partMeshes.size).toBe(0);
     expect(scene.modelObjects.size).toBe(0);
     expect(scene.modelBatches.size).toBe(0);
-    expect(scene.content.children).toHaveLength(0);
-    expect(scene.contentSyncStats).toEqual({
-      total: 0, reused: 0, rebuilt: 0, removed: 0,
+    expect(scene.contentSyncStats).toMatchObject({
+      total: 1, reused: 0, rebuilt: 1, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
+    patternSpy.mockRestore();
+  });
+
+  it("says the scene changed when wires are redrawn and the poles stand still", async () => {
+    const bridge = await WireBridge.create();
+    const generated = bridge.generate(
+      new Float64Array([0, 0, 0, 12, 0, 0]),
+      defaultHvPlacement(),
+      0,
+      1,
+      0,
+      0,
+      []
+    );
+    expect(generated.ok, generated.error).toBe(true);
+
+    const before = bridge.scene();
+    const settings = bridge.geometrySettings();
+    const applied = bridge.updateGeometrySettings({
+      ...settings,
+      curveSamples: settings.curveSamples + 6
+    });
+    expect(applied.ok, applied.error).toBe(true);
+    const after = bridge.scene();
+
+    expect(after.parts).toBe(before.parts);
+    expect(after.poles).toBe(before.poles);
+    expect(after.sceneRevision).not.toBe(before.sceneRevision);
+  });
+
+  it("redraws a reused pole when the support render option is toggled", () => {
+    const pole: PoleInfo = {
+      id: "pole-9",
+      poleTypeId: 1,
+      height: 9,
+      positionX: 0,
+      positionY: 0,
+      positionZ: 0,
+      rotationX: 0,
+      rotationY: 0,
+      rotationZ: 0,
+      scaleX: 1,
+      scaleY: 1,
+      scaleZ: 1
+    };
+    const scene = Object.create(WireScene.prototype) as any;
+    scene.content = new THREE.Group();
+    scene.partMeshes = new Map();
+    scene.modelObjects = new Map();
+    scene.modelBatches = new Map();
+    scene.pendingModelKeys = new Set();
+    scene.poleMeshes = new Map();
+    const snapshot = createViewerSnapshot();
+    snapshot.poles = [pole];
+    snapshot.solidSupportRender = true;
+
+    expect(scene.syncContent(snapshot)).toBe(true);
+    const solid = scene.poleMeshes.get("pole-9").object as THREE.Mesh;
+    expect((solid.material as THREE.MeshStandardMaterial).wireframe).toBe(false);
+
+    // The same pole object comes back: only the option changed.
+    snapshot.solidSupportRender = false;
+    expect(scene.syncContent(snapshot)).toBe(true);
+    const wire = scene.poleMeshes.get("pole-9").object as THREE.Mesh;
+    expect((wire.material as THREE.MeshStandardMaterial).wireframe).toBe(true);
+  });
+
+  it("clears the old batch when an instance moves to another model", () => {
+    const asset = (kind: string, modelKey: string) => {
+      const source = new THREE.Group();
+      source.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()));
+      (modelAssetCache as any).loaded.set(kind, {
+        kind,
+        modelKey,
+        source,
+        bounds: new THREE.Box3(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5)),
+        size: new THREE.Vector3(1, 1, 1),
+        mountAnchor: new THREE.Vector3(),
+        descriptorVersion: 1,
+        adapter: { modelKey, url: "test", mountRule: "center" }
+      });
+    };
+    asset("poleBody", "pole_body");
+    asset("strainBead", "strain_bead");
+
+    const scene = Object.create(WireScene.prototype) as any;
+    scene.content = new THREE.Group();
+    scene.partMeshes = new Map();
+    scene.modelObjects = new Map();
+    scene.modelBatches = new Map();
+    scene.pendingModelKeys = new Set();
+    scene.poleMeshes = new Map();
+    const model = (stableKey: string, modelKey: string, x: number) => ({
+      stableKey,
+      modelKey,
+      contentVersion: "1",
+      positionX: x,
+      positionY: 0,
+      positionZ: 0,
+      rotationX: 0,
+      rotationY: 0,
+      rotationZ: 0,
+      scaleX: 1,
+      scaleY: 1,
+      scaleZ: 1
+    });
+    const snapshot = createViewerSnapshot();
+    snapshot.models = [model("fit:1", "pole_body", 1), model("fit:2", "pole_body", 2)];
+    expect(scene.syncContent(snapshot)).toBe(true);
+    expect(scene.modelBatches.get("pole_body")!.used).toBe(2);
+
+    // The same fitting now draws another model: its old slot has to go.
+    snapshot.models = [model("fit:1", "strain_bead", 1), model("fit:2", "pole_body", 2)];
+    expect(scene.syncContent(snapshot)).toBe(true);
+    expect(scene.modelBatches.get("pole_body")!.slots.has("fit:1")).toBe(false);
+    expect(scene.modelBatches.get("pole_body")!.slots.has("fit:2")).toBe(true);
+    expect(scene.modelBatches.get("strain_bead")!.slots.has("fit:1")).toBe(true);
+
+    (modelAssetCache as any).loaded.delete("poleBody");
+    (modelAssetCache as any).loaded.delete("strainBead");
   });
 });

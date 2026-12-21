@@ -30,6 +30,7 @@ BackboneSpec
 | 操作×状態、接続・表現、post-edit lifecycle | [`backbone_operation_semantics.md`](backbone_operation_semantics.md) |
 | 対応する操作と失敗時の責務 | [`supported_operations.md`](supported_operations.md) |
 | model descriptor、model assembly、socket、座標規約、asset adapterの境界 | [`models.md`](models.md) |
+| 本線と機器の接続、線に追従する金具、空中分岐の検討 | [設計方針](models.md#電線と機材の接続ディテール)・[M01での比較と残る問題](../status.md#m01の取り出し位置の比較) |
 | cable curve、visual parts、span visual assembly、render materialization | [`cable_visual.md`](cable_visual.md) |
 | Wire固有のテスト群、fixture、coverage、設計上の検査 | [`testing.md`](testing.md) |
 

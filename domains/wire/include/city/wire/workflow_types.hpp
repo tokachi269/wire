@@ -88,6 +88,8 @@ enum class ModelFitMode : std::uint8_t {
   kPoleRadial = 2,
   // Place the part root on the pole surface toward the endpoint fixture root.
   kPoleSurface = 3,
+  // Local Z is authored for one metre of visible pole height.
+  kUnitPoleHeight = 4,
 };
 
 struct ModelAssemblySocket {
@@ -141,7 +143,6 @@ struct ModelAssemblyTemplate {
   // Optional row-fixture point from which endpoint fixtures inherit position.
   // Rotation remains owned by the Port PoleFrame/layout yaw.
   std::optional<AssemblySocketRef> endpoint_mount_socket{};
-  std::uint64_t version = 1;
 
   bool operator==(const ModelAssemblyTemplate&) const = default;
 };
@@ -183,6 +184,7 @@ struct CableTemplate {
   double default_grouped_support_fanout_spacing_m = 0.2;
   double bend_stiffness = 1.0;
   double min_bend_radius_m = 0.2;
+  double connection_slack_m = 0.08;
   CableMaterialStyleKind material_style = CableMaterialStyleKind::kGeneric;
   std::uint32_t color_rgba = 0xFFFFFFFFu;
   double sag_factor = 0.03;
@@ -265,6 +267,22 @@ struct BundleTemplate {
   int support_wire_pole_band_id = 0;
   ModelAssemblyTemplateId row_fixture_assembly_id = kInvalidModelAssemblyTemplateId;
   ModelAssemblyTemplateId endpoint_fixture_assembly_id = kInvalidModelAssemblyTemplateId;
+  ModelAssemblyTemplateId tap_assembly_id = kInvalidModelAssemblyTemplateId;
+  ModelAssemblyTemplateId outlet_binding_assembly_id = kInvalidModelAssemblyTemplateId;
+  ModelAssemblyTemplateId inline_assembly_id = kInvalidModelAssemblyTemplateId;
+  ModelAssemblyTemplateId support_branch_assembly_id = kInvalidModelAssemblyTemplateId;
+  // Where the inline fitting sits on the displayed line. Zero min span: none placed.
+  double inline_min_span_m = 0.0;
+  // How far from the pole the fitting sits. For one that belongs to the pole it
+  // serves and must stay beside it however long the span runs.
+  double inline_distance_m = 0.0;
+  // Where along the span the fitting sits, as a fraction of it, for one that
+  // belongs to the span rather than to either pole. Used when no distance is
+  // set.
+  double inline_fraction = 0.0;
+  // A takeoff this close to the fitting's seat takes the seat instead.
+  double inline_clearance_m = 0.0;
+  double tap_inset_m = 0.30;
   SpanVisualAssemblyTemplate span_visual_assembly{};
   std::vector<CablePopulationRule> population_rules{};
   std::uint64_t version = 1;

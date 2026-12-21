@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { materializeFixedWiring } from "./fixedWiring";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
 import type {
@@ -13,196 +14,208 @@ import communicationClampLongUrl from "../assets/communication_clamp_long_1.glb?
 import crossarmHvUrl from "../assets/crossarm_hv_1p7m.glb?url";
 import hvInsulatorUrl from "../assets/hv_phase_1_disc_3.glb?url";
 import poleBodyUrl from "../assets/pole_body_tapered_12m_visible10m.glb?url";
+import beadUrl from "../assets/strain_bead.glb?url";
+import spliceUrl from "../assets/optical_splice.glb?url";
+import peakUrl from "../assets/ground_peak.glb?url";
+import messengerBranchUrl from "../assets/messenger_branch.glb?url";
+import branchConnectorUrl from "../assets/branch_connector.glb?url";
+import outletBindingUrl from "../assets/outlet_binding.glb?url";
+import poleFittingsUrl from "../assets/pole_fittings.glb?url";
 
-export type ModelAssetKind =
-  | "belt"
-  | "communicationClamp"
-  | "communicationClampLong"
-  | "crossarmHv"
-  | "hvInsulator"
-  | "poleBody"
-  | "nonHvSupportRowProxy"
-  | "poleDecorationX"
-  | "poleTransformer20kvaProxy"
-  | "transformerIntermediateInsulatorProxy"
-  | "transformerSupportBracketProxy"
-  | "pc6CutoutProxy"
-  | "tma13CutoutMountProxy"
-  | "arresterGlB6gProxy"
-  | "hvTriplexTermination60Proxy"
-  | "aerialOpticalClosureRca3aoProxy";
-
-export type ModelKey =
-  | "pole_belt"
-  | "communication_clamp"
-  | "communication_clamp_long"
-  | "hv_crossarm"
-  | "hv_insulator"
-  | "pole_body"
-  | "non_hv_support_row_proxy"
-  | "pole_decoration_x"
-  | "pole_transformer_20kva_proxy"
-  | "transformer_intermediate_insulator_proxy"
-  | "transformer_support_bracket_proxy"
-  | "pc6_cutout_proxy"
-  | "tma13_cutout_mount_proxy"
-  | "arrester_gl_b6g_proxy"
-  | "hv_triplex_termination_60_proxy"
-  | "aerial_optical_closure_rca3ao_proxy";
-
-type MountRule = "center" | "bottom" | "pole-ground";
+type MountRule = "center" | "bottom" | "origin" | "pole-ground";
 
 export interface ModelAssetAdapter {
-  modelKey: ModelKey;
+  modelKey: string;
   url: string;
   mountRule: MountRule;
+  rootNode?: string;
   visibleLengthM?: number;
   radialReferenceM?: number;
   radialTopM?: number;
-  adapterVersion: number;
 }
 
 export interface LoadedModelAsset {
   kind: ModelAssetKind;
-  modelKey: ModelKey;
+  modelKey: string;
   source: THREE.Group;
   bounds: THREE.Box3;
   size: THREE.Vector3;
   mountAnchor: THREE.Vector3;
   radialReferenceM: number | null;
   radialTopM: number | null;
+  sockets: ModelSocketInput[];
   descriptorVersion: number;
   adapter: ModelAssetAdapter;
 }
 
+export type LoadedModelAssets = Readonly<Record<ModelAssetKind, LoadedModelAsset>>;
+
 type SceneLoader = (url: string) => Promise<THREE.Group>;
 
-const polePrimitive = {
+export const polePrimitive = {
   totalLengthM: 12.0,
   visibleHeightM: 10.0,
   topDiameterM: 0.190,
   taperRatio: 75.0
 } as const;
-const poleRadiusAtDistanceFromTop = (distanceM: number): number =>
+export const poleRadiusAtDistanceFromTop = (distanceM: number): number =>
   (polePrimitive.topDiameterM + distanceM / polePrimitive.taperRatio) * 0.5;
 
-const adapters: Record<ModelAssetKind, ModelAssetAdapter> = {
+// Core placement height of the rigid pattern; child transforms live in Blender.
+const TRANSFORMER_MOUNT_HEIGHT_M = 7.17;
+
+export const modelAssetAdapters = {
+  strainBead: { modelKey: "strain_bead", url: beadUrl, mountRule: "origin" },
+  opticalSplice: { modelKey: "optical_splice", url: spliceUrl, mountRule: "origin" },
+  groundPeak: { modelKey: "ground_peak", url: peakUrl, mountRule: "origin" },
   belt: {
     modelKey: "pole_belt",
     url: beltUrl,
     mountRule: "center",
     // The authored lower-end radius is only the radial reference; the belt is
     // anchored at its own center and scaled to the actual placement height.
-    radialReferenceM: poleRadiusAtDistanceFromTop(polePrimitive.totalLengthM),
-    adapterVersion: 5
+    radialReferenceM: poleRadiusAtDistanceFromTop(polePrimitive.totalLengthM)
   },
   communicationClamp: {
     modelKey: "communication_clamp",
     url: communicationClampUrl,
-    mountRule: "center",
-    adapterVersion: 2
+    mountRule: "center"
   },
   communicationClampLong: {
     modelKey: "communication_clamp_long",
     url: communicationClampLongUrl,
-    mountRule: "center",
-    adapterVersion: 2
+    mountRule: "center"
   },
   crossarmHv: {
     modelKey: "hv_crossarm",
     url: crossarmHvUrl,
-    mountRule: "center",
-    adapterVersion: 2
+    mountRule: "center"
   },
   hvInsulator: {
     modelKey: "hv_insulator",
     url: hvInsulatorUrl,
-    mountRule: "bottom",
-    adapterVersion: 2
+    mountRule: "bottom"
   },
   poleBody: {
     modelKey: "pole_body",
     url: poleBodyUrl,
     mountRule: "pole-ground",
-    // tools/create_japan_distribution_pole_primitive.py POLE settings.
+    // tools/blender/create_japan_distribution_pole_primitive.py POLE settings.
     visibleLengthM: polePrimitive.visibleHeightM,
     radialReferenceM: poleRadiusAtDistanceFromTop(polePrimitive.visibleHeightM),
-    radialTopM: poleRadiusAtDistanceFromTop(0.0),
-    adapterVersion: 5
+    radialTopM: poleRadiusAtDistanceFromTop(0.0)
+  },
+  messengerBranch: { modelKey: "messenger_branch", url: messengerBranchUrl, mountRule: "origin" },
+  branchConnector: { modelKey: "branch_connector", url: branchConnectorUrl, mountRule: "origin" },
+  outletBinding: { modelKey: "outlet_binding", url: outletBindingUrl, mountRule: "origin" },
+  poleTransformerM01: {
+    modelKey: "pole_transformer_m_01",
+    url: poleFittingsUrl,
+    rootNode: "transformer_m_01_ROOT",
+    mountRule: "origin"
+  },
+  leadSupportH01: {
+    modelKey: "lead_support_h_01",
+    url: poleFittingsUrl,
+    rootNode: "lead_support_h_01_ROOT",
+    mountRule: "origin"
   },
   nonHvSupportRowProxy: {
     modelKey: "non_hv_support_row_proxy",
     url: "primitive:non_hv_support_row_proxy",
-    mountRule: "center",
-    adapterVersion: 1
-  },
-  poleDecorationX: {
-    modelKey: "pole_decoration_x",
-    url: "primitive:pole_decoration_x",
-    mountRule: "center",
-    adapterVersion: 1
+    mountRule: "center"
   },
   poleTransformer20kvaProxy: {
     modelKey: "pole_transformer_20kva_proxy",
     url: "primitive:pole_transformer_20kva_proxy",
-    mountRule: "center",
-    adapterVersion: 1
+    mountRule: "center"
   },
   transformerIntermediateInsulatorProxy: {
     modelKey: "transformer_intermediate_insulator_proxy",
     url: "primitive:transformer_intermediate_insulator_proxy",
-    mountRule: "center",
-    adapterVersion: 1
+    mountRule: "center"
   },
   transformerSupportBracketProxy: {
     modelKey: "transformer_support_bracket_proxy",
     url: "primitive:transformer_support_bracket_proxy",
-    mountRule: "center",
-    adapterVersion: 1
+    mountRule: "center"
   },
   pc6CutoutProxy: {
     modelKey: "pc6_cutout_proxy",
     url: "primitive:pc6_cutout_proxy",
-    mountRule: "center",
-    adapterVersion: 1
+    mountRule: "center"
   },
   tma13CutoutMountProxy: {
     modelKey: "tma13_cutout_mount_proxy",
     url: "primitive:tma13_cutout_mount_proxy",
-    mountRule: "center",
-    adapterVersion: 1
+    mountRule: "center"
   },
   arresterGlB6gProxy: {
     modelKey: "arrester_gl_b6g_proxy",
     url: "primitive:arrester_gl_b6g_proxy",
-    mountRule: "center",
-    adapterVersion: 1
+    mountRule: "center"
   },
   hvTriplexTermination60Proxy: {
     modelKey: "hv_triplex_termination_60_proxy",
     url: "primitive:hv_triplex_termination_60_proxy",
-    mountRule: "center",
-    adapterVersion: 1
+    mountRule: "center"
   },
   aerialOpticalClosureRca3aoProxy: {
     modelKey: "aerial_optical_closure_rca3ao_proxy",
     url: "primitive:aerial_optical_closure_rca3ao_proxy",
-    mountRule: "center",
-    adapterVersion: 1
+    mountRule: "center"
   }
-};
+} as const satisfies Record<string, ModelAssetAdapter>;
+
+// The table is the whole registration: a new asset is one entry, and both
+// names follow from it, so it cannot be registered by halves.
+export type ModelAssetKind = keyof typeof modelAssetAdapters;
+export type ModelKey = (typeof modelAssetAdapters)[ModelAssetKind]["modelKey"];
 
 const kindByModelKey = new Map<ModelKey, ModelAssetKind>(
-  Object.entries(adapters).map(([kind, adapter]) => [adapter.modelKey, kind as ModelAssetKind])
+  Object.entries(modelAssetAdapters).map(([kind, adapter]) => [adapter.modelKey, kind as ModelAssetKind])
 );
 
 function mountAnchor(bounds: THREE.Box3, size: THREE.Vector3, rule: MountRule): THREE.Vector3 {
   const center = bounds.getCenter(new THREE.Vector3());
   if (rule === "center") return center;
+  if (rule === "origin") return new THREE.Vector3(0, 0, 0);
   if (rule === "bottom") return new THREE.Vector3(center.x, bounds.min.y, center.z);
   const buriedRatio =
     (polePrimitive.totalLengthM - polePrimitive.visibleHeightM) / polePrimitive.totalLengthM;
   return new THREE.Vector3(0, bounds.min.y + size.y * buriedRatio, 0);
+}
+
+// The authored Empty's local +X is the direction the external wire leaves.
+// connect_ is where a wire enters or leaves the pattern; lead_ is a point a
+// wire is carried through on its way elsewhere. Parts and the pattern root may
+// share either prefix, so only a marker without geometry counts.
+const SOCKET_PREFIXES = ["connect_", "lead_", "bend_connect_", "route_"] as const;
+
+function extractSockets(source: THREE.Group): ModelSocketInput[] {
+  const out: ModelSocketInput[] = [];
+  source.updateMatrixWorld(true);
+  const rotation = new THREE.Matrix4();
+  const position = new THREE.Vector3();
+  const direction = new THREE.Vector3();
+  // source is unparented here, so its matrixWorld is the part-local frame: the
+  // marker's matrixWorld already carries the Y-up to Z-up turn source applies.
+  source.traverse((node) => {
+    const name = node.userData.wire_socket ?? node.name;
+    if (typeof name !== "string") throw new Error("wire_socket must be a socket name");
+    if (!SOCKET_PREFIXES.some((prefix) => name.startsWith(prefix)) &&
+        name !== "peak_tip" && name !== "line_in" && name !== "line_out" && name !== "drop") return;
+    if ((node as THREE.Mesh).isMesh || name.endsWith("_ROOT")) return;
+    if (out.some((socket) => socket.name === name)) throw new Error(`Duplicate model socket: ${name}`);
+    position.setFromMatrixPosition(node.matrixWorld);
+    direction.set(1, 0, 0).applyMatrix4(rotation.extractRotation(node.matrixWorld)).normalize();
+    out.push({
+      name,
+      positionX: position.x, positionY: position.y, positionZ: position.z,
+      directionX: direction.x, directionY: direction.y, directionZ: direction.z
+    });
+  });
+  return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 function descriptorVersion(
@@ -211,12 +224,12 @@ function descriptorVersion(
   anchor: THREE.Vector3,
   radialReferenceM: number | null,
   radialTopM: number | null,
+  sockets: ModelSocketInput[],
   adapter: ModelAssetAdapter
 ): number {
   let hash = 2166136261;
   const versionParts: Array<string | number> = [
     kind,
-    adapter.adapterVersion,
     bounds.min.x,
     bounds.min.y,
     bounds.min.z,
@@ -227,6 +240,13 @@ function descriptorVersion(
     anchor.y,
     anchor.z
   ];
+  for (const socket of sockets) {
+    versionParts.push(
+      socket.name,
+      socket.positionX, socket.positionY, socket.positionZ,
+      socket.directionX, socket.directionY, socket.directionZ
+    );
+  }
   if (radialReferenceM !== null) versionParts.push(radialReferenceM);
   if (radialTopM !== null) versionParts.push(radialTopM);
   if (adapter.visibleLengthM !== undefined) versionParts.push(adapter.visibleLengthM);
@@ -296,25 +316,6 @@ function makeNonHvSupportRowProxy(): THREE.Group {
   return group;
 }
 
-function makePoleDecorationX(): THREE.Group {
-  const group = new THREE.Group();
-  const zinc = 0x969d9f;
-  const porcelain = 0xd9d8cf;
-  const tank = 0x8f9698;
-  addMesh(group, new THREE.BoxGeometry(0.700, 0.040, 0.045), zinc, [-0.34, 0, -0.05], [0, 0, 0], 0.35);
-  addMesh(group, new THREE.BoxGeometry(0.045, 0.260, 0.035), zinc, [-0.16, -0.110, -0.070], [0, 0, 0], 0.35);
-  addMesh(group, new THREE.BoxGeometry(0.045, 0.260, 0.035), zinc, [-0.52, -0.110, -0.070], [0, 0, 0], 0.35);
-  addMesh(group, new THREE.CylinderGeometry(0.200, 0.200, 0.550, 12), tank, [0.08, 0, 0], [Math.PI / 2, 0, 0]);
-  addMesh(group, new THREE.CylinderGeometry(0.215, 0.215, 0.030, 12), 0xa8adb0, [0.08, 0, 0.290], [Math.PI / 2, 0, 0], 0.22);
-  addMesh(group, new THREE.CylinderGeometry(0.215, 0.215, 0.030, 12), 0x777f82, [0.08, 0, -0.290], [Math.PI / 2, 0, 0], 0.22);
-  for (const y of [-0.18, 0.18]) {
-    addMesh(group, new THREE.CylinderGeometry(0.045, 0.045, 0.220, 8), porcelain, [-0.46, y, 0.38], [0, 0, Math.PI / 2]);
-    addMesh(group, new THREE.CylinderGeometry(0.012, 0.012, 0.080, 8), zinc, [-0.60, y, 0.38], [0, 0, Math.PI / 2], 0.48);
-    addMesh(group, new THREE.CylinderGeometry(0.012, 0.012, 0.080, 8), zinc, [-0.32, y, 0.38], [0, 0, Math.PI / 2], 0.48);
-  }
-  return group;
-}
-
 function makePc6CutoutProxy(): THREE.Group {
   const group = new THREE.Group();
   const porcelain = 0xd9d8cf;
@@ -378,7 +379,6 @@ export class ModelAssetCache {
   private readonly loads = new Map<ModelAssetKind, number>();
 
   constructor(private readonly loadScene: SceneLoader = loadGltfScene) {
-    this.registerPrimitiveSource("poleDecorationX", makePoleDecorationX());
     this.registerPrimitiveSource("nonHvSupportRowProxy", makeNonHvSupportRowProxy());
     this.registerPrimitiveSource("poleTransformer20kvaProxy", makePoleTransformer20kvaProxy());
     this.registerPrimitiveSource("transformerIntermediateInsulatorProxy", makeTransformerIntermediateInsulatorProxy());
@@ -391,7 +391,7 @@ export class ModelAssetCache {
   }
 
   private registerPrimitiveSource(kind: ModelAssetKind, source: THREE.Group): void {
-    const adapter = adapters[kind];
+    const adapter: ModelAssetAdapter = modelAssetAdapters[kind];
     source.updateMatrixWorld(true);
     const bounds = new THREE.Box3().setFromObject(source, true);
     const size = bounds.getSize(new THREE.Vector3());
@@ -407,7 +407,8 @@ export class ModelAssetCache {
       mountAnchor: anchor,
       radialReferenceM: null,
       radialTopM: null,
-      descriptorVersion: descriptorVersion(kind, bounds, anchor, null, null, adapter),
+      sockets: [],
+      descriptorVersion: descriptorVersion(kind, bounds, anchor, null, null, [], adapter),
       adapter
     };
     this.loaded.set(kind, asset);
@@ -418,9 +419,26 @@ export class ModelAssetCache {
     if (loaded !== undefined) return Promise.resolve(loaded);
     const cached = this.promises.get(kind);
     if (cached !== undefined) return cached;
-    const adapter = adapters[kind];
+    const adapter: ModelAssetAdapter = modelAssetAdapters[kind];
     this.loads.set(kind, (this.loads.get(kind) ?? 0) + 1);
-    const pending = this.loadScene(adapter.url).then((rawSource) => {
+    const pending = this.loadScene(adapter.url).then((scene) => {
+      let rawSource: THREE.Group;
+      if (adapter.rootNode !== undefined) {
+        const roots: THREE.Object3D[] = [];
+        scene.traverse((node) => { if (node.name === adapter.rootNode) roots.push(node); });
+        if (roots.length !== 1) throw new Error(`GLB requires one pattern root: ${adapter.rootNode}`);
+        // Root TRS belongs to the side-by-side display in Blender. Descendant
+        // transforms remain untouched and are shared by meshes and sockets.
+        const root = roots[0].clone(true);
+        root.position.set(0, 0, 0);
+        root.quaternion.identity();
+        root.scale.set(1, 1, 1);
+        rawSource = new THREE.Group();
+        rawSource.add(root);
+      } else {
+        rawSource = scene.clone(true);
+      }
+      materializeFixedWiring(rawSource);
       rawSource.updateMatrixWorld(true);
       const bounds = new THREE.Box3().setFromObject(rawSource, true);
       if (bounds.isEmpty()) throw new Error(`GLB has no visible bounds: ${kind}`);
@@ -436,6 +454,7 @@ export class ModelAssetCache {
       source.rotation.x = Math.PI / 2;
       source.add(rawSource);
       source.updateMatrixWorld(true);
+      const sockets = extractSockets(source);
 
       const asset: LoadedModelAsset = {
         kind,
@@ -446,8 +465,9 @@ export class ModelAssetCache {
         mountAnchor: anchor,
         radialReferenceM,
         radialTopM,
+        sockets,
         descriptorVersion: descriptorVersion(
-          kind, bounds, anchor, radialReferenceM, radialTopM, adapter
+          kind, bounds, anchor, radialReferenceM, radialTopM, sockets, adapter
         ),
         adapter
       };
@@ -522,8 +542,10 @@ function insertionFixture(asset: LoadedModelAsset): {
   const transform = identityTransform();
   transform.positionY = length * 0.5;
   transform.rotationZ = 180;
-  const socketInsetRatio = asset.kind === "communicationClampLong" ? 0.5 : 0;
-  const socketLocalY = -length * (0.5 - socketInsetRatio);
+  // The clamp reaches from the pole out to its seat, so the cable it holds is
+  // at its far end. Deriving the socket from the near end put the cable back
+  // against the shaft, inside it once the clamp was longer than the radius.
+  const socketLocalY = length * 0.5;
   const socketLocalZ = 0;
   return {
     transform,
@@ -540,14 +562,16 @@ function insertionFixture(asset: LoadedModelAsset): {
 }
 
 export function buildDefaultModelBootstrap(
-  pole: LoadedModelAsset,
-  crossarm: LoadedModelAsset,
-  belt: LoadedModelAsset,
-  insulator: LoadedModelAsset,
-  communicationClamp: LoadedModelAsset,
-  communicationClampLong: LoadedModelAsset,
-  poleDecoration: LoadedModelAsset
+  assets: LoadedModelAssets
 ): ModelAssemblyBootstrapInput {
+  const pole = assets.poleBody;
+  const crossarm = assets.crossarmHv;
+  const belt = assets.belt;
+  const insulator = assets.hvInsulator;
+  const communicationClamp = assets.communicationClamp;
+  const communicationClampLong = assets.communicationClampLong;
+  const transformer = assets.poleTransformerM01;
+  const leadSupport = assets.leadSupportH01;
   const poleVisibleLength = pole.adapter.visibleLengthM;
   if (poleVisibleLength === undefined || !Number.isFinite(poleVisibleLength) || poleVisibleLength <= 0) {
     throw new Error("Pole adapter requires a positive configured visible length");
@@ -559,10 +583,9 @@ export function buildDefaultModelBootstrap(
       poleGroundRadius <= 0 || poleTopRadius <= 0 || poleTopRadius > poleGroundRadius) {
     throw new Error("Pole adapter requires a valid measured radial profile");
   }
-  const distributionPoleTransform = identityTransform();
-  distributionPoleTransform.scaleZ = 10.0 / poleVisibleLength;
-  const communicationPoleTransform = identityTransform();
-  communicationPoleTransform.scaleZ = 11.35 / poleVisibleLength;
+  const unitPoleHeight = 4;
+  const poleTransform = identityTransform();
+  poleTransform.scaleZ = 1 / poleVisibleLength;
   const beltInnerRadius = belt.radialReferenceM;
   if (beltInnerRadius === null || !Number.isFinite(beltInnerRadius) || beltInnerRadius <= 0) {
     throw new Error("Belt adapter requires a positive measured inner radius");
@@ -597,73 +620,67 @@ export function buildDefaultModelBootstrap(
 
   const communicationInsertion = insertionFixture(communicationClamp);
   const lowVoltageInsertion = insertionFixture(communicationClampLong);
-  const decorationTransform = identityTransform();
-  decorationTransform.positionX = 0.62;
-  decorationTransform.positionY = 0.42;
-  decorationTransform.positionZ = 7.70;
-  const decorationSockets: ModelSocketInput[] = [
-    {
-      name: "connect_hv_0",
-      positionX: -0.60, positionY: -0.18, positionZ: 0.38,
-      directionX: -1, directionY: 0, directionZ: 0
-    },
-    {
-      name: "connect_hv_1",
-      positionX: -0.60, positionY: 0.18, positionZ: 0.38,
-      directionX: -1, directionY: 0, directionZ: 0
-    },
-    {
-      name: "connect_lv_0",
-      positionX: 0.16, positionY: -0.16, positionZ: -0.30,
-      directionX: 0, directionY: -1, directionZ: -0.2
-    },
-    {
-      name: "connect_lv_1",
-      positionX: 0.20, positionY: 0, positionZ: -0.32,
-      directionX: 0, directionY: -1, directionZ: -0.2
-    },
-    {
-      name: "connect_lv_2",
-      positionX: 0.16, positionY: 0.16, positionZ: -0.30,
-      directionX: 0, directionY: -1, directionZ: -0.2
-    }
-  ];
+  const transformerTransform = identityTransform();
+  transformerTransform.positionZ = TRANSFORMER_MOUNT_HEIGHT_M;
 
+  const peakTransform = identityTransform();
+  peakTransform.positionZ = 1;
+  // The peak GLB has its authored vertical size on the standard 12.35 m pole.
+  peakTransform.scaleZ = 1 / 12.35;
   const poleAssemblyId = 9201;
   const hvRowAssemblyId = 9202;
   const hvEndpointAssemblyId = 9203;
   const communicationEndpointAssemblyId = 9204;
-  const communicationPoleAssemblyId = 9205;
   const lowVoltageEndpointAssemblyId = 9206;
   const beltRowAssemblyId = 9207;
-  const poleDecorationAssemblyId = 9208;
+  const poleTransformerAssemblyId = 9208;
+  const tapAssemblyId = 9209;
+  const outletBindingAssemblyId = 9210;
+  const supportBranchAssemblyId = 9211;
   return {
     assemblies: [
+      { id: 9212, parts: [part(assets.strainBead, 1, 0, identityTransform(), assets.strainBead.sockets)], wireSocket: null },
+      { id: 9213, parts: [part(assets.opticalSplice, 1, 0, identityTransform(), assets.opticalSplice.sockets)], wireSocket: null },
+      {
+        id: supportBranchAssemblyId,
+        parts: [part(assets.messengerBranch, 1, 0, identityTransform(), assets.messengerBranch.sockets)],
+        wireSocket: { partId: 1, socketName: "drop" }
+      },
+      {
+        id: tapAssemblyId,
+        parts: [part(assets.branchConnector, 1, 0, identityTransform(), assets.branchConnector.sockets)],
+        wireSocket: { partId: 1, socketName: "drop" }
+      },
+      {
+        id: outletBindingAssemblyId,
+        parts: [part(assets.outletBinding, 1, 0, identityTransform(), assets.outletBinding.sockets)],
+        wireSocket: null
+      },
       {
         id: poleAssemblyId,
-        version: 4,
-        parts: [part(pole, 1, 1, distributionPoleTransform)],
+        parts: [
+          part(pole, 1, unitPoleHeight, poleTransform),
+          part(assets.groundPeak, 2, unitPoleHeight, peakTransform, assets.groundPeak.sockets)
+        ],
         wireSocket: null
       },
       {
         id: hvRowAssemblyId,
-        version: 6,
         parts: [
           part(crossarm, 1, 3, crossarmTransform, endpointMountSocket),
-          part(belt, 2, 2, beltTransform)
+          part(belt, 2, 2, beltTransform),
+          part(leadSupport, 3, 0, identityTransform(), leadSupport.sockets)
         ],
         wireSocket: null,
         endpointMountSocket: { partId: 1, socketName: "endpoint_mount" }
       },
       {
         id: hvEndpointAssemblyId,
-        version: 1,
         parts: [part(insulator, 1, 0, identityTransform(), hvWireSocket)],
         wireSocket: { partId: 1, socketName: "wire" }
       },
       {
         id: communicationEndpointAssemblyId,
-        version: 3,
         parts: [
           part(
             communicationClamp, 1, 3,
@@ -673,14 +690,7 @@ export function buildDefaultModelBootstrap(
         wireSocket: { partId: 1, socketName: "wire" }
       },
       {
-        id: communicationPoleAssemblyId,
-        version: 4,
-        parts: [part(pole, 1, 1, communicationPoleTransform)],
-        wireSocket: null
-      },
-      {
         id: lowVoltageEndpointAssemblyId,
-        version: 4,
         parts: [
           part(
             communicationClampLong, 1, 0,
@@ -691,37 +701,34 @@ export function buildDefaultModelBootstrap(
       },
       {
         id: beltRowAssemblyId,
-        version: 4,
         parts: [part(belt, 1, 2, beltTransform)],
         wireSocket: null
       },
       {
-        id: poleDecorationAssemblyId,
-        version: 1,
-        parts: [part(poleDecoration, 1, 0, decorationTransform, decorationSockets)],
+        id: poleTransformerAssemblyId,
+        parts: [
+          part(transformer, 1, 0, transformerTransform, transformer.sockets)
+        ],
         wireSocket: null
       }
     ],
-    poleAssignments: [
-      {
-        poleTypeId: 1, assemblyId: poleAssemblyId,
-        radiusBaseM: poleGroundRadius, radiusTopM: poleTopRadius
-      },
-      {
-        poleTypeId: 2, assemblyId: communicationPoleAssemblyId,
-        radiusBaseM: poleGroundRadius, radiusTopM: poleTopRadius
-      }
-    ],
+    poleAssignments: [1, 2].map(poleTypeId => ({
+      poleTypeId, assemblyId: poleAssemblyId,
+      radiusBaseM: poleGroundRadius, radiusTopM: poleTopRadius
+    })),
     bundleAssignments: [
       {
         bundleTemplateId: 101,
         rowAssemblyId: hvRowAssemblyId,
-        endpointAssemblyId: hvEndpointAssemblyId
+        endpointAssemblyId: hvEndpointAssemblyId,
+        tapAssemblyId, inlineAssemblyId: 9212
       },
       {
         bundleTemplateId: 102,
         rowAssemblyId: beltRowAssemblyId,
-        endpointAssemblyId: lowVoltageEndpointAssemblyId
+        endpointAssemblyId: lowVoltageEndpointAssemblyId,
+        outletBindingAssemblyId,
+        supportBranchAssemblyId
       },
       {
         bundleTemplateId: 104,
@@ -729,7 +736,8 @@ export function buildDefaultModelBootstrap(
         endpointAssemblyId: communicationEndpointAssemblyId
       },
       {
-        bundleTemplateId: 105,
+        bundleTemplateId: 105, inlineAssemblyId: 9213,
+        supportBranchAssemblyId,
         rowAssemblyId: beltRowAssemblyId,
         endpointAssemblyId: communicationEndpointAssemblyId
       }
@@ -737,20 +745,16 @@ export function buildDefaultModelBootstrap(
   };
 }
 
+export async function loadModelAssets(
+  cache: ModelAssetCache = modelAssetCache
+): Promise<LoadedModelAssets> {
+  const kinds = Object.keys(modelAssetAdapters) as ModelAssetKind[];
+  const loaded = await Promise.all(kinds.map((kind) => cache.load(kind)));
+  return Object.fromEntries(kinds.map((kind, index) => [kind, loaded[index]])) as LoadedModelAssets;
+}
+
 export async function loadDefaultModelBootstrap(): Promise<ModelAssemblyBootstrapInput> {
-  const [pole, crossarm, belt, insulator, communicationClamp, communicationClampLong, poleDecoration] =
-    await Promise.all([
-      modelAssetCache.load("poleBody"),
-      modelAssetCache.load("crossarmHv"),
-      modelAssetCache.load("belt"),
-      modelAssetCache.load("hvInsulator"),
-      modelAssetCache.load("communicationClamp"),
-      modelAssetCache.load("communicationClampLong"),
-      modelAssetCache.load("poleDecorationX")
-    ]);
-  return buildDefaultModelBootstrap(
-    pole, crossarm, belt, insulator, communicationClamp, communicationClampLong, poleDecoration
-  );
+  return buildDefaultModelBootstrap(await loadModelAssets());
 }
 
 export async function loadGltfScene(url: string): Promise<THREE.Group> {

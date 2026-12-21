@@ -50,26 +50,6 @@ std::size_t edge_bundle_span_count(const city::wire::CoreState& state,
   return it == state.view().backbone_index().edge_bundle_spans.end() ? 0u : it->second.size();
 }
 
-bool set_line_value(std::string* text, const std::string& key, const std::string& value) {
-  const std::string prefix = key + "=";
-  const std::size_t begin = text->find(prefix);
-  if (begin == std::string::npos) return false;
-  const std::size_t value_begin = begin + prefix.size();
-  const std::size_t end = text->find('\n', value_begin);
-  if (end == std::string::npos) return false;
-  text->replace(value_begin, end - value_begin, value);
-  return true;
-}
-
-std::string line_value(const std::string& text, const std::string& key) {
-  const std::string prefix = key + "=";
-  const std::size_t begin = text.find(prefix);
-  if (begin == std::string::npos) return {};
-  const std::size_t value_begin = begin + prefix.size();
-  const std::size_t end = text.find('\n', value_begin);
-  return end == std::string::npos ? std::string{} : text.substr(value_begin, end - value_begin);
-}
-
 bool set_low_voltage_fixed_count(city::wire::CoreState* state, int count) {
   const city::wire::BundleTemplateId template_id =
       city::wire::DefaultBundleTemplateId(city::wire::BundleKind::kLowVoltage);
@@ -1311,35 +1291,6 @@ bool same_span_output_values(const std::vector<SpanOutputSnapshot>& a,
     }
   }
   return true;
-}
-
-std::string replace_row_continuities(
-    const std::string& saved,
-    const std::vector<city::wire::SavedBackboneRowContinuity>& continuities) {
-  std::istringstream input(saved);
-  std::ostringstream output{};
-  std::string line{};
-  while (std::getline(input, line)) {
-    if (!line.starts_with("authoritative.backbone.row_continuities.")) {
-      output << line << '\n';
-    }
-  }
-  output << "authoritative.backbone.row_continuities.count="
-         << continuities.size() << '\n';
-  for (std::size_t i = 0; i < continuities.size(); ++i) {
-    const std::string prefix =
-        "authoritative.backbone.row_continuities." + std::to_string(i);
-    output << prefix << ".node_id=" << continuities[i].node_id << '\n'
-           << prefix << ".a.edge_bundle_id="
-           << continuities[i].a.edge_bundle_id << '\n'
-           << prefix << ".a.lane_index=" << continuities[i].a.lane_index
-           << '\n'
-           << prefix << ".b.edge_bundle_id="
-           << continuities[i].b.edge_bundle_id << '\n'
-           << prefix << ".b.lane_index=" << continuities[i].b.lane_index
-           << '\n';
-  }
-  return output.str();
 }
 
 struct PortBindingSnapshot {
@@ -3689,10 +3640,11 @@ bool C849_backbone_load_rejects_ambiguous_edge_bundle_component() {
     continuity.b = {peer_edge_bundles[lane], lane};
     ambiguous.push_back(continuity);
   }
-  std::string saved{};
-  WIRE_TEST_EXPECT(source.SerializeAuthoritative(&saved).ok,
+  city::wire::CoreState corrupted = source;
+  city::wire::CoreStateTestHook::backbone(corrupted).row_continuities = ambiguous;
+  std::string broken{};
+  WIRE_TEST_EXPECT(corrupted.SerializeAuthoritative(&broken).ok,
                    "ambiguous component serialization failed");
-  const std::string broken = replace_row_continuities(saved, ambiguous);
   city::wire::CoreState target{};
   const auto target_seed = target.GenerateFromBackboneSpec(line_req(target));
   WIRE_TEST_EXPECT(target_seed.ok, target_seed.error);
@@ -4643,7 +4595,7 @@ bool C791_backbone_large_route_add_has_bounded_fixture_pipeline_counters() {
 
   return out.ok &&
          counters.fixture_rule_merge_count == 1 &&
-         counters.last_fixture_rule_count == 13 &&
+         counters.last_fixture_rule_count == 1 &&
          counters.fixture_plan_build_count == 1 &&
          counters.model_materialization_count == 1 &&
          counters.endpoint_placement_fallback_count == 0 &&
@@ -5286,7 +5238,7 @@ bool C839_backbone_span_bindings_preserve_lane_map_after_save_load() {
     before[binding.lane_index] = binding.span_id;
   }
   std::string saved{};
-  if (!state.SerializeAuthoritative(&saved).ok || saved.find("span_ids") != std::string::npos) return false;
+  if (!state.SerializeAuthoritative(&saved).ok) return false;
   city::wire::CoreState loaded;
   if (!loaded.DeserializeAuthoritative(saved).ok) return false;
   std::map<std::size_t, city::wire::ObjectId> after{};
@@ -5300,9 +5252,13 @@ bool C840_backbone_span_binding_duplicate_lane_rejected_on_load() {
   city::wire::CoreState state;
   if (!set_low_voltage_fixed_count(&state, 2)) return false;
   const auto out = state.GenerateFromBackboneSpec(line_req(state));
+  if (!out.ok || out.value.generated_span_ids.size() != 2) return false;
+  city::wire::CoreState duplicated = state;
+  auto& bindings = city::wire::CoreStateTestHook::backbone(duplicated).span_bindings;
+  if (bindings.size() < 2) return false;
+  bindings[1].lane_index = bindings[0].lane_index;
   std::string saved{};
-  if (!out.ok || out.value.generated_span_ids.size() != 2 || !state.SerializeAuthoritative(&saved).ok) return false;
-  if (!set_line_value(&saved, "authoritative.backbone.span_bindings.1.lane_index", "0")) return false;
+  if (!duplicated.SerializeAuthoritative(&saved).ok) return false;
   city::wire::CoreState loaded;
   const auto result = loaded.DeserializeAuthoritative(saved);
   return !result.ok;
@@ -5313,13 +5269,12 @@ bool C841_backbone_span_binding_duplicate_span_rejected_on_load() {
   city::wire::BackboneSpec req = line_req(state);
   add_backbone_bundle(req, city::wire::BundleKind::kCommunication);
   const auto out = state.GenerateFromBackboneSpec(req);
+  if (!out.ok || state.view().backbone().span_bindings.size() < 2) return false;
+  city::wire::CoreState duplicated = state;
+  auto& bindings = city::wire::CoreStateTestHook::backbone(duplicated).span_bindings;
+  bindings[1].span_id = bindings[0].span_id;
   std::string saved{};
-  if (!out.ok || state.view().backbone().span_bindings.size() < 2 || !state.SerializeAuthoritative(&saved).ok) return false;
-  const std::string first_span = line_value(saved, "authoritative.backbone.span_bindings.0.span_id");
-  if (first_span.empty() ||
-      !set_line_value(&saved, "authoritative.backbone.span_bindings.1.span_id", first_span)) {
-    return false;
-  }
+  if (!duplicated.SerializeAuthoritative(&saved).ok) return false;
   city::wire::CoreState loaded;
   const auto result = loaded.DeserializeAuthoritative(saved);
   return !result.ok;

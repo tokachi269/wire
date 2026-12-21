@@ -9,8 +9,6 @@ import type {
   LayoutSettings,
   PoleInfo,
   PoleTemplateInfo,
-  PortInfo,
-  SpanInfo,
   SupportNodeInfo,
   VisualModelInstanceInfo,
   VisualPartInfo,
@@ -60,10 +58,9 @@ export interface ViewerSnapshot {
   parts: VisualPart[];
   models: VisualModelInstanceInfo[];
   poles: PoleInfo[];
-  ports: PortInfo[];
-  spans: SpanInfo[];
   supportNodes: SupportNodeInfo[];
   backboneEdges: BackboneEdgeInfo[];
+  sceneRevision: number;
   error: string;
   lastCommitFailure: CommitFailure | null;
   lastDrawActionResult: DrawActionResult | null;
@@ -77,6 +74,11 @@ export interface ViewerSnapshot {
   generationTiming: GenerationTiming | null;
   generationCallMs: number | null;
   sceneUpdateMs: number | null;
+  sceneReadMs: number | null;
+  sceneApplyMs: number | null;
+  sceneRedrawnParts: number | null;
+  scenePartCount: number | null;
+  workspaceSaveMs: number | null;
   viewerUpdateMs: number | null;
   pathPoints: WorldPoint[];
   pathPointSpecs: Array<PathPointSpec | null>;
@@ -121,6 +123,7 @@ export interface ViewerSnapshot {
   selectionIncludeSpans: boolean;
   showLeftPanel: boolean;
   showRightPanel: boolean;
+  autoSaveWorkspace: boolean;
   rightPanelMode: RightPanelMode;
   activeTool: ActiveTool;
   workspaceLeftWidth: number;
@@ -138,8 +141,7 @@ export function createViewerSnapshot(): ViewerSnapshot {
     parts: [],
     models: [],
     poles: [],
-    ports: [],
-    spans: [],
+    sceneRevision: 0,
     supportNodes: [],
     backboneEdges: [],
     error: "",
@@ -150,6 +152,11 @@ export function createViewerSnapshot(): ViewerSnapshot {
     generationTiming: null,
     generationCallMs: null,
     sceneUpdateMs: null,
+    sceneReadMs: null,
+    sceneApplyMs: null,
+    sceneRedrawnParts: null,
+    scenePartCount: null,
+    workspaceSaveMs: null,
     viewerUpdateMs: null,
     pathPoints: [],
     pathPointSpecs: [],
@@ -192,8 +199,12 @@ export function createViewerSnapshot(): ViewerSnapshot {
       flowBiasScale: 0.4,
       poleDeltaScale: 0.18,
       localJitterScale: 0.07,
-      sagVariationScale: 0.12,
-      branchDownOffsetVariationScale: 0
+      sagVariationScale: 0.3,
+      branchDownOffsetVariationScale: 0,
+      cableGaugeVariationScale: 0.18,
+      sectionSpreadVariationScale: 0.35,
+      sectionTwistVariationScale: 0.3,
+      connectionSlackVariationScale: 0.12
     },
     interaction: null,
     logs: [],
@@ -214,6 +225,7 @@ export function createViewerSnapshot(): ViewerSnapshot {
     selectionIncludeSpans: true,
     showLeftPanel: true,
     showRightPanel: true,
+    autoSaveWorkspace: true,
     rightPanelMode: "wire",
     activeTool: "wire",
     workspaceLeftWidth: 220,

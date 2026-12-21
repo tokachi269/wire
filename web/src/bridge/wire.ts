@@ -37,7 +37,17 @@ import type {
   WireIntervalResult
 } from "../model";
 import type { RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
-import type { RoadIntervalPreview } from "./wasm";
+import type { PackedList, RoadIntervalPreview } from "./wasm";
+import {
+  decodeBackboneEdges,
+  decodePoles,
+  decodePorts,
+  decodeSpans,
+  decodeSupportNodes,
+  decodeVisualModels,
+  decodeVisualParts
+} from "./visual_scene";
+
 import type { RoadSectionInput } from "../road_templates";
 
 export interface VisualPartData {
@@ -49,10 +59,9 @@ export interface SceneData {
   parts: VisualPartData[];
   models: VisualModelInstanceInfo[];
   poles: PoleInfo[];
-  ports: PortInfo[];
-  spans: SpanInfo[];
   supportNodes: SupportNodeInfo[];
   backboneEdges: BackboneEdgeInfo[];
+  sceneRevision: number;
   lastGenerationTiming?: GenerationTiming | null;
 }
 
@@ -63,6 +72,20 @@ export interface WireIntervalPreview extends WireIntervalResult {
 
 export class WireBridge {
   private modelBootstrap: ModelAssemblyBootstrapInput | null = null;
+  // The world as the viewer has it. An edit sends back the parts it changed,
+  // and every other part keeps the object the viewer already drew.
+  private readonly worldParts = new Map<string, {
+    part: VisualPartData;
+    models: VisualModelInstanceInfo[];
+    slot: number;
+  }>();
+  // The viewer is handed the same two lists it had, with this edit's parts put
+  // in: building them again from the whole world is what an edit used to cost.
+  private readonly scenePartList: VisualPartData[] = [];
+  private readonly scenePartKeyBySlot: string[] = [];
+  private readonly sceneModelList: VisualModelInstanceInfo[] = [];
+  private readonly sceneModelKeyBySlot: string[] = [];
+  private readonly sceneModelSlots = new Map<string, number>();
 
   private constructor(
     private readonly state: WireStateHandle,
@@ -247,7 +270,7 @@ export class WireBridge {
       ...preview,
       endpoint: prepared.endpoint,
       endpointSpec: prepared.endpointSpec,
-      parts: preview.parts
+      parts: decodeVisualParts(preview)
         .filter((info) => generatedSpanIds.has(info.sourceSpanId))
         .map((info) => ({
           info,
@@ -431,56 +454,218 @@ export class WireBridge {
     return this.state.resetSpanReferenceLengths();
   }
 
-  saveState(): string {
-    return this.state.saveState();
+  saveStateBytes(): Uint8Array {
+    // The view points into wasm memory, which the next call may move.
+    return new Uint8Array(this.state.saveStateBytes());
   }
 
-  loadState(text: string): OperationResult {
-    return this.modelBootstrap === null
-      ? this.state.loadState(text)
-      : this.state.loadStateWithModels(text, this.modelBootstrap);
+  pushUndoSnapshot(): OperationResult {
+    return this.state.pushUndoSnapshot();
   }
+
+  undoLastEdit(): OperationResult {
+    return this.state.undoLastEdit();
+  }
+
+  dropUndoSnapshot(): void {
+    this.state.dropUndoSnapshot();
+  }
+
+  undoDepth(): number {
+    return this.state.undoDepth();
+  }
+
+  loadStateBytes(bytes: Uint8Array): OperationResult {
+    return this.modelBootstrap === null
+      ? this.state.loadStateBytes(bytes)
+      : this.state.loadStateBytesWithModels(bytes, this.modelBootstrap);
+  }
+
+  // An edit leaves most of the world alone, and the lists it did not touch are
+  // handed back as they were, so the viewer can tell at a glance.
+  private readonly decodedLists = new Map<string, { key: string; text: string; value: unknown }>();
+
+  private decodedList<T>(name: string, list: PackedList, decode: (list: PackedList) => T[]): T[] {
+    let hash = 2166136261;
+    for (let index = 0; index < list.fields.length; index += 1) {
+      hash = Math.imul(hash ^ Math.round(list.fields[index] * 1000000), 16777619);
+    }
+    const key = `${list.count}:${list.text.length}:${hash >>> 0}`;
+    const held = this.decodedLists.get(name);
+    // The ids a list names live in its text, so two different worlds can agree
+    // on every number it carries.
+    if (held !== undefined && held.key === key && held.text === list.text) {
+      return held.value as T[];
+    }
+    const value = decode(list);
+    this.decodedLists.set(name, { key, text: list.text, value });
+    return value;
+  }
+
+  // Nothing draws ports or spans, so the whole world's worth of them is not
+  // handed over per edit; the panels that list them ask pole by pole.
+  private readonly portsByPole = new Map<string, PortInfo[]>();
+  private readonly spansByPole = new Map<string, SpanInfo[]>();
+
+  portsOfPole(poleId: string): PortInfo[] {
+    const held = this.portsByPole.get(poleId);
+    if (held !== undefined) return held;
+    const ports = decodePorts(this.state.portsOfPole(poleId));
+    this.portsByPole.set(poleId, ports);
+    return ports;
+  }
+
+  spansOfPole(poleId: string): SpanInfo[] {
+    const held = this.spansByPole.get(poleId);
+    if (held !== undefined) return held;
+    const spans = decodeSpans(this.state.spansOfPole(poleId));
+    this.spansByPole.set(poleId, spans);
+    return spans;
+  }
+
+  spanById(spanId: string): SpanInfo | null {
+    return this.state.spanById(spanId);
+  }
+
+  unownedPorts(): PortInfo[] {
+    return decodePorts(this.state.unownedPorts());
+  }
+
+  allPorts(): PortInfo[] {
+    return decodePorts(this.state.ports());
+  }
+
+  allSpans(): SpanInfo[] {
+    return decodeSpans(this.state.spans());
+  }
+
+  private dropWorldPart(partKey: string): void {
+    const held = this.worldParts.get(partKey);
+    if (held === undefined) return;
+    this.worldParts.delete(partKey);
+    for (const model of held.models) this.dropSceneModel(model.stableKey);
+    const last = this.scenePartList.length - 1;
+    const movedKey = this.scenePartKeyBySlot[last];
+    if (held.slot !== last) {
+      this.scenePartList[held.slot] = this.scenePartList[last];
+      this.scenePartKeyBySlot[held.slot] = movedKey;
+      const moved = this.worldParts.get(movedKey);
+      if (moved !== undefined) moved.slot = held.slot;
+    }
+    this.scenePartList.length = last;
+    this.scenePartKeyBySlot.length = last;
+  }
+
+  private putSceneModel(model: VisualModelInstanceInfo): void {
+    const slot = this.sceneModelSlots.get(model.stableKey);
+    if (slot !== undefined) {
+      this.sceneModelList[slot] = model;
+      return;
+    }
+    this.sceneModelSlots.set(model.stableKey, this.sceneModelList.length);
+    this.sceneModelKeyBySlot.push(model.stableKey);
+    this.sceneModelList.push(model);
+  }
+
+  private dropSceneModel(stableKey: string): void {
+    const slot = this.sceneModelSlots.get(stableKey);
+    if (slot === undefined) return;
+    this.sceneModelSlots.delete(stableKey);
+    const last = this.sceneModelList.length - 1;
+    if (slot !== last) {
+      const movedKey = this.sceneModelKeyBySlot[last];
+      this.sceneModelList[slot] = this.sceneModelList[last];
+      this.sceneModelKeyBySlot[slot] = movedKey;
+      this.sceneModelSlots.set(movedKey, slot);
+    }
+    this.sceneModelList.length = last;
+    this.sceneModelKeyBySlot.length = last;
+  }
+
+  // The scene lists are kept across edits and written in place, so their
+  // identity cannot say whether the viewer has to draw again.
+  private sceneRevision = 0;
 
   scene(): SceneData {
-    const visual = this.state.visualScene();
+    const visual = this.state.visualSceneUpdate();
+    if (visual.whole || visual.wholeModels !== false || visual.partCount > 0 ||
+        (visual.removedCount ?? 0) > 0 || (visual.removedModelCount ?? 0) > 0 ||
+        visual.standaloneModelCount > 0) {
+      this.sceneRevision += 1;
+    }
+    const parts = decodeVisualParts(visual);
+    const decodedModels = decodeVisualModels(visual);
     // The WASM view is one scene-owned scratch buffer. Copy it before any
     // subsequent state call, then keep zero-copy subarray views per part.
     const sceneSamples = new Float64Array(visual.samples);
-    const parts = visual.parts.map((info) => ({
-      info,
-      samples: sceneSamples.subarray(info.sampleOffset, info.sampleOffset + info.sampleCount * 3)
-    }));
+    if (visual.whole) {
+      this.worldParts.clear();
+      this.scenePartList.length = 0;
+      this.scenePartKeyBySlot.length = 0;
+    } else {
+      const removed = (visual.removedText ?? "").split("\n");
+      for (let index = 0; index < (visual.removedCount ?? 0); index += 1) {
+        this.dropWorldPart(removed[index]);
+      }
+    }
+    if (visual.wholeModels !== false) {
+      this.sceneModelList.length = 0;
+      this.sceneModelSlots.clear();
+      this.sceneModelKeyBySlot.length = 0;
+    } else {
+      const removed = (visual.removedModelText ?? "").split("\n");
+      for (let index = 0; index < (visual.removedModelCount ?? 0); index += 1) {
+        this.dropSceneModel(removed[index]);
+      }
+    }
+    for (let index = 0; index < visual.standaloneModelCount; index += 1) {
+      this.putSceneModel(decodedModels[index]);
+    }
+    let modelIndex = visual.standaloneModelCount;
+    for (const info of parts) {
+      const held = this.worldParts.get(info.partKey);
+      const part = {
+        info,
+        samples: sceneSamples.subarray(info.sampleOffset, info.sampleOffset + info.sampleCount * 3)
+      };
+      const fittings = decodedModels.slice(modelIndex, modelIndex + info.fittingCount);
+      modelIndex += info.fittingCount;
+      if (held !== undefined) {
+        const live = new Set(fittings.map((model) => model.stableKey));
+        for (const model of held.models) {
+          if (!live.has(model.stableKey)) this.dropSceneModel(model.stableKey);
+        }
+      }
+      for (const model of fittings) this.putSceneModel(model);
+      if (held !== undefined) {
+        held.part = part;
+        held.models = fittings;
+        this.scenePartList[held.slot] = part;
+        continue;
+      }
+      const slot = this.scenePartList.length;
+      this.scenePartList.push(part);
+      this.scenePartKeyBySlot.push(info.partKey);
+      this.worldParts.set(info.partKey, { part, models: fittings, slot });
+    }
 
-    const poles: PoleInfo[] = [];
-    for (let index = 0; index < this.state.poleCount(); index += 1) {
-      poles.push(this.state.pole(index));
-    }
-    const ports: PortInfo[] = [];
-    for (let index = 0; index < this.state.portCount(); index += 1) {
-      ports.push(this.state.port(index));
-    }
-    const spans: SpanInfo[] = [];
-    for (let index = 0; index < this.state.spanCount(); index += 1) {
-      spans.push(this.state.span(index));
-    }
-    const supportNodes: SupportNodeInfo[] = [];
-    for (let index = 0; index < this.state.supportNodeCount(); index += 1) {
-      supportNodes.push(this.state.supportNode(index));
-    }
-    const backboneEdges: BackboneEdgeInfo[] = [];
-    for (let index = 0; index < this.state.backboneEdgeCount(); index += 1) {
-      backboneEdges.push(this.state.backboneEdge(index));
-    }
+    // One call per list: an item accessor rebuilds the list it reads from, so
+    // item by item grew with the square of the world.
+    const poles = this.decodedList("poles", this.state.poles(), decodePoles);
+    const backbone = this.state.backboneLists();
+    const supportNodes = this.decodedList("supportNodes", backbone.nodes, decodeSupportNodes);
+    const backboneEdges = this.decodedList("backboneEdges", backbone.edges, decodeBackboneEdges);
+    this.portsByPole.clear();
+    this.spansByPole.clear();
     const timing = this.state.lastGenerationTiming();
     const lastGenerationTiming = timing.totalMs > 0 ? timing : null;
     return {
-      parts,
-      models: visual.models,
+      parts: this.scenePartList,
+      models: this.sceneModelList,
       poles,
-      ports,
-      spans,
       supportNodes,
       backboneEdges,
+      sceneRevision: this.sceneRevision,
       lastGenerationTiming
     };
   }
@@ -610,6 +795,7 @@ function emptyWireIntervalResult(
     generatedSpanCount: 0,
     totalMs: 0,
     timing: {
+      stateCopyMs: 0,
       prepareMs: 0,
       checkMs: 0,
       pairsMs: 0,
@@ -622,6 +808,8 @@ function emptyWireIntervalResult(
       layoutMs: 0,
       geomMs: 0,
       drawMs: 0,
+      cacheMs: 0,
+      finishMs: 0,
       totalMs: 0
     },
     endpoint,

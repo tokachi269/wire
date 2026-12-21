@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -105,6 +106,21 @@ EditResult<bool> validate_backbone_spec_external_input(const BackboneSpec& spec)
   return out;
 }
 
+std::string bundle_label(const CoreState& state, BundleTemplateId template_id) {
+  const auto found = state.view().bundle_templates().find(template_id);
+  if (found == state.view().bundle_templates().end()) {
+    return "that line type";
+  }
+  switch (found->second.category) {
+    case ConnectionCategory::kHighVoltage: return "a high voltage line";
+    case ConnectionCategory::kLowVoltage: return "a low voltage line";
+    case ConnectionCategory::kCommunication: return "a communication line";
+    case ConnectionCategory::kOptical: return "an optical line";
+    case ConnectionCategory::kDrop: return "a drop line";
+  }
+  return "that line type";
+}
+
 ObjectId source_edge_bundle_for(const CoreState& state, ObjectId edge_id,
                                 const BackboneBundleSpec& bundle_spec);
 
@@ -118,6 +134,7 @@ EditResult<GenerateBundleFromPathResult> pipeline::build(build_input input) {
   local_by_input_ = std::move(input.local_by_input);
   saved_node_by_input_.clear();
   write_row_continuity_ = input.write_row_continuity;
+  with_visual_curves_ = input.with_visual_curves;
   row_continuity_input_ =
       std::move(input.row_continuity_constraints);
 
@@ -150,6 +167,7 @@ EditResult<GenerateBundleFromPathResult> pipeline::build(build_input input) {
     return out;
   }
 
+  const auto finish_started = std::chrono::steady_clock::now();
   // Spanが確定した後で、各endpointに必要な既定Attachmentを揃える。
   for (const tspan& span : made.value.made.spans) {
     const EditResult<bool> attachments = state_.ensure_default_endpoint_attachments_for_span(span.id);
@@ -162,12 +180,14 @@ EditResult<GenerateBundleFromPathResult> pipeline::build(build_input input) {
     append_unique(made.value.change_set.deleted_ids, attachments.change_set.deleted_ids);
   }
 
+  double finish_ms = elapsed_ms_since(finish_started);
   // authoritative relationを入力としてlayout以降のderived cacheを一方向に再構築する。
   EditResult<bool> derived = save_derived(made.value, timing);
   if (!derived.ok) {
     out.error = derived.error;
     return out;
   }
+  const auto rest_started = std::chrono::steady_clock::now();
   // 既存Spanを再利用した場合は、生成済みruleを保ったまま通常のreposition経路へ合流させる。
   std::vector<ObjectId> touched_existing_spans{};
   const auto was_created = [&](ObjectId id) {
@@ -194,8 +214,16 @@ EditResult<GenerateBundleFromPathResult> pipeline::build(build_input input) {
   }
   // scope regenerationでは今回触れなかった旧要素を退役させてから、呼び出し側へ結果を返す。
   if (input.retire_untouched) retire_untouched(&made.value);
+  EditResult<bool> refreshed =
+      state_.refresh_model_instances_for_poles(made.value.retired_pole_ids);
+  if (!refreshed.ok) {
+    out.error = refreshed.error;
+    return out;
+  }
   write_route_result(&out, std::move(made.value.change_set), std::move(made.value.made));
   out.value.generated_node_ids = saved_node_by_input_;
+  finish_ms += elapsed_ms_since(rest_started);
+  if (timing != nullptr) timing->finish_ms = finish_ms;
   if (timing != nullptr) {
     timing->total_ms = elapsed_ms_since(total_started);
     state_.debug_.last_generation_timing = *timing;
@@ -253,12 +281,14 @@ EditResult<bool> pipeline::check_bundle_retirement(const route& retired) const {
       retired.retired_edge_bundle_ids.end());
   std::unordered_set<ObjectId> retired_span_ids{};
   for (const SavedBackboneSpanBinding& binding : graph.span_bindings) {
+    instrumentation::count_graph_scan_visit();
     if (retired_edge_bundle_ids.contains(binding.edge_bundle_id)) {
       retired_span_ids.insert(binding.span_id);
     }
   }
 
   for (const Span& span : state_.view().spans().items()) {
+    instrumentation::count_graph_scan_visit();
     if (retired_span_ids.contains(span.id)) continue;
     for (ObjectId endpoint_node_id :
          {span.endpoint_node_a_id, span.endpoint_node_b_id}) {
@@ -401,21 +431,46 @@ EditResult<bool> pipeline::save_derived(const route& route, GenerationTiming* ti
     rules next = make(route.made, route.ps, route.placement);
     return next;
   });
-  EditResult<layout> placed = timed(timing, &GenerationTiming::layout_ms, [&] { return make(saved); });
+  // Every rule this run derives has to find its own plan entry, so the scope is
+  // read off the rules' ports rather than from looking their spans back up.
+  ModelPoleScope pole_scope{};
+  for (const SpanLayoutRule& rule : saved.data.spans) {
+    for (ObjectId port_id : {rule.start.port_id, rule.end.port_id}) {
+      const Port* port = state_.view().ports().find(port_id);
+      if (port != nullptr && port->owner_pole_id != kInvalidObjectId) {
+        pole_scope.insert(port->owner_pole_id);
+      }
+    }
+  }
+  for (ObjectId pole_id : route.made.poles) {
+    if (pole_id != kInvalidObjectId) pole_scope.insert(pole_id);
+  }
+  EditResult<layout> placed =
+      timed(timing, &GenerationTiming::layout_ms, [&] { return make(saved, pole_scope); });
   if (!placed.ok) {
     out.error = placed.error;
     return out;
   }
+  // Models first: a drop wire that lands on a fitting reads where that fitting
+  // ended up, so the stages below cannot draw against an older placement.
+  const auto models_started = std::chrono::steady_clock::now();
+  state_.cache_visual_model_instances_for_poles(pole_scope,
+                                               std::move(placed.value.model_instances));
+  const double t_models = elapsed_ms_since(models_started);
   EditResult<geom> shaped = timed(timing, &GenerationTiming::geom_ms, [&] { return make(placed.value); });
   if (!shaped.ok) {
     out.error = shaped.error;
     return out;
   }
   draw drawn = timed(timing, &GenerationTiming::draw_ms, [&] { return make(placed.value, shaped.value); });
+  const auto cache_started = std::chrono::steady_clock::now();
   save(saved);
   save(std::move(placed.value));
   save(std::move(shaped.value));
   save(std::move(drawn));
+  if (timing != nullptr) {
+    timing->cache_ms = t_models + elapsed_ms_since(cache_started);
+  }
   out.ok = true;
   out.value = true;
   return out;
@@ -535,18 +590,14 @@ const SavedBackboneNode* saved_source_node_for(const CoreState& state, const Sup
       !saved_edge_is_live(state, source_edge->second)) {
     return nullptr;
   }
-  for (const SavedBackboneNode& saved : state.view().backbone().nodes) {
-    if (saved.pole_id != kInvalidObjectId || saved.support_kind != node.support_kind || !saved.has_source_edge) {
+  for (const SavedBackboneNode* saved : state.view().backbone_nodes_on_source_edge(lo, hi)) {
+    if (saved->pole_id != kInvalidObjectId || saved->support_kind != node.support_kind) {
       continue;
     }
-    if (std::min(saved.source_edge_node_a, saved.source_edge_node_b) != lo ||
-        std::max(saved.source_edge_node_a, saved.source_edge_node_b) != hi) {
-      continue;
-    }
-    if (saved_node_has_live_incident(state, saved.node_id) &&
-        std::abs(saved.source_edge_t - node.source_edge_t) <=
+    if (saved_node_has_live_incident(state, saved->node_id) &&
+        std::abs(saved->source_edge_t - node.source_edge_t) <=
             kUnitlessTolerance) {
-      return &saved;
+      return saved;
     }
   }
   return nullptr;
@@ -1001,23 +1052,30 @@ ObjectId source_edge_bundle_for(const CoreState& state, ObjectId edge_id,
   if (edge_bundles_it == state.view().backbone_index().edge_bundles.end()) {
     return kInvalidObjectId;
   }
-  ObjectId matched = kInvalidObjectId;
+  ObjectId keyed = kInvalidObjectId;
+  ObjectId of_kind = kInvalidObjectId;
   for (ObjectId edge_bundle_id : edge_bundles_it->second) {
     const SavedBackboneEdgeBundle* edge_bundle = state.view().backbone_edge_bundle(edge_bundle_id);
     const Bundle* bundle = edge_bundle == nullptr ? nullptr : state.view().bundles().find(edge_bundle->bundle_id);
     if (bundle == nullptr || bundle->bundle_template_id != bundle_spec.bundle_template_id) {
       continue;
     }
+    if (of_kind == kInvalidObjectId || edge_bundle_id < of_kind) {
+      of_kind = edge_bundle_id;
+    }
     if (bundle_spec.placement_key != 0 && bundle->placement_key != 0 &&
         bundle->placement_key != bundle_spec.placement_key) {
       continue;
     }
-    if (matched != kInvalidObjectId) {
-      return kInvalidObjectId;
+    if (keyed == kInvalidObjectId || edge_bundle_id < keyed) {
+      keyed = edge_bundle_id;
     }
-    matched = edge_bundle_id;
   }
-  return matched;
+  // The placement key only says which of several lines of one kind to prefer.
+  // A wire drawn fresh carries a key the source line has never seen, and a line
+  // holding two cables of one kind is ordinary, so the branch takes the first
+  // line of that kind instead of refusing to attach at all.
+  return keyed != kInvalidObjectId ? keyed : of_kind;
 }
 
 SourceEdgeProjectionRef source_projection_for(const CoreState& state, const node& source,
@@ -1096,9 +1154,9 @@ bool has_saved_open_row_for_edge(const CoreState& state, ObjectId node_id, Objec
   if (node_id == kInvalidObjectId || edge_id == kInvalidObjectId) {
     return false;
   }
-  for (const SavedBackbonePortBinding& binding : state.view().backbone().port_bindings) {
-    if (is_open_row_for_edge(binding.row_key, node_id, edge_id) &&
-        !binding_is_connected(state, binding)) {
+  for (const SavedBackbonePortBinding* binding : state.view().backbone_port_bindings_for_node(node_id)) {
+    if (is_open_row_for_edge(binding->row_key, node_id, edge_id) &&
+        !binding_is_connected(state, *binding)) {
       return true;
     }
   }
@@ -1109,9 +1167,8 @@ bool has_saved_open_row_at_node(const CoreState& state, ObjectId node_id) {
   if (node_id == kInvalidObjectId) {
     return false;
   }
-  for (const SavedBackbonePortBinding& binding : state.view().backbone().port_bindings) {
-    if (binding.row_key.node_id == node_id &&
-        !binding_is_connected(state, binding)) {
+  for (const SavedBackbonePortBinding* binding : state.view().backbone_port_bindings_for_node(node_id)) {
+    if (!binding_is_connected(state, *binding)) {
       return true;
     }
   }
@@ -1122,11 +1179,10 @@ bool has_saved_pair_row_for_edge(const CoreState& state, ObjectId node_id, Objec
   if (node_id == kInvalidObjectId || edge_id == kInvalidObjectId) {
     return false;
   }
-  for (const SavedBackboneRowContinuity& continuity :
-       state.view().backbone().row_continuities) {
-    if (continuity.node_id == node_id &&
-        (edge_for_bundle(state, continuity.a.edge_bundle_id) == edge_id ||
-         edge_for_bundle(state, continuity.b.edge_bundle_id) == edge_id)) {
+  for (const SavedBackboneRowContinuity* continuity :
+       state.view().backbone_row_continuities_for_node(node_id)) {
+    if (edge_for_bundle(state, continuity->a.edge_bundle_id) == edge_id ||
+        edge_for_bundle(state, continuity->b.edge_bundle_id) == edge_id) {
       return true;
     }
   }
@@ -1137,13 +1193,10 @@ bool has_saved_pair_row_for_edges(const CoreState& state, ObjectId node_id, Obje
   if (node_id == kInvalidObjectId || edge_a == kInvalidObjectId || edge_b == kInvalidObjectId) {
     return false;
   }
-  for (const SavedBackboneRowContinuity& continuity :
-       state.view().backbone().row_continuities) {
-    if (continuity.node_id != node_id) {
-      continue;
-    }
-    const ObjectId a = edge_for_bundle(state, continuity.a.edge_bundle_id);
-    const ObjectId b = edge_for_bundle(state, continuity.b.edge_bundle_id);
+  for (const SavedBackboneRowContinuity* continuity :
+       state.view().backbone_row_continuities_for_node(node_id)) {
+    const ObjectId a = edge_for_bundle(state, continuity->a.edge_bundle_id);
+    const ObjectId b = edge_for_bundle(state, continuity->b.edge_bundle_id);
     if ((a == edge_a && b == edge_b) || (a == edge_b && b == edge_a)) {
       return true;
     }
@@ -1155,13 +1208,7 @@ bool has_saved_pair_row_at_node(const CoreState& state, ObjectId node_id) {
   if (node_id == kInvalidObjectId) {
     return false;
   }
-  for (const SavedBackboneRowContinuity& continuity :
-       state.view().backbone().row_continuities) {
-    if (continuity.node_id == node_id) {
-      return true;
-    }
-  }
-  return false;
+  return !state.view().backbone_row_continuities_for_node(node_id).empty();
 }
 
 bool makes_pole(const node& item) {
@@ -1672,6 +1719,20 @@ void pipeline::retire_untouched(route* route) {
     return;
   }
 
+  // The ports go away below, so whose poles they were is read while they last.
+  for (ObjectId port_id : retired_ports) {
+    const Port* port = state_.authoritative_.edit_state.ports.find(port_id);
+    if (port != nullptr) add_id(route->retired_pole_ids, port->owner_pole_id);
+  }
+  for (ObjectId span_id : retired_spans) {
+    const Span* span = state_.authoritative_.edit_state.spans.find(span_id);
+    if (span == nullptr) continue;
+    for (ObjectId port_id : {span->port_a_id, span->port_b_id}) {
+      const Port* port = state_.authoritative_.edit_state.ports.find(port_id);
+      if (port != nullptr) add_id(route->retired_pole_ids, port->owner_pole_id);
+    }
+  }
+
   // Spanとその従属Attachmentを除去した後、他のSpanが使わないPortだけを除去する。
   for (ObjectId span_id : retired_spans) {
     const Span* span = state_.authoritative_.edit_state.spans.find(span_id);
@@ -1686,13 +1747,14 @@ void pipeline::retire_untouched(route* route) {
     }
     state_.remove_span_from_indexes(copy);
     state_.authoritative_.edit_state.spans.remove(span_id);
-    state_.runtime_.span_runtime_states.erase(span_id);
+    state_.runtime_.span_runtime_states.remove(span_id);
     state_.remove_span_from_caches(span_id);
     for (ObjectId attachment_id : attachment_ids) {
       if (state_.authoritative_.edit_state.attachments.remove(attachment_id)) {
         CoreState::add_unique_id(route->change_set.deleted_ids, attachment_id);
       }
     }
+    state_.record_index(&RelationIndex::attachments_by_span, span_id);
     state_.runtime_.relation_index.attachments_by_span.erase(span_id);
     CoreState::add_unique_id(route->change_set.deleted_ids, span_id);
   }
@@ -1709,7 +1771,9 @@ void pipeline::retire_untouched(route* route) {
     if (port == nullptr) {
       continue;
     }
+    state_.record_index(&RelationIndex::ports_by_pole, port->owner_pole_id);
     CoreState::index_remove(state_.runtime_.relation_index.ports_by_pole, port->owner_pole_id, port_id);
+    state_.record_index(&ConnectionIndex::spans_by_port, port_id);
     state_.runtime_.connection_index.spans_by_port.erase(port_id);
     state_.authoritative_.edit_state.ports.remove(port_id);
     CoreState::add_unique_id(route->change_set.deleted_ids, port_id);
@@ -1817,11 +1881,9 @@ EditResult<bool> pipeline::prepare() {
     if (spec_by_point.find(guide_index) != spec_by_point.end()) {
       continue;
     }
-    for (const SavedBackboneNode& saved : state_.view().backbone().nodes) {
-      if (DistanceSquared(guide[guide_index], saved.position) <= 1e-18) {
-        out.error = "backbone unsupported: existing support requires an explicit node reference";
-        return out;
-      }
+    if (state_.view().backbone_node_at(guide[guide_index]) != nullptr) {
+      out.error = "backbone unsupported: existing support requires an explicit node reference";
+      return out;
     }
   }
   // guide segmentへinterval supportとavoid detourを挿入し、実際に生成する点列を作る。
@@ -2378,8 +2440,105 @@ EditResult<bool> pipeline::check() const {
   return out;
 }
 
+namespace {
+
+// 既に繋がっている線どうしを柱で通すと輪になり、一本の路として保存できない。
+std::optional<std::pair<std::size_t, std::size_t>> ring_closing_joint(
+    const CoreState& state, const graph& made, const pairs& planned) {
+  std::vector<std::size_t> parent(planned.links.size());
+  for (std::size_t i = 0; i < parent.size(); ++i) {
+    parent[i] = i;
+  }
+  std::unordered_map<ObjectId, std::size_t> slot_by_edge{};
+  auto root = [&](std::size_t slot) {
+    while (parent[slot] != slot) {
+      parent[slot] = parent[parent[slot]];
+      slot = parent[slot];
+    }
+    return slot;
+  };
+  auto unite = [&](std::size_t lhs, std::size_t rhs) {
+    const std::size_t left = root(lhs);
+    const std::size_t right = root(rhs);
+    if (left != right) {
+      parent[right] = left;
+    }
+  };
+  auto slot_for_edge = [&](ObjectId edge_id) {
+    // Edges the saved joints already tie together share one slot.
+    const ObjectId route = state.view().backbone_row_route(edge_id);
+    const auto found = slot_by_edge.find(route);
+    if (found != slot_by_edge.end()) {
+      return found->second;
+    }
+    const std::size_t slot = parent.size();
+    parent.push_back(slot);
+    slot_by_edge.emplace(route, slot);
+    return slot;
+  };
+  auto slot_for_link = [&](std::size_t link_id) {
+    const link& edge = planned.links[link_id];
+    return edge.saved == kInvalidObjectId ? link_id : slot_for_edge(edge.saved);
+  };
+  auto link_of_row = [&](std::size_t row_id) {
+    if (row_id >= planned.rows.size() || !planned.rows[row_id].source.is_open ||
+        planned.rows[row_id].source.id >= planned.opens.size()) {
+      return bad;
+    }
+    return planned.opens[planned.rows[row_id].source.id].link;
+  };
+  std::vector<std::pair<std::size_t, std::size_t>> joints{};
+  for (const pair& joined : planned.joins) {
+    const ObjectId node_id = joined.node < made.nodes.size()
+                                 ? made.nodes[joined.node].saved
+                                 : kInvalidObjectId;
+    // 既に通っている柱をそのまま作り直すだけなら、新しく輪を閉じてはいない。
+    if (has_saved_pair_row_for_edges(state, node_id,
+                                     planned.links[joined.left].saved,
+                                     planned.links[joined.right].saved)) {
+      continue;
+    }
+    joints.emplace_back(joined.left, joined.right);
+  }
+  // 鋭角のjumperも柱で線を通しているので、輪になりうる。
+  for (const jumper& connected : planned.jumpers) {
+    const std::size_t left = link_of_row(connected.row_a);
+    const std::size_t right = link_of_row(connected.row_b);
+    const ObjectId node_id = connected.node < made.nodes.size()
+                                 ? made.nodes[connected.node].saved
+                                 : kInvalidObjectId;
+    if (left == bad || right == bad ||
+        has_saved_pair_row_for_edges(state, node_id, planned.links[left].saved,
+                                     planned.links[right].saved)) {
+      continue;
+    }
+    joints.emplace_back(left, right);
+  }
+  std::optional<std::pair<std::size_t, std::size_t>> closing{};
+  for (const auto& [left, right] : joints) {
+    if (left >= planned.links.size() || right >= planned.links.size()) {
+      continue;
+    }
+    if (root(slot_for_link(left)) != root(slot_for_link(right))) {
+      unite(slot_for_link(left), slot_for_link(right));
+      continue;
+    }
+    // 新しい線が既存の線へ戻った柱が、引き留めるのに自然な場所。
+    if (planned.links[left].is_new != planned.links[right].is_new) {
+      return std::make_pair(left, right);
+    }
+    if (!closing.has_value()) {
+      closing = std::make_pair(left, right);
+    }
+  }
+  return closing;
+}
+
+} // namespace
+
 EditResult<pairs> pipeline::make(const graph& made) const {
   instrumentation::count_pair_build();
+  auto plan = [&](const std::vector<std::pair<std::size_t, std::size_t>>& tied_off) {
   if (made.nodes.size() < 2 || made.links.empty()) {
     return unsupported_pairs("path needs at least two points");
   }
@@ -2421,6 +2580,10 @@ EditResult<pairs> pipeline::make(const graph& made) const {
     auto is_candidate = [&](std::size_t left, std::size_t right) {
       const link& a = out.value.links[left];
       const link& b = out.value.links[right];
+      if (std::find(tied_off.begin(), tied_off.end(),
+                    std::make_pair(left, right)) != tied_off.end()) {
+        return false;
+      }
       if (row_continuity_input_.has_value()) {
         return has_explicit_continuity_pair(row_continuity_input_, n.saved,
                                             a.saved, b.saved);
@@ -2562,6 +2725,21 @@ EditResult<pairs> pipeline::make(const graph& made) const {
   align_terminal_open_rows_to_pairs(&out.value);
   out.ok = true;
   return out;
+  };
+
+  std::vector<std::pair<std::size_t, std::size_t>> tied_off{};
+  for (std::size_t attempt = 0; attempt <= made.links.size(); ++attempt) {
+    EditResult<pairs> planned = plan(tied_off);
+    if (!planned.ok || row_continuity_input_.has_value()) {
+      return planned;
+    }
+    const auto closing = ring_closing_joint(state_, made, planned.value);
+    if (!closing.has_value()) {
+      return planned;
+    }
+    tied_off.push_back(*closing);
+  }
+  return unsupported_pairs("route closes on itself");
 }
 
 EditResult<bool> pipeline::check(const pairs& ps) const {
@@ -2585,7 +2763,8 @@ EditResult<bool> pipeline::check(const pairs& ps) const {
         const SourceEdgeProjectionRef ref =
             source_projection_for(state_, source, spec_.bundles[spec_index], static_cast<std::size_t>(lane));
         if (source_span_binding_for(state_, ref) == nullptr) {
-          return unsupported("source edge attachment is missing");
+          return unsupported("the line branched from does not carry " +
+                             bundle_label(state_, bundle_spec.bundle_template_id));
         }
       }
     }
@@ -2681,7 +2860,8 @@ EditResult<bool> pipeline::check(const pairs& ps) const {
           const SourceEdgeProjectionRef ref = source_projection_for(
               state_, g_.nodes[r.node], bundle_spec, static_cast<std::size_t>(lane));
           if (source_span_binding_for(state_, ref) == nullptr) {
-            return unsupported("source edge attachment is missing");
+            return unsupported("the line branched from does not carry " +
+                               bundle_label(state_, bundle_spec.bundle_template_id));
           }
         }
       }
@@ -2958,13 +3138,20 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
   };
   // 保存済みsupport groupを予約し、新規group idが衝突しない開始位置を求める。
   std::unordered_map<ObjectId, int> next_support_group_id_by_node{};
-  for (const SavedBackbonePortBinding& binding :
-       state_.view().backbone().port_bindings) {
-    if (binding.support_group_id >= 0) {
-      int& next = next_support_group_id_by_node[binding.row_key.node_id];
-      next = std::max(next, binding.support_group_id + 1);
+  auto next_support_group_id = [&](ObjectId node_id) {
+    auto held = next_support_group_id_by_node.find(node_id);
+    if (held == next_support_group_id_by_node.end()) {
+      int next = 0;
+      for (const SavedBackbonePortBinding* binding :
+           state_.view().backbone_port_bindings_for_node(node_id)) {
+        if (binding->support_group_id >= 0) {
+          next = std::max(next, binding->support_group_id + 1);
+        }
+      }
+      held = next_support_group_id_by_node.emplace(node_id, next).first;
     }
-  }
+    return held->second++;
+  };
   std::vector<const BundleTemplate*> bundle_templates(active_bundle_indices_.size(), nullptr);
   for (std::size_t bundle = 0; bundle < active_bundle_indices_.size(); ++bundle) {
     const std::size_t spec_index = active_bundle_indices_[bundle];
@@ -3097,9 +3284,9 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
     const BundleTemplateId bundle_template_id = bundle_spec.bundle_template_id;
     const std::uint64_t placement_key = bundle_spec.placement_key;
     EditResult<std::vector<saved_row_support>> out{};
-    for (const SavedBackbonePortBinding& binding : state_.view().backbone().port_bindings) {
-      if (binding.row_key.node_id != node_id ||
-          binding.bundle_template_id != bundle_template_id) {
+    for (const SavedBackbonePortBinding* held : state_.view().backbone_port_bindings_for_node(node_id)) {
+      const SavedBackbonePortBinding& binding = *held;
+      if (binding.bundle_template_id != bundle_template_id) {
         continue;
       }
       const SavedBackboneEdgeBundle* edge_bundle =
@@ -3253,8 +3440,9 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
       }
       // Reserve physical space across route identities without making those
       // rows eligible for topology or support-group reuse below.
-      for (const SavedBackbonePortBinding& binding : state_.view().backbone().port_bindings) {
-        if (binding.row_key.node_id != node_id || binding.bundle_template_id != tmpl->id) {
+      for (const SavedBackbonePortBinding* held : state_.view().backbone_port_bindings_for_node(node_id)) {
+        const SavedBackbonePortBinding& binding = *held;
+        if (binding.bundle_template_id != tmpl->id) {
           continue;
         }
         const SavedBackboneEdgeBundle* edge_bundle =
@@ -3305,19 +3493,29 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
       for (std::size_t row_id : active_rows) {
         int selected_existing_level = -1;
         int selected_existing_group_id = -1;
+        bool selected_is_merged = false;
         for (const saved_row_support& saved : existing_rows.value) {
           if (!row_matches_saved(row_id, saved)) {
             continue;
           }
-          if (selected_existing_level >= 0 &&
-              (selected_existing_level != saved.support_level ||
-               selected_existing_group_id != saved.support_group_id)) {
-            out.error =
-                "backbone unsupported: selected row support assignment is ambiguous";
-            return out;
+          if (selected_existing_level >= 0) {
+            // 合流してきた行は、この経路自身の保存済み判断を上書きしない。
+            if (selected_is_merged != saved.merged_anchor) {
+              if (!selected_is_merged) {
+                continue;
+              }
+            } else if (selected_existing_level != saved.support_level ||
+                       selected_existing_group_id != saved.support_group_id) {
+              out.error =
+                  "backbone unsupported: selected row support assignment is ambiguous";
+              return out;
+            } else {
+              continue;
+            }
           }
           selected_existing_level = saved.support_level;
           selected_existing_group_id = saved.support_group_id;
+          selected_is_merged = saved.merged_anchor;
         }
         std::size_t support_level = 0;
         if (selected_existing_level >= 0) {
@@ -3332,7 +3530,7 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
         const int support_group_id =
             selected_existing_level >= 0 && selected_existing_group_id >= 0
                 ? selected_existing_group_id
-                : next_support_group_id_by_node[node_id]++;
+                : next_support_group_id(node_id);
         add_row_intent(row_id, bundle, intent_reason::conflicting_rows,
                        support_level, support_group_id);
       }
@@ -3660,7 +3858,8 @@ EditResult<bool> pipeline::emit_ports(topo* made, const pairs& ps,
             const SourceEdgeProjectionRef ref = source_projection_for(
                 state_, g_.nodes[r.node], bundle_spec, static_cast<std::size_t>(lane));
             if (source_span_binding_for(state_, ref) == nullptr) {
-              out.error = "backbone unsupported: source edge attachment is missing";
+              out.error = "backbone unsupported: the line branched from does not carry " +
+                          bundle_label(state_, bundle_spec.bundle_template_id);
               return out;
             }
             p = g_.nodes[r.node].pos;
@@ -4248,10 +4447,18 @@ EditResult<bool> pipeline::save_graph(const topo& made, const pairs& ps,
   }
   auto edge_bundle_lane_port_binding_count_at_node =
       [&](ObjectId edge_bundle_id, std::size_t lane, ObjectId node_id) {
+    const BackboneIndex& index = state_.view().backbone_index();
+    const SavedBackboneGraph& graph = state_.view().backbone();
+    const auto held = index.edge_bundle_ports.find(edge_bundle_id);
     std::size_t count = 0;
-    for (const SavedBackbonePortBinding& binding : state_.view().backbone().port_bindings) {
-      if (binding.edge_bundle_id == edge_bundle_id && binding.lane_index == lane &&
-          binding.row_key.node_id == node_id) {
+    if (held == index.edge_bundle_ports.end()) {
+      return count;
+    }
+    for (const std::size_t position : held->second) {
+      if (position >= graph.port_bindings.size()) continue;
+      instrumentation::count_row_binding_visit();
+      const SavedBackbonePortBinding& binding = graph.port_bindings[position];
+      if (binding.lane_index == lane && binding.row_key.node_id == node_id) {
         ++count;
       }
     }
@@ -4259,10 +4466,18 @@ EditResult<bool> pipeline::save_graph(const topo& made, const pairs& ps,
   };
   auto edge_bundle_lane_binding_matches_span_at_node =
       [&](ObjectId edge_bundle_id, std::size_t lane, ObjectId node_id) {
+    const BackboneIndex& index = state_.view().backbone_index();
+    const SavedBackboneGraph& graph = state_.view().backbone();
     ObjectId bound_port_id = kInvalidObjectId;
-    for (const SavedBackbonePortBinding& binding : state_.view().backbone().port_bindings) {
-      if (binding.edge_bundle_id == edge_bundle_id && binding.lane_index == lane &&
-          binding.row_key.node_id == node_id) {
+    const auto ports = index.edge_bundle_ports.find(edge_bundle_id);
+    if (ports != index.edge_bundle_ports.end()) {
+      for (const std::size_t position : ports->second) {
+        if (position >= graph.port_bindings.size()) continue;
+        instrumentation::count_row_binding_visit();
+        const SavedBackbonePortBinding& binding = graph.port_bindings[position];
+        if (binding.lane_index != lane || binding.row_key.node_id != node_id) {
+          continue;
+        }
         if (bound_port_id != kInvalidObjectId) {
           return false;
         }
@@ -4274,16 +4489,22 @@ EditResult<bool> pipeline::save_graph(const topo& made, const pairs& ps,
     }
     std::size_t span_binding_count = 0;
     bool endpoint_matches = false;
-    for (const SavedBackboneSpanBinding& binding : state_.view().backbone().span_bindings) {
-      if (binding.edge_bundle_id != edge_bundle_id || binding.lane_index != lane) {
-        continue;
+    const auto spans = index.edge_bundle_span_bindings.find(edge_bundle_id);
+    if (spans != index.edge_bundle_span_bindings.end()) {
+      for (const std::size_t position : spans->second) {
+        if (position >= graph.span_bindings.size()) continue;
+        instrumentation::count_row_binding_visit();
+        const SavedBackboneSpanBinding& binding = graph.span_bindings[position];
+        if (binding.lane_index != lane) {
+          continue;
+        }
+        ++span_binding_count;
+        const Span* span = state_.view().spans().find(binding.span_id);
+        endpoint_matches =
+            span != nullptr &&
+            (span->port_a_id == bound_port_id ||
+             span->port_b_id == bound_port_id);
       }
-      ++span_binding_count;
-      const Span* span = state_.view().spans().find(binding.span_id);
-      endpoint_matches =
-          span != nullptr &&
-          (span->port_a_id == bound_port_id ||
-           span->port_b_id == bound_port_id);
     }
     return span_binding_count == 1 && endpoint_matches;
   };
@@ -4745,12 +4966,17 @@ rules pipeline::make(const topo& made, const pairs& ps, const groups& placement)
   return out;
 }
 
-EditResult<layout> pipeline::make(const rules& made) const {
+EditResult<layout> pipeline::make(const rules& made,
+                                  const std::unordered_set<ObjectId>& pole_scope) const {
   EditResult<layout> out{};
   // rulesを実座標へ解決し、同じfixture planからmodel instanceもmaterializeする。
   const EditState& edit = state_.view().edit_state();
+  // The scope holds every pole these rules end on, so narrowing the plan to it
+  // still answers every endpoint the derive below resolves, and the rows it
+  // reads are the ones at those poles.
+  const ModelPoleScope* scope = pole_scope.empty() ? nullptr : &pole_scope;
   EditResult<FixturePlacementPlanByPort> fixture_plan =
-      fixture_placement_plan_from_cache_with_rules(state_, made.data.spans);
+      fixture_placement_plan_from_cache_with_rules(state_, made.data.spans, scope);
   if (!fixture_plan.ok) {
     out.error = fixture_plan.error;
     return out;
@@ -4772,7 +4998,7 @@ EditResult<layout> pipeline::make(const rules& made) const {
     out.value.entries.push_back(std::move(entry.value));
   }
   EditResult<VisualModelInstanceCache> model_instances =
-      materialize_model_assemblies(state_, fixture_plan.value);
+      materialize_model_assemblies(state_, fixture_plan.value, scope);
   if (!model_instances.ok) {
     out.error = model_instances.error;
     return out;
@@ -4797,13 +5023,18 @@ EditResult<geom> pipeline::make(const layout& made) const {
     out.value.boxes.data.push_back({entry.span_id, std::move(cached)});
     out.value.curves.data.push_back({entry.span_id, std::move(detail.value)});
   }
+  if (!with_visual_curves_) {
+    out.value.visual_curves_built = false;
+    out.ok = true;
+    return out;
+  }
   std::vector<ObjectId> visual_scope_span_ids{};
   visual_scope_span_ids.reserve(made.entries.size());
   for (const SpanLayoutEntry& entry : made.entries) {
     visual_scope_span_ids.push_back(entry.span_id);
   }
-  EditResult<VisualCurvePartCache> visual_curves =
-      make_visual_curve_parts(state_, made, visual_scope_span_ids, &out.value.curves);
+  EditResult<VisualCurvePartCache> visual_curves = make_visual_curve_parts(
+      state_, made, visual_scope_span_ids, &out.value.curves, &out.value.visual_scope);
   if (!visual_curves.ok) {
     out.error = visual_curves.error;
     return out;
@@ -4884,7 +5115,6 @@ void pipeline::save(layout made) {
   for (SpanLayoutEntry& entry : made.entries) {
     state_.cache_span_layout(std::move(entry));
   }
-  state_.cache_visual_model_instances(std::move(made.model_instances));
 }
 
 void pipeline::save(geom made) {
@@ -4894,7 +5124,16 @@ void pipeline::save(geom made) {
   for (auto& item : made.boxes.data) {
     state_.cache_span_bounds(item.first, std::move(item.second));
   }
-  state_.cache_visual_curve_parts(std::move(made.visual_curves));
+  if (!made.visual_curves_built) {
+    return;
+  }
+  if (made.visual_scope.changed_spans.empty()) {
+    state_.cache_visual_curve_parts(std::move(made.visual_curves));
+    return;
+  }
+  state_.merge_visual_curve_parts(made.visual_scope.changed_spans,
+                                  made.visual_scope.affected_nodes,
+                                  std::move(made.visual_curves));
 }
 
 void pipeline::save(draw made) {

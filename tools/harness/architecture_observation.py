@@ -806,6 +806,10 @@ def architecture_delta_report(
         for path in touched
         if re.match(r"^domains/[^/]+/include/.+\.hpp$", path)
     ]
+    wire_core = [
+        path for path in touched
+        if path.startswith(("domains/wire/src/", "domains/wire/include/"))
+    ]
     manifest_files = [path for path in touched if path == "tools/arch_manifest.json"]
     architecture_guard_files = [
         path
@@ -819,6 +823,15 @@ def architecture_delta_report(
         }
     ]
     candidates = [
+        {
+            "name": "wire_core_proof_review",
+            "files": wire_core if "domains/wire/tests/spec_ledger.md" not in touched else [],
+            "claim_limit": (
+                "Wire Core changed without a spec ledger edit. Identify the native case IDs "
+                "covering each changed behavior and check their ledger rows. "
+                "Existing evidence may already cover the change."
+            ),
+        },
         {
             "name": "public_api_review",
             "files": public_headers,

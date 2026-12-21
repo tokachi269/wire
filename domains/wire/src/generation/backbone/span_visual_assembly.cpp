@@ -1,9 +1,11 @@
 #include "span_visual_assembly.hpp"
 
 #include "city/wire/core_view.hpp"
+#include "city/wire/variation.hpp"
 #include "city/wire/support/numeric_tolerances.hpp"
 #include "city/wire/coord_utils.hpp"
 #include "../../geometry/detail_curve_postprocess.hpp"
+#include "../../support/hash_mix.hpp"
 #include "out.hpp"
 
 #include <algorithm>
@@ -12,15 +14,49 @@
 #include <unordered_map>
 
 namespace city::wire::generation::backbone {
+std::optional<RouteSection> route_member_count(const CoreView& view, ObjectId bundle_id) {
+  const auto* bundle = view.bundles().find(bundle_id);
+  if (!bundle) return std::nullopt;
+  const auto found = view.bundle_templates().find(bundle->bundle_template_id);
+  if (found == view.bundle_templates().end()) return std::nullopt;
+  const auto& tpl = found->second;
+  const auto& section = tpl.span_visual_assembly;
+  const int base = section.visual_member_count;
+  // High voltage is standardised: same conductor, same three positions.
+  if (tpl.category == ConnectionCategory::kHighVoltage) return std::nullopt;
+
+  RouteSection out{};
+  out.key = bundle->placement_key;
+  out.member_count = base;
+  // Suspended members have one-to-one branch connections. Keep that count.
+  if (!section.support_path_enabled && base > 1) {
+    const int spread = std::min(2, base - 1);
+    const auto draw = support::splitmix64(out.key) % (2 * spread + 1);
+    out.member_count = base - spread + static_cast<int>(draw);
+  }
+
+  const VariationSettings& settings = view.variation_settings();
+  VariationContext context{};
+  // No pole and no world position: this is what must survive crossing a span.
+  context.flow_key = out.key;
+  context.local_key = support::hash_combine(out.key, 0x47415547ull);
+  const double draw = EvaluateHierarchicalVariation(settings, context).final_value;
+  out.gauge_scale = std::max(0.4, 1.0 + draw * settings.cable_gauge_variation_scale);
+  // Members only ever move away from the section centre, so a looser bundle can
+  // never close the clearance its spacing already guarantees.
+  out.spread_scale = std::abs(draw) * settings.section_spread_variation_scale;
+  out.twist_rad = draw * settings.section_twist_variation_scale;
+  return out;
+}
+
 namespace {
 
 constexpr double kTwoPi = 6.28318530717958647692;
 
-struct path_sample {
-  Vec3d point{};
-  Vec3d tangent{1.0, 0.0, 0.0};
-  double distance = 0.0;
-};
+// 0..1 from a hash, for pushes that only ever go one way.
+double unit_fraction(std::uint64_t seed) {
+  return static_cast<double>(support::splitmix64(seed) >> 11) * (1.0 / 9007199254740992.0);
+}
 
 Vec3d unit_or(const Vec3d& value, const Vec3d& fallback) {
   // R5 fallback: legitimate degenerate visual sampling. Support/helix visuals keep finite frames for clamped samples.
@@ -40,17 +76,12 @@ AABBd bounds_for(const std::vector<Vec3d>& points) {
   return bounds;
 }
 
-double path_length(const std::vector<Vec3d>& samples) {
-  double length = 0.0;
-  for (std::size_t i = 1; i < samples.size(); ++i) length += Length(samples[i] - samples[i - 1]);
-  return length;
-}
+} // namespace
 
 path_sample sample_at_distance(const std::vector<Vec3d>& samples, double target) {
   if (samples.empty()) return {};
-  if (samples.size() == 1) return {samples.front(), {}, 0.0};
-  const double total = path_length(samples);
-  target = std::clamp(target, 0.0, total);
+  if (samples.size() == 1) return {samples.front(), {}};
+  target = std::max(0.0, target);
   double accumulated = 0.0;
   for (std::size_t i = 1; i < samples.size(); ++i) {
     const Vec3d segment = samples[i] - samples[i - 1];
@@ -58,15 +89,17 @@ path_sample sample_at_distance(const std::vector<Vec3d>& samples, double target)
     if (target <= accumulated + length || i + 1 == samples.size()) {
       const double fraction = length <= kLengthToleranceM ? 0.0 : (target - accumulated) / length;
       return {samples[i - 1] + ScaleVec(segment, std::clamp(fraction, 0.0, 1.0)),
-              unit_or(segment, {1.0, 0.0, 0.0}), target};
+              unit_or(segment, {1.0, 0.0, 0.0})};
     }
     accumulated += length;
   }
-  return {samples.back(), unit_or(samples.back() - samples[samples.size() - 2], {1.0, 0.0, 0.0}), total};
+  return {samples.back(), {}};
 }
 
+namespace {
+
 path_sample sample_normalized(const std::vector<Vec3d>& samples, double t) {
-  return sample_at_distance(samples, path_length(samples) * std::clamp(t, 0.0, 1.0));
+  return sample_at_distance(samples, PolylineLength(samples) * std::clamp(t, 0.0, 1.0));
 }
 
 void frame_for(const Vec3d& tangent, Vec3d* lateral, Vec3d* up) {
@@ -227,21 +260,36 @@ std::vector<cross_section_offset> compact_cross_section(int count, double spacin
 }
 
 std::vector<VisualCurvePart> make_visual_members(
-    const SpanVisualAssemblyTemplate& settings,
+    const RouteMemberCounts& counts, const SpanVisualAssemblyTemplate& settings,
     const VisualCurvePart& center) {
-  const int count = settings.visual_member_count;
-  const double cable_diameter = center.wire_radius_m * 2.0;
+  const auto it = counts.find(center.source_bundle_id);
+  const RouteSection section = it == counts.end()
+      ? RouteSection{settings.visual_member_count, 1.0, 0.0, 0.0, 0}
+      : it->second;
+  const int count = section.member_count;
+  // Change gauge and pitch together, keeping the compact section's clearance.
+  const double scale = std::clamp(std::sqrt(static_cast<double>(count) / settings.visual_member_count),
+                                  0.75, 1.25);
+  const double cable_diameter = center.wire_radius_m * scale * section.gauge_scale * 2.0;
   const double spacing = count < 2 ? 0.0 :
       std::max(cable_diameter + kLengthToleranceM,
-               settings.visual_member_spacing_m);
+               settings.visual_member_spacing_m * scale);
   std::vector<VisualCurvePart> members(
       static_cast<std::size_t>(count), center);
-  const std::vector<cross_section_offset> offsets =
-      compact_cross_section(count, spacing);
+  std::vector<cross_section_offset> offsets = compact_cross_section(count, spacing);
   for (int member_index = 0; member_index < count; ++member_index) {
     VisualCurvePart& member = members[static_cast<std::size_t>(member_index)];
+    member.wire_radius_m = cable_diameter * 0.5;
     member.section_count = static_cast<std::size_t>(count);
     member.section_key.instance_index = static_cast<std::size_t>(member_index);
+    cross_section_offset& offset = offsets[static_cast<std::size_t>(member_index)];
+    const double reach = std::hypot(offset.lateral, offset.up);
+    if (reach <= kLengthToleranceM || section.spread_scale <= 0.0) continue;
+    const double push = 1.0 + section.spread_scale *
+        unit_fraction(support::hash_combine(section.key,
+                                            static_cast<std::uint64_t>(member_index)));
+    offset.lateral *= push;
+    offset.up *= push;
   }
 
   for (std::size_t sample_index = 0; sample_index < center.samples.size();
@@ -254,6 +302,15 @@ std::vector<VisualCurvePart> make_visual_members(
     Vec3d lateral{};
     Vec3d up{};
     frame_for(tangent, &lateral, &up);
+    if (section.twist_rad != 0.0 && center.samples.size() > 1) {
+      // Zero at both ends so the members still arrive at their fitting square on.
+      const double t = static_cast<double>(sample_index) /
+                       static_cast<double>(center.samples.size() - 1);
+      const double angle = section.twist_rad * std::sin(3.14159265358979323846 * t);
+      const Vec3d turned_lateral = ScaleVec(lateral, std::cos(angle)) + ScaleVec(up, std::sin(angle));
+      up = ScaleVec(up, std::cos(angle)) - ScaleVec(lateral, std::sin(angle));
+      lateral = turned_lateral;
+    }
     for (int member_index = 0; member_index < count; ++member_index) {
       const cross_section_offset& offset =
           offsets[static_cast<std::size_t>(member_index)];
@@ -281,7 +338,7 @@ void contain_members(const VisualCurvePart& support, const SpanVisualAssemblyTem
     original.push_back(member->samples);
     sample_count = std::min(sample_count, member->samples.size());
   }
-  const double member_length = path_length(original.front());
+  const double member_length = PolylineLength(original.front());
   for (std::size_t index = 0; index < sample_count; ++index) {
     const double t = sample_count < 2 ? 0.0 :
         static_cast<double>(index) / static_cast<double>(sample_count - 1);
@@ -322,7 +379,7 @@ VisualCurvePart make_helix_part(const VisualCurvePart& support, const SpanVisual
   helix.supplemental_kind = VisualSupplementalKind::kHelix;
   helix.resolved_helix_radius_m = radius;
   helix.samples.clear();
-  const double support_length = path_length(support.samples);
+  const double support_length = PolylineLength(support.samples);
   const double trim = std::min(settings.endpoint_trim_m, support_length * 0.5);
   const double visible = support_length - trim * 2.0;
   if (visible <= kLengthToleranceM) return helix;
@@ -356,7 +413,7 @@ void separate_support_from_member(VisualCurvePart* support,
                                   const SpanVisualAssemblyTemplate& settings) {
   if (support == nullptr || support->samples.size() < 2) return;
   const std::vector<Vec3d> source = support->samples;
-  const double total = path_length(source);
+  const double total = PolylineLength(source);
   double distance = 0.0;
   const double separation = support->wire_radius_m * 2.0;
   for (std::size_t index = 0; index < source.size(); ++index) {
@@ -403,19 +460,11 @@ std::optional<VisualCurvePart> make_support_path(
   support.bundle_template_id = bundle_template.id;
   support.lane_index = member.lane_index;
   support.samples = support_curve.value.sample_points;
-  const auto support_cable_it = state.view().cable_templates().find(kDefaultSupportWireCableTemplateId);
-  if (support_cable_it != state.view().cable_templates().end()) {
-    const CableTemplate& support_cable = support_cable_it->second;
-    support.wire_radius_m = support_cable.outer_diameter_m * 0.5;
-    support.color_rgba = support_cable.color_rgba;
-    support.material_style = support_cable.material_style;
-    support.source_version = std::max(member.source_version, support_cable.version);
-  } else {
-    support.wire_radius_m = member.wire_radius_m;
-    support.color_rgba = member.color_rgba;
-    support.material_style = member.material_style;
-    support.source_version = member.source_version;
-  }
+  support.wire_radius_m = member.wire_radius_m;
+  support.color_rgba = member.color_rgba;
+  support.material_style = member.material_style;
+  support.source_version = member.source_version;
+  apply_support_wire_appearance(state, &support);
   if (bundle_template.support_wire_pole_band_id == 0) {
     separate_support_from_member(&support, settings);
   }
@@ -430,7 +479,25 @@ std::optional<VisualCurvePart> make_support_path(
 
 } // namespace
 
-void apply_span_visual_assemblies(const CoreState& state,
+// The ground wire and the grip that holds a conductor are support-grade wire,
+// not the conductor they run beside.
+void apply_support_wire_appearance(const CoreState& state, VisualCurvePart* part) {
+  const auto it = state.view().cable_templates().find(kDefaultSupportWireCableTemplateId);
+  if (it == state.view().cable_templates().end()) return;
+  part->wire_radius_m = it->second.outer_diameter_m * 0.5;
+  part->color_rgba = it->second.color_rgba;
+  part->material_style = it->second.material_style;
+  part->source_version = std::max(part->source_version, it->second.version);
+}
+
+void append_connection_members(const RouteMemberCounts& counts, const SpanVisualAssemblyTemplate& settings,
+                               const VisualCurvePart& center,
+                               std::vector<VisualCurvePart>* parts) {
+  for (auto& member : make_visual_members(counts, settings, center))
+    parts->push_back(std::move(member));
+}
+
+void apply_span_visual_assemblies(const CoreState& state, const RouteMemberCounts& counts,
                                   const SpanVisualAssemblyEndpointMap& member_endpoints,
                                   VisualCurvePartCache* cache) {
   if (cache == nullptr) return;
@@ -455,7 +522,7 @@ void apply_span_visual_assemblies(const CoreState& state,
 
     VisualCurvePart center = **base;
     std::vector<VisualCurvePart> visual_members = make_visual_members(
-        settings, center);
+        counts, settings, center);
     std::vector<VisualCurvePart*> visual_member_ptrs{};
     visual_member_ptrs.reserve(visual_members.size());
     for (VisualCurvePart& member : visual_members) visual_member_ptrs.push_back(&member);
@@ -500,20 +567,18 @@ void apply_span_visual_assemblies(const CoreState& state,
   for (std::size_t part_index = 0; part_index < part_count; ++part_index) {
     VisualCurvePart& part = cache->parts[part_index];
     if (part.kind != VisualCurvePartKind::kNodePatch &&
-        part.kind != VisualCurvePartKind::kLead &&
-        part.kind != VisualCurvePartKind::kJumper) {
+        part.kind != VisualCurvePartKind::kLead) {
       continue;
     }
     const Bundle* bundle = state.view().bundles().find(part.source_bundle_id);
     const auto template_it = bundle == nullptr ? state.view().bundle_templates().end() :
         state.view().bundle_templates().find(bundle->bundle_template_id);
-    if (template_it == state.view().bundle_templates().end() ||
-        template_it->second.category == ConnectionCategory::kHighVoltage) {
+    if (template_it == state.view().bundle_templates().end()) {
       continue;
     }
     const SpanVisualAssemblyTemplate& settings = template_it->second.span_visual_assembly;
     std::vector<VisualCurvePart> visual_members = make_visual_members(
-        settings, part);
+        counts, settings, part);
     part = std::move(visual_members.front());
     for (std::size_t member_index = 1; member_index < visual_members.size(); ++member_index) {
       connection_members.push_back(std::move(visual_members[member_index]));

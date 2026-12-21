@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <unordered_map>
 #include <vector>
 
@@ -266,6 +267,7 @@ std::optional<city::road::MarkingRole> road_marking_role(
 
 [[nodiscard]] val generation_timing_value(const GenerationTiming& timing) {
   val result = val::object();
+  result.set("stateCopyMs", timing.state_copy_ms);
   result.set("prepareMs", timing.prepare_ms);
   result.set("checkMs", timing.check_ms);
   result.set("pairsMs", timing.pairs_ms);
@@ -278,6 +280,8 @@ std::optional<city::road::MarkingRole> road_marking_role(
   result.set("layoutMs", timing.layout_ms);
   result.set("geomMs", timing.geom_ms);
   result.set("drawMs", timing.draw_ms);
+  result.set("cacheMs", timing.cache_ms);
+  result.set("finishMs", timing.finish_ms);
   result.set("totalMs", timing.total_ms);
   return result;
 }
@@ -326,8 +330,10 @@ template <typename T> [[nodiscard]] T property(const val& object, const char* na
   return transform;
 }
 
-[[nodiscard]] city::wire::EditResult<bool> apply_model_bootstrap(CoreState& state,
-                                                                  const val& input) {
+enum class ModelBootstrap { Configure, Restore };
+
+[[nodiscard]] city::wire::EditResult<bool> apply_model_bootstrap(CoreState& state, const val& input,
+                                                                ModelBootstrap mode) {
   city::wire::EditResult<bool> result{};
   CoreState trial = state;
   const val assemblies = input["assemblies"];
@@ -336,7 +342,6 @@ template <typename T> [[nodiscard]] T property(const val& object, const char* na
     const val assembly_input = assemblies[assembly_index];
     city::wire::ModelAssemblyTemplate assembly{};
     assembly.id = property<city::wire::ModelAssemblyTemplateId>(assembly_input, "id");
-    assembly.version = property<std::uint64_t>(assembly_input, "version");
     const val parts = assembly_input["parts"];
     const std::size_t part_count = parts["length"].as<std::size_t>();
     assembly.parts.reserve(part_count);
@@ -392,11 +397,6 @@ template <typename T> [[nodiscard]] T property(const val& object, const char* na
     const auto existing = CoreView(trial).model_assembly_templates().find(assembly.id);
     if (existing != CoreView(trial).model_assembly_templates().end()) {
       if (!(existing->second == assembly)) {
-        if (assembly.version <= existing->second.version) {
-          result.error = "model bootstrap: existing assembly " + std::to_string(assembly.id) +
-                         " differs without a newer adapter version";
-          return result;
-        }
         const auto updated = trial.UpdateModelAssemblyTemplate(assembly);
         if (!updated.ok) {
           result.error = updated.error;
@@ -449,6 +449,24 @@ template <typename T> [[nodiscard]] T property(const val& object, const char* na
         property<city::wire::ModelAssemblyTemplateId>(assignment, "rowAssemblyId");
     bundle_template.endpoint_fixture_assembly_id =
         property<city::wire::ModelAssemblyTemplateId>(assignment, "endpointAssemblyId");
+    const auto assembly_id = [&](const char* key) -> city::wire::ModelAssemblyTemplateId {
+      return assignment[key].isUndefined() ? city::wire::kInvalidModelAssemblyTemplateId
+                                            : property<city::wire::ModelAssemblyTemplateId>(assignment, key);
+    };
+    bundle_template.inline_assembly_id = assembly_id("inlineAssemblyId");
+    bundle_template.support_branch_assembly_id = assembly_id("supportBranchAssemblyId");
+    bundle_template.tap_assembly_id = assembly_id("tapAssemblyId");
+    bundle_template.outlet_binding_assembly_id = assembly_id("outletBindingAssemblyId");
+    if (mode == ModelBootstrap::Configure) {
+      const auto placement = [&](const char* key, double current) -> double {
+        return assignment[key].isUndefined() ? current : property<double>(assignment, key);
+      };
+      bundle_template.tap_inset_m = placement("tapInsetM", bundle_template.tap_inset_m);
+      bundle_template.inline_min_span_m = placement("inlineMinSpanM", bundle_template.inline_min_span_m);
+      bundle_template.inline_distance_m = placement("inlineDistanceM", bundle_template.inline_distance_m);
+      bundle_template.inline_fraction = placement("inlineFraction", bundle_template.inline_fraction);
+      bundle_template.inline_clearance_m = placement("inlineClearanceM", bundle_template.inline_clearance_m);
+    }
     const auto updated = trial.UpdateBundleTemplate(bundle_template);
     if (!updated.ok) {
       result.error = updated.error;
@@ -524,8 +542,8 @@ public:
                                double interval_m, int pole_type_id,
                                int direction_mode, double max_tilt_deg,
                                const val& node_specs = val::undefined()) {
-    CoreState trial = *state_;
-    return run_placements(trial, flat_points, val::array(), interval_m,
+    city::wire::CoreStateRehearsal rehearsal(*state_);
+    return run_placements(rehearsal.state(), flat_points, val::array(), interval_m,
                           pole_type_id, direction_mode, max_tilt_deg,
                           node_specs, true, rules, route_seed,
                           preferred_side_sign);
@@ -535,9 +553,9 @@ public:
       const std::string& variation_id, const val& flat_points,
       double interval_m, int pole_type_id, int direction_mode,
       double max_tilt_deg, const val& node_specs = val::undefined()) {
-    CoreState trial = *state_;
+    city::wire::CoreStateRehearsal rehearsal(*state_);
     return run_placements(
-        trial, flat_points, val::array(), interval_m, pole_type_id,
+        rehearsal.state(), flat_points, val::array(), interval_m, pole_type_id,
         direction_mode, max_tilt_deg, node_specs, true, val::undefined(), 0.0,
         0, static_cast<ObjectId>(std::stoull(variation_id)));
   }
@@ -545,8 +563,8 @@ public:
   val preview_placements(const val& flat_points, const val& bundle_placements, double interval_m,
                          int pole_type_id, int direction_mode, double max_tilt_deg,
                          const val& node_specs = val::undefined()) {
-    CoreState trial = *state_;
-    return run_placements(trial, flat_points, bundle_placements, interval_m, pole_type_id,
+    city::wire::CoreStateRehearsal rehearsal(*state_);
+    return run_placements(rehearsal.state(), flat_points, bundle_placements, interval_m, pole_type_id,
                           direction_mode, max_tilt_deg, node_specs, true);
   }
 
@@ -555,8 +573,8 @@ public:
   }
 
   val preview_resolve_branch_pick(const val& input, const val& selected_bundle_template_ids) {
-    CoreState trial = *state_;
-    return resolve_branch_pick_on(trial, input, selected_bundle_template_ids);
+    city::wire::CoreStateRehearsal rehearsal(*state_);
+    return resolve_branch_pick_on(rehearsal.state(), input, selected_bundle_template_ids);
   }
 
   val resolve_bundle_variation_branch_pick(
@@ -711,10 +729,15 @@ private:
     result.set("totalMs", generated.value.timing.total_ms);
     result.set("timing", generation_timing_value(generated.value.timing));
     if (include_preview_scene && generated.ok) {
-      const val scene = visual_scene_for(target);
-      result.set("parts", scene["parts"]);
-      result.set("models", scene["models"]);
-      result.set("samples", scene["samples"]);
+      // A preview shows the lines it just drew, so it ships those instead of a
+      // reading of the whole world.
+      city::wire::VisualPartUpdate drawn = target.take_visual_part_update();
+      const val scene = drawn.whole_cache ? visual_scene_for(target, nullptr)
+                                          : visual_scene_for(target, &drawn);
+      for (const char* key : {"partCount", "partFields", "partText", "modelCount",
+                              "standaloneModelCount", "modelFields", "modelText", "samples"}) {
+        result.set(key, scene[key]);
+      }
       val poles = val::array();
       std::size_t pole_index = 0;
       for (ObjectId pole_id : generated.value.generated_pole_ids) {
@@ -803,25 +826,37 @@ public:
 
 
   val visual_scene() {
-    return visual_scene_for(*state_);
+    state_->take_visual_part_update();
+    return visual_scene_for(*state_, nullptr);
+  }
+
+  // What the viewer has yet to apply. Reading the whole world back costs more
+  // than the edit that changed a few spans of it.
+  val visual_scene_update() {
+    city::wire::VisualPartUpdate update = state_->take_visual_part_update();
+    return update.whole_cache ? visual_scene_for(*state_, nullptr)
+                              : visual_scene_for(*state_, &update);
   }
 
 private:
-  val visual_scene_for(const CoreState& source) {
-    const auto& parts = source.visual_curve_parts().parts;
+  val visual_scene_for(const CoreState& source, const city::wire::VisualPartUpdate* update) {
+    const auto& parts = update == nullptr ? source.visual_curve_parts().parts : update->added;
     const CoreView view(source);
     sample_buffer_.clear();
     std::size_t sample_value_count = 0;
     for (const auto& part : parts) {
       sample_value_count += part.samples.size() * 3;
     }
-    for (const city::wire::Span& span : view.spans().items()) {
-      const city::wire::SpanVisualCacheEntry* visual = view.find_span_visual_cache(span.id);
-      if (visual == nullptr) continue;
-      sample_value_count += visual->parts.size() * 6;
+    if (update == nullptr) {
+      for (const city::wire::Span& span : view.spans().items()) {
+        const city::wire::SpanVisualCacheEntry* visual = view.find_span_visual_cache(span.id);
+        if (visual == nullptr) continue;
+        sample_value_count += visual->parts.size() * 6;
+      }
     }
     sample_buffer_.reserve(sample_value_count);
-    val descriptors = val::array();
+    part_fields_.clear();
+    part_text_.clear();
     std::size_t descriptor_index = 0;
     for (std::size_t index = 0; index < parts.size(); ++index) {
       const auto& part = parts[index];
@@ -831,66 +866,114 @@ private:
         sample_buffer_.push_back(point.y);
         sample_buffer_.push_back(point.z);
       }
-      std::string part_key = std::to_string(static_cast<int>(part.kind)) + ":" +
-                             std::to_string(static_cast<int>(part.supplemental_kind)) + ":" +
-                             std::to_string(part.source_node_id) + ":" + std::to_string(part.source_edge_id) + ":" +
-                             std::to_string(part.source_span_id) + ":" + std::to_string(part.source_bundle_id) + ":" +
-                             std::to_string(part.bundle_template_id) + ":" + std::to_string(part.lane_index);
-      if (part.has_section_key) {
-        part_key += ":s:" + std::to_string(part.section_key.logical_span_id) + ":" +
-                    std::to_string(part.section_key.edge_bundle_id) + ":" +
-                    std::to_string(part.section_key.rule_owner_id) + ":" + std::to_string(part.section_key.rule_id) +
-                    ":" + std::to_string(part.section_key.instance_index);
-      } else if (part.section_count > 1) {
-        part_key += ":m:" + std::to_string(part.section_key.instance_index);
-      }
-      for (ObjectId edge_id : part.incident_edge_ids) {
-        part_key += ":e:" + std::to_string(edge_id);
-      }
-      val output = val::object();
-      output.set("partKey", part_key);
-      output.set("sourceVersion", std::to_string(part.source_version));
-      output.set("sampleOffset", sample_offset);
-      output.set("sampleCount", part.samples.size());
-      output.set("kind", static_cast<int>(part.kind));
-      output.set("supplementalKind", static_cast<int>(part.supplemental_kind));
-      output.set("wireRadius", part.wire_radius_m);
-      output.set("materialStyle", static_cast<int>(part.material_style));
-      output.set("colorRgba", part.color_rgba);
-      output.set("sourceNodeId", std::to_string(part.source_node_id));
-      output.set("sourceEdgeId", std::to_string(part.source_edge_id));
-      output.set("sourceSpanId", std::to_string(part.source_span_id));
-      output.set("sourceBundleId", std::to_string(part.source_bundle_id));
-      output.set("bundleTemplateId", static_cast<int>(part.bundle_template_id));
-      output.set("laneIndex", part.lane_index);
-      output.set("runId", static_cast<double>(part.cable_run_id));
-      output.set("resolvedHelixRadius", part.resolved_helix_radius_m);
-      descriptors.set(descriptor_index++, output);
+      part_text_.append(part_key_for(part));
+      part_text_.push_back('\n');
+      part_text_.append(std::to_string(part.source_version));
+      part_text_.push_back('\n');
+      part_text_.append(std::to_string(part.source_node_id));
+      part_text_.push_back('\n');
+      part_text_.append(std::to_string(part.source_edge_id));
+      part_text_.push_back('\n');
+      part_text_.append(std::to_string(part.source_span_id));
+      part_text_.push_back('\n');
+      part_text_.append(std::to_string(part.source_bundle_id));
+      part_text_.push_back('\n');
+      part_fields_.push_back(static_cast<double>(sample_offset));
+      part_fields_.push_back(static_cast<double>(part.samples.size()));
+      part_fields_.push_back(static_cast<double>(part.kind));
+      part_fields_.push_back(static_cast<double>(part.supplemental_kind));
+      part_fields_.push_back(part.wire_radius_m);
+      part_fields_.push_back(static_cast<double>(part.material_style));
+      part_fields_.push_back(static_cast<double>(part.color_rgba));
+      part_fields_.push_back(static_cast<double>(part.bundle_template_id));
+      part_fields_.push_back(static_cast<double>(part.lane_index));
+      part_fields_.push_back(static_cast<double>(part.cable_run_id));
+      part_fields_.push_back(part.resolved_helix_radius_m);
+      part_fields_.push_back(static_cast<double>(part.fittings.size()));
+      ++descriptor_index;
     }
     val result = val::object();
-    result.set("parts", descriptors);
-    val models = val::array();
-    const auto& model_instances = source.visual_model_instances().instances;
-    for (std::size_t index = 0; index < model_instances.size(); ++index) {
-      const auto& instance = model_instances[index];
-      val output = val::object();
-      output.set("stableKey", instance.stable_key);
-      output.set("modelKey", instance.model_key);
-      output.set("contentVersion", std::to_string(instance.content_version));
-      output.set("positionX", instance.world_transform.position.x);
-      output.set("positionY", instance.world_transform.position.y);
-      output.set("positionZ", instance.world_transform.position.z);
-      output.set("rotationX", instance.world_transform.rotation_euler_deg.x);
-      output.set("rotationY", instance.world_transform.rotation_euler_deg.y);
-      output.set("rotationZ", instance.world_transform.rotation_euler_deg.z);
-      output.set("scaleX", instance.world_transform.scale.x);
-      output.set("scaleY", instance.world_transform.scale.y);
-      output.set("scaleZ", instance.world_transform.scale.z);
-      models.set(index, output);
+    result.set("partCount", descriptor_index);
+    result.set("partFields",
+               val(emscripten::typed_memory_view(part_fields_.size(), part_fields_.data())));
+    result.set("partText", part_text_);
+    result.set("whole", update == nullptr);
+    if (update != nullptr) {
+      removed_text_.clear();
+      for (const auto& part : update->removed) {
+        removed_text_.append(part_key_for(part));
+        removed_text_.push_back('\n');
+      }
+      result.set("removedCount", update->removed.size());
+      result.set("removedText", removed_text_);
     }
-    result.set("models", models);
+    model_fields_.clear();
+    model_text_.clear();
+    std::size_t model_index = 0;
+    const auto append_model = [&](const city::wire::VisualModelInstance& instance) {
+      model_text_.append(instance.stable_key);
+      model_text_.push_back('\n');
+      model_text_.append(instance.model_key);
+      model_text_.push_back('\n');
+      model_text_.append(std::to_string(instance.content_version));
+      model_text_.push_back('\n');
+      model_fields_.push_back(instance.world_transform.position.x);
+      model_fields_.push_back(instance.world_transform.position.y);
+      model_fields_.push_back(instance.world_transform.position.z);
+      model_fields_.push_back(instance.world_transform.rotation_euler_deg.x);
+      model_fields_.push_back(instance.world_transform.rotation_euler_deg.y);
+      model_fields_.push_back(instance.world_transform.rotation_euler_deg.z);
+      model_fields_.push_back(instance.world_transform.scale.x);
+      model_fields_.push_back(instance.world_transform.scale.y);
+      model_fields_.push_back(instance.world_transform.scale.z);
+      ++model_index;
+    };
+    const bool whole_models = update == nullptr || update->whole_models;
+    if (whole_models) {
+      for (const auto& instance : source.visual_model_instances().instances) append_model(instance);
+    } else {
+      for (const auto& instance : update->models_added) append_model(instance);
+      removed_model_text_.clear();
+      for (const std::string& key : update->models_removed) {
+        removed_model_text_.append(key);
+        removed_model_text_.push_back('\n');
+      }
+      result.set("removedModelCount", update->models_removed.size());
+      result.set("removedModelText", removed_model_text_);
+    }
+    result.set("wholeModels", whole_models);
+    const std::size_t standalone_models = model_index;
+    for (const auto& part : parts) {
+      for (const auto& instance : part.fittings) append_model(instance);
+    }
+    result.set("standaloneModelCount", standalone_models);
+    result.set("modelCount", model_index);
+    result.set("modelFields",
+               val(emscripten::typed_memory_view(model_fields_.size(), model_fields_.data())));
+    result.set("modelText", model_text_);
     result.set("samples", val(emscripten::typed_memory_view(sample_buffer_.size(), sample_buffer_.data())));
     return result;
+  }
+
+  static std::string part_key_for(const city::wire::VisualCurvePart& part) {
+    std::string key = std::to_string(static_cast<int>(part.kind)) + ":" +
+                      std::to_string(static_cast<int>(part.supplemental_kind)) + ":" +
+                      std::to_string(part.source_node_id) + ":" + std::to_string(part.source_edge_id) + ":" +
+                      std::to_string(part.source_span_id) + ":" + std::to_string(part.source_bundle_id) + ":" +
+                      std::to_string(part.bundle_template_id) + ":" + std::to_string(part.lane_index);
+    if (part.has_section_key) {
+      key += ":s:" + std::to_string(part.section_key.logical_span_id) + ":" +
+             std::to_string(part.section_key.edge_bundle_id) + ":" +
+             std::to_string(part.section_key.rule_owner_id) + ":" + std::to_string(part.section_key.rule_id) +
+             ":" + std::to_string(part.section_key.instance_index);
+    } else if (part.section_count > 1) {
+      key += ":m:" + std::to_string(part.section_key.instance_index);
+    }
+    for (ObjectId edge_id : part.incident_edge_ids) {
+      key += ":e:" + std::to_string(edge_id);
+    }
+    if (part.piece_index) key += ":piece:" + std::to_string(part.piece_index);
+    return key;
   }
 
   static val pole_value(const city::wire::Pole& pole) {
@@ -913,12 +996,26 @@ private:
 public:
 
   val configure_model_assemblies(const val& input) {
-    const auto configured = apply_model_bootstrap(*state_, input);
+    const auto configured = apply_model_bootstrap(*state_, input, ModelBootstrap::Configure);
     return result_value(configured.ok, configured.error);
   }
 
   [[nodiscard]] std::size_t pole_count() const {
     return CoreView(*state_).poles().size();
+  }
+
+  [[nodiscard]] val poles() {
+    list_fields_.clear();
+    list_text_.clear();
+    std::size_t count = 0;
+    for (const city::wire::Pole& pole : CoreView(*state_).poles().items()) {
+      append_text(std::to_string(pole.id));
+      list_fields_.push_back(static_cast<double>(pole.pole_type_id));
+      list_fields_.push_back(pole.height_m);
+      append_transform(pole.world_transform);
+      ++count;
+    }
+    return packed_list(count);
   }
 
   [[nodiscard]] val pole(std::size_t index) const {
@@ -934,24 +1031,167 @@ public:
     return CoreView(*state_).ports().size();
   }
 
+  void append_text(const std::string& value) {
+    list_text_.append(value);
+    list_text_.push_back('\n');
+  }
+
+  void append_transform(const city::wire::Transformd& transform) {
+    list_fields_.push_back(transform.position.x);
+    list_fields_.push_back(transform.position.y);
+    list_fields_.push_back(transform.position.z);
+    list_fields_.push_back(transform.rotation_euler_deg.x);
+    list_fields_.push_back(transform.rotation_euler_deg.y);
+    list_fields_.push_back(transform.rotation_euler_deg.z);
+    list_fields_.push_back(transform.scale.x);
+    list_fields_.push_back(transform.scale.y);
+    list_fields_.push_back(transform.scale.z);
+  }
+
+  std::string edge_text_{};
+
+  [[nodiscard]] val packed_list(std::size_t count) const {
+    val out = val::object();
+    out.set("count", count);
+    out.set("fields", val(emscripten::typed_memory_view(list_fields_.size(), list_fields_.data())));
+    out.set("text", list_text_);
+    return out;
+  }
+
+  static val port_value(const city::wire::Port& port) {
+    val output = val::object();
+    output.set("id", std::to_string(port.id));
+    output.set("ownerPoleId", std::to_string(port.owner_pole_id));
+    output.set("x", port.world_position.x);
+    output.set("y", port.world_position.y);
+    output.set("z", port.world_position.z);
+    output.set("category", static_cast<int>(port.category));
+    output.set("layer", port.template_layer);
+    return output;
+  }
+
+  [[nodiscard]] val ports() {
+    list_fields_.clear();
+    list_text_.clear();
+    std::size_t count = 0;
+    for (const city::wire::Port& port : CoreView(*state_).ports().items()) {
+      append_text(std::to_string(port.id));
+      append_text(std::to_string(port.owner_pole_id));
+      list_fields_.push_back(port.world_position.x);
+      list_fields_.push_back(port.world_position.y);
+      list_fields_.push_back(port.world_position.z);
+      list_fields_.push_back(static_cast<double>(port.category));
+      list_fields_.push_back(static_cast<double>(port.template_layer));
+      ++count;
+    }
+    return packed_list(count);
+  }
+
+  static ObjectId object_id_of(const std::string& text) {
+    return text.empty() || text == "0" ? city::wire::kInvalidObjectId
+                                       : static_cast<ObjectId>(std::stoull(text));
+  }
+
+  void append_port(const city::wire::Port& port) {
+    append_text(std::to_string(port.id));
+    append_text(std::to_string(port.owner_pole_id));
+    list_fields_.push_back(port.world_position.x);
+    list_fields_.push_back(port.world_position.y);
+    list_fields_.push_back(port.world_position.z);
+    list_fields_.push_back(static_cast<double>(port.category));
+    list_fields_.push_back(static_cast<double>(port.template_layer));
+  }
+
+  [[nodiscard]] val ports_of_pole(const std::string& pole_id_text) {
+    list_fields_.clear();
+    list_text_.clear();
+    std::size_t count = 0;
+    const CoreView view(*state_);
+    const auto owned = view.relation_index().ports_by_pole.find(object_id_of(pole_id_text));
+    if (owned != view.relation_index().ports_by_pole.end()) {
+      for (const ObjectId port_id : owned->second) {
+        const auto* port = view.ports().find(port_id);
+        if (port == nullptr) continue;
+        append_port(*port);
+        ++count;
+      }
+    }
+    return packed_list(count);
+  }
+
+  [[nodiscard]] val unowned_ports() {
+    list_fields_.clear();
+    list_text_.clear();
+    std::size_t count = 0;
+    const CoreView view(*state_);
+    for (const city::wire::Port& port : view.ports().items()) {
+      if (view.poles().find(port.owner_pole_id) != nullptr) continue;
+      append_port(port);
+      ++count;
+    }
+    return packed_list(count);
+  }
+
+  [[nodiscard]] val spans_of_pole(const std::string& pole_id_text) {
+    list_fields_.clear();
+    list_text_.clear();
+    std::size_t count = 0;
+    const CoreView view(*state_);
+    const auto owned = view.relation_index().ports_by_pole.find(object_id_of(pole_id_text));
+    if (owned == view.relation_index().ports_by_pole.end()) return packed_list(count);
+    std::vector<ObjectId> span_ids;
+    for (const ObjectId port_id : owned->second) {
+      const auto spans_it = view.connection_index().spans_by_port.find(port_id);
+      if (spans_it == view.connection_index().spans_by_port.end()) continue;
+      span_ids.insert(span_ids.end(), spans_it->second.begin(), spans_it->second.end());
+    }
+    std::sort(span_ids.begin(), span_ids.end());
+    span_ids.erase(std::unique(span_ids.begin(), span_ids.end()), span_ids.end());
+    for (const ObjectId span_id : span_ids) {
+      const auto* span = view.spans().find(span_id);
+      if (span == nullptr) continue;
+      append_text(std::to_string(span->id));
+      append_text(std::to_string(span->port_a_id));
+      append_text(std::to_string(span->port_b_id));
+      append_text(std::to_string(span->bundle_id));
+      ++count;
+    }
+    return packed_list(count);
+  }
+
   [[nodiscard]] val port(std::size_t index) const {
     const auto* port = CoreView(*state_).ports().at_index(index);
     if (port == nullptr) {
       throw std::out_of_range("port index is out of range");
     }
-    val output = val::object();
-    output.set("id", std::to_string(port->id));
-    output.set("ownerPoleId", std::to_string(port->owner_pole_id));
-    output.set("x", port->world_position.x);
-    output.set("y", port->world_position.y);
-    output.set("z", port->world_position.z);
-    output.set("category", static_cast<int>(port->category));
-    output.set("layer", port->template_layer);
-    return output;
+    return port_value(*port);
   }
 
   [[nodiscard]] std::size_t span_count() const {
     return CoreView(*state_).spans().size();
+  }
+
+  static val span_value(const city::wire::Span& span) {
+    val output = val::object();
+    output.set("id", std::to_string(span.id));
+    output.set("portAId", std::to_string(span.port_a_id));
+    output.set("portBId", std::to_string(span.port_b_id));
+    output.set("bundleId", std::to_string(span.bundle_id));
+    return output;
+  }
+
+  [[nodiscard]] val spans() {
+    list_fields_.clear();
+    list_text_.clear();
+    std::size_t count = 0;
+    for (const city::wire::Span& span : CoreView(*state_).spans().items()) {
+      append_text(std::to_string(span.id));
+      append_text(std::to_string(span.port_a_id));
+      append_text(std::to_string(span.port_b_id));
+      append_text(std::to_string(span.bundle_id));
+      ++count;
+    }
+    return packed_list(count);
   }
 
   [[nodiscard]] val span(std::size_t index) const {
@@ -959,12 +1199,13 @@ public:
     if (span == nullptr) {
       throw std::out_of_range("span index is out of range");
     }
-    val output = val::object();
-    output.set("id", std::to_string(span->id));
-    output.set("portAId", std::to_string(span->port_a_id));
-    output.set("portBId", std::to_string(span->port_b_id));
-    output.set("bundleId", std::to_string(span->bundle_id));
-    return output;
+    return span_value(*span);
+  }
+
+  [[nodiscard]] val span_by_id(const std::string& span_id_text) const {
+    const auto* span = CoreView(*state_).spans().find(object_id_of(span_id_text));
+    if (span == nullptr) return val::null();
+    return span_value(*span);
   }
 
   [[nodiscard]] val span_layout(const std::string& span_id_text) const {
@@ -995,12 +1236,7 @@ public:
     return state_->SavedBackboneResult().nodes.size();
   }
 
-  [[nodiscard]] val support_node(std::size_t index) const {
-    const std::vector<city::wire::SupportNode> nodes = state_->SavedBackboneResult().nodes;
-    if (index >= nodes.size()) {
-      throw std::out_of_range("support node index is out of range");
-    }
-    const auto& node = nodes[index];
+  static val support_node_value(const city::wire::SupportNode& node) {
     val output = val::object();
     output.set("id", std::to_string(node.node_id));
     output.set("kind", static_cast<int>(node.support_kind));
@@ -1011,16 +1247,115 @@ public:
     return output;
   }
 
+  // Both lists read the same saved graph. Deriving the whole backbone twice a
+  // scene, junctions and node copies included, is what made it grow with the
+  // world; nothing here needs more than the graph itself.
+  [[nodiscard]] val backbone_lists() {
+    const city::wire::SavedBackboneGraph& graph = CoreView(*state_).backbone();
+    std::unordered_map<ObjectId, std::vector<ObjectId>> bundles_by_edge{};
+    for (const city::wire::SavedBackboneEdgeBundle& edge_bundle : graph.edge_bundles) {
+      if (edge_bundle.edge_id == city::wire::kInvalidObjectId ||
+          edge_bundle.bundle_id == city::wire::kInvalidObjectId) {
+        continue;
+      }
+      bundles_by_edge[edge_bundle.edge_id].push_back(edge_bundle.bundle_id);
+    }
+    std::vector<const city::wire::SavedBackboneEdge*> live_edges{};
+    std::unordered_set<ObjectId> live_nodes{};
+    for (const city::wire::SavedBackboneEdge& edge : graph.edges) {
+      if (!bundles_by_edge.contains(edge.edge_id)) continue;
+      live_nodes.insert(edge.node_a);
+      live_nodes.insert(edge.node_b);
+      if (edge.edge_id == city::wire::kInvalidObjectId ||
+          edge.node_a == city::wire::kInvalidObjectId ||
+          edge.node_b == city::wire::kInvalidObjectId || edge.node_a == edge.node_b) {
+        continue;
+      }
+      live_edges.push_back(&edge);
+    }
+    std::sort(live_edges.begin(), live_edges.end(),
+              [](const city::wire::SavedBackboneEdge* lhs, const city::wire::SavedBackboneEdge* rhs) {
+                if (lhs->node_a != rhs->node_a) return lhs->node_a < rhs->node_a;
+                return lhs->node_b < rhs->node_b;
+              });
+
+    std::vector<const city::wire::SavedBackboneNode*> nodes{};
+    if (!bundles_by_edge.empty()) {
+      nodes.reserve(graph.nodes.size());
+      for (const city::wire::SavedBackboneNode& node : graph.nodes) {
+        if (node.node_id == city::wire::kInvalidObjectId || !live_nodes.contains(node.node_id)) continue;
+        nodes.push_back(&node);
+      }
+      std::sort(nodes.begin(), nodes.end(),
+                [](const city::wire::SavedBackboneNode* lhs, const city::wire::SavedBackboneNode* rhs) {
+                  return lhs->node_id < rhs->node_id;
+                });
+    }
+
+    list_fields_.clear();
+    list_text_.clear();
+    for (const city::wire::SavedBackboneNode* node : nodes) {
+      append_text(std::to_string(node->node_id));
+      append_text(std::to_string(node->pole_id));
+      list_fields_.push_back(static_cast<double>(node->support_kind));
+      list_fields_.push_back(node->position.x);
+      list_fields_.push_back(node->position.y);
+      list_fields_.push_back(node->position.z);
+    }
+    val out = val::object();
+    out.set("nodes", packed_list(nodes.size()));
+
+    edge_text_.clear();
+    std::string bundles{};
+    for (const city::wire::SavedBackboneEdge* edge : live_edges) {
+      edge_text_.append(std::to_string(edge->node_a)).push_back('\n');
+      edge_text_.append(std::to_string(edge->node_b)).push_back('\n');
+      std::vector<ObjectId>& ids = bundles_by_edge[edge->edge_id];
+      std::sort(ids.begin(), ids.end());
+      ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+      bundles.clear();
+      for (std::size_t index = 0; index < ids.size(); ++index) {
+        if (index != 0) bundles.push_back(',');
+        bundles.append(std::to_string(ids[index]));
+      }
+      edge_text_.append(bundles).push_back('\n');
+    }
+    val edges = val::object();
+    edges.set("count", live_edges.size());
+    edges.set("fields", val::global("Float64Array").new_(std::size_t{0}));
+    edges.set("text", edge_text_);
+    out.set("edges", edges);
+    return out;
+  }
+
+  [[nodiscard]] val support_nodes() {
+    const std::vector<city::wire::SupportNode> nodes = state_->SavedBackboneResult().nodes;
+    list_fields_.clear();
+    list_text_.clear();
+    for (const city::wire::SupportNode& node : nodes) {
+      append_text(std::to_string(node.node_id));
+      append_text(std::to_string(node.pole_id));
+      list_fields_.push_back(static_cast<double>(node.support_kind));
+      list_fields_.push_back(node.position.x);
+      list_fields_.push_back(node.position.y);
+      list_fields_.push_back(node.position.z);
+    }
+    return packed_list(nodes.size());
+  }
+
+  [[nodiscard]] val support_node(std::size_t index) const {
+    const std::vector<city::wire::SupportNode> nodes = state_->SavedBackboneResult().nodes;
+    if (index >= nodes.size()) {
+      throw std::out_of_range("support node index is out of range");
+    }
+    return support_node_value(nodes[index]);
+  }
+
   [[nodiscard]] std::size_t backbone_edge_count() const {
     return state_->SavedBackboneEdges().size();
   }
 
-  [[nodiscard]] val backbone_edge(std::size_t index) const {
-    const std::vector<city::wire::BackboneEdge> edges = state_->SavedBackboneEdges();
-    if (index >= edges.size()) {
-      throw std::out_of_range("backbone edge index is out of range");
-    }
-    const auto& edge = edges[index];
+  static val backbone_edge_value(const city::wire::BackboneEdge& edge) {
     val output = val::object();
     output.set("nodeAId", std::to_string(edge.node_a));
     output.set("nodeBId", std::to_string(edge.node_b));
@@ -1030,6 +1365,31 @@ public:
     }
     output.set("bundleIds", bundles);
     return output;
+  }
+
+  [[nodiscard]] val backbone_edges() {
+    const std::vector<city::wire::BackboneEdge> edges = state_->SavedBackboneEdges();
+    list_fields_.clear();
+    list_text_.clear();
+    for (const city::wire::BackboneEdge& edge : edges) {
+      append_text(std::to_string(edge.node_a));
+      append_text(std::to_string(edge.node_b));
+      std::string bundles{};
+      for (std::size_t index = 0; index < edge.bundles.size(); ++index) {
+        if (index != 0) bundles.push_back(',');
+        bundles.append(std::to_string(edge.bundles[index]));
+      }
+      append_text(bundles);
+    }
+    return packed_list(edges.size());
+  }
+
+  [[nodiscard]] val backbone_edge(std::size_t index) const {
+    const std::vector<city::wire::BackboneEdge> edges = state_->SavedBackboneEdges();
+    if (index >= edges.size()) {
+      throw std::out_of_range("backbone edge index is out of range");
+    }
+    return backbone_edge_value(edges[index]);
   }
 
   val clear_pole_orientation_override(const std::string& pole_id) {
@@ -1239,6 +1599,7 @@ public:
     output.set("id", cable_template.id);
     output.set("name", cable_template.name);
     output.set("outerDiameter", cable_template.outer_diameter_m);
+    output.set("connectionSlack", cable_template.connection_slack_m);
     output.set("bendStiffness", cable_template.bend_stiffness);
     output.set("minBendRadius", cable_template.min_bend_radius_m);
     output.set("materialStyle", static_cast<int>(cable_template.material_style));
@@ -1270,6 +1631,7 @@ public:
     }
     auto cable_template = it->second;
     cable_template.outer_diameter_m = property<double>(input, "outerDiameter");
+    cable_template.connection_slack_m = property<double>(input, "connectionSlack");
     cable_template.bend_stiffness = property<double>(input, "bendStiffness");
     cable_template.min_bend_radius_m = property<double>(input, "minBendRadius");
     cable_template.material_style =
@@ -1509,6 +1871,10 @@ public:
     output.set("sagVariationScale", settings.sag_variation_scale);
     output.set("branchDownOffsetVariationScale",
                settings.branch_down_offset_variation_scale);
+    output.set("cableGaugeVariationScale", settings.cable_gauge_variation_scale);
+    output.set("sectionSpreadVariationScale", settings.section_spread_variation_scale);
+    output.set("sectionTwistVariationScale", settings.section_twist_variation_scale);
+    output.set("connectionSlackVariationScale", settings.connection_slack_variation_scale);
     return output;
   }
 
@@ -1524,6 +1890,10 @@ public:
     settings.sag_variation_scale = property<double>(input, "sagVariationScale");
     settings.branch_down_offset_variation_scale =
         property<double>(input, "branchDownOffsetVariationScale");
+    settings.cable_gauge_variation_scale = property<double>(input, "cableGaugeVariationScale");
+    settings.section_spread_variation_scale = property<double>(input, "sectionSpreadVariationScale");
+    settings.section_twist_variation_scale = property<double>(input, "sectionTwistVariationScale");
+    settings.connection_slack_variation_scale = property<double>(input, "connectionSlackVariationScale");
     const auto updated = state_->UpdateVariationSettings(settings, true);
     return result_value(updated.ok, updated.error);
   }
@@ -1544,15 +1914,41 @@ public:
     return result_value(updated.ok, updated.error);
   }
 
-  std::string save_state() const {
-    std::string text{};
-    const auto saved = state_->SerializeAuthoritative(&text);
-    return saved.ok ? text : std::string{};
+  // Saving as bytes keeps the state out of JavaScript strings: turning 19 MB
+  // into a JS string, and that string into JSON, cost more than writing it did.
+  val save_state_bytes() {
+    save_bytes_.clear();
+    const auto saved = state_->SerializeAuthoritative(&save_bytes_);
+    if (!saved.ok) save_bytes_.clear();
+    return val(emscripten::typed_memory_view(
+        save_bytes_.size(), reinterpret_cast<const std::uint8_t*>(save_bytes_.data())));
   }
 
-  val load_state(const std::string& text) {
-    const auto loaded = state_->DeserializeAuthoritative(text);
+  val push_undo_snapshot() {
+    const auto kept = state_->PushUndoSnapshot();
+    return result_value(kept.ok, kept.error);
+  }
+
+  val undo_last_edit() {
+    const auto undone = state_->UndoLastEdit();
+    return result_value(undone.ok, undone.error);
+  }
+
+  void drop_undo_snapshot() { state_->DropUndoSnapshot(); }
+
+  [[nodiscard]] std::size_t undo_depth() const { return state_->undo_depth(); }
+
+  // The bytes are copied in by one JS memcpy: handing the state over as a
+  // JavaScript string cost more than reading it back does.
+  val load_state_bytes(const val& bytes) {
+    copy_load_bytes(bytes);
+    const auto loaded = state_->DeserializeAuthoritative(load_bytes_);
     return result_value(loaded.ok, loaded.error);
+  }
+
+  val load_state_bytes_with_models(const val& bytes, const val& input) {
+    copy_load_bytes(bytes);
+    return load_state_with_models(load_bytes_, input);
   }
 
   val load_state_with_models(const std::string& text, const val& input) {
@@ -1561,7 +1957,7 @@ public:
     if (!loaded.ok) {
       return result_value(false, loaded.error);
     }
-    const auto configured = apply_model_bootstrap(trial, input);
+    const auto configured = apply_model_bootstrap(trial, input, ModelBootstrap::Restore);
     if (!configured.ok) {
       return result_value(false, configured.error);
     }
@@ -1570,6 +1966,15 @@ public:
   }
 
 private:
+  void copy_load_bytes(const val& bytes) {
+    const auto size = bytes["length"].as<std::size_t>();
+    load_bytes_.assign(size, '\0');
+    if (size == 0) return;
+    val view = val(emscripten::typed_memory_view(
+        size, reinterpret_cast<std::uint8_t*>(load_bytes_.data())));
+    view.call<void>("set", bytes);
+  }
+
   [[nodiscard]] static city::wire::RouteBundleVariationInput variation_input(
       const val& rules, double route_seed, int preferred_side_sign,
       int pole_type_id) {
@@ -1632,6 +2037,17 @@ private:
 
   std::unique_ptr<CoreState> state_;
   std::vector<double> sample_buffer_{};
+  // Two buffers per list: building an object per item was most of the read.
+  std::vector<double> part_fields_{};
+  std::string part_text_{};
+  std::string removed_text_{};
+  std::string removed_model_text_{};
+  std::vector<double> model_fields_{};
+  std::string model_text_{};
+  std::vector<double> list_fields_{};
+  std::string list_text_{};
+  std::string save_bytes_{};
+  std::string load_bytes_{};
 };
 
 class RoadStateBinding {
@@ -2524,6 +2940,17 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("clearPendingSupportNodes", &WireState::clear_pending_support_nodes)
       .function("lastGenerationTiming", &WireState::last_generation_timing)
       .function("visualScene", &WireState::visual_scene)
+      .function("visualSceneUpdate", &WireState::visual_scene_update)
+      .function("poles", &WireState::poles)
+      .function("ports", &WireState::ports)
+      .function("portsOfPole", &WireState::ports_of_pole)
+      .function("unownedPorts", &WireState::unowned_ports)
+      .function("spansOfPole", &WireState::spans_of_pole)
+      .function("spanById", &WireState::span_by_id)
+      .function("spans", &WireState::spans)
+      .function("backboneLists", &WireState::backbone_lists)
+      .function("supportNodes", &WireState::support_nodes)
+      .function("backboneEdges", &WireState::backbone_edges)
       .function("configureModelAssemblies", &WireState::configure_model_assemblies)
       .function("poleCount", &WireState::pole_count)
       .function("pole", &WireState::pole)
@@ -2565,7 +2992,11 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("updateVariationSettings", &WireState::update_variation_settings)
       .function("applyPoleTilt", &WireState::apply_pole_tilt)
       .function("resetSpanReferenceLengths", &WireState::reset_span_reference_lengths)
-      .function("saveState", &WireState::save_state)
-      .function("loadState", &WireState::load_state)
-      .function("loadStateWithModels", &WireState::load_state_with_models);
+      .function("saveStateBytes", &WireState::save_state_bytes)
+      .function("loadStateBytes", &WireState::load_state_bytes)
+      .function("loadStateBytesWithModels", &WireState::load_state_bytes_with_models)
+      .function("pushUndoSnapshot", &WireState::push_undo_snapshot)
+      .function("undoLastEdit", &WireState::undo_last_edit)
+      .function("dropUndoSnapshot", &WireState::drop_undo_snapshot)
+      .function("undoDepth", &WireState::undo_depth);
 }

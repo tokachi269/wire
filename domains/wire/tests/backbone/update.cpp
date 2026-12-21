@@ -711,10 +711,13 @@ bool C611_backbone_direct_derive_restores_saved_span_outputs() {
       state.find_span_render_cache(span_id) != nullptr) {
     return false;
   }
+  WIRE_TEST_EXPECT_ORACLE(!state.DeriveGeneratedSpanOutputs(city::wire::kInvalidObjectId).ok &&
+                          !state.span_layout(span_id).has_layout(), "an invalid span must not trigger a full refresh");
   const auto derived = state.DeriveGeneratedSpanOutputs(span_id);
-  return derived.ok && state.span_layout(span_id).has_layout() && state.find_curve_cache(span_id) != nullptr &&
-         state.find_bounds_cache(span_id) != nullptr && state.find_span_visual_cache(span_id) != nullptr &&
-         state.find_span_render_cache(span_id) != nullptr;
+  WIRE_TEST_EXPECT_ORACLE(derived.ok && state.span_layout(span_id).has_layout() && state.find_curve_cache(span_id) &&
+                          state.find_bounds_cache(span_id) && state.find_span_visual_cache(span_id) &&
+                          state.find_span_render_cache(span_id), "rebuild the span from its saved rules");
+  return true;
 }
 
 bool C613_backbone_port_edit_rederives_generated_span_without_recalc() {
@@ -1392,19 +1395,21 @@ bool C672_backbone_regenerate_preserves_manual_ports_on_surviving_lanes() {
   if (port == nullptr) {
     return false;
   }
-  const auto moved = state.MovePort(port->id, {port->world_position.x + 0.1, port->world_position.y,
-                                               port->world_position.z});
+  // An edit publishes a new store, so the id is kept rather than the pointer.
+  const city::wire::ObjectId port_id = port->id;
+  const auto moved = state.MovePort(port_id, {port->world_position.x + 0.1, port->world_position.y,
+                                              port->world_position.z});
   if (!moved.ok) {
     return false;
   }
-  const city::wire::Port* manual = state.view().ports().find(port->id);
+  const city::wire::Port* manual = state.view().ports().find(port_id);
   if (manual == nullptr) {
     return false;
   }
   const city::wire::Vec3d manual_position = manual->world_position;
   const CountSnapshot before = count_snapshot(state);
   const bool updated = update_low_voltage_count_to_two(state);
-  const city::wire::Port* after = state.view().ports().find(port->id);
+  const city::wire::Port* after = state.view().ports().find(port_id);
   return updated && after != nullptr && after->position_mode == city::wire::PortPositionMode::kManual &&
          after->user_edited_position && same_vec3(after->world_position, manual_position) &&
          state.view().spans().size() == before.spans + 1;
@@ -2809,7 +2814,7 @@ bool C759_span_visual_assembly_has_one_geometry_owner() {
          contains_text(assembly, "compact_cross_section") && contains_text(assembly, "apply_span_visual_assemblies") &&
          !contains_text(assembly, "find_nearest") && !contains_text(assembly, "SavedBackbone") &&
          !contains_text(assembly, "AddSpan") && !contains_text(assembly, "AddBundle") &&
-         !contains_text(assembly, "AddPort") && contains_text(curve_parts, "apply_span_visual_assemblies(state, assembly_endpoints, &out)") &&
+         !contains_text(assembly, "AddPort") && contains_text(curve_parts, "apply_span_visual_assemblies(state, member_counts, assembly_endpoints, &out)") &&
          !contains_text(curve_parts, "make_primary_curve_between") &&
          !contains_text(curve_parts, "member_wander_ratio") && !contains_text(curve_parts, "helix_turns_per_meter") &&
          contains_text(native_overlay, "part.supplemental_kind == city::wire::VisualSupplementalKind::kHelix");

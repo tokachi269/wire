@@ -33,6 +33,7 @@ add_library(
   src/geometry/detail_curve_postprocess.cpp
   src/geometry/style_context.cpp
   src/geometry/variation.cpp
+  src/geometry/connection_bend.cpp
   src/geometry/curve_support.cpp
   src/support/instrumentation.cpp
   src/state/span_runtime.cpp
@@ -125,6 +126,7 @@ if(BUILD_TESTING)
     tests/backbone/guard.cpp
     tests/backbone/input.cpp
     tests/backbone/output.cpp
+    tests/backbone/line_fittings.cpp
     tests/backbone/bundle_template_identity.cpp
     tests/backbone/route_bundle_variation.cpp
     tests/backbone/semantics_coverage.cpp

@@ -1,0 +1,131 @@
+import * as THREE from "three";
+
+export const WIRE_RADIAL_SEGMENTS = 3;
+
+interface SampledTubeBuffers {
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint16Array | Uint32Array;
+}
+
+export function makeSampledTubeGeometry(samples: Float64Array, radius: number): THREE.BufferGeometry {
+  const pointCount = Math.floor(samples.length / 3);
+  const geometry = new THREE.BufferGeometry();
+  if (pointCount < 2) return geometry;
+
+  const buffers = makeSampledTubeBuffers(pointCount);
+  writeSampledTubeBuffers(samples, radius, buffers);
+  geometry.setAttribute("position", new THREE.BufferAttribute(buffers.positions, 3));
+  geometry.setAttribute("normal", new THREE.BufferAttribute(buffers.normals, 3));
+  geometry.setIndex(new THREE.BufferAttribute(buffers.indices, 1));
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+function makeSampledTubeBuffers(pointCount: number): SampledTubeBuffers {
+  const radialSegments = WIRE_RADIAL_SEGMENTS;
+  const vertexCount = pointCount * radialSegments;
+  const IndexArray = vertexCount <= 0xffff ? Uint16Array : Uint32Array;
+  return {
+    positions: new Float32Array(vertexCount * 3),
+    normals: new Float32Array(vertexCount * 3),
+    indices: new IndexArray((pointCount - 1) * radialSegments * 6)
+  };
+}
+
+// The ring is built from the tangent alone, with no running frame. Curve parts
+// are meshed one at a time, so a frame carried along a part would reach a
+// shared endpoint rotated differently from its neighbour's and leave a visible
+// step there. Projecting a fixed world axis onto the ring plane also survives
+// the two parts meeting nose to nose with opposite tangents: the projection is
+// unchanged by the flip, and a three-fold ring lands on the same three points
+// whichever way its binormal then points.
+const RING_REFERENCE = new THREE.Vector3(0, 0, 1);
+const RING_REFERENCE_FALLBACK = new THREE.Vector3(1, 0, 0);
+
+function ringNormal(tangent: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
+  out.copy(RING_REFERENCE).addScaledVector(tangent, -RING_REFERENCE.dot(tangent));
+  if (out.lengthSq() <= 1e-12) {
+    out.copy(RING_REFERENCE_FALLBACK)
+      .addScaledVector(tangent, -RING_REFERENCE_FALLBACK.dot(tangent));
+  }
+  return out.normalize();
+}
+
+function segmentDirections(centers: THREE.Vector3[]): THREE.Vector3[] {
+  const directions: THREE.Vector3[] = [];
+  let last: THREE.Vector3 | null = null;
+  for (let index = 0; index + 1 < centers.length; index += 1) {
+    const step = centers[index + 1].clone().sub(centers[index]);
+    if (step.lengthSq() > 1e-18) last = step.normalize();
+    directions.push(last ?? new THREE.Vector3(1, 0, 0));
+  }
+  for (let index = directions.length - 1; index >= 0; index -= 1) {
+    if (directions[index].lengthSq() > 1e-18) continue;
+    directions[index].copy(directions[index + 1] ?? new THREE.Vector3(1, 0, 0));
+  }
+  return directions;
+}
+
+export function writeSampledTubeBuffers(samples: Float64Array, radius: number, buffers: SampledTubeBuffers): void {
+  const pointCount = Math.floor(samples.length / 3);
+  const radialSegments = WIRE_RADIAL_SEGMENTS;
+  const centers: THREE.Vector3[] = [];
+  for (let index = 0; index < pointCount; index += 1) {
+    centers.push(new THREE.Vector3(
+      samples[index * 3],
+      samples[index * 3 + 1],
+      samples[index * 3 + 2]
+    ));
+  }
+
+  const directions = segmentDirections(centers);
+  // Averaging the two neighbouring segment directions keeps the tangent facing
+  // the way the curve travels. A difference across the point would face
+  // backwards where the curve doubles back, and turn that ring inside out.
+  const tangentAt = (index: number): THREE.Vector3 => {
+    if (directions.length === 0) return new THREE.Vector3(1, 0, 0);
+    if (index === 0) return directions[0].clone();
+    if (index >= directions.length) return directions[directions.length - 1].clone();
+    const blended = directions[index - 1].clone().add(directions[index]);
+    return blended.lengthSq() <= 1e-12 ? directions[index].clone() : blended.normalize();
+  };
+
+  const normal = new THREE.Vector3();
+  const binormal = new THREE.Vector3();
+  const radial = new THREE.Vector3();
+  for (let pointIndex = 0; pointIndex < pointCount; pointIndex += 1) {
+    const tangent = tangentAt(pointIndex);
+    ringNormal(tangent, normal);
+    binormal.copy(tangent).cross(normal).normalize();
+    const center = centers[pointIndex];
+    for (let radialIndex = 0; radialIndex < radialSegments; radialIndex += 1) {
+      const angle = (radialIndex / radialSegments) * Math.PI * 2;
+      radial.copy(normal).multiplyScalar(Math.cos(angle))
+        .addScaledVector(binormal, Math.sin(angle))
+        .normalize();
+      const vertexOffset = (pointIndex * radialSegments + radialIndex) * 3;
+      buffers.positions[vertexOffset] = center.x + radial.x * radius;
+      buffers.positions[vertexOffset + 1] = center.y + radial.y * radius;
+      buffers.positions[vertexOffset + 2] = center.z + radial.z * radius;
+      buffers.normals[vertexOffset] = radial.x;
+      buffers.normals[vertexOffset + 1] = radial.y;
+      buffers.normals[vertexOffset + 2] = radial.z;
+    }
+  }
+
+  let indexOffset = 0;
+  for (let pointIndex = 0; pointIndex + 1 < pointCount; pointIndex += 1) {
+    const row = pointIndex * radialSegments;
+    const nextRow = (pointIndex + 1) * radialSegments;
+    for (let radialIndex = 0; radialIndex < radialSegments; radialIndex += 1) {
+      const nextRadial = (radialIndex + 1) % radialSegments;
+      buffers.indices[indexOffset++] = row + radialIndex;
+      buffers.indices[indexOffset++] = row + nextRadial;
+      buffers.indices[indexOffset++] = nextRow + nextRadial;
+      buffers.indices[indexOffset++] = row + radialIndex;
+      buffers.indices[indexOffset++] = nextRow + nextRadial;
+      buffers.indices[indexOffset++] = nextRow + radialIndex;
+    }
+  }
+}

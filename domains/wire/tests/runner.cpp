@@ -6,7 +6,7 @@
 #include "registry.hpp"
 
 int main(int argc, char** argv) {
-  const test_registry::TestRegistry tests = test_registry::BuildRegisteredTests();
+  auto tests = test_registry::BuildRegisteredTests();
   const std::string_view filter = (argc >= 2 && argv[1] != nullptr) ? std::string_view(argv[1]) : std::string_view{};
 
   std::string ledger_error;
@@ -15,12 +15,19 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  if (!filter.empty()) {
+    std::erase_if(tests, [&](const auto& test) {
+      return std::string_view(test.case_id).find(filter) == std::string_view::npos;
+    });
+  }
+  if (tests.empty()) {
+    std::cerr << "no registered core tests match '" << filter << "'\n";
+    return 1;
+  }
+
   bool all_passed = true;
   backbone_tests::semantics_coverage::ResetRuntimeCoverage();
   for (const test_registry::TestCase& test : tests) {
-    if (!filter.empty() && std::string_view(test.case_id).find(filter) == std::string_view::npos) {
-      continue;
-    }
     test_registry::ClearFailureReason();
     test_registry::BeginTestCase(test.case_id, test.family);
     const bool passed = test.run();
@@ -42,7 +49,7 @@ int main(int argc, char** argv) {
       all_passed = false;
     }
   }
-  if (filter.empty() && all_passed) {
+  if (all_passed) {
     std::string evidence_error;
     if (!test_registry::ValidateRecordedEvidence(tests, &evidence_error)) {
       std::cerr << "spec ledger evidence mismatch: " << evidence_error << "\n";
@@ -63,6 +70,6 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  std::cout << "core tests passed (" << tests.size() << " cases)\n";
+  std::cout << "core tests passed (" << tests.size() << (tests.size() == 1 ? " case)\n" : " cases)\n");
   return 0;
 }

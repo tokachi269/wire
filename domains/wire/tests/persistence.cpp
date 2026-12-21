@@ -28,7 +28,7 @@ bool C750_authoritative_save_is_deterministic_and_changes_after_edit() {
   std::string repeated_save{};
   if (!make_roundtrip_source(&state, &first_save, nullptr)) return false;
   const auto saved = state.SerializeAuthoritative(&repeated_save);
-  if (!saved.ok || first_save.empty() || first_save.rfind("wire_state_v6\n", 0) != 0 ||
+  if (!saved.ok || first_save.empty() || first_save.rfind("wire_state_b1\n", 0) != 0 ||
       first_save != repeated_save) {
     return false;
   }
@@ -146,7 +146,9 @@ bool same_visual_part(const city::wire::VisualCurvePart& a, const city::wire::Vi
       a.section_key.rule_owner_id == b.section_key.rule_owner_id &&
       a.section_key.rule_id == b.section_key.rule_id &&
       a.section_key.instance_index == b.section_key.instance_index;
-  if (a.kind != b.kind || a.node_patch_classification != b.node_patch_classification ||
+  if (a.kind != b.kind || a.supplemental_kind != b.supplemental_kind || a.piece_index != b.piece_index ||
+      a.fittings != b.fittings || !same_double(a.resolved_helix_radius_m, b.resolved_helix_radius_m) ||
+      a.node_patch_classification != b.node_patch_classification ||
       a.source_node_id != b.source_node_id || a.source_edge_id != b.source_edge_id ||
       a.source_span_id != b.source_span_id || a.source_bundle_id != b.source_bundle_id ||
       a.bundle_template_id != b.bundle_template_id || a.lane_index != b.lane_index ||
@@ -259,11 +261,22 @@ city::wire::CablePopulationRule population_rule(std::uint64_t id) {
   return rule;
 }
 
-bool full_fat_fixture_is_non_default(const city::wire::CoreState& state) {
+bool has_authored_line_settings(const city::wire::CoreState& state) {
   const auto& view = state.view();
   const auto lv_it = view.bundle_templates().find(city::wire::kDefaultLowVoltageBundleTemplateId);
   if (lv_it == view.bundle_templates().end() || lv_it->second.population_rules.size() < 2 ||
-      !lv_it->second.span_visual_assembly.helix_enabled) return false;
+      !lv_it->second.span_visual_assembly.helix_enabled || lv_it->second.tap_assembly_id != 9810 ||
+      lv_it->second.support_branch_assembly_id != 9810 || lv_it->second.outlet_binding_assembly_id != 9811 ||
+      lv_it->second.inline_assembly_id != 9811 || lv_it->second.tap_inset_m != 0.45 ||
+      lv_it->second.inline_min_span_m != 6.0 || lv_it->second.inline_distance_m != 1.7 ||
+      lv_it->second.inline_clearance_m != 0.85) return false;
+  const auto cable = view.cable_templates().find(lv_it->second.cable_template_id);
+  return cable != view.cable_templates().end() && cable->second.connection_slack_m == 0.12;
+}
+
+bool full_fat_fixture_is_non_default(const city::wire::CoreState& state) {
+  const auto& view = state.view();
+  if (!has_authored_line_settings(state)) return false;
   const auto comm_it = view.bundle_templates().find(
       city::wire::DefaultBundleTemplateId(city::wire::BundleKind::kCommunication));
   const auto& overrides = city::wire::CoreStateTestHook::override_state(
@@ -333,6 +346,25 @@ bool make_roundtrip_source(city::wire::CoreState* state, std::string* saved, Der
 
   city::wire::BundleTemplate lv = state->view().bundle_templates().at(
       city::wire::kDefaultLowVoltageBundleTemplateId);
+  city::wire::ModelAssemblyTemplate fitting{};
+  fitting.id = 9810;
+  descriptor.measurement.sockets[0].local_position = {-0.17, 0, 0};
+  descriptor.measurement.sockets[1].local_position = {0.17, 0, 0};
+  descriptor.measurement.sockets.push_back({"drop", {}, {0.08, 0, 0.03}, {1, 0, 0}});
+  fitting.parts = {city::wire::build_model_assembly_part(descriptor, 1, "test-fitting").part};
+  fitting.wire_socket = city::wire::AssemblySocketRef{1, "drop"};
+  if (!state->RegisterModelAssemblyTemplate(fitting).ok) return false;
+  lv.tap_assembly_id = fitting.id;
+  lv.support_branch_assembly_id = fitting.id;
+  fitting.id = 9811;
+  fitting.wire_socket.reset();
+  if (!state->RegisterModelAssemblyTemplate(fitting).ok) return false;
+  lv.outlet_binding_assembly_id = fitting.id;
+  lv.inline_assembly_id = fitting.id;
+  lv.tap_inset_m = 0.45;
+  lv.inline_min_span_m = 6.0;
+  lv.inline_distance_m = 1.7;
+  lv.inline_clearance_m = 0.85;
   lv.population_rules = {population_rule(31), population_rule(32)};
   lv.support_wire_pole_band_id = 100;
   lv.span_visual_assembly.support_path_enabled = true;
@@ -344,6 +376,7 @@ bool make_roundtrip_source(city::wire::CoreState* state, std::string* saved, Der
   city::wire::CableTemplate cable = state->view().cable_templates().at(lv.cable_template_id);
   cable.default_endpoint_attachment_template_id = attachment_template_id;
   cable.sag_factor = 0.029;
+  cable.connection_slack_m = 0.12;
   if (!state->UpdateCableTemplate(cable).ok) return false;
   const auto comm_id = city::wire::DefaultBundleTemplateId(city::wire::BundleKind::kCommunication);
   city::wire::BundleTemplate comm = state->view().bundle_templates().at(comm_id);
@@ -510,28 +543,26 @@ bool C754_authoritative_load_rejects_invalid_text_without_mutation() {
   city::wire::CoreState valid_probe;
   WIRE_TEST_EXPECT_PRESENCE(valid_probe.DeserializeAuthoritative(saved).ok, "valid archive control failed");
   // 保存済みの段を補完・振り直しする読込経路は別ルートの予約段を壊すため持たない (正本はstate_and_persistence.md)
-  const auto replaced_support_levels = [&](const std::string& value, bool all) {
-    const std::string key = ".support_level=";
-    std::string text = saved;
-    std::size_t at = text.find(key);
-    if (at == std::string::npos) return std::string{};
-    while (at != std::string::npos) {
-      const std::size_t value_begin = at + key.size();
-      text.replace(value_begin, text.find('\n', value_begin) - value_begin, value);
+  const auto saved_with_support_levels = [&](int level, bool all) {
+    city::wire::CoreState copy = state;
+    auto& bindings = city::wire::CoreStateTestHook::backbone(copy).port_bindings;
+    if (bindings.empty()) return std::string{};
+    for (city::wire::SavedBackbonePortBinding& binding : bindings) {
+      binding.support_level = level;
       if (!all) break;
-      at = text.find(key, value_begin + value.size());
     }
-    return text;
+    std::string text{};
+    return copy.SerializeAuthoritative(&text).ok ? text : std::string{};
   };
-  const std::string missing_support_levels = replaced_support_levels("-1", true);
-  const std::string ungrouped_lowered_row = replaced_support_levels("2", false);
+  const std::string missing_support_levels = saved_with_support_levels(-1, true);
+  const std::string ungrouped_lowered_row = saved_with_support_levels(2, false);
   WIRE_TEST_EXPECT_PRESENCE(!missing_support_levels.empty() && !ungrouped_lowered_row.empty(),
-                            "failed-load fixture has no saved support level fields");
+                            "failed-load fixture has no saved support levels");
   const std::vector<std::string> invalid = {
       "wire_state_v4\n",
-      "wire_state_v5\n",
-      saved + "unknown.key=1\n",
-      saved.substr(0, saved.find_last_of('\n', saved.size() - 2) + 1),
+      "wire_state_b0\n",
+      saved + '\0',
+      saved.substr(0, saved.size() - 1),
       missing_support_levels,
       ungrouped_lowered_row};
   for (const std::string& text : invalid) {
@@ -569,17 +600,20 @@ bool C757_authoritative_roundtrip_compares_fields_directly() {
   city::wire::CoreState source;
   std::string saved{};
   DerivedSnapshot ignored{};
-  if (!make_roundtrip_source(&source, &saved, &ignored)) return false;
+  WIRE_TEST_EXPECT_PRESENCE(make_roundtrip_source(&source, &saved, &ignored), "missing non-default archive inputs");
   city::wire::CoreState loaded;
-  return loaded.DeserializeAuthoritative(saved).ok &&
-         city::wire::CoreStateTestHook::authoritative_equals(source, loaded);
+  const auto result = loaded.DeserializeAuthoritative(saved);
+  WIRE_TEST_EXPECT_PRESENCE(result.ok, result.error);
+  WIRE_TEST_EXPECT_ORACLE(has_authored_line_settings(loaded), "lost fitting references or cable settings on reload");
+  WIRE_TEST_EXPECT_DIFFERENTIAL(city::wire::CoreStateTestHook::authoritative_equals(source, loaded),
+                                "authoritative fields differ after reload");
+  return true;
 }
 
 bool C763_model_assembly_registration_is_transactional_and_persistent() {
   city::wire::CoreState state;
   city::wire::ModelAssemblyTemplate assembly{};
   assembly.id = 9001;
-  assembly.version = 4;
   city::wire::ModelAssemblyPart part{};
   part.part_id = 7;
   part.model_key = "hv_phase_1_disc_3";

@@ -1456,6 +1456,60 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "Core sag curves and resolved helix axis/radius remain stable without asset catalog knowledge",
                          "Invariant", false,
                          C896_visual_curve_semantics_are_stable_without_asset_catalog_knowledge);
+  test_registry::AddTest(tests, "C897_backbone_grips_and_ground_wire_are_independent_of_bead",
+                         "Removing the bead retains the ground supports, grips, and tangential conductor routes",
+                         "Invariant", false, C897_backbone_grips_and_ground_wire_are_independent_of_bead);
+  test_registry::AddTest(tests, "C898_backbone_connection_slack_changes_only_the_free_bend",
+                         "Cable edits change free jumper bends and preserve their physical joints on reload",
+                         "Invariant", false, C898_backbone_connection_slack_changes_only_the_free_bend);
+  test_registry::AddTest(tests, "C899_backbone_optical_splice_yields_only_to_a_bound_takeoff",
+                         "A bound takeoff updates the host enclosure and connects cable and messenger separately",
+                         "Invariant", false, C899_backbone_optical_splice_yields_only_to_a_bound_takeoff);
+  test_registry::AddTest(tests, "C901_fitting_placement_is_atomic_and_persistent",
+                         "Reject invalid placement before saving and roundtrip valid edits",
+                         "Invariant", false, C901_fitting_placement_is_atomic_and_persistent);
+  test_registry::AddTest(tests, "C902_support_style_follows_actual_consumers",
+                         "Support style changes reach all live consumers without a messenger",
+                         "Invariant", false, C902_support_style_follows_actual_consumers);
+  test_registry::AddTest(tests, "C903_display_members_retain_grips_and_joints",
+                         "Display members retain tangential jumpers and grips at each spacing",
+                         "Invariant", false, C903_display_members_retain_grips_and_joints);
+  test_registry::AddTest(tests, "C905_route_population_follows_the_saved_bundle",
+                         "Route members keep their cross-section through extension, Apply and reload",
+                         "Invariant", false, C905_route_population_follows_the_saved_bundle);
+  test_registry::AddTest(tests, "C906_shared_support_preserves_vertical_placements",
+                         "Explicit low voltage and communication stacks keep their socket positions after reload",
+                         "Invariant", false, C906_shared_support_preserves_vertical_placements);
+  test_registry::AddTest(tests, "C907_scoped_model_instances_match_a_full_rebuild",
+                         "Model instances kept across edits say what deriving every pole would say",
+                         "Invariant", false, C907_scoped_model_instances_match_a_full_rebuild);
+  test_registry::AddTest(tests, "C908_placement_cost_does_not_follow_the_world_size",
+                         "One placement reads the same number of row bindings however long the route is",
+                         "Invariant", false, C908_placement_cost_does_not_follow_the_world_size);
+  test_registry::AddTest(tests, "C919_an_edit_reads_no_more_of_the_world_as_it_grows",
+                         "One edit walks the same number of kept records however long the route is",
+                         "Invariant", false, C919_an_edit_reads_no_more_of_the_world_as_it_grows);
+  test_registry::AddTest(tests, "C909_kept_visual_parts_match_a_full_rebuild",
+                         "Visual curve parts kept across edits say what drawing every span would say",
+                         "Invariant", false, C909_kept_visual_parts_match_a_full_rebuild);
+  test_registry::AddTest(tests, "C918_a_rehearsal_leaves_the_world_it_drew_in_alone",
+                         "A rehearsal leaves the world and every derived cache as it found them",
+                         "Invariant", false, C918_a_rehearsal_leaves_the_world_it_drew_in_alone);
+  test_registry::AddTest(tests, "C910_a_rejected_edit_leaves_the_derived_caches_alone",
+                         "A rejected edit leaves every derived cache as it found it",
+                         "Invariant", false, C910_a_rejected_edit_leaves_the_derived_caches_alone);
+  test_registry::AddTest(tests, "C911_undo_lands_on_the_state_that_was_kept",
+                         "Undo lands on the state that was kept, derived outputs included",
+                         "Invariant", false, C911_undo_lands_on_the_state_that_was_kept);
+  test_registry::AddTest(tests, "C912_an_edit_tells_the_viewer_only_the_parts_it_changed",
+                         "An edit tells the viewer only the parts it changed",
+                         "Invariant", false, C912_an_edit_tells_the_viewer_only_the_parts_it_changed);
+  test_registry::AddTest(tests, "C904_saved_line_intervals_take_priority_over_automatic_fittings",
+                         "Hidden or replaced cable intervals exclude overlapping derived models on the same carrier",
+                         "Invariant", false, C904_saved_line_intervals_take_priority_over_automatic_fittings);
+  test_registry::AddTest(tests, "C900_backbone_device_leads_follow_bound_members_and_authored_outlets",
+                         "Device leads reach distinct conductors through their assigned support and bind shared outlets once",
+                         "Invariant", false, C900_backbone_device_leads_follow_bound_members_and_authored_outlets);
   test_registry::AddTest(tests, "C852_backbone_near_angle_row_order_uses_degree_contract",
                          "near-angle physical rows use degree ordering independent of path direction",
                          "Invariant", false,
@@ -1472,11 +1526,31 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "non-Auto main spans use one CableTemplate sag ratio with a parabolic profile",
                          "Invariant", false,
                          C855_backbone_non_auto_main_span_sag_is_parabolic_once);
+  test_registry::AddTest(tests, "C913_a_route_from_a_standing_pole_keeps_the_lines_it_joins",
+                         "A route drawn from a standing pole keeps the lines it joins",
+                         "Invariant", false,
+                         C913_a_route_from_a_standing_pole_keeps_the_lines_it_joins);
+  test_registry::AddTest(tests, "C914_an_extension_carries_the_lines_the_route_joined",
+                         "An extension carries the lines the route joined",
+                         "Invariant", false,
+                         C914_an_extension_carries_the_lines_the_route_joined);
+  test_registry::AddTest(tests, "C915_an_extension_draws_what_it_touched_not_the_route_behind_it",
+                         "An extension draws what it touched, not the route behind it",
+                         "Invariant", false,
+                         C915_an_extension_draws_what_it_touched_not_the_route_behind_it);
+  test_registry::AddTest(tests, "C916_a_line_that_comes_back_to_its_own_pole_loads_again",
+                         "A line that comes back to its own pole can be saved and loaded again",
+                         "Invariant", false,
+                         C916_a_line_that_comes_back_to_its_own_pole_loads_again);
+  test_registry::AddTest(tests, "C917_a_variation_route_closed_into_a_ring_loads_again",
+                         "A variation route closed into a ring can be saved and loaded again",
+                         "Invariant", false,
+                         C917_a_variation_route_closed_into_a_ring_loads_again);
   test_registry::AddTest(tests, "C856_route_bundle_variation_is_seed_stable_and_seed_sensitive",
                          "route bundle variation is stable for one seed and differs for representative seeds",
                          "Invariant", false, C856_route_bundle_variation_is_seed_stable_and_seed_sensitive);
   test_registry::AddTest(tests, "C857_route_bundle_variation_obeys_side_envelopes",
-                         "route bundle variation stays on one side and obeys authored envelopes without inventing cross-Bundle clearance",
+                         "route bundle variation stays on one side inside its height envelope and seats every Bundle clear of the others",
                          "Invariant", false, C857_route_bundle_variation_obeys_side_envelopes);
   test_registry::AddTest(tests, "C858_route_bundle_variation_creates_only_requested_authoritative_topology",
                          "communication-only variation creates ordinary topology for only requested templates",

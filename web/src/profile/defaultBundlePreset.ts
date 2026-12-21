@@ -6,24 +6,34 @@ export const DEFAULT_BUNDLE_RULES: ReadonlyArray<RandomBundleRule> = [
   {
     bundleTemplateId: 101, minInstances: 1, maxInstances: 1,
     conductorCount: 3,
-    heightMin: 9.2, heightMax: 9.2, lateralAbsMin: 0.2, lateralAbsMax: 0.2
+    heightMin: 11.15, heightMax: 11.15, lateralAbsMin: 0.2, lateralAbsMax: 0.2
   },
   {
     bundleTemplateId: 102, minInstances: 2, maxInstances: 4,
     conductorCount: 1,
-    heightMin: 7.0, heightMax: 7.7, lateralAbsMin: 0.12, lateralAbsMax: 0.52
+    heightMin: 8.52, heightMax: 9.22, lateralAbsMin: 0.12, lateralAbsMax: 0.52
   },
   {
     bundleTemplateId: 104, minInstances: 1, maxInstances: 4,
     conductorCount: 1,
-    heightMin: 5.0, heightMax: 5.8, lateralAbsMin: 0.12, lateralAbsMax: 0.50
+    heightMin: 5.70, heightMax: 6.50, lateralAbsMin: 0.12, lateralAbsMax: 0.50
   },
   {
     bundleTemplateId: 105, minInstances: 1, maxInstances: 2,
     conductorCount: 1,
-    heightMin: 4.9, heightMax: 5.7, lateralAbsMin: 0.12, lateralAbsMax: 0.50
+    heightMin: 5.40, heightMax: 6.20, lateralAbsMin: 0.12, lateralAbsMax: 0.50
   }
 ];
+
+// How strongly each line type answers the one density control. A city pole
+// differs from a rural one mostly in communication and optical count; the
+// high-voltage set stays three conductors and low voltage rarely doubles.
+const DENSITY_RESPONSE: ReadonlyMap<number, number> = new Map([
+  [101, 0],
+  [102, 0.35],
+  [104, 1],
+  [105, 0.8]
+]);
 
 export const DEFAULT_PREFERRED_SIDE_SIGN = -1;
 
@@ -55,10 +65,12 @@ export function adjustRouteBundleRules(
     const lateralCenter = (rule.lateralAbsMin + rule.lateralAbsMax) * 0.5;
     const lateralHalfRange = (rule.lateralAbsMax - rule.lateralAbsMin) *
       0.5 * controls.lateralSpread;
-    const minInstances = Math.max(1, Math.round(rule.minInstances * controls.density));
+    const response = DENSITY_RESPONSE.get(rule.bundleTemplateId) ?? 1;
+    const scale = 1 + (controls.density - 1) * response;
+    const minInstances = Math.max(1, Math.round(rule.minInstances * scale));
     const maxInstances = Math.max(
       minInstances,
-      Math.round(rule.maxInstances * controls.density)
+      Math.round(rule.maxInstances * scale)
     );
     return {
       ...rule,

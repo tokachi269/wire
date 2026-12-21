@@ -136,10 +136,20 @@ const SavedBackboneSpanBinding* source_span_binding_for(const CoreState& state,
     return nullptr;
   }
 
+  std::size_t max_lane = 0;
+  for (const SavedBackbonePortBinding* binding : view.backbone_port_bindings_for_edge_bundle(matched->edge_bundle_id)) {
+    if (binding != nullptr) {
+      max_lane = std::max(max_lane, binding->lane_index);
+    }
+  }
+  // A branch may carry more cables than the line it taps. The extra ones come
+  // off that line's last cable rather than off a lane it does not have.
+  const std::size_t lane = std::min(ref.lane_index, max_lane);
+
   const SavedBackbonePortBinding* binding_a = nullptr;
   const SavedBackbonePortBinding* binding_b = nullptr;
   for (const SavedBackbonePortBinding* binding : view.backbone_port_bindings_for_edge_bundle(matched->edge_bundle_id)) {
-    if (binding == nullptr || binding->lane_index != ref.lane_index) {
+    if (binding == nullptr || binding->lane_index != lane) {
       continue;
     }
     const bool at_a = binding->row_key.node_id == edge->node_a;
@@ -163,7 +173,7 @@ const SavedBackboneSpanBinding* source_span_binding_for(const CoreState& state,
       return nullptr;
     }
     const SavedBackboneSpanBinding& candidate = view.backbone().span_bindings[index];
-    if (candidate.lane_index != ref.lane_index) {
+    if (candidate.lane_index != lane) {
       continue;
     }
     if (span_binding != nullptr) {

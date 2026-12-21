@@ -1,3 +1,5 @@
+#include "city/wire/line_fitting.hpp"
+
 #include "../internal_services.hpp"
 
 #include "../../collection_utils.hpp"
@@ -363,6 +365,7 @@ enum BundleTemplateChange : std::uint8_t {
   kDetail = 1u << 3,
   kCount = 1u << 4,
   kTopology = 1u << 5,
+  kPlacement = 1u << 6,
 };
 
 std::uint32_t classify_bundle_template_changes(const BundleTemplate& before,
@@ -377,9 +380,24 @@ std::uint32_t classify_bundle_template_changes(const BundleTemplate& before,
   if (before.cable_template_id != after.cable_template_id) {
     changes |= kDraw;
   }
-  if (before.support_wire_pole_band_id != after.support_wire_pole_band_id ||
-      before.row_fixture_assembly_id != after.row_fixture_assembly_id ||
+  if (before.row_fixture_assembly_id != after.row_fixture_assembly_id ||
       before.endpoint_fixture_assembly_id != after.endpoint_fixture_assembly_id ||
+      // Hanging from a support line is what lets a cable be lowered, so turning
+      // it off moves fixtures and is not a drawing change.
+      before.span_visual_assembly.support_path_enabled !=
+          after.span_visual_assembly.support_path_enabled) {
+    changes |= kPlacement;
+  }
+  if (before.support_wire_pole_band_id != after.support_wire_pole_band_id ||
+      before.inline_assembly_id != after.inline_assembly_id ||
+      before.inline_min_span_m != after.inline_min_span_m ||
+      before.inline_distance_m != after.inline_distance_m ||
+      before.inline_fraction != after.inline_fraction ||
+      before.inline_clearance_m != after.inline_clearance_m ||
+      before.tap_inset_m != after.tap_inset_m ||
+      before.support_branch_assembly_id != after.support_branch_assembly_id ||
+      before.tap_assembly_id != after.tap_assembly_id ||
+      before.outlet_binding_assembly_id != after.outlet_binding_assembly_id ||
       !population_rules_equal(before.population_rules, after.population_rules) ||
       !span_visual_assembly_equals(before.span_visual_assembly, after.span_visual_assembly)) {
     changes |= kDetail;
@@ -491,6 +509,10 @@ EditResult<bool> TemplateMutationService::UpdateCableTemplate(CoreState& state, 
   normalized.default_grouped_support_fanout_spacing_m = std::max(0.0, normalized.default_grouped_support_fanout_spacing_m);
   normalized.bend_stiffness = std::max(0.0, normalized.bend_stiffness);
   normalized.min_bend_radius_m = std::max(0.0, normalized.min_bend_radius_m);
+  if (!std::isfinite(normalized.connection_slack_m) || normalized.connection_slack_m < 0.0) {
+    result.error = "core invalid input: connection slack must be finite and nonnegative";
+    return result;
+  }
   normalized.sag_factor = std::max(0.0, normalized.sag_factor);
   for (auto& path : normalized.supplemental_paths) {
     path.endpoint_trim_m = std::max(0.0, path.endpoint_trim_m);
@@ -512,6 +534,7 @@ EditResult<bool> TemplateMutationService::UpdateCableTemplate(CoreState& state, 
                it->second.default_grouped_support_fanout_spacing_m) > kStrictLengthToleranceM ||
       std::abs(normalized.bend_stiffness - it->second.bend_stiffness) > kStrictLengthToleranceM ||
       std::abs(normalized.min_bend_radius_m - it->second.min_bend_radius_m) > kStrictLengthToleranceM ||
+      std::abs(normalized.connection_slack_m - it->second.connection_slack_m) > kStrictLengthToleranceM ||
       std::abs(normalized.sag_factor - it->second.sag_factor) > kStrictLengthToleranceM ||
       supplemental_paths_changed;
   const bool render_change =
@@ -551,20 +574,12 @@ EditResult<bool> TemplateMutationService::UpdateCableTemplate(CoreState& state, 
     }
   }
   if (normalized.id == kDefaultSupportWireCableTemplateId) {
-    for (const auto& [bundle_id, span_ids] : state.runtime_.relation_index.spans_by_bundle) {
-      const Bundle* bundle = state.authoritative_.edit_state.bundles.find(bundle_id);
-      if (bundle == nullptr) {
-        continue;
-      }
-      const BundleTemplate* bundle_template = state.find_bundle_template(bundle->bundle_template_id);
-      if (bundle_template == nullptr || !bundle_template->span_visual_assembly.support_path_enabled) {
-        continue;
-      }
-      for (ObjectId span_id : span_ids) {
-        if (target_span_ids.insert(span_id).second) {
-          ordered_target_span_ids.push_back(span_id);
-        }
-      }
+    // Use actual consumers, including ground and grip wires on spans without a messenger.
+    for (const auto& part : state.view().visual_curve_parts().parts) {
+      if (part.supplemental_kind != VisualSupplementalKind::kSupportPath &&
+          part.supplemental_kind != VisualSupplementalKind::kGroundWire &&
+          part.supplemental_kind != VisualSupplementalKind::kGripWire) continue;
+      if (target_span_ids.insert(part.source_span_id).second) ordered_target_span_ids.push_back(part.source_span_id);
     }
   }
   if (decision_change && !ordered_target_span_ids.empty()) {
@@ -765,6 +780,10 @@ EditResult<bool> TemplateMutationService::UpdateBundleTemplate(CoreState& state,
     }
   }
 
+  if (const char* error = lead_fitting_error(bundle_template, state.view().model_assembly_templates())) {
+    result.error = error;
+    return result;
+  }
   BundleTemplate normalized = bundle_template;
   normalized.support_wire_pole_band_id = std::max(0, normalized.support_wire_pole_band_id);
   const SpanVisualAssemblyTemplate& assembly = normalized.span_visual_assembly;
@@ -927,7 +946,17 @@ EditResult<bool> TemplateMutationService::UpdateBundleTemplate(CoreState& state,
     }
   }
   std::vector<UpdatePlan> plans{};
-  if ((changes & (kDraw | kDetail)) != 0) {
+  if ((changes & kPlacement) != 0 && !affected_spans.empty()) {
+    UpdatePlan placement{};
+    placement.kind = UpdateKind::kReposition;
+    placement.affected.spans = affected_spans;
+    auto plan = state.complete_update_plan(std::move(placement));
+    if (!plan.ok) {
+      result.error = plan.error;
+      return result;
+    }
+    plans.push_back(std::move(plan.value));
+  } else if ((changes & (kDraw | kDetail)) != 0) {
     const UpdateKind kind = (changes & kDetail) != 0 ? UpdateKind::kReshape : UpdateKind::kRedraw;
     plans.reserve(affected_spans.size());
     for (ObjectId span_id : affected_spans) {

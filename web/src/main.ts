@@ -7,12 +7,8 @@ import { loadDefaultModelBootstrap } from "./render/modelAssets";
 import { WireScene } from "./render/scene";
 import { wirePatternAssetCache } from "./render/wirePatternAssets";
 import { ViewerStore } from "./store/viewer";
-import { buildIdentitiesMatch, loadRuntimeBuildInfo } from "./buildInfo";
-import {
-  IndexedDbWorkspaceStorage,
-  WORKSPACE_CACHE_KEY,
-  WorkspaceCache
-} from "./store/workspace";
+import { buildIdentitiesMatch, buildInfo, loadRuntimeBuildInfo } from "./buildInfo";
+import { IndexedDbWorkspaceStorage, WorkspaceCache } from "./store/workspace";
 import "./style.css";
 
 const target = document.getElementById("app");
@@ -31,6 +27,9 @@ async function main(): Promise<void> {
   const bridge = await WireBridge.create();
   const wasmBuild = bridge.buildIdentity();
   const runtimeBuildInfo = await loadRuntimeBuildInfo();
+  // The baked build id is from when the dev server started, so it says nothing
+  // about the code on the page.
+  Object.assign(buildInfo, runtimeBuildInfo);
   if (!buildIdentitiesMatch(runtimeBuildInfo, wasmBuild)) {
     store.update((snapshot) => ({
       ...snapshot,
@@ -58,17 +57,6 @@ async function main(): Promise<void> {
     throw new Error(`Model bootstrap failed: ${modelBootstrapResult.error}`);
   }
   const workspaceStorage = new IndexedDbWorkspaceStorage();
-  try {
-    const legacyWorkspace = window.localStorage.getItem(WORKSPACE_CACHE_KEY);
-    if (legacyWorkspace !== null) {
-      if (await workspaceStorage.get(WORKSPACE_CACHE_KEY) === null) {
-        await workspaceStorage.set(WORKSPACE_CACHE_KEY, legacyWorkspace);
-      }
-      window.localStorage.removeItem(WORKSPACE_CACHE_KEY);
-    }
-  } catch {
-    // Keep legacy data when migration cannot complete. IndexedDB remains the active store.
-  }
   const actions = new ViewerActions(
     bridge,
     store,

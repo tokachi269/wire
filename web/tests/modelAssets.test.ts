@@ -1,10 +1,39 @@
-import { describe, expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   buildDefaultModelBootstrap,
   cloneSharedAsset,
+  loadModelAssets,
   ModelAssetCache
 } from "../src/render/modelAssets";
+
+afterEach(() => vi.unstubAllGlobals());
+
+function fixtureScene(): THREE.Group {
+  const source = new THREE.Group();
+  for (const name of ["transformer_m_01_ROOT", "lead_support_h_01_ROOT"]) {
+    const root = new THREE.Group();
+    root.name = name;
+    root.add(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.2, 0.4), new THREE.MeshStandardMaterial()));
+    source.add(root);
+  }
+  return source;
+}
+
+async function readFittings(filename = "pole_fittings.glb"): Promise<THREE.Group> {
+  // Node has no image decoder; geometry, materials and their shared identities
+  // are real GLB data. This test does not verify texture appearance.
+  vi.stubGlobal("self", globalThis);
+  vi.stubGlobal("createImageBitmap", async () => ({ width: 1, height: 1, close() {} }));
+  const bytes = await fs.readFile(fileURLToPath(new URL(`../src/assets/${filename}`, import.meta.url)));
+  return (await new GLTFLoader().parseAsync(
+    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), ""
+  )).scene;
+}
 
 describe("model asset cache", () => {
   it("registers catalog support-detail proxies with fixed dimensions and no GLB load", async () => {
@@ -12,8 +41,7 @@ describe("model asset cache", () => {
       throw new Error("catalog support-detail proxies must not request GLB assets");
     });
     const cache = new ModelAssetCache(load);
-    const [decoration, transformer, intermediateInsulator, supportBracket, pc6, mount, arrester, triplex, optical] = await Promise.all([
-      cache.load("poleDecorationX"),
+    const [transformer, intermediateInsulator, supportBracket, pc6, mount, arrester, triplex, optical] = await Promise.all([
       cache.load("poleTransformer20kvaProxy"),
       cache.load("transformerIntermediateInsulatorProxy"),
       cache.load("transformerSupportBracketProxy"),
@@ -25,8 +53,6 @@ describe("model asset cache", () => {
     ]);
 
     expect(load).not.toHaveBeenCalled();
-    expect(decoration.size.x).toBeGreaterThan(0.7);
-    expect(decoration.size.z).toBeGreaterThan(0.6);
     expect(transformer.size.x).toBeCloseTo(0.430, 3);
     expect(transformer.size.y).toBeCloseTo(0.430, 3);
     expect(transformer.size.z).toBeCloseTo(0.610, 3);
@@ -85,30 +111,19 @@ describe("model asset cache", () => {
 
   it("builds HV, LV, and communication assemblies from measured local assets", async () => {
     const load = vi.fn(async () => {
-      const geometry = new THREE.BoxGeometry(0.1, 0.2, 0.4);
-      const source = new THREE.Group();
-      source.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial()));
-      return source;
+      return fixtureScene();
     });
     const cache = new ModelAssetCache(load);
-    const [pole, crossarm, belt, insulator, clamp, clampLong, poleDecoration] = await Promise.all([
-      cache.load("poleBody"),
-      cache.load("crossarmHv"),
-      cache.load("belt"),
-      cache.load("hvInsulator"),
-      cache.load("communicationClamp"),
-      cache.load("communicationClampLong"),
-      cache.load("poleDecorationX")
-    ]);
+    const assets = await loadModelAssets(cache);
+    const { poleBody: pole, crossarmHv: crossarm, belt } = assets;
+    const { communicationClamp: clamp, communicationClampLong: clampLong } = assets;
     expect(cache.loadCount("poleBody")).toBe(1);
     expect(cache.loadCount("crossarmHv")).toBe(1);
     expect(cache.loadCount("belt")).toBe(1);
     expect(cache.loadCount("hvInsulator")).toBe(1);
     expect(cache.loadCount("communicationClampLong")).toBe(1);
     expect(cache.loadCount("communicationClamp")).toBe(1);
-    const bootstrap = buildDefaultModelBootstrap(
-      pole, crossarm, belt, insulator, clamp, clampLong, poleDecoration
-    );
+    const bootstrap = buildDefaultModelBootstrap(assets);
 
     expect(bootstrap.poleAssignments).toEqual([
       {
@@ -116,18 +131,19 @@ describe("model asset cache", () => {
         radiusBaseM: pole.radialReferenceM, radiusTopM: pole.radialTopM
       },
       {
-        poleTypeId: 2, assemblyId: 9205,
+        poleTypeId: 2, assemblyId: 9201,
         radiusBaseM: pole.radialReferenceM, radiusTopM: pole.radialTopM
       }
     ]);
     const distributionPole = bootstrap.assemblies.find((assembly) => assembly.id === 9201)!;
-    const communicationPole = bootstrap.assemblies.find((assembly) => assembly.id === 9205)!;
-    expect(distributionPole.parts[0].localTransform.scaleZ).toBeCloseTo(1, 12);
-    expect(communicationPole.parts[0].localTransform.scaleZ).toBeCloseTo(1.135, 12);
+    expect(distributionPole.parts.map((p) => p.modelKey)).toEqual(["pole_body", "ground_peak"]);
+    expect(distributionPole.parts[0].localTransform.scaleZ * pole.adapter.visibleLengthM!).toBeCloseTo(1, 12);
     expect(bootstrap.bundleAssignments).toContainEqual({
       bundleTemplateId: 102,
       rowAssemblyId: 9207,
-      endpointAssemblyId: 9206
+      endpointAssemblyId: 9206,
+      outletBindingAssemblyId: 9210,
+      supportBranchAssemblyId: 9211
     });
     expect(bootstrap.bundleAssignments).toContainEqual({
       bundleTemplateId: 104,
@@ -136,6 +152,8 @@ describe("model asset cache", () => {
     });
     expect(bootstrap.bundleAssignments).toContainEqual({
       bundleTemplateId: 105,
+      inlineAssemblyId: 9213,
+      supportBranchAssemblyId: 9211,
       rowAssemblyId: 9207,
       endpointAssemblyId: 9204
     });
@@ -160,7 +178,7 @@ describe("model asset cache", () => {
     expect(clampPart.fitMode).toBe(3);
     expect(clampPart.localTransform.rotationZ).toBe(180);
     expect(clampPart.localTransform.positionY).toBeCloseTo(clamp.size.z * 0.5, 12);
-    expect(clampPart.sockets[0].positionY).toBeCloseTo(-clamp.size.z * 0.5, 12);
+    expect(clampPart.sockets[0].positionY).toBeCloseTo(clamp.size.z * 0.5, 12);
     expect(communication.wireSocket).toEqual({ partId: 1, socketName: "wire" });
     const highVoltage = bootstrap.assemblies.find((assembly) => assembly.id === 9202)!;
     const highVoltageArm = highVoltage.parts.find((part) => part.modelKey === "hv_crossarm")!;
@@ -168,13 +186,182 @@ describe("model asset cache", () => {
     expect(highVoltageArm.localTransform.positionX).toBeCloseTo(0, 12);
     expect(highVoltage.endpointMountSocket).toEqual({ partId: 1, socketName: "endpoint_mount" });
     expect(highVoltageArm.sockets[0].positionZ).toBeCloseTo(crossarm.size.y * 0.5, 12);
+    // The lead support hangs off the row, not the pole, so its height comes
+    // from the row Core places and never from a number baked into the model.
+    const leadSupport = highVoltage.parts.find((part) => part.modelKey === "lead_support_h_01")!;
+    expect(leadSupport.fitMode).toBe(0);
+    expect(leadSupport.localTransform.positionZ).toBe(0);
     const lowVoltage = bootstrap.assemblies.find((assembly) => assembly.id === 9206)!;
     expect(lowVoltage.parts.map((part) => part.modelKey)).toEqual(["communication_clamp_long"]);
     expect(lowVoltage.parts[0].fitMode).toBe(0);
     expect(lowVoltage.parts[0].localTransform.rotationZ).toBe(180);
     expect(lowVoltage.parts[0].localTransform.positionY).toBeCloseTo(clampLong.size.z * 0.5, 12);
-    expect(lowVoltage.parts[0].sockets[0].positionY).toBeCloseTo(0, 12);
+    expect(lowVoltage.parts[0].sockets[0].positionY).toBeCloseTo(clampLong.size.z * 0.5, 12);
     expect(lowVoltage.parts[0].sockets[0].positionZ).toBeCloseTo(0, 12);
     expect(lowVoltage.wireSocket).toEqual({ partId: 1, socketName: "wire" });
+  });
+  it.each([
+    ["poleTransformerM01", "pole_fittings.glb"],
+    ["strainBead", "strain_bead.glb"]
+  ] as const)("renders authored fixed-wire edges on %s", async (kind, filename) => {
+    const scene = await readFittings(filename);
+    const asset = await new ModelAssetCache(async () => scene).load(kind);
+    const pattern = asset.adapter.rootNode ? scene.getObjectByName(asset.adapter.rootNode)! : scene;
+    const authored: THREE.LineSegments[] = [];
+    pattern.traverse((node) => {
+      if (node instanceof THREE.LineSegments && node.userData.wire_radius_m > 0) authored.push(node);
+    });
+    expect(authored.length).toBeGreaterThan(0);
+    const wires: THREE.Object3D[] = [];
+    asset.source.traverse((node) => { if (node.userData.wire_radius_m !== undefined) wires.push(node); });
+    expect(wires.length).toBe(authored.length);
+    for (const wire of wires) {
+      expect(wire).toBeInstanceOf(THREE.Group);
+      expect(wire.children.length).toBeGreaterThan(0);
+      for (const run of wire.children) {
+        expect(run).toBeInstanceOf(THREE.Mesh);
+        expect((run as THREE.Mesh).geometry.getIndex()!.count).toBeGreaterThan(0);
+      }
+    }
+  });
+  it("exports optical cable entries at both authored sockets, including the mirrored end", async () => {
+    const scene = await readFittings("optical_splice.glb");
+    scene.updateMatrixWorld(true);
+    const solids: THREE.Box3[] = [];
+    const sockets = new Map<string, THREE.Vector3>();
+    scene.traverse((node) => {
+      if (node instanceof THREE.Mesh) solids.push(new THREE.Box3().setFromObject(node, true));
+      if (node.userData.wire_socket) sockets.set(node.userData.wire_socket, node.getWorldPosition(new THREE.Vector3()));
+    });
+    for (const name of ["line_in", "line_out"]) {
+      expect(sockets.has(name), name).toBe(true);
+      expect(Math.min(...solids.map(box => box.distanceToPoint(sockets.get(name)!))), name).toBeLessThan(0.001);
+    }
+  });
+  it("connects both ground-wire sockets to the bead's authored wire edges", async () => {
+    const scene = await readFittings("strain_bead.glb");
+    scene.updateMatrixWorld(true);
+    const vertices: THREE.Vector3[] = [];
+    const sockets = new Map<string, THREE.Vector3>();
+    scene.traverse((node) => {
+      if (node.userData.wire_socket) sockets.set(node.userData.wire_socket, node.getWorldPosition(new THREE.Vector3()));
+      if (!(node instanceof THREE.LineSegments) || !(node.userData.wire_radius_m > 0)) return;
+      const positions = node.geometry.getAttribute("position");
+      for (let i = 0; i < positions.count; i++) {
+        vertices.push(node.localToWorld(new THREE.Vector3().fromBufferAttribute(positions, i)));
+      }
+    });
+    for (const name of ["line_in", "line_out"]) {
+      const socket = sockets.get(name);
+      expect(socket, name).toBeDefined();
+      expect(vertices.some((v) => v.distanceTo(socket!) < 1e-5), name).toBe(true);
+    }
+  });
+  it("reads the transformer's wire sockets out of the shipped GLB", async () => {
+    const cache = new ModelAssetCache(async (url) => {
+      return url.endsWith("pole_fittings.glb") ? readFittings() : fixtureScene();
+    });
+    const assets = await loadModelAssets(cache);
+    const transformer = assets.poleTransformerM01;
+
+    const connectors = transformer.sockets.filter((s) => s.name.startsWith("connect_"));
+    expect(connectors.map((s) => s.name)).toEqual([
+      "connect_hv_0", "connect_hv_1", "connect_lv_0", "connect_lv_1", "connect_lv_2"
+    ]);
+    const gltf = await readFittings();
+    gltf.updateMatrixWorld(true);
+    const root = gltf.getObjectByName("transformer_m_01_ROOT")!;
+    const inverse = root.matrixWorld.clone().invert();
+    const markers = new Map<string, THREE.Object3D>();
+    root.traverse((o) => { if (o.userData.wire_socket) markers.set(o.userData.wire_socket, o); });
+    for (const name of connectors.flatMap((s) => [s.name, "bend_" + s.name])) {
+      const marker = markers.get(name)!;
+      const local = inverse.clone().multiply(marker.matrixWorld);
+      const p = new THREE.Vector3().setFromMatrixPosition(local);
+      const dir = new THREE.Vector3(1, 0, 0).transformDirection(local);
+      const socket = transformer.sockets.find((s) => s.name === name)!;
+      expect(new THREE.Vector3(socket.positionX, socket.positionY, socket.positionZ)
+        .distanceTo(new THREE.Vector3(p.x, -p.z, p.y))).toBeLessThan(1e-8);
+      expect(new THREE.Vector3(socket.directionX, socket.directionY, socket.directionZ)
+        .distanceTo(new THREE.Vector3(dir.x, -dir.z, dir.y))).toBeLessThan(1e-8);
+    }
+    // mountRule "origin" keeps the authored datum, so Core sees these unshifted.
+    expect(transformer.mountAnchor.length()).toBeCloseTo(0, 12);
+
+    const bootstrap = buildDefaultModelBootstrap(assets);
+    const assembly = bootstrap.assemblies.find((entry) => entry.id === 9208)!;
+    const tank = assembly.parts.find((part) => part.modelKey === transformer.modelKey)!;
+    expect(tank.sockets).toEqual(transformer.sockets);
+    // curve_parts.cpp drops a socket whose part is not kRigid.
+    expect(tank.fitMode).toBe(0);
+    expect(assembly.parts).toHaveLength(1);
+    expect(tank.localTransform.positionX).toBe(0);
+    const left = transformer.source.getObjectByName("support_left") as THREE.Mesh;
+    const right = transformer.source.getObjectByName("support_right") as THREE.Mesh;
+    expect(left.geometry).toBe(right.geometry);
+    expect(left.material).toBe(right.material);
+    const armBounds = new THREE.Box3().setFromObject(left);
+    // The arms keep their 1.5 m length but hang further out on the line side.
+    expect(armBounds.min.x).toBeCloseTo(-0.116385, 6);
+    expect(armBounds.max.x).toBeCloseTo(1.383615, 6);
+    expect(armBounds.max.z).toBeCloseTo(0, 6);
+    const insulator = transformer.source.getObjectByName("arm_insulator")!;
+    expect(new THREE.Box3().setFromObject(insulator).min.z).toBeCloseTo(0, 6);
+  });
+
+  it("carries the lead support sockets on the row pattern", async () => {
+    const cache = new ModelAssetCache(async (url) => {
+      return url.endsWith("pole_fittings.glb") ? readFittings() : fixtureScene();
+    });
+    const assets = await loadModelAssets(cache);
+    const support = assets.leadSupportH01;
+
+    expect(support.sockets.map((socket) => socket.name)).toEqual(["lead_hv_0", "lead_hv_1"]);
+    const [lead0, lead1] = support.sockets;
+    // Row-local: x runs along the route, y along the crossarm, z from the row.
+    expect(lead0.positionX).toBeCloseTo(-0.2174, 5);
+    expect(lead0.positionY).toBeCloseTo(-0.822568, 5);
+    expect(lead0.positionZ).toBeCloseTo(-0.08, 5);
+    expect(lead1.positionX).toBeCloseTo(0.2783, 5);
+    expect(lead1.positionY).toBeCloseTo(-0.822568, 5);
+    expect(lead1.positionZ).toBeCloseTo(-0.08, 5);
+    // Same part, same mesh: the support insulators reuse the authored one.
+    const bodies = ["lead_support_insulator_0", "lead_support_insulator_1"].map(
+      (name) => support.source.getObjectByName(name) as THREE.Mesh
+    );
+    expect(bodies[0].geometry).toBe(bodies[1].geometry);
+  });
+
+  it("keeps authored child edits and sockets while excluding the root display transform", async () => {
+    // The authored socket position is asserted elsewhere. This reads it back
+    // so that moving a socket in Blender does not fail the edit logic too.
+    const authored = await new ModelAssetCache(async () => await readFittings())
+      .load("poleTransformerM01");
+    const before = authored.sockets.find((entry) => entry.name === "connect_lv_0")!;
+
+    const source = await readFittings();
+    const root = source.getObjectByName("transformer_m_01_ROOT")!;
+    root.position.set(12, 5, -3);
+    root.rotation.set(0.4, -0.7, 1.2);
+    root.scale.set(2, 2, 2);
+    const tank = root.getObjectByName("transformer_m_01")!;
+    tank.position.x += 0.15;
+    root.getObjectByName("connect_hv_0")!.name = "External HV connector";
+    const asset = await new ModelAssetCache(async () => source).load("poleTransformerM01");
+    expect(asset.sockets.some((entry) => entry.name === "connect_hv_0")).toBe(true);
+    // The HV sockets hang off the lead support hardware, so only the low
+    // voltage ones follow a tank edit.
+    const socket = asset.sockets.find((entry) => entry.name === "connect_lv_0")!;
+    expect(socket.positionX).toBeCloseTo(before.positionX + 0.15, 6);
+    const arm = asset.source.getObjectByName("support_left")!;
+    const position = new THREE.Vector3().setFromMatrixPosition(arm.matrixWorld);
+    expect(position.x).toBeCloseTo(0.633615, 6);
+    expect(root.position.x).toBe(12);
+    expect(root.scale.x).toBe(2);
+  });
+
+  it("rejects a missing pattern root instead of loading the whole display", async () => {
+    const cache = new ModelAssetCache(async () => new THREE.Group());
+    await expect(cache.load("poleTransformerM01")).rejects.toThrow("pattern root");
   });
 });

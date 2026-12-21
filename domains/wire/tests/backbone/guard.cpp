@@ -768,7 +768,7 @@ bool C533_backbone_build_mutation_order_is_fixed() {
   const std::size_t emit_pos = cpp.find("return emit(ps.value, placement.value)", route_pos);
   const std::size_t graph_pos = cpp.find("return save_graph(", route_pos);
   const std::size_t rules_pos = cpp.find("rules next = make(route.made, route.ps, route.placement)", derived_pos);
-  const std::size_t layout_pos = cpp.find("return make(saved)", derived_pos);
+  const std::size_t layout_pos = cpp.find("return make(saved", derived_pos);
   const std::size_t geom_pos = cpp.find("return make(placed.value)", derived_pos);
   const std::size_t draw_pos = cpp.find("return make(placed.value, shaped.value)", derived_pos);
   if (route_pos == std::string::npos || derived_pos == std::string::npos || pairs_pos == std::string::npos ||
@@ -2291,7 +2291,9 @@ bool C793_backbone_derive_uses_canonical_rule_order_and_lookup() {
       !function_body(cpp, "EditResult<bool> CoreState::execute_update_plan", &update_body)) {
     return false;
   }
-  return contains_text(direct_body, "std::sort(cached_span_ids.begin(), cached_span_ids.end())") &&
+  return contains_text(direct_body, "UpdateKind::kReposition, UpdateTargetKind::kSpan, span_id") &&
+         contains_text(direct_body, "return execute_update_plan(") &&
+         !contains_text(direct_body, "fixture_placement_plan_from_rules") &&
          contains_text(update_body, "std::sort(cached_span_ids.begin(), cached_span_ids.end())") &&
          contains_text(update_body, "reposition_rules_by_span.emplace(rule.span_id, &rule)") &&
          contains_text(update_body, "reposition_rules_by_span.find(span_id)") &&

@@ -4,9 +4,8 @@
 
 #include <algorithm>
 #include <bit>
-#include <charconv>
-#include <cstdio>
-#include <cstdlib>
+#include <cmath>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <tuple>
@@ -19,115 +18,102 @@
 namespace city::wire {
 namespace {
 
+// A saved state is a stream of values in visit order: the field names stay in
+// the code, so reading one depends on reading it in the order it was written.
 class StateWriter {
 public:
-  StateWriter() { text_ = "wire_state_v6\n"; }
+  StateWriter() { bytes_ = "wire_state_b1\n"; }
 
-  void value(const std::string& key, bool input) { line(key, input ? "1" : "0"); }
+  void value(std::string_view key, bool input) { field(key, {}, input); }
 
   template <typename T>
     requires(std::is_integral_v<T> && !std::is_same_v<T, bool>)
-  void value(const std::string& key, T input) {
-    if constexpr (std::is_signed_v<T>) {
-      line(key, std::to_string(static_cast<long long>(input)));
-    } else {
-      line(key, std::to_string(static_cast<unsigned long long>(input)));
-    }
+  void value(std::string_view key, T input) { field(key, {}, input); }
+
+  template <typename T>
+    requires std::is_enum_v<T>
+  void value(std::string_view key, T input) { field(key, {}, input); }
+
+  void value(std::string_view key, double input) { field(key, {}, input); }
+
+  void string_value(std::string_view key, const std::string& input) { string_field(key, {}, input); }
+
+  // The keys are the reader's error messages, not part of the stream.
+  void field(std::string_view, std::string_view, bool input) {
+    bytes_.push_back(input ? '\1' : '\0');
+  }
+
+  template <typename T>
+    requires(std::is_integral_v<T> && !std::is_same_v<T, bool>)
+  void field(std::string_view, std::string_view, T input) {
+    append_varint(input);
   }
 
   template <typename T>
     requires std::is_enum_v<T>
-  void value(const std::string& key, T input) {
-    value(key, static_cast<std::underlying_type_t<T>>(input));
+  void field(std::string_view prefix, std::string_view name, T input) {
+    field(prefix, name, static_cast<std::underlying_type_t<T>>(input));
   }
 
-  void value(const std::string& key, double input) {
-    char buffer[64]{};
-    const int size = std::snprintf(buffer, sizeof(buffer), "%a", input);
-    line(key, size > 0 ? std::string(buffer, static_cast<std::size_t>(size)) : std::string{});
+  void field(std::string_view, std::string_view, double input) {
+    const std::uint64_t bits = std::bit_cast<std::uint64_t>(input);
+    bytes_.append(reinterpret_cast<const char*>(&bits), sizeof(bits));
   }
 
-  void string_value(const std::string& key, const std::string& input) {
-    static constexpr char kHex[] = "0123456789abcdef";
-    std::string encoded{};
-    encoded.reserve(input.size() * 2u);
-    for (unsigned char byte : input) {
-      encoded.push_back(kHex[byte >> 4u]);
-      encoded.push_back(kHex[byte & 0x0fu]);
-    }
-    line(key, encoded);
+  void string_field(std::string_view, std::string_view, const std::string& input) {
+    append_varint(input.size());
+    bytes_.append(input);
   }
 
-  [[nodiscard]] std::string finish() && { return std::move(text_); }
+  // A record's id reached the reader through its key before, so the stream has
+  // to carry it for the reader to know what it is about to read.
+  void record_id(std::uint64_t id) { append_varint(id); }
+
+  [[nodiscard]] std::string finish() && { return std::move(bytes_); }
 
 private:
-  void line(const std::string& key, const std::string& encoded) {
-    text_.append(key);
-    text_.push_back('=');
-    text_.append(encoded);
-    text_.push_back('\n');
+  template <typename T> void append_varint(T input) {
+    std::uint64_t raw = 0;
+    if constexpr (std::is_signed_v<T>) {
+      const auto wide = static_cast<std::int64_t>(input);
+      raw = (static_cast<std::uint64_t>(wide) << 1u) ^ static_cast<std::uint64_t>(wide >> 63);
+    } else {
+      raw = static_cast<std::uint64_t>(input);
+    }
+    while (raw >= 0x80u) {
+      bytes_.push_back(static_cast<char>((raw & 0x7fu) | 0x80u));
+      raw >>= 7u;
+    }
+    bytes_.push_back(static_cast<char>(raw));
   }
 
-  std::string text_{};
+  std::string bytes_{};
 };
 
 class StateReader {
 public:
   bool parse(const std::string& text) {
-    static constexpr std::string_view kHeader = "wire_state_v6\n";
+    static constexpr std::string_view kHeader = "wire_state_b1\n";
     if (!text.starts_with(kHeader)) {
       error_ = "authoritative deserialization: unsupported or missing version";
       return false;
     }
-    const std::size_t header_size = kHeader.size();
-    if (text.empty() || text.back() != '\n') {
-      error_ = "authoritative deserialization: truncated final line";
-      return false;
-    }
-    std::size_t line_begin = header_size;
-    while (line_begin < text.size()) {
-      const std::size_t line_end = text.find('\n', line_begin);
-      const std::string_view line(text.data() + line_begin, line_end - line_begin);
-      const std::size_t separator = line.find('=');
-      if (separator == std::string_view::npos || separator == 0) {
-        error_ = "authoritative deserialization: malformed key=value line";
-        return false;
-      }
-      std::string key(line.substr(0, separator));
-      std::string encoded(line.substr(separator + 1));
-      if (!values_.emplace(key, std::move(encoded)).second) {
-        error_ = "authoritative deserialization: duplicate key " + key;
-        return false;
-      }
-      line_begin = line_end + 1;
-    }
+    stream_ = std::string_view(text).substr(kHeader.size());
     return true;
   }
 
   bool value(const std::string& key, bool* out) {
-    const std::string* encoded = take(key);
-    if (encoded == nullptr) return false;
-    if (*encoded == "0") {
-      *out = false;
-      return true;
-    }
-    if (*encoded == "1") {
-      *out = true;
-      return true;
-    }
-    return invalid(key);
+    std::uint8_t byte = 0;
+    if (!read_byte(&byte)) return false;
+    if (byte > 1u) return invalid(key);
+    *out = byte == 1u;
+    return true;
   }
 
   template <typename T>
     requires(std::is_integral_v<T> && !std::is_same_v<T, bool>)
   bool value(const std::string& key, T* out) {
-    const std::string* encoded = take(key);
-    if (encoded == nullptr) return false;
-    T parsed{};
-    const auto result = std::from_chars(encoded->data(), encoded->data() + encoded->size(), parsed);
-    if (result.ec != std::errc{} || result.ptr != encoded->data() + encoded->size()) return invalid(key);
-    *out = parsed;
-    return true;
+    return read_varint(key, out);
   }
 
   template <typename T>
@@ -140,27 +126,18 @@ public:
   }
 
   bool value(const std::string& key, double* out) {
-    const std::string* encoded = take(key);
-    if (encoded == nullptr) return false;
-    char* end = nullptr;
-    const double parsed = std::strtod(encoded->c_str(), &end);
-    if (encoded->empty() || end == encoded->c_str() || end != encoded->c_str() + encoded->size()) return invalid(key);
-    *out = parsed;
+    std::uint64_t bits = 0;
+    if (!read_raw(&bits, sizeof(bits))) return invalid(key);
+    *out = std::bit_cast<double>(bits);
     return true;
   }
 
   bool string_value(const std::string& key, std::string* out) {
-    const std::string* encoded = take(key);
-    if (encoded == nullptr) return false;
-    if ((encoded->size() % 2u) != 0) return invalid(key);
-    out->clear();
-    out->reserve(encoded->size() / 2u);
-    for (std::size_t i = 0; i < encoded->size(); i += 2) {
-      const int high = hex_digit((*encoded)[i]);
-      const int low = hex_digit((*encoded)[i + 1]);
-      if (high < 0 || low < 0) return invalid(key);
-      out->push_back(static_cast<char>((high << 4) | low));
-    }
+    std::size_t size = 0;
+    if (!read_varint(key, &size)) return false;
+    if (size > stream_.size() - cursor_) return invalid(key);
+    out->assign(stream_.data() + cursor_, size);
+    cursor_ += size;
     return true;
   }
 
@@ -173,37 +150,21 @@ public:
     return true;
   }
 
-  [[nodiscard]] bool contains(const std::string& key) const {
-    return values_.contains(key);
-  }
-
   bool record_ids(const std::string& prefix, std::size_t expected_count, std::vector<std::uint64_t>* out) {
-    const std::string marker = prefix + ".";
     out->clear();
-    for (const auto& [key, encoded] : values_) {
-      static_cast<void>(encoded);
-      if (!key.starts_with(marker)) continue;
-      const std::size_t id_end = key.find('.', marker.size());
-      if (id_end == std::string::npos) continue;
-      const std::string_view id_text(key.data() + marker.size(), id_end - marker.size());
+    out->reserve(expected_count);
+    for (std::size_t i = 0; i < expected_count; ++i) {
       std::uint64_t id = 0;
-      const auto parsed = std::from_chars(id_text.data(), id_text.data() + id_text.size(), id);
-      if (parsed.ec != std::errc{} || parsed.ptr != id_text.data() + id_text.size()) continue;
+      if (!read_varint(prefix, &id)) return false;
       out->push_back(id);
-    }
-    std::sort(out->begin(), out->end());
-    out->erase(std::unique(out->begin(), out->end()), out->end());
-    if (out->size() != expected_count) {
-      error_ = "authoritative deserialization: record count mismatch at " + prefix;
-      return false;
     }
     return true;
   }
 
   bool finish() {
     if (!error_.empty()) return false;
-    if (!values_.empty()) {
-      error_ = "authoritative deserialization: unknown key " + values_.begin()->first;
+    if (cursor_ != stream_.size()) {
+      error_ = "authoritative deserialization: trailing bytes";
       return false;
     }
     return true;
@@ -212,15 +173,47 @@ public:
   [[nodiscard]] const std::string& error() const { return error_; }
 
 private:
-  const std::string* take(const std::string& key) {
-    const auto it = values_.find(key);
-    if (it == values_.end()) {
-      error_ = "authoritative deserialization: missing field " + key;
-      return nullptr;
+  bool read_byte(std::uint8_t* out) {
+    if (cursor_ >= stream_.size()) {
+      error_ = "authoritative deserialization: truncated stream";
+      return false;
     }
-    taken_ = std::move(it->second);
-    values_.erase(it);
-    return &taken_;
+    *out = static_cast<std::uint8_t>(stream_[cursor_++]);
+    return true;
+  }
+
+  bool read_raw(void* out, std::size_t size) {
+    if (stream_.size() - cursor_ < size) {
+      error_ = "authoritative deserialization: truncated stream";
+      return false;
+    }
+    std::memcpy(out, stream_.data() + cursor_, size);
+    cursor_ += size;
+    return true;
+  }
+
+  template <typename T> bool read_varint(const std::string& key, T* out) {
+    std::uint64_t raw = 0;
+    unsigned shift = 0;
+    while (true) {
+      std::uint8_t byte = 0;
+      if (!read_byte(&byte)) return false;
+      raw |= static_cast<std::uint64_t>(byte & 0x7fu) << shift;
+      if ((byte & 0x80u) == 0) break;
+      shift += 7u;
+      if (shift > 63u) return invalid(key);
+    }
+    if constexpr (std::is_signed_v<T>) {
+      const auto wide = static_cast<std::int64_t>((raw >> 1u) ^ (~(raw & 1u) + 1u));
+      if (wide < static_cast<std::int64_t>(std::numeric_limits<T>::min()) ||
+          wide > static_cast<std::int64_t>(std::numeric_limits<T>::max())) return invalid(key);
+      *out = static_cast<T>(wide);
+      return true;
+    } else {
+      if (raw > static_cast<std::uint64_t>(std::numeric_limits<T>::max())) return invalid(key);
+      *out = static_cast<T>(raw);
+      return true;
+    }
   }
 
   bool invalid(const std::string& key) {
@@ -228,16 +221,17 @@ private:
     return false;
   }
 
-  static int hex_digit(char value) {
-    if (value >= '0' && value <= '9') return value - '0';
-    if (value >= 'a' && value <= 'f') return value - 'a' + 10;
-    return -1;
-  }
-
-  std::unordered_map<std::string, std::string> values_{};
-  std::string taken_{};
+  std::string_view stream_{};
+  std::size_t cursor_ = 0;
   std::string error_{};
 };
+
+// Writing never puts a key in the stream: it is the reader's error text. The
+// item key is left empty so a save does not build one per field.
+const std::string& no_key() {
+  static const std::string empty{};
+  return empty;
+}
 
 std::string child(const std::string& prefix, std::string_view field) {
   return prefix + "." + std::string(field);
@@ -257,7 +251,8 @@ public:
     return true;
   }
   template <typename T> bool field(const std::string& prefix, std::string_view name, const T& input) {
-    return value(child(prefix, name), input);
+    writer_.field(prefix, name, input);
+    return true;
   }
   bool string_value(const std::string& key, const std::string& input) {
     writer_.string_value(key, input);
@@ -268,11 +263,10 @@ public:
     writer_.value(key, input);
     return true;
   }
-  [[nodiscard]] bool contains(const std::string&) const { return false; }
 
   template <typename T> bool optional(const std::string& prefix, const std::optional<T>& input) {
-    writer_.value(child(prefix, "has"), input.has_value());
-    if (input.has_value()) writer_.value(child(prefix, "value"), *input);
+    writer_.field(prefix, "has", input.has_value());
+    if (input.has_value()) writer_.field(prefix, "value", *input);
     return true;
   }
 
@@ -296,7 +290,6 @@ public:
   }
 
   bool count(const std::string& key, std::size_t& output) { return reader_.count(key, &output); }
-  [[nodiscard]] bool contains(const std::string& key) const { return reader_.contains(key); }
   template <typename T> bool optional(const std::string& prefix, std::optional<T>& output) {
     bool has = false;
     if (!reader_.value(child(prefix, "has"), &has)) return false;
@@ -459,8 +452,9 @@ void write_object_store(StateWriter& writer, const std::string& prefix, const Ob
   }
   std::sort(ordered.begin(), ordered.end(), [](const T* a, const T* b) { return a->id < b->id; });
   writer.value(child(prefix, "count"), ordered.size());
+  for (const T* value : ordered) writer.record_id(value->id);
   for (const T* value : ordered) {
-    write(writer, indexed(prefix, value->id), *value);
+    write(writer, no_key(), *value);
   }
 }
 
@@ -613,8 +607,9 @@ void write_id_vector(StateWriter& writer, const std::string& prefix, const std::
   }
   std::sort(ordered.begin(), ordered.end(), [&](const T* a, const T* b) { return id(*a) < id(*b); });
   writer.value(child(prefix, "count"), ordered.size());
+  for (const T* value : ordered) writer.record_id(id(*value));
   for (const T* value : ordered) {
-    write(writer, indexed(prefix, id(*value)), *value);
+    write(writer, no_key(), *value);
   }
 }
 
@@ -626,7 +621,7 @@ void write_ordered_vector(StateWriter& writer, const std::string& prefix, const 
   for (const T& value : values) ordered.push_back(&value);
   std::sort(ordered.begin(), ordered.end(), [&](const T* a, const T* b) { return less(*a, *b); });
   writer.value(child(prefix, "count"), ordered.size());
-  for (std::size_t i = 0; i < ordered.size(); ++i) write(writer, indexed(prefix, i), *ordered[i]);
+  for (std::size_t i = 0; i < ordered.size(); ++i) write(writer, no_key(), *ordered[i]);
 }
 
 template <typename FieldArchive>
@@ -790,6 +785,11 @@ bool archive_cable_template(Archive& ar, const std::string& p, Value& v) {
       !ar.field(p, "bend_stiffness", v.bend_stiffness) || !ar.field(p, "min_bend_radius_m", v.min_bend_radius_m) ||
       !ar.field(p, "material_style", v.material_style) || !ar.field(p, "color_rgba", v.color_rgba) ||
       !ar.field(p, "sag_factor", v.sag_factor)) return false;
+  const auto slack_key = child(p, "connection_slack_m");
+  if (!ar.value(slack_key, v.connection_slack_m)) return false;
+  if constexpr (Archive::loading) {
+    if (!std::isfinite(v.connection_slack_m) || v.connection_slack_m < 0.0) return false;
+  }
   if (!ar.field(p, "continuity_policy", v.continuity_policy) || !ar.field(p, "attachment_style", v.attachment_style) ||
       !ar.field(p, "default_endpoint_attachment_template_id", v.default_endpoint_attachment_template_id)) return false;
   std::size_t count = v.supplemental_paths.size();
@@ -802,7 +802,7 @@ bool archive_cable_template(Archive& ar, const std::string& p, Value& v) {
 }
 
 #ifdef _MSC_VER
-static_assert(sizeof(CableTemplate) == 144, "field added: update archive visitor and full-fat persistence fixture");
+static_assert(sizeof(CableTemplate) == 152, "field added: update archive visitor and full-fat persistence fixture");
 #endif
 
 template <typename Archive, typename Value>
@@ -868,6 +868,17 @@ bool archive_bundle_template(Archive& ar, const std::string& p, Value& v) {
                 v.span_visual_assembly.visual_member_count) ||
       !ar.field(p, "span_visual_assembly.visual_member_spacing_m",
                 v.span_visual_assembly.visual_member_spacing_m)) return false;
+  for (const auto& [name, id] : {std::pair{"tap_assembly_id", &v.tap_assembly_id},
+                                 std::pair{"outlet_binding_assembly_id", &v.outlet_binding_assembly_id},
+                                 std::pair{"inline_assembly_id", &v.inline_assembly_id},
+                                 std::pair{"support_branch_assembly_id", &v.support_branch_assembly_id}}) {
+    if (!ar.value(child(p, name), *id)) return false;
+  }
+  if (!ar.field(p, "inline_min_span_m", v.inline_min_span_m) ||
+      !ar.field(p, "inline_distance_m", v.inline_distance_m) ||
+      !ar.field(p, "inline_fraction", v.inline_fraction) ||
+      !ar.field(p, "inline_clearance_m", v.inline_clearance_m) ||
+      !ar.field(p, "tap_inset_m", v.tap_inset_m)) return false;
   std::size_t count = v.population_rules.size();
   if (!ar.count(child(p, "population_rules.count"), count)) return false;
   if constexpr (Archive::loading) v.population_rules.resize(count);
@@ -879,7 +890,7 @@ bool archive_bundle_template(Archive& ar, const std::string& p, Value& v) {
 
 
 #ifdef _MSC_VER
-static_assert(sizeof(BundleTemplate) == 232, "field added: update archive visitor and full-fat persistence fixture");
+static_assert(sizeof(BundleTemplate) == 288, "field added: update archive visitor and full-fat persistence fixture");
 #endif
 
 template <typename Archive, typename Value>
@@ -988,7 +999,7 @@ bool archive_model_assembly_template(Archive& archive, const std::string& prefix
         !archive.string_value(child(prefix, "endpoint_mount_socket.socket_name"),
                               value.endpoint_mount_socket->socket_name)) return false;
   }
-  return archive.field(prefix, "version", value.version);
+  return true;
 }
 
 template <typename K, typename V, typename Write>
@@ -1001,8 +1012,9 @@ void write_map(StateWriter& writer, const std::string& prefix, const std::unorde
   }
   std::sort(keys.begin(), keys.end());
   writer.value(child(prefix, "count"), keys.size());
+  for (K key : keys) writer.record_id(static_cast<std::uint64_t>(key));
   for (K key : keys) {
-    write(writer, indexed(prefix, key), values.at(key));
+    write(writer, no_key(), values.at(key));
   }
 }
 
@@ -1087,7 +1099,11 @@ bool archive_variation_settings(Archive& archive, const std::string& prefix, Val
   return archive.field(prefix, "enabled", value.enabled) && archive.field(prefix, "global_seed", value.global_seed) && archive.field(prefix, "world_cell_size_m", value.world_cell_size_m) &&
          archive.field(prefix, "world_bias_scale", value.world_bias_scale) && archive.field(prefix, "flow_bias_scale", value.flow_bias_scale) &&
          archive.field(prefix, "pole_delta_scale", value.pole_delta_scale) && archive.field(prefix, "local_jitter_scale", value.local_jitter_scale) &&
-         archive.field(prefix, "sag_variation_scale", value.sag_variation_scale) && archive.field(prefix, "branch_down_offset_variation_scale", value.branch_down_offset_variation_scale);
+         archive.field(prefix, "sag_variation_scale", value.sag_variation_scale) && archive.field(prefix, "branch_down_offset_variation_scale", value.branch_down_offset_variation_scale) &&
+         archive.field(prefix, "cable_gauge_variation_scale", value.cable_gauge_variation_scale) &&
+         archive.field(prefix, "section_spread_variation_scale", value.section_spread_variation_scale) &&
+         archive.field(prefix, "section_twist_variation_scale", value.section_twist_variation_scale) &&
+         archive.field(prefix, "connection_slack_variation_scale", value.connection_slack_variation_scale);
 }
 
 // Independent of WriteFieldArchive/ReadFieldArchive so a field omitted by both
@@ -1123,7 +1139,7 @@ private:
 };
 
 #ifdef _MSC_VER
-static_assert(sizeof(VariationSettings) == 72, "field added: update archive visitor and full-fat persistence fixture");
+static_assert(sizeof(VariationSettings) == 104, "field added: update archive visitor and full-fat persistence fixture");
 #endif
 
 template <typename FieldArchive>
@@ -1280,10 +1296,6 @@ bool read_backbone_bundle_variations(
     StateReader& reader,
     std::vector<SavedBackboneBundleVariation>* variations) {
   const std::string root = "authoritative.backbone_bundle_variations";
-  if (!reader.contains(child(root, "count"))) {
-    variations->clear();
-    return true;
-  }
   std::size_t count = 0;
   if (!reader.count(child(root, "count"), &count)) return false;
   std::vector<std::uint64_t> ids{};
@@ -1486,6 +1498,7 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
     return result;
   }
 
+  CoreState trial{};
   CoreStateIdentityStorage loaded_identity{};
   CoreStateAuthoritativeStorage loaded_authoritative{};
   if (!read_identity(reader, &loaded_identity) || !read_authoritative(reader, &loaded_authoritative) ||
@@ -1495,7 +1508,6 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
     return result;
   }
 
-  CoreState trial{};
   trial.identity_ = std::move(loaded_identity);
   trial.authoritative_ = std::move(loaded_authoritative);
   trial.runtime_ = {};
@@ -1519,17 +1531,28 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
   for (const Span& span : trial.authoritative_.edit_state.spans.items()) {
     trial.add_span_to_index(span);
     trial.initialize_span_runtime_state(span.id);
-    trial.runtime_.span_runtime_states.at(span.id).data_version = loaded_span_data_version++;
+    trial.runtime_.span_runtime_states.find(span.id)->data_version = loaded_span_data_version++;
   }
   for (const Attachment& attachment : trial.authoritative_.edit_state.attachments.items()) {
     index_add(trial.runtime_.relation_index.attachments_by_span, attachment.span_id, attachment.id);
   }
 
   const SavedBackboneGraph& graph = trial.authoritative_.backbone;
-  for (const SavedBackboneNode& node : graph.nodes) {
+  for (std::size_t position = 0; position < graph.nodes.size(); ++position) {
+    const SavedBackboneNode& node = graph.nodes[position];
+    trial.runtime_.backbone_index.node_positions[node.node_id] = position;
+    trial.runtime_.backbone_index.nodes_by_cell[BackboneNodeCellKey(node.position)].push_back(node.node_id);
     if (node.pole_id != kInvalidObjectId) trial.runtime_.backbone_index.pole_node[node.pole_id] = node.node_id;
+    if (node.has_source_edge) {
+      trial.runtime_.backbone_index.nodes_by_source_edge[
+          {std::min(node.source_edge_node_a, node.source_edge_node_b),
+           std::max(node.source_edge_node_a, node.source_edge_node_b)}]
+          .push_back(node.node_id);
+    }
   }
-  for (const SavedBackboneEdge& edge : graph.edges) {
+  for (std::size_t position = 0; position < graph.edges.size(); ++position) {
+    const SavedBackboneEdge& edge = graph.edges[position];
+    trial.runtime_.backbone_index.edge_positions[edge.edge_id] = position;
     index_add(trial.runtime_.backbone_index.node_edges, edge.node_a, edge.edge_id);
     index_add(trial.runtime_.backbone_index.node_edges, edge.node_b, edge.edge_id);
     const BackboneEdgeKey key{std::min(edge.node_a, edge.node_b), std::max(edge.node_a, edge.node_b)};
@@ -1562,22 +1585,27 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
     const SavedBackbonePortBinding& binding = graph.port_bindings[i];
     trial.runtime_.backbone_index.edge_bundle_ports[binding.edge_bundle_id].push_back(i);
     trial.runtime_.backbone_index.port_bindings_by_port[binding.port_id].push_back(i);
+    trial.runtime_.backbone_index.port_bindings_by_node[binding.row_key.node_id].push_back(i);
   }
+  for (std::size_t i = 0; i < graph.row_continuities.size(); ++i) {
+    trial.runtime_.backbone_index.row_continuities_by_node[graph.row_continuities[i].node_id].push_back(i);
+  }
+  CoreState::fill_backbone_row_routes(trial.runtime_.backbone_index, graph);
+  const BackboneIndex& index = trial.runtime_.backbone_index;
   auto saved_node_exists = [&](ObjectId node_id) {
-    return std::any_of(graph.nodes.begin(), graph.nodes.end(),
-                       [&](const SavedBackboneNode& node) { return node.node_id == node_id; });
+    return index.node_positions.contains(node_id);
   };
   auto graph_edge_by_id = [&](ObjectId edge_id) -> const SavedBackboneEdge* {
-    const auto found = std::find_if(graph.edges.begin(), graph.edges.end(),
-                                    [&](const SavedBackboneEdge& edge) { return edge.edge_id == edge_id; });
-    return found == graph.edges.end() ? nullptr : &*found;
+    const auto found = index.edge_positions.find(edge_id);
+    return found == index.edge_positions.end() || found->second >= graph.edges.size()
+               ? nullptr
+               : &graph.edges[found->second];
   };
   auto saved_edge_bundle_for = [&](ObjectId edge_bundle_id) -> const SavedBackboneEdgeBundle* {
-    const auto found = std::find_if(graph.edge_bundles.begin(), graph.edge_bundles.end(),
-                                    [&](const SavedBackboneEdgeBundle& edge_bundle) {
-                                      return edge_bundle.edge_bundle_id == edge_bundle_id;
-                                    });
-    return found == graph.edge_bundles.end() ? nullptr : &*found;
+    const auto found = index.edge_bundle_positions.find(edge_bundle_id);
+    return found == index.edge_bundle_positions.end() || found->second >= graph.edge_bundles.size()
+               ? nullptr
+               : &graph.edge_bundles[found->second];
   };
   auto edge_bundle_incident_to_node = [&](ObjectId edge_bundle_id, ObjectId node_id) {
     const SavedBackboneEdgeBundle* edge_bundle = saved_edge_bundle_for(edge_bundle_id);
@@ -1586,8 +1614,13 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
     return edge != nullptr && (edge->node_a == node_id || edge->node_b == node_id);
   };
   auto edge_bundle_has_lane = [&](ObjectId edge_bundle_id, std::size_t lane) {
-    for (const SavedBackboneSpanBinding& binding : graph.span_bindings) {
-      if (binding.edge_bundle_id == edge_bundle_id && binding.lane_index == lane) {
+    const auto held = index.edge_bundle_span_bindings.find(edge_bundle_id);
+    if (held == index.edge_bundle_span_bindings.end()) {
+      return false;
+    }
+    for (const std::size_t position : held->second) {
+      if (position < graph.span_bindings.size() &&
+          graph.span_bindings[position].lane_index == lane) {
         return true;
       }
     }
@@ -1606,64 +1639,13 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
     }
   }
 
-  const CoreStateIdentityStorage persisted_identity = trial.identity_;
-  const CoreStateAuthoritativeStorage persisted_authoritative = trial.authoritative_;
-  const auto rebuilt = trial.rebuild_loaded_outputs();
+  const auto rebuilt = trial.rebuild_from_authoritative();
   if (!rebuilt.ok) {
     result.error = rebuilt.error;
     result.failure_category = rebuilt.effective_failure_category();
     return result;
   }
-  trial.identity_ = persisted_identity;
-  trial.authoritative_ = persisted_authoritative;
-  trial.runtime_.connection_index = {};
-  trial.runtime_.span_runtime_states = {};
-  trial.runtime_.relation_index = {};
-  trial.runtime_.backbone_index = {};
-  for (const Port& port : trial.authoritative_.edit_state.ports.items()) {
-    index_add(trial.runtime_.relation_index.ports_by_pole, port.owner_pole_id, port.id);
-  }
-  for (const Anchor& anchor : trial.authoritative_.edit_state.anchors.items()) {
-    index_add(trial.runtime_.relation_index.anchors_by_pole, anchor.owner_pole_id, anchor.id);
-  }
-  loaded_span_data_version = 1;
-  for (const Span& span : trial.authoritative_.edit_state.spans.items()) {
-    trial.add_span_to_index(span);
-    trial.initialize_span_runtime_state(span.id);
-    trial.runtime_.span_runtime_states.at(span.id).data_version = loaded_span_data_version++;
-  }
-  for (const Attachment& attachment : trial.authoritative_.edit_state.attachments.items()) {
-    index_add(trial.runtime_.relation_index.attachments_by_span, attachment.span_id, attachment.id);
-  }
-  for (const SavedBackboneNode& node : trial.authoritative_.backbone.nodes) {
-    if (node.pole_id != kInvalidObjectId) trial.runtime_.backbone_index.pole_node[node.pole_id] = node.node_id;
-  }
-  for (const SavedBackboneEdge& edge : trial.authoritative_.backbone.edges) {
-    index_add(trial.runtime_.backbone_index.node_edges, edge.node_a, edge.edge_id);
-    index_add(trial.runtime_.backbone_index.node_edges, edge.node_b, edge.edge_id);
-    const BackboneEdgeKey key{std::min(edge.node_a, edge.node_b), std::max(edge.node_a, edge.node_b)};
-    trial.runtime_.backbone_index.edge_by_nodes[key] = edge.edge_id;
-  }
-  for (std::size_t position = 0; position < trial.authoritative_.backbone.edge_bundles.size(); ++position) {
-    const SavedBackboneEdgeBundle& edge_bundle = trial.authoritative_.backbone.edge_bundles[position];
-    index_add(trial.runtime_.backbone_index.edge_bundles, edge_bundle.edge_id, edge_bundle.edge_bundle_id);
-    trial.runtime_.backbone_index.edge_bundle_by_edge_and_bundle[
-        {edge_bundle.edge_id, edge_bundle.bundle_id}] = edge_bundle.edge_bundle_id;
-    trial.runtime_.backbone_index.edge_bundle_positions[edge_bundle.edge_bundle_id] = position;
-    index_add(trial.runtime_.backbone_index.bundle_edge, edge_bundle.bundle_id, edge_bundle.edge_id);
-  }
-  for (std::size_t i = 0; i < trial.authoritative_.backbone.span_bindings.size(); ++i) {
-    const SavedBackboneSpanBinding& binding = trial.authoritative_.backbone.span_bindings[i];
-    index_add(trial.runtime_.backbone_index.edge_bundle_spans, binding.edge_bundle_id, binding.span_id);
-    trial.runtime_.backbone_index.span_edge_bundle[binding.span_id] = binding.edge_bundle_id;
-    trial.runtime_.backbone_index.edge_bundle_span_bindings[binding.edge_bundle_id].push_back(i);
-    trial.runtime_.backbone_index.span_bindings_by_span[binding.span_id].push_back(i);
-  }
-  for (std::size_t i = 0; i < trial.authoritative_.backbone.port_bindings.size(); ++i) {
-    const SavedBackbonePortBinding& binding = trial.authoritative_.backbone.port_bindings[i];
-    trial.runtime_.backbone_index.edge_bundle_ports[binding.edge_bundle_id].push_back(i);
-    trial.runtime_.backbone_index.port_bindings_by_port[binding.port_id].push_back(i);
-  }
+
   const ValidationResult validation = trial.Validate();
   if (!validation.ok()) {
     result.error = "authoritative invalid input: authoritative deserialization: loaded state failed validation";
@@ -1686,9 +1668,90 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
   runtime_ = std::move(trial.runtime_);
   session_ = std::move(trial.session_);
   debug_ = std::move(trial.debug_);
+  // The kept steps belong to the world that was open, not to this one.
+  undo_history_.snapshots.clear();
   result.ok = true;
   result.value = true;
   return result;
+}
+
+EditResult<bool> CoreState::rebuild_from_authoritative() {
+  const CoreStateIdentityStorage persisted_identity = identity_;
+  const CoreStateAuthoritativeStorage persisted_authoritative = authoritative_;
+  EditResult<bool> rebuilt = rebuild_loaded_outputs();
+  if (!rebuilt.ok) {
+    return rebuilt;
+  }
+  // Rebuilding runs generation, which writes to both, so put back what was read.
+  identity_ = persisted_identity;
+  authoritative_ = persisted_authoritative;
+  runtime_.span_runtime_states.clear();
+  rebuild_indexes();
+  std::uint64_t data_version = 1;
+  for (const Span& span : authoritative_.edit_state.spans.items()) {
+    initialize_span_runtime_state(span.id);
+    runtime_.span_runtime_states.find(span.id)->data_version = data_version++;
+  }
+  EditResult<bool> out{};
+  out.ok = true;
+  out.value = true;
+  return out;
+}
+
+EditResult<bool> CoreState::PushUndoSnapshot() {
+  UndoSnapshot snapshot{};
+  snapshot.identity = identity_;
+  snapshot.authoritative = authoritative_;
+  snapshot.caches = runtime_.cache_state;
+  // Parts and model instances are drawn again from the rest on the way back,
+  // and they are most of what a cache weighs.
+  snapshot.caches.visual_curve_part_cache = {};
+  snapshot.caches.visual_model_instance_cache = {};
+  undo_history_.snapshots.push_back(std::move(snapshot));
+  EditResult<bool> out{};
+  out.ok = true;
+  out.value = true;
+  return out;
+}
+
+void CoreState::DropUndoSnapshot() {
+  if (!undo_history_.snapshots.empty()) {
+    undo_history_.snapshots.pop_back();
+  }
+}
+
+EditResult<bool> CoreState::UndoLastEdit() {
+  EditResult<bool> out{};
+  if (undo_history_.snapshots.empty()) {
+    out.error = "core unsupported: there is no kept step to go back to";
+    out.classify_error();
+    return out;
+  }
+  CoreState trial{};
+  trial.identity_ = undo_history_.snapshots.back().identity;
+  trial.authoritative_ = undo_history_.snapshots.back().authoritative;
+  trial.runtime_.cache_state = undo_history_.snapshots.back().caches;
+  trial.rebuild_indexes();
+  std::uint64_t data_version = 1;
+  for (const Span& span : trial.authoritative_.edit_state.spans.items()) {
+    trial.initialize_span_runtime_state(span.id);
+    trial.runtime_.span_runtime_states.find(span.id)->data_version = data_version++;
+  }
+  const auto drawn = trial.redraw_from_caches();
+  if (!drawn.ok) {
+    out.error = drawn.error;
+    out.failure_category = drawn.effective_failure_category();
+    return out;
+  }
+  undo_history_.snapshots.pop_back();
+  identity_ = std::move(trial.identity_);
+  authoritative_ = std::move(trial.authoritative_);
+  runtime_ = std::move(trial.runtime_);
+  session_ = std::move(trial.session_);
+  debug_ = std::move(trial.debug_);
+  out.ok = true;
+  out.value = true;
+  return out;
 }
 
 } // namespace city::wire

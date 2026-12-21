@@ -14,18 +14,10 @@
     snapshot.selection?.kind === kind && snapshot.selection.id === id;
   const matches = (label: string) =>
     label.toLowerCase().includes(filter.trim().toLowerCase());
-  const portsForPole = (poleId: string) =>
-    snapshot.ports.filter((port) => port.ownerPoleId === poleId);
-  const unownedPorts = () =>
-    snapshot.ports.filter(
-      (port) => !snapshot.poles.some((pole) => pole.id === port.ownerPoleId)
-    );
-  const spansForPole = (poleId: string) => {
-    const portIds = new Set(portsForPole(poleId).map((port) => port.id));
-    return snapshot.spans.filter(
-      (span) => portIds.has(span.portAId) || portIds.has(span.portBId)
-    );
-  };
+  const portsForPole = (poleId: string) => actions.portsOfPole(poleId);
+  const spansForPole = (poleId: string) => actions.spansOfPole(poleId);
+  // The lookups read through the Core, so the snapshot is what dates them.
+  const orphanPorts = $derived(snapshot.poles.length === 0 ? [] : actions.unownedPorts());
   const poleMatches = (poleId: string) =>
     matches(`Pole ${poleId}`) ||
     portsForPole(poleId).some((port) => matches(`Port ${port.id}`)) ||
@@ -80,10 +72,10 @@
         {/if}
       {/each}
     </details>
-    {#if unownedPorts().length > 0}
+    {#if orphanPorts.length > 0}
       <details>
-        <summary>Unowned ports ({unownedPorts().length})</summary>
-        {#each unownedPorts() as port}
+        <summary>Unowned ports ({orphanPorts.length})</summary>
+        {#each orphanPorts as port}
           {#if matches(`Port ${port.id}`) || filter.trim() === ""}
             <button class:active={selected("port", port.id)}
               onclick={() => actions.select("port", port.id)}>Port {port.id}</button>

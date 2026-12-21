@@ -6,12 +6,13 @@ import {
 } from "../src/profile/defaultBundlePreset";
 
 describe("default route bundle variation controls", () => {
-  it("changes non-HV density while leaving the fixed HV rule unchanged", () => {
+  it("answers density per line type while leaving the fixed HV rule unchanged", () => {
     const rules = routeBundleRules({ density: 0.5, heightSpread: 1, lateralSpread: 1 });
 
     expect(rules[0]).toEqual(DEFAULT_BUNDLE_RULES[0]);
+    // Communication follows density fully, optical nearly, low voltage barely.
     expect(rules.slice(1).map(({ minInstances, maxInstances }) =>
-      [minInstances, maxInstances])).toEqual([[1, 2], [1, 2], [1, 1]]);
+      [minInstances, maxInstances])).toEqual([[2, 3], [1, 2], [1, 1]]);
   });
 
   it("scales each height envelope around its authored center", () => {
@@ -19,10 +20,10 @@ describe("default route bundle variation controls", () => {
     const lowVoltage = rules.find((rule) => rule.bundleTemplateId === 102);
     const communication = rules.find((rule) => rule.bundleTemplateId === 104);
 
-    expect(lowVoltage?.heightMin).toBeCloseTo(7.175, 12);
-    expect(lowVoltage?.heightMax).toBeCloseTo(7.525, 12);
-    expect(communication?.heightMin).toBeCloseTo(5.2, 12);
-    expect(communication?.heightMax).toBeCloseTo(5.6, 12);
+    expect(lowVoltage?.heightMin).toBeCloseTo(8.695, 12);
+    expect(lowVoltage?.heightMax).toBeCloseTo(9.045, 12);
+    expect(communication?.heightMin).toBeCloseTo(5.9, 12);
+    expect(communication?.heightMax).toBeCloseTo(6.3, 12);
     expect(rules[0]).toEqual(DEFAULT_BUNDLE_RULES[0]);
   });
 

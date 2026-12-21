@@ -639,9 +639,7 @@ EditResult<bool> CoreState::regenerate_backbone_edge_bundles(BundleTemplateId bu
     result.error = visual_curves.error;
     return result;
   }
-  VisualModelInstanceCache model_instances = trial.view().visual_model_instances();
   trial.cache_visual_curve_parts(std::move(visual_curves.value));
-  trial.cache_visual_model_instances(std::move(model_instances));
 
   identity_ = trial.identity_;
   authoritative_ = trial.authoritative_;
@@ -1660,8 +1658,9 @@ EditResult<bool> CoreState::rebuild_loaded_outputs() {
     CoreState route_trial = loaded_state;
     route_trial.runtime_.cache_state = assembled.runtime_.cache_state;
     generation::backbone::pipeline pipeline(route_trial, spec);
-    const auto replay = pipeline.build(
-        pipeline.build_input_from_saved_scope(std::move(graph), std::move(active_bundle_indices), false, false));
+    auto input = pipeline.build_input_from_saved_scope(std::move(graph), std::move(active_bundle_indices), false, false);
+    input.with_visual_curves = false;
+    const auto replay = pipeline.build(std::move(input));
     if (!replay.ok) {
       result.error =
           "backbone load route " +
@@ -1688,12 +1687,11 @@ EditResult<bool> CoreState::rebuild_loaded_outputs() {
   }
 
   runtime_.cache_state = std::move(assembled.runtime_.cache_state);
-  EditResult<VisualCurvePartCache> visual_curves =
-      generation::backbone::make_visual_curve_parts(*this, {});
-  if (!visual_curves.ok) {
-    result.error = visual_curves.error;
-    return result;
-  }
+  return redraw_from_caches();
+}
+
+EditResult<bool> CoreState::redraw_from_caches() {
+  EditResult<bool> result{};
   EditResult<generation::backbone::FixturePlacementPlanByPort> fixture_plan =
       generation::backbone::fixture_placement_plan_from_cache(*this);
   if (!fixture_plan.ok) {
@@ -1707,8 +1705,16 @@ EditResult<bool> CoreState::rebuild_loaded_outputs() {
     result.error = model_instances.error;
     return result;
   }
-  cache_visual_curve_parts(std::move(visual_curves.value));
+  // Models first: a drop wire that lands on a fitting reads where that
+  // fitting ended up, so it cannot be drawn against an older placement.
   cache_visual_model_instances(std::move(model_instances.value));
+  EditResult<VisualCurvePartCache> visual_curves =
+      generation::backbone::make_visual_curve_parts(*this, {});
+  if (!visual_curves.ok) {
+    result.error = visual_curves.error;
+    return result;
+  }
+  cache_visual_curve_parts(std::move(visual_curves.value));
   result.ok = true;
   result.value = true;
   return result;

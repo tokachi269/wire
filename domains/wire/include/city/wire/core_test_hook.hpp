@@ -24,10 +24,13 @@ struct CoreStateTestHook {
   }
   static IdGenerator& id_generator(CoreState& state) { return state.identity_.id_generator; }
   static bool authoritative_equals(const CoreState& a, const CoreState& b) { return a.authoritative_equals(b); }
-  static std::unordered_map<ObjectId, SpanRuntimeState>& span_runtime_states(CoreState& state) {
+  static ObjectStore<SpanRuntimeState>& span_runtime_states(CoreState& state) {
     return state.runtime_.span_runtime_states;
   }
   static ValidationResult validate(CoreState& state) { return state.Validate(); }
+  static void begin_cache_rollback(CoreState& state) { state.begin_cache_rollback(); }
+  static void rebuild_indexes(CoreState& state) { state.rebuild_indexes(); }
+  static void undo_cache_rollback(CoreState& state) { state.undo_cache_rollback(); }
   static EditResult<bool> bind_backbone_row_continuity(
       CoreState& state, ObjectId node_id, ObjectId edge_bundle_a,
       std::size_t lane_a, ObjectId edge_bundle_b, std::size_t lane_b) {

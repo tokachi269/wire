@@ -3,6 +3,7 @@
 #include "city/wire/core_state.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace city::wire::generation::backbone {
@@ -25,6 +26,11 @@ struct ModelPlacementRule {
   double phase_m = 0.0;
   ModelPlacementOrientationPolicy orientation = ModelPlacementOrientationPolicy::kWorldUp;
 };
+
+// Distance along the displayed line, or nothing when the span is too short to
+// carry the fitting at all.
+[[nodiscard]] std::optional<double> inline_placement(const BundleTemplate& bundle, double length_m,
+                                                     double draw);
 
 struct SpanAnchorFrame {
   Transformd transform{};

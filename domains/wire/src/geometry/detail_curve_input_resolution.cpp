@@ -200,12 +200,19 @@ ResolvedSpanCurveInputs resolve_span_curve_inputs(const CoreState& state, const 
     for (double component : {first.x, first.y, first.z, second.x, second.y, second.z}) {
       local_key = support::hash_combine(local_key, std::bit_cast<std::uint64_t>(component));
     }
+    // The poles carry the world layer, so neighbouring spans sag alike and
+    // distant stretches differ. Port placement must not reach it: a lateral
+    // offset moves the cable, not the stretch of road it belongs to.
+    sag_variation_context.world_position = ScaleVec(first + second, 0.5);
   }
-  const auto span_binding = std::ranges::find_if(view.backbone().span_bindings,
-      [&](const SavedBackboneSpanBinding& binding) { return binding.span_id == span.id; });
-  if (span_binding != view.backbone().span_bindings.end()) {
-    local_key = support::hash_combine(local_key,
-                                      static_cast<std::uint64_t>(span_binding->lane_index));
+  // The lane is read from the index: a sag key must not cost what the world holds.
+  const auto held = view.backbone_index().span_bindings_by_span.find(span.id);
+  if (held != view.backbone_index().span_bindings_by_span.end() && !held->second.empty() &&
+      held->second.front() < view.backbone().span_bindings.size()) {
+    local_key = support::hash_combine(
+        local_key,
+        static_cast<std::uint64_t>(
+            view.backbone().span_bindings[held->second.front()].lane_index));
   }
   sag_variation_context.flow_key = local_key;
   sag_variation_context.local_key = local_key;

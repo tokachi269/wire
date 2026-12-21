@@ -1,10 +1,12 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "city/wire/debug_types.hpp"
@@ -106,6 +108,8 @@ enum class VisualSupplementalKind : std::uint8_t {
   kSupportPath = 1,
   kHelix = 2,
   kLocalDecoration = 3,
+  kGroundWire,
+  kGripWire,
 };
 
 enum class NodePatchClassification : std::uint8_t {
@@ -159,7 +163,34 @@ struct VisualCurveDiagnostic {
   std::string reason{};
 };
 
+struct VisualModelInstance {
+  std::string stable_key{};
+  // Every instance hangs off exactly one Pole, which is what lets an edit
+  // replace the poles it touched and leave the rest of the world standing.
+  ObjectId owner_pole_id = kInvalidObjectId;
+  std::string model_key{};
+  std::uint64_t content_version = 0;
+  Transformd world_transform{};
+
+  bool operator==(const VisualModelInstance& other) const {
+    return stable_key == other.stable_key && owner_pole_id == other.owner_pole_id &&
+           model_key == other.model_key &&
+           content_version == other.content_version &&
+           world_transform.position.x == other.world_transform.position.x &&
+           world_transform.position.y == other.world_transform.position.y &&
+           world_transform.position.z == other.world_transform.position.z &&
+           world_transform.rotation_euler_deg.x == other.world_transform.rotation_euler_deg.x &&
+           world_transform.rotation_euler_deg.y == other.world_transform.rotation_euler_deg.y &&
+           world_transform.rotation_euler_deg.z == other.world_transform.rotation_euler_deg.z &&
+           world_transform.scale.x == other.world_transform.scale.x &&
+           world_transform.scale.y == other.world_transform.scale.y &&
+           world_transform.scale.z == other.world_transform.scale.z;
+  }
+};
+
 struct VisualCurvePart {
+  unsigned piece_index = 0;
+  std::vector<VisualModelInstance> fittings{};
   VisualCurvePartKind kind = VisualCurvePartKind::kEdgeBody;
   VisualSupplementalKind supplemental_kind = VisualSupplementalKind::kNone;
   NodePatchClassification node_patch_classification = NodePatchClassification::kNone;
@@ -205,35 +236,56 @@ struct VisualCurvePartStats {
 };
 
 struct VisualCurvePartCache {
+  // An edit appends what it drew and leaves the order to whoever reads the
+  // world, so a click does not move every part that stands.
+  bool ordered = true;
+  // Which parts a span or a node owns. Without it an edit reads every part in
+  // the world to find the few it redrew.
+  bool indexed = false;
+  std::unordered_map<ObjectId, std::vector<std::size_t>> parts_by_span{};
+  std::unordered_map<ObjectId, std::vector<std::size_t>> parts_by_node{};
   std::vector<VisualCurvePart> parts{};
   std::vector<VisualCurveDiagnostic> diagnostics{};
   std::vector<CablePopulationDiagnostic> population_diagnostics{};
   VisualCurvePartStats stats{};
 };
 
-struct VisualModelInstance {
-  std::string stable_key{};
-  std::string model_key{};
-  std::uint64_t content_version = 0;
-  Transformd world_transform{};
+// What a viewer that has seen an earlier cache still has to apply. Handing it
+// the whole world again costs more than the edit itself once the world is big.
+struct VisualPartUpdate {
+  bool whole_cache = false;
+  bool whole_models = false;
+  std::vector<VisualCurvePart> added{};
+  std::vector<VisualCurvePart> removed{};
+  std::vector<VisualModelInstance> models_added{};
+  std::vector<std::string> models_removed{};
+};
 
-  bool operator==(const VisualModelInstance& other) const {
-    return stable_key == other.stable_key && model_key == other.model_key &&
-           content_version == other.content_version &&
-           world_transform.position.x == other.world_transform.position.x &&
-           world_transform.position.y == other.world_transform.position.y &&
-           world_transform.position.z == other.world_transform.position.z &&
-           world_transform.rotation_euler_deg.x == other.world_transform.rotation_euler_deg.x &&
-           world_transform.rotation_euler_deg.y == other.world_transform.rotation_euler_deg.y &&
-           world_transform.rotation_euler_deg.z == other.world_transform.rotation_euler_deg.z &&
-           world_transform.scale.x == other.world_transform.scale.x &&
-           world_transform.scale.y == other.world_transform.scale.y &&
-           world_transform.scale.z == other.world_transform.scale.z;
-  }
+struct PoleDecorationPlacement {
+  ModelAssemblyTemplateId assembly_id = kInvalidModelAssemblyTemplateId;
+  Transformd root{};
 };
 
 struct VisualModelInstanceCache {
+  // An edit appends what it placed and leaves the order to whoever reads the
+  // world, so a click does not move every fitting that stands.
+  bool ordered = true;
+  // Which fittings a pole owns. Without it an edit reads every fitting in the
+  // world to find the ones it replaced.
+  bool indexed = false;
+  std::unordered_map<ObjectId, std::vector<std::size_t>> instances_by_pole{};
   std::vector<VisualModelInstance> instances{};
+  std::unordered_map<ObjectId, PoleDecorationPlacement> pole_decorations{};
+
+  void order();
+  void add(VisualModelInstance instance);
+  [[nodiscard]] std::vector<VisualModelInstance> copy_poles(const std::unordered_set<ObjectId>& pole_ids);
+  [[nodiscard]] std::vector<VisualModelInstance> take_poles(const std::unordered_set<ObjectId>& pole_ids);
+
+  // Takes over the named poles' share from a derivation that covered only
+  // those poles, and leaves every other pole's instances as they were.
+  void replace_poles(const std::unordered_set<ObjectId>& pole_ids,
+                     VisualModelInstanceCache replacement);
 };
 
 struct VisualSettings {
@@ -289,6 +341,13 @@ struct BackboneEdgeKeyHash {
   }
 };
 
+inline std::int64_t BackboneNodeCellKey(const Vec3d& position) {
+  const auto cell = [](double value) {
+    return static_cast<std::int64_t>(std::floor(value)) & 0x1FFFFF;
+  };
+  return (cell(position.x) << 42) | (cell(position.y) << 21) | cell(position.z);
+}
+
 struct BackboneEdgeBundleKey {
   ObjectId edge_id = kInvalidObjectId;
   ObjectId bundle_id = kInvalidObjectId;
@@ -312,6 +371,8 @@ struct BackboneIndex {
   std::unordered_map<BackboneEdgeBundleKey, ObjectId, BackboneEdgeBundleKeyHash>
       edge_bundle_by_edge_and_bundle;
   std::unordered_map<ObjectId, std::size_t> edge_bundle_positions;
+  std::unordered_map<ObjectId, std::size_t> node_positions;
+  std::unordered_map<ObjectId, std::size_t> edge_positions;
   std::unordered_map<ObjectId, std::vector<ObjectId>> bundle_edge;
   std::unordered_map<ObjectId, std::vector<ObjectId>> edge_bundle_spans;
   std::unordered_map<ObjectId, ObjectId> span_edge_bundle;
@@ -319,6 +380,16 @@ struct BackboneIndex {
   std::unordered_map<ObjectId, std::vector<std::size_t>> span_bindings_by_span;
   std::unordered_map<ObjectId, std::vector<std::size_t>> edge_bundle_ports;
   std::unordered_map<ObjectId, std::vector<std::size_t>> port_bindings_by_port;
+  std::unordered_map<BackboneEdgeKey, std::vector<ObjectId>, BackboneEdgeKeyHash> nodes_by_source_edge;
+  // Whether a point already carries a support is asked per point, so the nodes
+  // are kept in metre cells instead of being read in full.
+  std::unordered_map<std::int64_t, std::vector<ObjectId>> nodes_by_cell;
+  std::unordered_map<ObjectId, std::vector<std::size_t>> port_bindings_by_node;
+  std::unordered_map<ObjectId, std::vector<std::size_t>> row_continuities_by_node;
+  // Saved joints tie edges into through routes. A ring is a route that reaches
+  // itself, so the check asks which route an edge belongs to.
+  std::unordered_map<ObjectId, ObjectId> row_route_parent;
+  std::unordered_map<ObjectId, std::size_t> row_route_size;
   std::unordered_map<ObjectId, ObjectId> pole_node;
 };
 
@@ -366,7 +437,7 @@ struct UpdateTiming {
 
 struct SpanRuntimeState {
   // Derived runtime/version state for incremental recomputation.
-  ObjectId span_id = kInvalidObjectId;
+  ObjectId id = kInvalidObjectId;
   std::uint64_t data_version = 0;
   std::uint64_t geometry_version = 0;
   std::uint64_t bounds_version = 0;

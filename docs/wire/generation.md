@@ -76,6 +76,8 @@ supportの有無、grouping、高さ、reachはCore derived placementが所有�
 
 endpoint fixtureはlogical cableごとに必要な数だけ生成し、visual member数では増やさない。
 
+支持物の共有は金具や線の配置を変えない。同じ横位置で高さの異なる低圧・通信の並びは、指定どおり縦に保つ。共有腕の代表高さを各線の高さに逆適用しない。同じ柱・同じ高さの同一の環状バンドだけを重複排除し、別方向の支持腕は別のrowとして識別する。
+
 ## Identity mapping
 
 `preserve_conductor_identity=false`かつ`order_decision_policy=kPermutableHomogeneous`のmulti-lane rowは、XY上で横一列に並ぶ配置だけをsupportedとする。両端の`last lane - first lane`のXY方向を比較し、dotが負の場合だけ片端のlane対応を全体反転する。
@@ -147,7 +149,7 @@ preflightを増やしたことを理由に本状態直接変更へ戻すこと�
 
 差分別のmigration操作は作らず、対応範囲はシナリオ単位で拡張する。操作固有のsupported/unsupportedと識別情報保持は[`backbone_operation_semantics.md`](backbone_operation_semantics.md)を正本とする。
 
-`DeriveGeneratedSpanOutputs()`は保存済みrules / layout source / `SavedBackboneGraph` bindingからlayout、geom、drawを再導出する入口である。topology、continuity、port識別情報を再判断してはいけない。
+`DeriveGeneratedSpanOutputs()`は保存済みrules / layout source / `SavedBackboneGraph` bindingからlayout、geom、drawを再導出する入口である。topology、continuity、port識別情報を再判断してはいけない。単一径間の再導出にも既存の径間更新経路を使う。手動Attachmentの追加を反映したときは、同じ更新で区間の表示・非表示と自動配置を再評価する。
 
 row/fixture/patch/jumperは保存表現を読まず、continuityと現在幾何から再導出する。
 

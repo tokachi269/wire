@@ -37,7 +37,7 @@ EditResult<Vec3d> resolve_span_layout_endpoint(const CoreState& state, const Edi
       return out;
     }
   }
-  return resolve_model_assembly_wire_socket(state, *port, endpoint_down_offset(rule));
+  return resolve_model_assembly_wire_socket(state, *port, endpoint_down_offset(state.view(), rule));
 }
 
 EditResult<SpanLayoutEntry> derive_span_layout(const SpanLayoutRule& rule,

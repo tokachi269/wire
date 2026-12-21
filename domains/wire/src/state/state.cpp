@@ -6,9 +6,7 @@
 #include "internal_services.hpp"
 #include "port_placement.hpp"
 #include "../generation/support_policy.hpp"
-#include "../generation/backbone/curve_parts.hpp"
 #include "../generation/backbone/emit_shared.hpp"
-#include "../generation/backbone/model_assembly.hpp"
 #include "../generation/backbone/row_representation.hpp"
 
 #include <algorithm>
@@ -350,6 +348,7 @@ EditResult<ObjectId> CoreState::AddPort(ObjectId owner_pole_id, const Vec3d& wor
   apply_port_position_mode(port, PortPositionMode::kAuto, PortPlacementSourceKind::kGenerated);
   authoritative_.edit_state.ports.insert(port);
   if (owner_pole_id != kInvalidObjectId) {
+    record_index(&RelationIndex::ports_by_pole, owner_pole_id);
     index_add(runtime_.relation_index.ports_by_pole, owner_pole_id, port.id);
   }
 
@@ -380,6 +379,7 @@ EditResult<ObjectId> CoreState::AddAnchor(ObjectId owner_pole_id, const Vec3d& w
   anchor.support_strength = support_strength;
   authoritative_.edit_state.anchors.insert(anchor);
   if (owner_pole_id != kInvalidObjectId) {
+    record_index(&RelationIndex::anchors_by_pole, owner_pole_id);
     index_add(runtime_.relation_index.anchors_by_pole, owner_pole_id, anchor.id);
   }
 
@@ -529,6 +529,7 @@ EditResult<ObjectId> CoreState::AddAttachment(ObjectId span_id, double t, Attach
   attachment.kind = kind;
   attachment.display_offset_m = display_offset_m;
   authoritative_.edit_state.attachments.insert(attachment);
+  record_index(&RelationIndex::attachments_by_span, span_id);
   index_add(runtime_.relation_index.attachments_by_span, span_id, attachment.id);
   touch_span(span_id, true);
 
@@ -1415,24 +1416,35 @@ EditResult<ObjectId> CoreState::DeletePole(ObjectId pole_id) {
   }
 
   for (ObjectId port_id : owned_ports) {
+    record_index(&ConnectionIndex::spans_by_port, port_id);
     runtime_.connection_index.spans_by_port.erase(port_id);
     if (authoritative_.edit_state.ports.remove(port_id)) {
       add_unique_id(result.change_set.deleted_ids, port_id);
     }
   }
+  record_index(&RelationIndex::ports_by_pole, pole_id);
   runtime_.relation_index.ports_by_pole.erase(pole_id);
 
   for (ObjectId anchor_id : owned_anchors) {
+    record_index(&ConnectionIndex::spans_by_anchor, anchor_id);
     runtime_.connection_index.spans_by_anchor.erase(anchor_id);
     if (authoritative_.edit_state.anchors.remove(anchor_id)) {
       add_unique_id(result.change_set.deleted_ids, anchor_id);
     }
   }
+  record_index(&RelationIndex::anchors_by_pole, pole_id);
   runtime_.relation_index.anchors_by_pole.erase(pole_id);
 
   authoritative_.override_state.pole_orientation_by_pole.erase(pole_id);
   if (authoritative_.edit_state.poles.remove(pole_id)) {
     add_unique_id(result.change_set.deleted_ids, pole_id);
+  }
+
+  // The pole is gone, so deriving its share again leaves it holding nothing.
+  EditResult<bool> refreshed = refresh_model_instances_for_poles({pole_id});
+  if (!refreshed.ok) {
+    result.error = refreshed.error;
+    return result;
   }
 
   result.ok = true;
@@ -1449,10 +1461,17 @@ EditResult<ObjectId> CoreState::DeleteSpan(ObjectId span_id) {
   }
 
   const Span copy = *span;
+  // The rows at both ends lose this Span, so their fittings are derived again
+  // once it is gone; the poles are read while the ports still name them.
+  std::vector<ObjectId> affected_poles{};
+  for (ObjectId port_id : {copy.port_a_id, copy.port_b_id}) {
+    const Port* port = authoritative_.edit_state.ports.find(port_id);
+    if (port != nullptr) add_unique_id(affected_poles, port->owner_pole_id);
+  }
   touch_topology_related_spans_for_ports({copy.port_a_id, copy.port_b_id}, copy.id, &result.change_set);
   remove_span_from_indexes(copy);
   authoritative_.edit_state.spans.remove(span_id);
-  runtime_.span_runtime_states.erase(span_id);
+  runtime_.span_runtime_states.remove(span_id);
   remove_span_from_caches(span_id);
 
   std::vector<ObjectId> remove_attachments{};
@@ -1463,7 +1482,14 @@ EditResult<ObjectId> CoreState::DeleteSpan(ObjectId span_id) {
     authoritative_.edit_state.attachments.remove(attachment_id);
     add_unique_id(result.change_set.deleted_ids, attachment_id);
   }
+  record_index(&RelationIndex::attachments_by_span, span_id);
   runtime_.relation_index.attachments_by_span.erase(span_id);
+
+  EditResult<bool> refreshed = refresh_model_instances_for_poles(affected_poles);
+  if (!refreshed.ok) {
+    result.error = refreshed.error;
+    return result;
+  }
 
   result.ok = true;
   result.value = span_id;
@@ -1883,6 +1909,10 @@ EditResult<bool> CoreState::UpdateVariationSettings(const VariationSettings& set
   normalized.local_jitter_scale = std::max(0.0, normalized.local_jitter_scale);
   normalized.sag_variation_scale = std::max(0.0, normalized.sag_variation_scale);
   normalized.branch_down_offset_variation_scale = std::max(0.0, normalized.branch_down_offset_variation_scale);
+  normalized.cable_gauge_variation_scale = std::max(0.0, normalized.cable_gauge_variation_scale);
+  normalized.section_spread_variation_scale = std::max(0.0, normalized.section_spread_variation_scale);
+  normalized.section_twist_variation_scale = std::max(0.0, normalized.section_twist_variation_scale);
+  normalized.connection_slack_variation_scale = std::max(0.0, normalized.connection_slack_variation_scale);
 
   const VariationSettings& current = authoritative_.variation_settings;
   const bool changed =
@@ -1893,7 +1923,11 @@ EditResult<bool> CoreState::UpdateVariationSettings(const VariationSettings& set
       std::abs(normalized.pole_delta_scale - current.pole_delta_scale) > kStrictLengthToleranceM ||
       std::abs(normalized.local_jitter_scale - current.local_jitter_scale) > kStrictLengthToleranceM ||
       std::abs(normalized.sag_variation_scale - current.sag_variation_scale) > kStrictLengthToleranceM ||
-      std::abs(normalized.branch_down_offset_variation_scale - current.branch_down_offset_variation_scale) > kStrictLengthToleranceM;
+      std::abs(normalized.branch_down_offset_variation_scale - current.branch_down_offset_variation_scale) > kStrictLengthToleranceM ||
+      std::abs(normalized.cable_gauge_variation_scale - current.cable_gauge_variation_scale) > kStrictLengthToleranceM ||
+      std::abs(normalized.section_spread_variation_scale - current.section_spread_variation_scale) > kStrictLengthToleranceM ||
+      std::abs(normalized.section_twist_variation_scale - current.section_twist_variation_scale) > kStrictLengthToleranceM ||
+      std::abs(normalized.connection_slack_variation_scale - current.connection_slack_variation_scale) > kStrictLengthToleranceM;
 
   EditResult<UpdatePlan> plan{};
   if (changed) {
@@ -2058,6 +2092,11 @@ EditResult<bool> CoreState::UpdateBackboneBundlePlacement(ObjectId bundle_id, bo
         continue;
       }
       Port* port = trial.authoritative_.edit_state.ports.find(binding->port_id);
+      const auto* node = trial.view().backbone_node(binding->row_key.node_id);
+      if (port && port->owner_pole_id == kInvalidObjectId && node &&
+          node->support_kind == SupportKind::kMidair && node->has_source_edge) {
+        continue; // This endpoint follows its saved carrier projection.
+      }
       const Pole* pole = port == nullptr ? nullptr : trial.authoritative_.edit_state.poles.find(port->owner_pole_id);
       const PoleTypeDefinition* pole_type = pole == nullptr ? nullptr : trial.find_pole_type(pole->pole_type_id);
       const PortPlacementBand* band =
@@ -2174,10 +2213,6 @@ EditResult<bool> CoreState::UpdateModelAssemblyTemplate(
     result.error = "model assembly invalid input: model assembly template not found";
     return result;
   }
-  if (model_assembly_template.version <= existing->second.version) {
-    result.error = "model assembly invalid input: model assembly update requires a newer version";
-    return result;
-  }
 
   CoreState trial = *this;
   trial.authoritative_.model_assembly_templates[model_assembly_template.id] =
@@ -2190,53 +2225,35 @@ EditResult<bool> CoreState::UpdateModelAssemblyTemplate(
     }
   }
 
-  std::vector<ObjectId> affected_span_ids{};
+  // Model updates may move the endpoint itself. Resolve the saved placement
+  // rules first, then use the same update path as other geometry edits.
+  UpdatePlan plan{};
+  plan.kind = UpdateKind::kReshape;
   for (const Bundle& bundle : trial.authoritative_.edit_state.bundles.items()) {
-    const auto bundle_template = trial.authoritative_.bundle_templates.find(
-        bundle.bundle_template_id);
-    if (bundle_template == trial.authoritative_.bundle_templates.end() ||
-        (bundle_template->second.row_fixture_assembly_id != model_assembly_template.id &&
-         bundle_template->second.endpoint_fixture_assembly_id != model_assembly_template.id)) {
-      continue;
-    }
-    const auto spans = trial.runtime_.relation_index.spans_by_bundle.find(bundle.id);
-    if (spans == trial.runtime_.relation_index.spans_by_bundle.end()) continue;
-    for (ObjectId span_id : spans->second) add_unique_id(affected_span_ids, span_id);
+    const auto* tpl = trial.find_bundle_template(bundle.bundle_template_id);
+    if (!tpl) continue;
+    const auto id = model_assembly_template.id;
+    const bool fixture = tpl->row_fixture_assembly_id == id || tpl->endpoint_fixture_assembly_id == id;
+    if (!fixture && tpl->inline_assembly_id != id && tpl->support_branch_assembly_id != id &&
+        tpl->tap_assembly_id != id && tpl->outlet_binding_assembly_id != id) continue;
+    const auto& index = trial.runtime_.relation_index.spans_by_bundle;
+    const auto spans = index.find(bundle.id);
+    if (spans == index.end()) continue;
+    if (fixture) plan.kind = UpdateKind::kReposition;
+    for (ObjectId span_id : spans->second) add_unique_id(plan.affected.spans, span_id);
   }
-  std::sort(affected_span_ids.begin(), affected_span_ids.end());
-  for (ObjectId span_id : affected_span_ids) {
-    const EditResult<bool> derived = trial.derive_generated_span_shape_outputs(span_id);
-    if (!derived.ok) {
-      result.error = derived.error;
-      return result;
-    }
+  // With no direct spans the decoration catalog still needs a visual refresh.
+  auto scoped = trial.complete_update_plan(std::move(plan));
+  if (!scoped.ok) {
+    result.error = scoped.error;
+    return result;
   }
-  if (!affected_span_ids.empty()) {
-    EditResult<VisualCurvePartCache> visual_curves =
-        generation::backbone::make_visual_curve_parts(trial, {}, affected_span_ids);
-    if (!visual_curves.ok) {
-      result.error = visual_curves.error;
-      return result;
-    }
-    EditResult<generation::backbone::FixturePlacementPlanByPort> fixture_plan =
-        generation::backbone::fixture_placement_plan_from_cache(trial);
-    if (!fixture_plan.ok) {
-      result.error = fixture_plan.error;
-      return result;
-    }
-    EditResult<VisualModelInstanceCache> model_instances =
-        generation::backbone::materialize_model_assemblies(trial, fixture_plan.value);
-    if (!model_instances.ok) {
-      result.error = model_instances.error;
-      return result;
-    }
-    trial.cache_visual_curve_parts(std::move(visual_curves.value));
-    trial.cache_visual_model_instances(std::move(model_instances.value));
-  }
+  const auto updated = trial.execute_update_plan(scoped.value);
+  if (!updated.ok) return updated;
   *this = std::move(trial);
   result.ok = true;
   result.value = true;
-  result.change_set.updated_ids = std::move(affected_span_ids);
+  result.change_set.updated_ids = std::move(scoped.value.affected.spans);
   return result;
 }
 
@@ -2513,6 +2530,7 @@ EditResult<bool> CoreState::ensure_default_endpoint_attachments_for_span(ObjectI
       }
       const ObjectId old_attachment_id = existing->id;
       authoritative_.edit_state.attachments.remove(old_attachment_id);
+      record_index(&RelationIndex::attachments_by_span, span_id);
       index_remove(runtime_.relation_index.attachments_by_span, span_id, old_attachment_id);
       attachment_slot = kInvalidObjectId;
       touch_span(span_id, true);

@@ -48,6 +48,7 @@ function part(overrides: Partial<VisualPartInfo> = {}): VisualPartInfo {
     runId: 0,
     sampleCount: 3,
     resolvedHelixRadius: 0,
+    fittingCount: 0,
     ...overrides
   };
 }
@@ -180,10 +181,9 @@ describe("wire pattern assets", () => {
         return asset;
       }
     };
-    const curve = new Float64Array([0, 0, 0, 4, 0, -1, 8, 0, 0]);
+    const curve = new Float64Array([0, 0, 0, 0.23, 0.17, 0.04, 4, 0, -1, 8, 0, 0]);
     const straight = materializeWirePattern(part(), curve, "straight", catalog);
-    expect(straight[0]).toBeCloseTo(0, 7);
-    expect(straight.at(-3)).toBeCloseTo(8, 7);
+    expect(Array.from(straight)).toEqual(Array.from(curve));
 
     const authoredRadius = 0.025;
     const authoredHelix: WirePatternAsset = {

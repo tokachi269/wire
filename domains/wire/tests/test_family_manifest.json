@@ -37,7 +37,7 @@
       "name": "backbone_output",
       "status": "keep",
       "owner": "Rules, layout, geometry, draw, and support-group outputs",
-      "sources": ["domains/wire/tests/backbone/output.cpp"],
+      "sources": ["domains/wire/tests/backbone/output.cpp", "domains/wire/tests/backbone/line_fittings.cpp"],
       "notes": "Derived outputs remain consumers of saved decisions."
     },
     {

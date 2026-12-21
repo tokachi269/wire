@@ -1,4 +1,5 @@
 export interface GenerationTiming {
+  stateCopyMs: number;
   prepareMs: number;
   checkMs: number;
   pairsMs: number;
@@ -11,6 +12,8 @@ export interface GenerationTiming {
   layoutMs: number;
   geomMs: number;
   drawMs: number;
+  cacheMs: number;
+  finishMs: number;
   totalMs: number;
 }
 
@@ -92,6 +95,7 @@ export interface VisualPartInfo {
   runId: number;
   sampleCount: number;
   resolvedHelixRadius: number;
+  fittingCount: number;
 }
 
 export interface VisualModelInstanceInfo {
@@ -143,7 +147,6 @@ export interface ModelAssemblyPartInput {
 
 export interface ModelAssemblyTemplateInput {
   id: number;
-  version: number;
   parts: ModelAssemblyPartInput[];
   wireSocket: { partId: number; socketName: string } | null;
   endpointMountSocket?: { partId: number; socketName: string } | null;
@@ -161,10 +164,22 @@ export interface ModelAssemblyBootstrapInput {
     bundleTemplateId: number;
     rowAssemblyId: number;
     endpointAssemblyId: number;
+    inlineAssemblyId?: number;
+    supportBranchAssemblyId?: number;
+    tapAssemblyId?: number;
+    outletBindingAssemblyId?: number;
+    tapInsetM?: number;
+    inlineMinSpanM?: number;
+    inlineDistanceM?: number;
+    inlineFraction?: number;
+    inlineClearanceM?: number;
   }>;
 }
 
 export interface SceneContentSyncStats {
+  // How long the viewer spent turning the scene into meshes, which the core's
+  // own timing does not see.
+  syncMs: number;
   total: number;
   reused: number;
   rebuilt: number;
@@ -344,6 +359,7 @@ export interface CableTemplateInfo {
   id: number;
   name: string;
   outerDiameter: number;
+  connectionSlack: number;
   bendStiffness: number;
   minBendRadius: number;
   materialStyle: number;
@@ -428,6 +444,10 @@ export interface VariationSettings {
   localJitterScale: number;
   sagVariationScale: number;
   branchDownOffsetVariationScale: number;
+  cableGaugeVariationScale: number;
+  sectionSpreadVariationScale: number;
+  sectionTwistVariationScale: number;
+  connectionSlackVariationScale: number;
 }
 
 export interface RouteVariationControls {

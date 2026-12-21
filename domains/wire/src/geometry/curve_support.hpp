@@ -1,10 +1,24 @@
 #pragma once
 
 #include "city/wire/span_layout_types.hpp"
+#include "city/wire/detail_curve.hpp"
+#include "city/wire/support/numeric_tolerances.hpp"
+#include <algorithm>
 
 namespace city::wire {
 
 struct Span;
+// Both saved attachments and derived fittings cut the displayed line in metres.
+inline CurveLengthInterval attachment_interval(double length, double center_m, const Vec3d& a, const Vec3d& b) {
+  const double center = std::clamp(center_m, 0.0, length);
+  return {std::clamp(center + std::min(a.x, b.x), 0.0, length),
+          std::clamp(center + std::max(a.x, b.x), 0.0, length)};
+}
+
+inline bool attachment_intervals_overlap(const CurveLengthInterval& a, const CurveLengthInterval& b) {
+  return std::min(a.end_m, b.end_m) - std::max(a.start_m, b.start_m) > kGeometryToleranceM;
+}
+
 struct Bundle;
 struct BundleTemplate;
 struct Port;

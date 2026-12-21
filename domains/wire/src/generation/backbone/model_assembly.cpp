@@ -6,9 +6,11 @@
 #include "row_representation.hpp"
 #include "route_support.hpp"
 
+#include "../../support/hash_mix.hpp"
 #include "../../support/instrumentation.hpp"
 
 #include "city/wire/coord_utils.hpp"
+#include "city/wire/line_fitting.hpp"
 #include "city/wire/support/numeric_tolerances.hpp"
 #include "city/wire/core_view.hpp"
 
@@ -16,10 +18,14 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <tuple>
+#include <unordered_set>
 #include <vector>
 
 namespace city::wire::generation::backbone {
@@ -36,37 +42,6 @@ struct PortFixtureContext {
   const ModelAssemblyTemplate* assembly = nullptr;
   const ModelAssemblyTemplate* row_assembly = nullptr;
   double layout_yaw_deg = 0.0;
-};
-
-struct RowFixtureContext {
-  const Pole* pole = nullptr;
-  DerivedBackboneRowKey row_key{};
-  ObjectId bundle_id = kInvalidObjectId;
-  BundleTemplateId bundle_template_id = kInvalidBundleTemplateId;
-  ModelAssemblyTemplateId assembly_id = kInvalidModelAssemblyTemplateId;
-  double layout_yaw_deg = 0.0;
-  struct Member {
-    ObjectId port_id = kInvalidObjectId;
-    std::vector<ObjectId> port_ids{};
-    std::size_t lane_index = 0;
-    int placement_band_id = 0;
-    double edge_lateral_offset_m = 0.0;
-    bool placement_explicit = false;
-    double bundle_lateral_m = 0.0;
-    double phase_spacing_m = 0.0;
-  };
-  std::vector<Member> members{};
-};
-
-struct RowFixtureContexts {
-  struct Endpoint {
-    ObjectId port_id = kInvalidObjectId;
-    DerivedBackboneRowKey row_key{};
-    ObjectId bundle_id = kInvalidObjectId;
-    std::size_t lane_index = 0;
-  };
-  std::vector<RowFixtureContext> rows{};
-  std::vector<Endpoint> endpoints{};
 };
 
 Matrix3 matrix_from_euler(const Vec3d& euler_deg) {
@@ -140,12 +115,11 @@ void hash_double(std::uint64_t* hash, double value) {
   hash_u64(hash, std::bit_cast<std::uint64_t>(value));
 }
 
-std::uint64_t content_version(const ModelAssemblyTemplate& assembly,
+std::uint64_t content_version(ModelAssemblyTemplateId assembly_id,
                               const ModelAssemblyPart& part,
                               const Transformd& world_transform) {
   std::uint64_t hash = 1469598103934665603ull;
-  hash_u64(&hash, assembly.id);
-  hash_u64(&hash, assembly.version);
+  hash_u64(&hash, assembly_id);
   hash_u64(&hash, part.part_id);
   hash_u64(&hash, part.descriptor_version);
   hash_bytes(&hash, part.model_key.data(), part.model_key.size());
@@ -177,92 +151,54 @@ std::uint64_t derived_content_version(const std::string& model_key,
   return hash == 0 ? 1 : hash;
 }
 
-bool is_connect_socket_name(const std::string& name) {
-  return name.rfind("connect_", 0) == 0;
-}
-
-std::optional<ConnectionCategory> connection_category_from_socket_name(const std::string& name) {
-  if (name.rfind("connect_hv_", 0) == 0) {
-    return ConnectionCategory::kHighVoltage;
-  }
-  if (name.rfind("connect_lv_", 0) == 0) {
-    return ConnectionCategory::kLowVoltage;
-  }
-  if (name.rfind("connect_comm_", 0) == 0) {
-    return ConnectionCategory::kCommunication;
-  }
-  if (name.rfind("connect_optical_", 0) == 0) {
-    return ConnectionCategory::kOptical;
-  }
-  return std::nullopt;
-}
-
-bool is_pole_decoration_candidate(const ModelAssemblyTemplate& assembly) {
-  for (const ModelAssemblyPart& part : assembly.parts) {
-    for (const ModelAssemblySocket& socket : part.sockets) {
-      if (is_connect_socket_name(socket.name)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-const ModelAssemblyTemplate* first_pole_decoration_candidate(const CoreView& view) {
-  const ModelAssemblyTemplate* best = nullptr;
-  for (const auto& [id, assembly] : view.model_assembly_templates()) {
-    static_cast<void>(id);
-    if (!is_pole_decoration_candidate(assembly)) {
-      continue;
-    }
-    if (best == nullptr || assembly.id < best->id) {
-      best = &assembly;
-    }
-  }
-  return best;
-}
-
 std::vector<ConnectionCategory> connect_socket_categories(const ModelAssemblyTemplate& assembly) {
   std::vector<ConnectionCategory> out{};
   for (const ModelAssemblyPart& part : assembly.parts) {
     for (const ModelAssemblySocket& socket : part.sockets) {
-      const std::optional<ConnectionCategory> category =
-          connection_category_from_socket_name(socket.name);
-      if (!category.has_value() ||
-          std::find(out.begin(), out.end(), *category) != out.end()) {
-        continue;
+      const auto connection = connection_socket(socket.name);
+      if (connection && std::ranges::find(out, connection->category) == out.end()) {
+        out.push_back(connection->category);
       }
-      out.push_back(*category);
     }
   }
   return out;
 }
 
-bool pole_has_decoration_target(const CoreView& view,
-                                const Pole& pole,
-                                const ModelAssemblyTemplate& assembly) {
+// Layout yaw of the row this decoration taps, or nullopt when no such row
+// lands on the pole. A pole may carry rows at two angles, so the lowest
+// bundle and lane decide instead of the stored binding order.
+std::optional<double> decoration_target_yaw_deg(const CoreView& view,
+                                                const Pole& pole,
+                                                const ModelAssemblyTemplate& assembly) {
   const SavedBackboneNode* node = view.backbone_node_for_pole(pole.id);
   if (node == nullptr) {
-    return false;
+    return std::nullopt;
   }
   const std::vector<ConnectionCategory> categories = connect_socket_categories(assembly);
   if (categories.empty()) {
-    return false;
+    return std::nullopt;
   }
-  for (const SavedBackbonePortBinding& binding : view.backbone().port_bindings) {
-    if (binding.row_key.node_id != node->node_id) {
-      continue;
-    }
+  const SavedBackbonePortBinding* chosen = nullptr;
+  for (const SavedBackbonePortBinding* held : view.backbone_port_bindings_for_node(node->node_id)) {
+    const SavedBackbonePortBinding& binding = *held;
     const auto bundle_it = view.bundle_templates().find(binding.bundle_template_id);
     if (bundle_it == view.bundle_templates().end()) {
       continue;
     }
-    if (std::find(categories.begin(), categories.end(), bundle_it->second.category) !=
+    if (std::find(categories.begin(), categories.end(), bundle_it->second.category) ==
         categories.end()) {
-      return true;
+      continue;
+    }
+    if (chosen == nullptr ||
+        std::tie(binding.bundle_template_id, binding.lane_index) <
+            std::tie(chosen->bundle_template_id, chosen->lane_index)) {
+      chosen = &binding;
     }
   }
-  return false;
+  if (chosen == nullptr) {
+    return std::nullopt;
+  }
+  return chosen->layout_yaw_deg;
 }
 
 EditResult<PortFixtureContext> port_fixture_context(const CoreState& state, const Port& port) {
@@ -345,21 +281,36 @@ EditResult<Transformd> resolve_model_part_world_transform(const CoreState& state
   EditResult<Transformd> out{};
   Transformd fitted = part.local_transform;
   Transformd part_root = owner_root;
-  if (part.fit_mode == ModelFitMode::kPoleHeight) {
-    const auto pole_type_it = state.view().pole_types().find(pole.pole_type_id);
-    if (pole_type_it == state.view().pole_types().end() || pole_type_it->second.default_height_m <= kLengthToleranceM) {
-      out.error = "model assembly unsupported: pole height fit requires a valid PoleType default height";
-      return out;
+  if (part.fit_mode == ModelFitMode::kPoleHeight || part.fit_mode == ModelFitMode::kUnitPoleHeight) {
+    double height_scale = pole.height_m;
+    if (part.fit_mode == ModelFitMode::kPoleHeight) {
+      const auto pole_type = state.view().pole_types().find(pole.pole_type_id);
+      if (pole_type == state.view().pole_types().end() || pole_type->second.default_height_m <= kLengthToleranceM) {
+        out.error = "model assembly unsupported: pole height fit requires a valid PoleType default height";
+        return out;
+      }
+      height_scale /= pole_type->second.default_height_m;
     }
-    fitted.scale.z *= pole.height_m / pole_type_it->second.default_height_m;
+    fitted.position.z *= height_scale;
+    fitted.scale.z *= height_scale;
   } else if (part.fit_mode == ModelFitMode::kPoleRadial) {
     const double radius = state.view().pole_radius_at_height_m(pole, placement_height_m);
     part_root.position = LocalPointToWorld(frame, {0.0, 0.0, placement_height_m});
     fitted.scale.x *= radius;
     fitted.scale.y *= radius;
   } else if (part.fit_mode == ModelFitMode::kPoleSurface) {
-    part_root.position = owner_root.position + owner_offset_world +
-                         ScaleVec(frame.forward, state.view().pole_radius_at_height_m(pole, placement_height_m));
+    // On the pole surface, which is a place, not a distance to add to wherever
+    // the fixture already sits. Adding a radius along the forward axis slid the
+    // part down the route, away from the cable it holds. A fixture already
+    // clear of the shaft is on the surface it mounts to and does not move.
+    const Vec3d seat = owner_root.position + owner_offset_world;
+    Vec3d outward = seat - LocalPointToWorld(frame, {0.0, 0.0, placement_height_m});
+    outward.z = 0.0;
+    const double reach = std::sqrt(outward.x * outward.x + outward.y * outward.y);
+    const double radius = state.view().pole_radius_at_height_m(pole, placement_height_m);
+    part_root.position = reach > kLengthToleranceM
+        ? seat + ScaleVec(outward, std::max(0.0, radius - reach) / reach)
+        : seat + ScaleVec(frame.forward, radius);
   } else {
     part_root.position = part_root.position + owner_offset_world;
   }
@@ -424,9 +375,10 @@ void append_instances(const CoreState& state, const Pole& pole, double placement
     VisualModelInstance instance{};
     instance.stable_key = key_prefix + ":" + std::to_string(assembly.id) + ":" +
                           std::to_string(part.part_id);
+    instance.owner_pole_id = pole.id;
     instance.model_key = part.model_key;
     instance.world_transform = world.value;
-    instance.content_version = content_version(assembly, part, instance.world_transform);
+    instance.content_version = content_version(assembly.id, part, instance.world_transform);
     cache->instances.push_back(std::move(instance));
   }
 }
@@ -469,22 +421,61 @@ EditResult<double> row_lateral_position(const CoreState& state,
   return out;
 }
 
+bool in_scope(const ModelPoleScope* scope, ObjectId pole_id) {
+  return scope == nullptr || scope->contains(pole_id);
+}
+
 std::string row_key_text(const DerivedBackboneRowKey& row_key) {
   std::ostringstream out;
   out << row_key.node_id << ":" << row_key.edge_a << ":" << row_key.edge_b;
   return out.str();
 }
 
-EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state) {
+EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state,
+                                                   const ModelPoleScope* scope = nullptr) {
   EditResult<RowFixtureContexts> out{};
   const CoreView view = state.view();
-  for (const SavedBackbonePortBinding& binding : view.backbone().port_bindings) {
+  // Every binding looked for its row and its endpoint by scanning the ones
+  // already built, which costs the square of the world's rows.
+  using endpoint_key = std::tuple<ObjectId, ObjectId, ObjectId, ObjectId, std::size_t>;
+  using row_key = std::tuple<ObjectId, ObjectId, ObjectId, ObjectId, ObjectId>;
+  std::map<endpoint_key, std::size_t> endpoint_index{};
+  std::map<row_key, std::size_t> row_index{};
+  // Only the bindings at the scope's poles survive the filter below, so they
+  // are gathered through the index rather than by reading the world's.
+  const std::vector<SavedBackbonePortBinding>& all_bindings = view.backbone().port_bindings;
+  std::vector<std::size_t> binding_positions{};
+  if (scope == nullptr) {
+    binding_positions.resize(all_bindings.size());
+    for (std::size_t index = 0; index < all_bindings.size(); ++index) {
+      binding_positions[index] = index;
+    }
+  } else {
+    for (const ObjectId pole_id : *scope) {
+      const auto ports = view.relation_index().ports_by_pole.find(pole_id);
+      if (ports == view.relation_index().ports_by_pole.end()) continue;
+      for (const ObjectId port_id : ports->second) {
+        const auto positions = view.backbone_index().port_bindings_by_port.find(port_id);
+        if (positions == view.backbone_index().port_bindings_by_port.end()) continue;
+        for (const std::size_t position : positions->second) {
+          if (position < all_bindings.size()) binding_positions.push_back(position);
+        }
+      }
+    }
+    std::sort(binding_positions.begin(), binding_positions.end());
+    binding_positions.erase(std::unique(binding_positions.begin(), binding_positions.end()),
+                            binding_positions.end());
+  }
+  for (const std::size_t binding_position : binding_positions) {
+    const SavedBackbonePortBinding& binding = all_bindings[binding_position];
     const Port* port = view.ports().find(binding.port_id);
     const Pole* pole = port == nullptr ? nullptr : view.poles().find(port->owner_pole_id);
     const auto bundle_it = view.bundle_templates().find(binding.bundle_template_id);
-    if (port == nullptr || pole == nullptr || bundle_it == view.bundle_templates().end()) {
+    if (port == nullptr || pole == nullptr || bundle_it == view.bundle_templates().end() ||
+        !in_scope(scope, pole->id)) {
       continue;
     }
+    instrumentation::count_row_binding_visit();
     const SavedBackboneEdgeBundle* edge_bundle =
         view.backbone_edge_bundle(binding.edge_bundle_id);
     const SavedBackboneEdge* edge =
@@ -501,14 +492,10 @@ EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state) {
       out.error = representation.error;
       return out;
     }
-    const bool endpoint_exists = std::any_of(
-        out.value.endpoints.begin(), out.value.endpoints.end(),
-        [&](const RowFixtureContexts::Endpoint& endpoint) {
-          return endpoint.row_key == representation.value.row_key &&
-                 endpoint.bundle_id == edge_bundle->bundle_id &&
-                 endpoint.lane_index == binding.lane_index;
-        });
-    if (!endpoint_exists) {
+    const DerivedBackboneRowKey& derived_row = representation.value.row_key;
+    const endpoint_key endpoint_at{derived_row.node_id, derived_row.edge_a, derived_row.edge_b,
+                                   edge_bundle->bundle_id, binding.lane_index};
+    if (endpoint_index.emplace(endpoint_at, out.value.endpoints.size()).second) {
       out.value.endpoints.push_back(
           {port->id, representation.value.row_key, edge_bundle->bundle_id,
            binding.lane_index});
@@ -523,12 +510,11 @@ EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state) {
     if (row_assembly_id == kInvalidModelAssemblyTemplateId) {
       continue;
     }
-    auto row_it = std::find_if(out.value.rows.begin(), out.value.rows.end(), [&](const RowFixtureContext& row) {
-      return row.pole->id == pole->id &&
-             row.row_key == representation.value.row_key &&
-             row.bundle_id == edge_bundle->bundle_id;
-    });
-    if (row_it == out.value.rows.end()) {
+    const row_key row_at{pole->id, derived_row.node_id, derived_row.edge_a, derived_row.edge_b,
+                         edge_bundle->bundle_id};
+    const auto found_row = row_index.find(row_at);
+    if (found_row == row_index.end()) {
+      row_index.emplace(row_at, out.value.rows.size());
       out.value.rows.push_back({pole, representation.value.row_key,
                                 edge_bundle->bundle_id,
                                 binding.bundle_template_id, row_assembly_id,
@@ -538,6 +524,7 @@ EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state) {
                                   bundle->lateral_m,
                                   bundle->phase_spacing_m}}});
     } else {
+      RowFixtureContext* row_it = &out.value.rows[found_row->second];
       if (row_it->assembly_id != row_assembly_id ||
           std::abs(row_it->layout_yaw_deg -
                    binding.layout_yaw_deg) > kStrictAngleToleranceDeg) {
@@ -641,6 +628,71 @@ EditResult<RowFixturePlacementPlan> row_fixture_placement_plan(
 }
 
 } // namespace
+
+std::optional<Vec3d> pole_model_socket(const CoreState& state, const Pole& pole, std::string_view name) {
+  const auto view = state.view();
+  const auto& type = view.pole_types().at(pole.pole_type_id);
+  const auto assembly = view.model_assembly_templates().find(type.pole_visual_assembly_id);
+  if (assembly == view.model_assembly_templates().end()) return {};
+  const auto& root = pole.world_transform;
+  const auto frame = BuildPoleFrame(root, root.rotation_euler_deg.z);
+  for (const auto& part : assembly->second.parts) {
+    for (const auto& socket : part.sockets) {
+      if (socket.name != name) continue;
+      const auto world = resolve_model_part_world_transform(state, pole, frame, 0, root, {}, part);
+      if (world.ok) return transform_mount_point(world.value, socket.local_position);
+    }
+  }
+  return {};
+}
+
+VisualModelInstance place_line_model(const ModelAssemblyPart& part, const Vec3d& position,
+    const Vec3d& tangent, const Vec3d& toward, std::string key) {
+  PoleFrame frame{};
+  frame.forward = tangent;
+  frame.lateral = Cross(toward, tangent);
+  if (!Normalize(&frame.lateral)) {
+    const Vec3d reference = std::abs(tangent.z) < 0.9 ? WorldUp() : WorldLateral();
+    frame.lateral = Cross(reference, tangent);
+    Normalize(&frame.lateral);
+  }
+  frame.up = Cross(tangent, frame.lateral);
+  VisualModelInstance instance{};
+  instance.stable_key = std::move(key);
+  instance.model_key = part.model_key;
+  instance.world_transform = transform_from_frame(frame, position);
+  instance.content_version = content_version(kInvalidModelAssemblyTemplateId, part, instance.world_transform);
+  return instance;
+}
+
+// Keep the chosen assembly and root with the instances for downstream wiring.
+static PoleDecorationPlacement pole_decoration_for(const CoreView& view, const Pole& pole) {
+  std::vector<PoleDecorationPlacement> usable{};
+  for (const auto& [id, assembly] : view.model_assembly_templates()) {
+    const std::optional<double> yaw_deg = decoration_target_yaw_deg(view, pole, assembly);
+    if (!yaw_deg.has_value()) {
+      continue;
+    }
+    PoleDecorationPlacement placement{};
+    placement.assembly_id = id;
+    placement.root = pole.world_transform;
+    // Turn around the physical pole axis, preserving its tilt. Replacing only
+    // Euler Z would also turn the tilt direction and move the mounting datum.
+    const PoleFrame frame = BuildPoleFrame(pole.world_transform, *yaw_deg - 90.0);
+    placement.root.rotation_euler_deg = transform_from_frame(frame, frame.origin).rotation_euler_deg;
+    usable.push_back(placement);
+  }
+  if (usable.empty()) {
+    return {};
+  }
+  std::sort(usable.begin(), usable.end(),
+            [](const PoleDecorationPlacement& a, const PoleDecorationPlacement& b) {
+              return a.assembly_id < b.assembly_id;
+            });
+  const std::uint64_t pick =
+      support::hash_combine(0x706f6c65ull, static_cast<std::uint64_t>(pole.id));
+  return usable[pick % usable.size()];
+}
 
 namespace {
 
@@ -760,8 +812,24 @@ EditResult<Vec3d> resolve_model_assembly_wire_socket(const CoreState& state, con
   return out;
 }
 
-double endpoint_down_offset(const EndpointLayoutRule& endpoint) {
+namespace {
+
+// Only a cable carried on a support line can hang below its support point; one
+// bolted straight to the pole stays at its fitting. A support group keeps the
+// deepest drop among its members, so without this one lowered cable takes the
+// whole row down with it.
+template <typename Endpoint>
+double endpoint_down_offset_of(const CoreView& view, const Endpoint& endpoint) {
   if (!endpoint.default_lower_required && !endpoint.semantic.lower_required) {
+    return 0.0;
+  }
+  const SavedBackbonePortBinding* binding =
+      view.backbone_port_binding_for_port(endpoint.port_id);
+  const auto bundle_template =
+      binding == nullptr ? view.bundle_templates().end()
+                         : view.bundle_templates().find(binding->bundle_template_id);
+  if (bundle_template == view.bundle_templates().end() ||
+      !bundle_template->second.span_visual_assembly.support_path_enabled) {
     return 0.0;
   }
   if (endpoint.branch_down_offset_m > 0.0) {
@@ -776,16 +844,30 @@ double endpoint_down_offset(const EndpointLayoutRule& endpoint) {
   return std::max(0.0, -endpoint.automatic_endpoint_offset_z_m);
 }
 
+} // namespace
+
+double endpoint_down_offset(const CoreView& view, const EndpointLayoutRule& endpoint) {
+  return endpoint_down_offset_of(view, endpoint);
+}
+
 namespace {
 
 void append_fixture_placement_plan(EditResult<FixturePlacementPlanByPort>* out,
                                    const CoreState& state,
-                                   const EndpointLayoutRule& endpoint) {
+                                   const EndpointLayoutRule& endpoint,
+                                   const ModelPoleScope* scope) {
   if (out == nullptr || !out->ok || endpoint.port_id == kInvalidObjectId) {
     return;
   }
-  static_cast<void>(state);
-  const double down_offset = endpoint_down_offset(endpoint);
+  if (scope != nullptr) {
+    // A port that is gone still has to reach the check further down that
+    // reports it, so only a port on an untouched pole is dropped here.
+    const Port* port = state.view().ports().find(endpoint.port_id);
+    if (port != nullptr && !scope->contains(port->owner_pole_id)) {
+      return;
+    }
+  }
+  const double down_offset = endpoint_down_offset(state.view(), endpoint);
   FixturePlacementPlan plan{};
   plan.down_offset_m = down_offset;
   const auto [it, inserted] = out->value.emplace(endpoint.port_id, plan);
@@ -796,11 +878,12 @@ void append_fixture_placement_plan(EditResult<FixturePlacementPlanByPort>* out,
 }
 
 void attach_row_fixture_placement_plans(EditResult<FixturePlacementPlanByPort>* out,
-                                        const CoreState& state) {
+                                        const CoreState& state,
+                                        const ModelPoleScope* scope) {
   if (out == nullptr || !out->ok) {
     return;
   }
-  EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state);
+  EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state, scope);
   if (!contexts.ok) {
     out->ok = false;
     out->error = contexts.error;
@@ -856,28 +939,157 @@ void resolve_endpoint_fixture_placements(EditResult<FixturePlacementPlanByPort>*
 
 } // namespace
 
-EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rules(
-    const CoreState& state, const std::vector<SpanLayoutRule>& rules) {
+namespace {
+
+EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rule_pointers(
+    const CoreState& state, const std::vector<const SpanLayoutRule*>& rules,
+    const ModelPoleScope* scope) {
   instrumentation::count_fixture_plan_build();
   instrumentation::set_fixture_rule_count(rules.size());
   EditResult<FixturePlacementPlanByPort> out{};
   out.ok = true;
-  for (const SpanLayoutRule& rule : rules) {
-    append_fixture_placement_plan(&out, state, rule.start);
-    append_fixture_placement_plan(&out, state, rule.end);
+  for (const SpanLayoutRule* rule : rules) {
+    append_fixture_placement_plan(&out, state, rule->start, scope);
+    append_fixture_placement_plan(&out, state, rule->end, scope);
   }
-  attach_row_fixture_placement_plans(&out, state);
+  attach_row_fixture_placement_plans(&out, state, scope);
   resolve_endpoint_fixture_placements(&out, state);
   return out;
 }
 
-EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache(const CoreState& state) {
+} // namespace
+
+EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_rules(
+    const CoreState& state, const std::vector<SpanLayoutRule>& rules,
+    const ModelPoleScope* scope) {
+  std::vector<const SpanLayoutRule*> pointers{};
+  pointers.reserve(rules.size());
+  for (const SpanLayoutRule& rule : rules) {
+    pointers.push_back(&rule);
+  }
+  return fixture_placement_plan_from_rule_pointers(state, pointers, scope);
+}
+
+EditResult<std::optional<Vec3d>> resolve_row_lead_support(
+    const CoreState& state, const Port& port, const std::string& connect_socket_name,
+    const VisualModelInstanceCache& model_instances, const ModelPoleScope* scope,
+    RowLeadSupportScratch& scratch) {
+  EditResult<std::optional<Vec3d>> out{};
+  out.ok = true;
+  static constexpr std::string_view kConnectPrefix = "connect_";
+  if (connect_socket_name.rfind(kConnectPrefix, 0) != 0) {
+    return out;
+  }
+  const std::string support_name =
+      "lead_" + connect_socket_name.substr(kConnectPrefix.size());
+  const EditResult<PortFixtureContext> context = port_fixture_context(state, port);
+  if (!context.ok) {
+    out.ok = false;
+    out.error = context.error;
+    return out;
+  }
+  if (context.value.pole == nullptr || context.value.row_assembly == nullptr) {
+    return out;
+  }
+  const ModelAssemblyPart* support_part = nullptr;
+  const ModelAssemblySocket* support_socket = nullptr;
+  for (const ModelAssemblyPart& part : context.value.row_assembly->parts) {
+    for (const ModelAssemblySocket& socket : part.sockets) {
+      if (socket.name == support_name) {
+        support_part = &part;
+        support_socket = &socket;
+      }
+    }
+  }
+  if (support_part == nullptr || support_socket == nullptr) {
+    return out;
+  }
+
+  if (!scratch.built) {
+    EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state, scope);
+    if (!contexts.ok) {
+      out.ok = false;
+      out.error = contexts.error;
+      return out;
+    }
+    scratch.contexts = std::move(contexts.value);
+    for (const VisualModelInstance& instance : model_instances.instances) {
+      // Only the drawn poles' fittings can hold these wires, and keying the
+      // rest would cost what the whole world holds.
+      if (scope != nullptr && !scope->contains(instance.owner_pole_id)) continue;
+      scratch.instance_by_key.emplace(instance.stable_key, &instance);
+    }
+    for (std::size_t i = 0; i < scratch.contexts.rows.size(); ++i) {
+      for (const RowFixtureContext::Member& member : scratch.contexts.rows[i].members) {
+        for (const ObjectId port_id : member.port_ids) {
+          scratch.rows_by_port[port_id].push_back(i);
+        }
+      }
+    }
+    scratch.built = true;
+  }
+  const auto held_rows = scratch.rows_by_port.find(port.id);
+  if (held_rows == scratch.rows_by_port.end()) {
+    return out;
+  }
+  // The wire reads the fitting that was actually placed, so it cannot drift
+  // from it when the row moves or the row placement is resolved elsewhere.
+  for (const std::size_t row_index : held_rows->second) {
+    const RowFixtureContext& row = scratch.contexts.rows[row_index];
+    if (row.pole == nullptr) {
+      continue;
+    }
+    const std::string key = "row:" + std::to_string(row.pole->id) + ":" +
+                            row_key_text(row.row_key) + ":" + std::to_string(row.bundle_id) +
+                            ":" + std::to_string(context.value.row_assembly->id) + ":" +
+                            std::to_string(support_part->part_id);
+    const auto instance = scratch.instance_by_key.find(key);
+    if (instance == scratch.instance_by_key.end()) {
+      continue;
+    }
+    const EditResult<Vec3d> socket_world =
+        resolve_part_socket_world(instance->second->world_transform, *support_socket);
+    if (!socket_world.ok) {
+      out.ok = false;
+      out.error = socket_world.error;
+      return out;
+    }
+    out.value = socket_world.value;
+    return out;
+  }
+  return out;
+}
+
+std::vector<ObjectId> spans_touching_scope(const CoreState& state, const ModelPoleScope& scope) {
+  const BackboneIndex& index = state.view().backbone_index();
+  std::unordered_set<ObjectId> found{};
+  for (const ObjectId pole_id : scope) {
+    const auto node = index.pole_node.find(pole_id);
+    if (node == index.pole_node.end()) continue;
+    const auto edges = index.node_edges.find(node->second);
+    if (edges == index.node_edges.end()) continue;
+    for (const ObjectId edge_id : edges->second) {
+      const auto bundles = index.edge_bundles.find(edge_id);
+      if (bundles == index.edge_bundles.end()) continue;
+      for (const ObjectId edge_bundle_id : bundles->second) {
+        const auto spans = index.edge_bundle_spans.find(edge_bundle_id);
+        if (spans == index.edge_bundle_spans.end()) continue;
+        found.insert(spans->second.begin(), spans->second.end());
+      }
+    }
+  }
+  std::vector<ObjectId> out(found.begin(), found.end());
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache(
+    const CoreState& state, const ModelPoleScope* scope) {
   instrumentation::count_fixture_plan_build();
   EditResult<FixturePlacementPlanByPort> out{};
   out.ok = true;
-  state.view().cache_state().span_layout_cache.for_each_layout_record(
-      [&](ObjectId span_id, const SpanLayoutCacheRecord& record,
-          const SpanLayoutEntry&) {
+  const auto read_record =
+      [&](ObjectId span_id, const SpanLayoutCacheRecord& record) {
         if (!out.ok) {
           return;
         }
@@ -901,52 +1113,111 @@ EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache(const C
             return;
           }
         }
-        append_fixture_placement_plan(&out, state, rule->start);
-        append_fixture_placement_plan(&out, state, rule->end);
-      });
-  attach_row_fixture_placement_plans(&out, state);
+        append_fixture_placement_plan(&out, state, rule->start, scope);
+        append_fixture_placement_plan(&out, state, rule->end, scope);
+      };
+  const SpanLayoutCache& layout_cache = state.view().cache_state().span_layout_cache;
+  if (scope == nullptr) {
+    layout_cache.for_each_layout_record(
+        [&](ObjectId span_id, const SpanLayoutCacheRecord& record, const SpanLayoutEntry&) {
+          instrumentation::count_graph_scan_visit();
+          read_record(span_id, record);
+        });
+  } else {
+    // A plan only reaches the scope's poles, so only the spans that touch them
+    // are worth reading.
+    for (const ObjectId span_id : spans_touching_scope(state, *scope)) {
+      const auto held = layout_cache.records_by_span.find(span_id);
+      if (held == layout_cache.records_by_span.end()) continue;
+      if (held->second.span_layout() == nullptr) continue;
+      read_record(span_id, held->second);
+    }
+  }
+  attach_row_fixture_placement_plans(&out, state, scope);
   resolve_endpoint_fixture_placements(&out, state);
   return out;
 }
 
 EditResult<FixturePlacementPlanByPort> fixture_placement_plan_from_cache_with_rules(
-    const CoreState& state, const std::vector<SpanLayoutRule>& rules) {
+    const CoreState& state, const std::vector<SpanLayoutRule>& rules,
+    const ModelPoleScope* scope) {
   instrumentation::count_fixture_rule_merge();
-  std::unordered_map<ObjectId, SpanLayoutRule> rule_by_span{};
-  state.view().cache_state().span_layout_cache.for_each_layout_record(
-      [&](ObjectId span_id, const SpanLayoutCacheRecord& record, const SpanLayoutEntry&) {
-        const SpanLayoutRule* cached_rule = record.span_layout_rule();
-        if (cached_rule != nullptr) {
-          rule_by_span[span_id] = *cached_rule;
+  // The cached rules are only read here, so the merge keeps pointers: a rule
+  // owns a hash map, and copying every one of them cost more than the plan.
+  std::unordered_map<ObjectId, const SpanLayoutRule*> rule_by_span{};
+  const CoreView view = state.view();
+  const SpanLayoutCache& layout_cache = view.cache_state().span_layout_cache;
+  // A rule whose ends are both outside the scope is dropped by the plan anyway,
+  // so only the spans that reach the scope's poles are worth reading.
+  if (scope == nullptr) {
+    layout_cache.for_each_layout_record(
+        [&](ObjectId span_id, const SpanLayoutCacheRecord& record, const SpanLayoutEntry&) {
+          const SpanLayoutRule* cached_rule = record.span_layout_rule();
+          if (cached_rule != nullptr) {
+            rule_by_span[span_id] = cached_rule;
+          }
+        });
+  } else {
+    for (const ObjectId pole_id : *scope) {
+      const auto ports = view.relation_index().ports_by_pole.find(pole_id);
+      if (ports == view.relation_index().ports_by_pole.end()) continue;
+      for (const ObjectId port_id : ports->second) {
+        const auto spans = view.connection_index().spans_by_port.find(port_id);
+        if (spans == view.connection_index().spans_by_port.end()) continue;
+        for (const ObjectId span_id : spans->second) {
+          const SpanLayoutRule* cached_rule = layout_cache.rules_view(span_id).rule;
+          if (cached_rule != nullptr) {
+            rule_by_span[span_id] = cached_rule;
+          }
         }
-      });
-  for (const SpanLayoutRule& rule : rules) {
-    if (rule.span_id != kInvalidObjectId) {
-      rule_by_span[rule.span_id] = rule;
+      }
     }
   }
-  std::vector<SpanLayoutRule> merged_rules{};
-  merged_rules.reserve(rule_by_span.size());
-  for (auto& [span_id, rule] : rule_by_span) {
-    static_cast<void>(span_id);
-    merged_rules.push_back(std::move(rule));
+  for (const SpanLayoutRule& rule : rules) {
+    if (rule.span_id != kInvalidObjectId) {
+      rule_by_span[rule.span_id] = &rule;
+    }
   }
-  std::sort(merged_rules.begin(), merged_rules.end(), [](const SpanLayoutRule& a, const SpanLayoutRule& b) {
-    return a.span_id < b.span_id;
-  });
-  return fixture_placement_plan_from_rules(state, merged_rules);
+  std::vector<const SpanLayoutRule*> merged_rules{};
+  merged_rules.reserve(rule_by_span.size());
+  for (const auto& [span_id, rule] : rule_by_span) {
+    static_cast<void>(span_id);
+    merged_rules.push_back(rule);
+  }
+  std::sort(merged_rules.begin(), merged_rules.end(),
+            [](const SpanLayoutRule* a, const SpanLayoutRule* b) { return a->span_id < b->span_id; });
+  return fixture_placement_plan_from_rule_pointers(state, merged_rules, scope);
 }
 
 EditResult<VisualModelInstanceCache> materialize_model_assemblies(
-    const CoreState& state, const FixturePlacementPlanByPort& fixture_plan) {
+    const CoreState& state, const FixturePlacementPlanByPort& fixture_plan,
+    const ModelPoleScope* scope) {
   instrumentation::count_model_emit();
   EditResult<VisualModelInstanceCache> out{};
   const CoreView view = state.view();
 
-  for (const Pole& pole : view.poles().items()) {
+  std::vector<const Pole*> poles{};
+  if (scope == nullptr) {
+    poles.reserve(view.poles().size());
+    for (const Pole& pole : view.poles().items()) poles.push_back(&pole);
+  } else {
+    poles.reserve(scope->size());
+    for (const ObjectId pole_id : *scope) {
+      if (const Pole* pole = view.poles().find(pole_id)) poles.push_back(pole);
+    }
+    // Instances are compared against a full rebuild, which reads the poles in
+    // the order the store holds them.
+    std::sort(poles.begin(), poles.end(), [&](const Pole* a, const Pole* b) {
+      return view.poles().index_of(a->id) < view.poles().index_of(b->id);
+    });
+  }
+
+  for (const Pole* pole_held : poles) {
+    const Pole& pole = *pole_held;
     const auto pole_type_it = view.pole_types().find(pole.pole_type_id);
     if (pole_type_it == view.pole_types().end() ||
-        pole_type_it->second.pole_visual_assembly_id == kInvalidModelAssemblyTemplateId) {
+        pole_type_it->second.pole_visual_assembly_id == kInvalidModelAssemblyTemplateId ||
+        !in_scope(scope, pole.id)) {
       continue;
     }
     const auto assembly_it = view.model_assembly_templates().find(
@@ -964,23 +1235,23 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
     }
   }
 
-  if (const ModelAssemblyTemplate* decoration = first_pole_decoration_candidate(view);
-      decoration != nullptr) {
-    for (const Pole& pole : view.poles().items()) {
-      if (!pole_has_decoration_target(view, pole, *decoration)) {
-        continue;
-      }
-      std::string error{};
-      append_instances(state, pole, 0.0, *decoration, pole.world_transform, {},
-                       "pole-decoration:" + std::to_string(pole.id), &out.value, &error);
-      if (!error.empty()) {
-        out.error = std::move(error);
-        return out;
-      }
+  for (const Pole* pole_held : poles) {
+    const Pole& pole = *pole_held;
+    const PoleDecorationPlacement decoration = pole_decoration_for(view, pole);
+    if (decoration.assembly_id == kInvalidModelAssemblyTemplateId) {
+      continue;
+    }
+    std::string error{};
+    out.value.pole_decorations.emplace(pole.id, decoration);
+    append_instances(state, pole, 0.0, view.model_assembly_templates().at(decoration.assembly_id), decoration.root, {},
+                     "pole-decoration:" + std::to_string(pole.id), &out.value, &error);
+    if (!error.empty()) {
+      out.error = std::move(error);
+      return out;
     }
   }
 
-  EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state);
+  EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state, scope);
   if (!contexts.ok) {
     out.error = contexts.error;
     return out;
@@ -1045,7 +1316,7 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
     double height_sum_m = 0.0;
     std::size_t member_count = 0;
     double reach_m = 0.0;
-    ObjectId first_bundle_id = kInvalidObjectId;
+    const RowFixtureContext* first = nullptr;
   };
   std::vector<SupportRow> support_rows{};
   for (const SupportCandidate& candidate : support_candidates) {
@@ -1063,21 +1334,23 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
                               candidate.family, candidate.side,
                               candidate.row->layout_yaw_deg, height_m, 1,
                               route_support::support_reach(candidate.lateral_m),
-                              candidate.row->bundle_id});
+                              candidate.row});
     } else {
       row->height_sum_m += height_m;
       row->member_count += 1;
       row->reach_m = std::max(row->reach_m, route_support::support_reach(candidate.lateral_m));
-      row->first_bundle_id = std::min(row->first_bundle_id, candidate.row->bundle_id);
+      if (candidate.row->bundle_id < row->first->bundle_id) row->first = candidate.row;
     }
   }
 
+  std::set<std::tuple<ObjectId, ModelAssemblyTemplateId, double>> bands;
+  std::unordered_set<const RowFixtureContext*> shared_support_rows{};
+  shared_support_rows.reserve(support_candidates.size());
+  for (const SupportCandidate& candidate : support_candidates) {
+    shared_support_rows.insert(candidate.row);
+  }
   for (const RowFixtureContext& row : contexts.value.rows) {
-    const bool owned_by_shared_support = std::ranges::any_of(
-        support_candidates, [&](const SupportCandidate& candidate) {
-          return candidate.row == &row;
-        });
-    if (owned_by_shared_support) continue;
+    if (shared_support_rows.contains(&row)) continue;
     const auto assembly_it = view.model_assembly_templates().find(row.assembly_id);
     if (assembly_it == view.model_assembly_templates().end()) {
       out.error = "model assembly unsupported: row fixture assembly is missing";
@@ -1092,6 +1365,10 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
       }
     }
     if (row_plan == nullptr) continue;
+    // Only a complete radial band is independent of the direction of the row.
+    const auto& parts = assembly_it->second.parts;
+    if (parts.size() == 1 && parts.front().fit_mode == ModelFitMode::kPoleRadial &&
+        !bands.emplace(row.pole->id, row.assembly_id, row_plan->placement_height_m).second) continue;
     std::string error{};
     append_instances(
         state, *row.pole, row_plan->placement_height_m, assembly_it->second, row_plan->root,
@@ -1109,9 +1386,10 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
     const double height_m = row.height_sum_m / static_cast<double>(row.member_count);
     const PoleFrame frame = BuildPoleFrame(row.pole->world_transform, row.layout_yaw_deg);
     VisualModelInstance instance{};
+    instance.owner_pole_id = row.pole->id;
     instance.stable_key = "non-hv-support:" + std::to_string(row.pole->id) + ":" +
                           std::to_string(row.family) + ":" + std::to_string(row.side) + ":" +
-                          std::to_string(row.first_bundle_id);
+                          std::to_string(row.first->bundle_id) + ":" + row_key_text(row.first->row_key);
     instance.model_key = "non_hv_support_row_proxy";
     instance.world_transform = transform_from_frame(
         frame, LocalPointToWorld(frame, {0.0, static_cast<double>(row.side) * row.reach_m * 0.5,
@@ -1165,15 +1443,34 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
 }
 
 EditResult<VisualModelInstanceCache> materialize_model_assemblies(
-    const CoreState& state, const std::vector<SpanLayoutRule>& rules) {
+    const CoreState& state, const std::vector<SpanLayoutRule>& rules,
+    const ModelPoleScope* scope) {
   EditResult<FixturePlacementPlanByPort> fixture_plan =
-      fixture_placement_plan_from_cache_with_rules(state, rules);
+      fixture_placement_plan_from_cache_with_rules(state, rules, scope);
   if (!fixture_plan.ok) {
     EditResult<VisualModelInstanceCache> out{};
     out.error = fixture_plan.error;
     return out;
   }
-  return materialize_model_assemblies(state, fixture_plan.value);
+  return materialize_model_assemblies(state, fixture_plan.value, scope);
+}
+
+ModelPoleScope model_pole_scope(const CoreState& state, const std::vector<ObjectId>& span_ids) {
+  const CoreView view = state.view();
+  ModelPoleScope scope{};
+  for (ObjectId span_id : span_ids) {
+    const Span* span = view.spans().find(span_id);
+    if (span == nullptr) {
+      continue;
+    }
+    for (ObjectId port_id : {span->port_a_id, span->port_b_id}) {
+      const Port* port = view.ports().find(port_id);
+      if (port != nullptr && port->owner_pole_id != kInvalidObjectId) {
+        scope.insert(port->owner_pole_id);
+      }
+    }
+  }
+  return scope;
 }
 
 } // namespace city::wire::generation::backbone

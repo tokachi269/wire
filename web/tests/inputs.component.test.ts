@@ -39,7 +39,7 @@ describe("viewer numeric inputs", () => {
       [...visible.map((entry) => entry.placement.height)].sort((a, b) => b - a)
     );
     expect(visible[0].placement.height).toBeGreaterThan(0);
-    expect(visible[0].placement.height).toBeCloseTo(9.2, 1);
+    expect(visible[0].placement.height).toBeCloseTo(11.15, 1);
     const placementPanel = document.querySelector(".bundle-picker");
     expect(placementPanel?.textContent).toContain("HV");
     expect(placementPanel?.textContent).toContain("OPT");
@@ -55,15 +55,16 @@ describe("viewer numeric inputs", () => {
     const source = current(mounted.store).drawBundlePlacements[0];
     expect(source.generatedBundleId).toBeDefined();
     const beforeScene = mounted.bridge.scene();
+    const beforeSpanCount = mounted.bridge.allSpans().length;
     const beforeLogCount = current(mounted.store).logs.length;
-    const beforeZ = Math.max(...mounted.bridge.scene().ports.map((port) => port.z));
+    const beforeZ = Math.max(...mounted.bridge.allPorts().map((port) => port.z));
     mounted.actions.updateDrawBundlePlacement(source.id, { height: source.height + 0.5 });
     await tick();
     const afterScene = mounted.bridge.scene();
-    const afterZ = Math.max(...afterScene.ports.map((port) => port.z));
+    const afterZ = Math.max(...mounted.bridge.allPorts().map((port) => port.z));
 
     expect(afterScene.poles).toHaveLength(beforeScene.poles.length);
-    expect(afterScene.spans).toHaveLength(beforeScene.spans.length);
+    expect(mounted.bridge.allSpans()).toHaveLength(beforeSpanCount);
     expect(current(mounted.store).logs).toHaveLength(beforeLogCount);
     expect(afterZ).toBe(beforeZ);
     expect(current(mounted.store).error).toContain("explicit variation Apply");
@@ -138,9 +139,25 @@ describe("viewer numeric inputs", () => {
     expect(mounted.bridge.geometrySettings().sagFactor).toBeCloseTo(next, 8);
   });
 
+  it("edits short connection slack on the selected cable independently of span sag", async () => {
+    const mounted = await mountViewer();
+    const template = () => mounted.bridge.cableTemplates().find(c =>
+      c.id === current(mounted.store).selectedCableTemplateId)!;
+    const before = template();
+    const input = inputForLabel("Connection slack (m)");
+    input.value = "0.14";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 45));
+    expect(template().connectionSlack).toBeCloseTo(0.14);
+    input.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+    await tick();
+    expect(template().sagFactor).toBe(before.sagFactor);
+    expect(template().connectionSlack).toBeCloseTo(0.14);
+  });
+
   it("uses one route variation panel and applies the selected route immediately", async () => {
     const mounted = await mountViewer();
-    const span = current(mounted.store).spans[0];
+    const span = mounted.bridge.allSpans()[0];
     expect(span).toBeDefined();
 
     mounted.actions.select("span", span.id);

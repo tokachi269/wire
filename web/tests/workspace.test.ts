@@ -4,12 +4,12 @@ import { describe, expect, it } from "vitest";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
 import { ViewerStore, type ViewerSnapshot } from "../src/store/viewer";
-import { WorkspaceCache } from "../src/store/workspace";
+import { WorkspaceCache, type WorkspaceRecord } from "../src/store/workspace";
 
 describe("workspace persistence", () => {
   it("restores authoritative core state and viewer settings in a new instance", async () => {
     const wasmBinary = await readFile(resolve("src/wasm-generated/wire_web_core.wasm"));
-    const values = new Map<string, string>();
+    const values = new Map<string, WorkspaceRecord>();
     const cache = new WorkspaceCache({
       get: async (key) => values.get(key) ?? null,
       set: async (key, value) => { values.set(key, value); },
@@ -32,7 +32,7 @@ describe("workspace persistence", () => {
     firstActions.addPathPoint([0, 0, 0]);
     firstActions.addPathPoint([20, 0, 0]);
     firstActions.generatePath();
-    expect(firstBridge.scene().spans.length).toBeGreaterThan(0);
+    expect(firstBridge.allSpans().length).toBeGreaterThan(0);
     await firstActions.flushWorkspaceCache();
     firstActions.dispose();
     firstBridge.dispose();
@@ -45,8 +45,8 @@ describe("workspace persistence", () => {
 
     expect(restoredBridge.geometrySettings().sagFactor)
       .toBeCloseTo(factorySagFactor + 0.015, 8);
-    expect(restoredBridge.scene().spans.length).toBeGreaterThan(0);
-    const restoredSpan = restoredBridge.scene().spans[0];
+    expect(restoredBridge.allSpans().length).toBeGreaterThan(0);
+    const restoredSpan = restoredBridge.allSpans()[0];
     restoredActions.select("span", restoredSpan.id);
     expect(current(restoredStore).selectedRouteVariation).toMatchObject({
       found: true,
@@ -68,7 +68,7 @@ describe("workspace persistence", () => {
     await restoredActions.resetWorkspace();
     expect(restoredBridge.geometrySettings().sagFactor)
       .toBeCloseTo(factorySagFactor, 8);
-    expect(restoredBridge.scene().spans).toEqual([]);
+    expect(restoredBridge.allSpans()).toEqual([]);
     expect(current(restoredStore)).toEqual(expect.objectContaining({
       cameraFov: 48,
       showLeftPanel: false,

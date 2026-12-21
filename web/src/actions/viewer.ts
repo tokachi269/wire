@@ -7,7 +7,9 @@ import type {
   LayoutSettings,
   PathPickInfo,
   PoleTemplateInfo,
+  PortInfo,
   RouteVariationControls,
+  SpanInfo,
   SceneContentSyncStats,
   VariationSettings,
   VisualSettings
@@ -153,6 +155,7 @@ export class ViewerActions {
       | "selectionIncludeSpans"
       | "showLeftPanel"
       | "showRightPanel"
+      | "autoSaveWorkspace"
       | "rightPanelMode"
       | "activeTool"
       | "workspaceLeftWidth"
@@ -164,6 +167,22 @@ export class ViewerActions {
 
   select(kind: SelectionKind, id: string): void {
     this.selection.select(kind, id);
+  }
+
+  portsOfPole(poleId: string): PortInfo[] {
+    return this.ctx.bridge.portsOfPole(poleId);
+  }
+
+  spansOfPole(poleId: string): SpanInfo[] {
+    return this.ctx.bridge.spansOfPole(poleId);
+  }
+
+  unownedPorts(): PortInfo[] {
+    return this.ctx.bridge.unownedPorts();
+  }
+
+  spanById(spanId: string): SpanInfo | null {
+    return this.ctx.bridge.spanById(spanId);
   }
 
   clearSelection(): void {
@@ -240,16 +259,20 @@ export class ViewerActions {
     this.templates.selectPoleTemplate(id);
   }
 
-  exportWorkspaceText(): Promise<string> {
-    return this.workspace.exportWorkspaceText();
+  exportWorkspaceRecord(): Uint8Array {
+    return this.workspace.exportWorkspaceRecord();
   }
 
   exportWorkspaceFile(): Promise<void> {
     return this.workspace.exportWorkspaceFile();
   }
 
-  importWorkspaceText(text: string): Promise<void> {
-    return this.workspace.importWorkspaceText(text);
+  importWorkspace(data: Uint8Array): Promise<void> {
+    return this.workspace.importWorkspace(data);
+  }
+
+  setAutoSaveWorkspace(enabled: boolean): void {
+    this.workspace.setAutoSave(enabled);
   }
 
   resetWorkspace(): Promise<void> {

@@ -415,11 +415,22 @@ EditResult<UpdatePlan> CoreState::complete_update_plan(UpdatePlan plan) const {
 CoreState CoreState::lend_derived_state() {
   const auto started = std::chrono::steady_clock::now();
   CoreState trial;
-  trial.identity_ = identity_;
-  trial.authoritative_ = authoritative_;
-  trial.session_ = session_;
-  trial.debug_ = debug_;
-  trial.runtime_.span_runtime_states = runtime_.span_runtime_states;
+  if (rehearsing_) {
+    // A rehearsal already works on its own copy of the world and is thrown away
+    // whole, so the edit inside it borrows that copy instead of copying again.
+    trial.identity_ = std::move(identity_);
+    trial.authoritative_ = std::move(authoritative_);
+    trial.session_ = std::move(session_);
+    trial.debug_ = std::move(debug_);
+    trial.runtime_.span_runtime_states = std::move(runtime_.span_runtime_states);
+    trial.borrowed_world_ = true;
+  } else {
+    trial.identity_ = identity_;
+    trial.authoritative_ = authoritative_;
+    trial.session_ = session_;
+    trial.debug_ = debug_;
+    trial.runtime_.span_runtime_states = runtime_.span_runtime_states;
+  }
   trial.runtime_.connection_index = std::move(runtime_.connection_index);
   trial.runtime_.relation_index = std::move(runtime_.relation_index);
   trial.runtime_.backbone_index = std::move(runtime_.backbone_index);
@@ -439,6 +450,16 @@ CoreState CoreState::lend_derived_state() {
 }
 
 void CoreState::take_derived_state_back(CoreState& trial, bool trial_drew_an_edit) {
+  if (trial.borrowed_world_) {
+    // The trial worked this state's own world: what it wrote stands here, and a
+    // rehearsal being thrown away whole is what undoes it.
+    identity_ = std::move(trial.identity_);
+    authoritative_ = std::move(trial.authoritative_);
+    session_ = std::move(trial.session_);
+    debug_ = std::move(trial.debug_);
+    runtime_.span_runtime_states = std::move(trial.runtime_.span_runtime_states);
+    trial.borrowed_world_ = false;
+  }
   runtime_.cache_state = std::move(trial.runtime_.cache_state);
   runtime_.visual_part_update = std::move(trial.runtime_.visual_part_update);
   cache_rollback_ = std::move(trial.cache_rollback_);

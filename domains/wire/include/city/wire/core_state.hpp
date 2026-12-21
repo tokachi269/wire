@@ -395,6 +395,7 @@ private:
   // A rehearsal keeps what it would have to put back until it has read what it
   // drew, so a run that succeeds does not drop the record.
   bool rehearsing_ = false;
+  bool borrowed_world_ = false;
   UndoHistory undo_history_{};
 
   // Reads the derived outputs back by replaying the saved routes.

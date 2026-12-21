@@ -493,7 +493,7 @@ CoreStateRehearsal::CoreStateRehearsal(CoreState& owner)
   trial_.begin_index_rollback();
 }
 
-CoreStateRehearsal::~CoreStateRehearsal() {
+CoreStateRehearsal::~CoreStateRehearsal() noexcept {
   trial_.undo_cache_rollback();
   owner_.take_derived_state_back(trial_, false);
 }

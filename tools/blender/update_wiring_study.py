@@ -665,10 +665,17 @@ def settings(obj):
 
 def arrange(group):
     layers={}
+    walking=set()
     def column(n):
-        if n not in layers:
-            layers[n]=0
-            layers[n]=max((column(l.from_node)+1 for s in n.inputs for l in s.links),default=0)
+        if n in layers:
+            return layers[n]
+        # A node group can link back on itself; a node seen on the way down
+        # counts as the start of the chain instead of recursing again.
+        if n in walking:
+            return 0
+        walking.add(n)
+        layers[n]=max((column(l.from_node)+1 for s in n.inputs for l in s.links),default=0)
+        walking.discard(n)
         return layers[n]
     rows={}
     for n in group.nodes:

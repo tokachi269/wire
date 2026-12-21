@@ -45,20 +45,20 @@
   <h2>まとまり</h2>
   <div id="assemblies"></div>
   <div class="row">
-    <span class="name hint">ワイヤーフレーム</span><input id="wire" type="checkbox" />
-    <span class="name hint">socket</span><input id="showSockets" type="checkbox" checked />
+    <label class="name hint" for="wire">ワイヤーフレーム</label><input id="wire" type="checkbox" />
+    <label class="name hint" for="showSockets">socket</label><input id="showSockets" type="checkbox" checked />
   </div>
 
   <h2>選択中 <span id="selectedLabel" class="hint"></span></h2>
   <div class="row">
     <span class="name hint">レーン複製 個数 / Y間隔</span>
-    <input id="laneCount" class="narrow" type="number" min="1" step="1" value="1" />
-    <input id="laneSpread" class="narrow" type="number" step="0.01" value="0.45" />
+    <input id="laneCount" class="narrow" type="number" min="1" step="1" value="1" aria-label="レーン複製 個数" />
+    <input id="laneSpread" class="narrow" type="number" step="0.01" value="0.45" aria-label="レーン複製 Y間隔" />
   </div>
   <div id="parts"></div>
 
   <h2>数値</h2>
-  <table id="stats"></table>
+  <table id="stats"><tr><th>項目</th><th>値</th></tr></table>
   <div id="err"></div>
 
   <h2>出力 <button id="copy">コピー</button></h2>
@@ -168,7 +168,7 @@ function placePart(part, extra) {
   const holder = new THREE.Group();
   holder.add(cloneSharedAsset(asset));
   const t = part.localTransform;
-  const nudge = offset(selectedOwner(part), part.partId);
+  const nudge = offset(selectedOwner(), part.partId);
   holder.position.set(
     t.positionX + nudge.x,
     t.positionY + nudge.y + extra,
@@ -314,7 +314,7 @@ function measure(root) {
 }
 
 function row(label, value, cls) {
-  return "<tr><td>" + label + "</td><td class=\"" + (cls ?? "") + "\">" + value + "</td></tr>";
+  return "<tr><th scope=\"row\">" + label + "</th><td class=\"" + (cls ?? "") + "\">" + value + "</td></tr>";
 }
 
 function refresh() {
@@ -332,6 +332,7 @@ function refresh() {
   const size = bounds.isEmpty() ? new THREE.Vector3() : bounds.getSize(new THREE.Vector3());
   const nearClass = probe.crossing > 0 ? "bad" : probe.nearest < 0.005 ? "warn" : "";
   ui.stats.innerHTML = [
+    "<tr><th>項目</th><th>値</th></tr>",
     row("まとまり", stage.children.length),
     row("三角形", (totals.triangles + extra.triangles).toLocaleString()),
     row("mesh node", totals.meshes + extra.meshes),

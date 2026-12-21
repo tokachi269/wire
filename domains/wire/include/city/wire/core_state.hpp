@@ -444,7 +444,9 @@ void CoreState::record_index(Map Index::* which, const typename Map::key_type& k
 class CoreStateRehearsal {
 public:
   explicit CoreStateRehearsal(CoreState& owner);
-  ~CoreStateRehearsal();
+  // Putting the world back is not something a caller can retry around: if it
+  // cannot be done the program stops rather than carry a half-restored world.
+  ~CoreStateRehearsal() noexcept;
   CoreStateRehearsal(const CoreStateRehearsal&) = delete;
   CoreStateRehearsal& operator=(const CoreStateRehearsal&) = delete;
 

@@ -63,7 +63,11 @@ const VisualCurvePartCache& CoreState::visual_curve_parts() const {
 }
 
 const VisualModelInstanceCache& CoreState::visual_model_instances() const {
-  return runtime_.cache_state.visual_model_instance_cache;
+  // Reading the world is where the order is wanted; edits only append.
+  VisualModelInstanceCache& cache =
+      const_cast<CoreState*>(this)->runtime_.cache_state.visual_model_instance_cache;
+  cache.order();
+  return cache;
 }
 
 const SpanRuntimeState* CoreState::find_span_runtime_state(ObjectId span_id) const {
@@ -764,22 +768,27 @@ void CoreState::cache_visual_model_instances_for_poles(
   for (const VisualModelInstance& instance : model_instances.instances) {
     update.models_added.push_back(instance);
   }
-  const std::size_t boundary = held.instances.size();
-  held.instances.insert(held.instances.end(),
-                        std::make_move_iterator(model_instances.instances.begin()),
-                        std::make_move_iterator(model_instances.instances.end()));
-  // Both halves already run in key order, so one merge keeps the viewer's diff
-  // reading a sorted list without sorting the whole world again.
-  std::inplace_merge(held.instances.begin(),
-                     held.instances.begin() + static_cast<std::ptrdiff_t>(boundary),
-                     held.instances.end(),
-                     [](const VisualModelInstance& a, const VisualModelInstance& b) {
-                       return a.stable_key < b.stable_key;
-                     });
+  if (!model_instances.instances.empty()) {
+    held.instances.insert(held.instances.end(),
+                          std::make_move_iterator(model_instances.instances.begin()),
+                          std::make_move_iterator(model_instances.instances.end()));
+    held.ordered = false;
+  }
   for (auto& [pole_id, decoration] : model_instances.pole_decorations) {
     held.pole_decorations[pole_id] = decoration;
   }
   if (rolling_back) cache_rollback_->models.push_back(std::move(step));
+}
+
+void VisualModelInstanceCache::order() {
+  if (ordered) {
+    return;
+  }
+  std::sort(instances.begin(), instances.end(),
+            [](const VisualModelInstance& a, const VisualModelInstance& b) {
+              return a.stable_key < b.stable_key;
+            });
+  ordered = true;
 }
 
 void VisualModelInstanceCache::replace_poles(const std::unordered_set<ObjectId>& pole_ids,
@@ -789,16 +798,11 @@ void VisualModelInstanceCache::replace_poles(const std::unordered_set<ObjectId>&
                                    return pole_ids.contains(instance.owner_pole_id);
                                  }),
                   instances.end());
-  const std::size_t boundary = instances.size();
-  instances.insert(instances.end(), std::make_move_iterator(replacement.instances.begin()),
-                   std::make_move_iterator(replacement.instances.end()));
-  // Both halves already run in key order, so one merge keeps the viewer's diff
-  // reading a sorted list without sorting the whole world again.
-  std::inplace_merge(instances.begin(),
-                     instances.begin() + static_cast<std::ptrdiff_t>(boundary), instances.end(),
-                     [](const VisualModelInstance& a, const VisualModelInstance& b) {
-                       return a.stable_key < b.stable_key;
-                     });
+  if (!replacement.instances.empty()) {
+    instances.insert(instances.end(), std::make_move_iterator(replacement.instances.begin()),
+                     std::make_move_iterator(replacement.instances.end()));
+    ordered = false;
+  }
   for (ObjectId pole_id : pole_ids) {
     pole_decorations.erase(pole_id);
   }

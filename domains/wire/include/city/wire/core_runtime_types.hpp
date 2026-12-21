@@ -262,8 +262,13 @@ struct PoleDecorationPlacement {
 };
 
 struct VisualModelInstanceCache {
+  // An edit appends what it placed and leaves the order to whoever reads the
+  // world, so a click does not move every fitting that stands.
+  bool ordered = true;
   std::vector<VisualModelInstance> instances{};
   std::unordered_map<ObjectId, PoleDecorationPlacement> pole_decorations{};
+
+  void order();
 
   // Takes over the named poles' share from a derivation that covered only
   // those poles, and leaves every other pole's instances as they were.

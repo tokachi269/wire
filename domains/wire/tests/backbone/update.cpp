@@ -1395,19 +1395,21 @@ bool C672_backbone_regenerate_preserves_manual_ports_on_surviving_lanes() {
   if (port == nullptr) {
     return false;
   }
-  const auto moved = state.MovePort(port->id, {port->world_position.x + 0.1, port->world_position.y,
-                                               port->world_position.z});
+  // An edit publishes a new store, so the id is kept rather than the pointer.
+  const city::wire::ObjectId port_id = port->id;
+  const auto moved = state.MovePort(port_id, {port->world_position.x + 0.1, port->world_position.y,
+                                              port->world_position.z});
   if (!moved.ok) {
     return false;
   }
-  const city::wire::Port* manual = state.view().ports().find(port->id);
+  const city::wire::Port* manual = state.view().ports().find(port_id);
   if (manual == nullptr) {
     return false;
   }
   const city::wire::Vec3d manual_position = manual->world_position;
   const CountSnapshot before = count_snapshot(state);
   const bool updated = update_low_voltage_count_to_two(state);
-  const city::wire::Port* after = state.view().ports().find(port->id);
+  const city::wire::Port* after = state.view().ports().find(port_id);
   return updated && after != nullptr && after->position_mode == city::wire::PortPositionMode::kManual &&
          after->user_edited_position && same_vec3(after->world_position, manual_position) &&
          state.view().spans().size() == before.spans + 1;

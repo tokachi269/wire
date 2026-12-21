@@ -23,6 +23,16 @@ concept HasObjectId = requires(T value) {
 template <HasObjectId T> class ObjectStore {
 public:
   ObjectStore() = default;
+  // A plain copy holds exactly what it copied, so the first insertion into an
+  // edit's copy of the world would move the whole store again.
+  ObjectStore(const ObjectStore& other) { copy_from(other); }
+  ObjectStore& operator=(const ObjectStore& other) {
+    if (this != &other) copy_from(other);
+    return *this;
+  }
+  ObjectStore(ObjectStore&&) noexcept = default;
+  ObjectStore& operator=(ObjectStore&&) noexcept = default;
+  ~ObjectStore() = default;
 
   [[nodiscard]] std::size_t size() const { return items_.size(); }
 
@@ -120,6 +130,13 @@ private:
   static constexpr std::size_t kNoSlot = static_cast<std::size_t>(-1);
 
   [[nodiscard]] std::vector<T>& items_mutable() { return items_; }
+
+  void copy_from(const ObjectStore& other) {
+    items_.clear();
+    items_.reserve(other.items_.size() + other.items_.size() / 16 + 64);
+    items_.assign(other.items_.begin(), other.items_.end());
+    table_ = other.table_;
+  }
 
   friend class CoreState;
 

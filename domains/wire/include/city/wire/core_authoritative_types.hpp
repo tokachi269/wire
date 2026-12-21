@@ -95,6 +95,37 @@ struct SavedBackboneGraph {
   std::vector<SavedBackbonePortBinding> port_bindings{};
   std::vector<SavedBackboneSpanBinding> span_bindings{};
   std::vector<SavedBackboneRowContinuity> row_continuities{};
+
+  SavedBackboneGraph() = default;
+  // A plain copy holds exactly what it copied, so the first row an edit saves
+  // into its copy of the world would move the whole graph again.
+  SavedBackboneGraph(const SavedBackboneGraph& other) { copy_from(other); }
+  SavedBackboneGraph& operator=(const SavedBackboneGraph& other) {
+    if (this != &other) copy_from(other);
+    return *this;
+  }
+  SavedBackboneGraph(SavedBackboneGraph&&) noexcept = default;
+  SavedBackboneGraph& operator=(SavedBackboneGraph&&) noexcept = default;
+  ~SavedBackboneGraph() = default;
+
+private:
+  template <typename T>
+  static void copy_rows(std::vector<T>& into, const std::vector<T>& from) {
+    into.clear();
+    into.reserve(from.size() + from.size() / 16 + 64);
+    into.assign(from.begin(), from.end());
+  }
+
+  void copy_from(const SavedBackboneGraph& other) {
+    static_assert(sizeof(SavedBackboneGraph) == 6 * sizeof(std::vector<int>),
+                  "every row list of the saved graph is copied with room to grow");
+    copy_rows(nodes, other.nodes);
+    copy_rows(edges, other.edges);
+    copy_rows(edge_bundles, other.edge_bundles);
+    copy_rows(port_bindings, other.port_bindings);
+    copy_rows(span_bindings, other.span_bindings);
+    copy_rows(row_continuities, other.row_continuities);
+  }
 };
 
 // Explicit-Apply descriptor for one concrete Bundle variation scope.

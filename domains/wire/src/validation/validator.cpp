@@ -188,16 +188,17 @@ void validate_backbone_bundle_variations(const CoreState& state,
       }
     }
   }
-  for (const SavedBackboneEdge& edge : graph.edges) {
-    const bool has_live_bundle = std::ranges::any_of(
-        graph.edge_bundles, [&](const SavedBackboneEdgeBundle& edge_bundle) {
-          return edge_bundle.edge_id == edge.edge_id;
-        });
-    if (!has_live_bundle) {
-      issue("BackboneRetainedEdgeOwnerMissing",
-            "A physical edge must be owned by a live Bundle",
-            edge.edge_id);
-    }
+}
+
+void validate_retained_edge_owners(const CoreState& state, ValidationResult* result) {
+  if (result == nullptr) return;
+  const CoreView core = state.view();
+  const BackboneIndex& index = core.backbone_index();
+  for (const SavedBackboneEdge& edge : core.backbone().edges) {
+    const auto owners = index.edge_bundles.find(edge.edge_id);
+    if (owners != index.edge_bundles.end() && !owners->second.empty()) continue;
+    result->issues.push_back({ValidationSeverity::kError, "BackboneRetainedEdgeOwnerMissing",
+                              "A physical edge must be owned by a live Bundle", edge.edge_id});
   }
 }
 
@@ -374,6 +375,63 @@ void validate_grouped_support_layout(ValidationResult* result, const EditState& 
   }
 }
 
+void check_port_references(const EditState& edit_state, const Port& port, ValidationResult* result) {
+  if (port.owner_pole_id != kInvalidObjectId && edit_state.poles.find(port.owner_pole_id) == nullptr) {
+    result->issues.push_back({ValidationSeverity::kError, "PortOwnerMissing", "Port owner pole is missing", port.id});
+  }
+}
+
+void check_span_references(const EditState& edit_state, const Span& span, ValidationResult* result) {
+  if (edit_state.ports.find(span.port_a_id) == nullptr || edit_state.ports.find(span.port_b_id) == nullptr) {
+    result->issues.push_back({ValidationSeverity::kError, "SpanPortMissing", "Span references missing port", span.id});
+  }
+  if (span.bundle_id != kInvalidObjectId && edit_state.bundles.find(span.bundle_id) == nullptr) {
+    result->issues.push_back({ValidationSeverity::kError, "SpanBundleMissing", "Span bundle is missing", span.id});
+  }
+}
+
+void check_bundle_references(const CoreView& core, const Bundle& bundle, ValidationResult* result) {
+  if (!core.bundle_templates().contains(bundle.bundle_template_id)) {
+    result->issues.push_back(
+        {ValidationSeverity::kError, "BundleTemplateMissing", "Bundle references unknown BundleTemplate", bundle.id});
+  }
+}
+
+void check_pole_override(const EditState& edit_state, ObjectId pole_id, const auto& override_value,
+                         ValidationResult* result) {
+  if (edit_state.poles.find(pole_id) == nullptr) {
+    result->issues.push_back(
+        {ValidationSeverity::kError, "PoleOverrideTargetMissing", "Pole orientation override target is missing", pole_id});
+  } else if (override_value.manual_yaw_deg.has_value() && !std::isfinite(*override_value.manual_yaw_deg)) {
+    result->issues.push_back(
+        {ValidationSeverity::kError, "PoleOverrideInvalid", "Pole orientation override has non-finite yaw", pole_id});
+  }
+}
+
+void check_span_endpoint_override(const EditState& edit_state, ObjectId span_id, const auto& override_value,
+                                  ValidationResult* result) {
+  if (edit_state.spans.find(span_id) == nullptr) {
+    result->issues.push_back({ValidationSeverity::kError, "SpanEndpointOverrideTargetMissing",
+                              "Span endpoint override target is missing", span_id});
+  } else if ((override_value.socket_a_id.has_value() && *override_value.socket_a_id < -1) ||
+             (override_value.socket_b_id.has_value() && *override_value.socket_b_id < -1)) {
+    result->issues.push_back({ValidationSeverity::kError, "SpanEndpointOverrideInvalid",
+                              "Span endpoint socket override must be -1 or a valid socket id", span_id});
+  }
+}
+
+void check_span_support_override(const EditState& edit_state, ObjectId span_id, const auto& override_value,
+                                ValidationResult* result) {
+  if (edit_state.spans.find(span_id) == nullptr) {
+    result->issues.push_back({ValidationSeverity::kError, "SpanSupportOverrideTargetMissing",
+                              "Span support override target is missing", span_id});
+  } else if (override_value.branch_down_offset_m.has_value() &&
+             (!std::isfinite(*override_value.branch_down_offset_m) || *override_value.branch_down_offset_m < 0.0)) {
+    result->issues.push_back({ValidationSeverity::kError, "SpanSupportOverrideInvalid",
+                              "Span support override branch down offset must be finite and >= 0", span_id});
+  }
+}
+
 } // namespace
 
 bool ValidationResult::has_errors() const {
@@ -391,63 +449,72 @@ ValidationResult CoreState::ValidateFast() const {
   const EditState& edit_state = core.edit_state();
 
   for (const Port& port : edit_state.ports.items()) {
-    if (port.owner_pole_id != kInvalidObjectId && edit_state.poles.find(port.owner_pole_id) == nullptr) {
-      result.issues.push_back({ValidationSeverity::kError, "PortOwnerMissing", "Port owner pole is missing", port.id});
-    }
+    check_port_references(edit_state, port, &result);
   }
 
   for (const Span& span : edit_state.spans.items()) {
-    if (edit_state.ports.find(span.port_a_id) == nullptr || edit_state.ports.find(span.port_b_id) == nullptr) {
-      result.issues.push_back({ValidationSeverity::kError, "SpanPortMissing", "Span references missing port", span.id});
-    }
-    if (span.bundle_id != kInvalidObjectId && edit_state.bundles.find(span.bundle_id) == nullptr) {
-      result.issues.push_back({ValidationSeverity::kError, "SpanBundleMissing", "Span bundle is missing", span.id});
-    }
+    check_span_references(edit_state, span, &result);
   }
 
   for (const Bundle& bundle : edit_state.bundles.items()) {
-    if (!core.bundle_templates().contains(bundle.bundle_template_id)) {
-      result.issues.push_back(
-          {ValidationSeverity::kError, "BundleTemplateMissing", "Bundle references unknown BundleTemplate", bundle.id});
-    }
+    check_bundle_references(core, bundle, &result);
   }
 
   validate_backbone_bundle_variations(*this, &result);
+  validate_retained_edge_owners(*this, &result);
 
   for (const auto& [pole_id, override_value] : authoritative_.override_state.pole_orientation_by_pole) {
-    if (edit_state.poles.find(pole_id) == nullptr) {
-      result.issues.push_back(
-          {ValidationSeverity::kError, "PoleOverrideTargetMissing", "Pole orientation override target is missing", pole_id});
-    } else if (override_value.manual_yaw_deg.has_value() && !std::isfinite(*override_value.manual_yaw_deg)) {
-      result.issues.push_back(
-          {ValidationSeverity::kError, "PoleOverrideInvalid", "Pole orientation override has non-finite yaw", pole_id});
-    }
+    check_pole_override(edit_state, pole_id, override_value, &result);
   }
 
   for (const auto& [span_id, override_value] : authoritative_.override_state.span_endpoint_by_span) {
-    if (edit_state.spans.find(span_id) == nullptr) {
-      result.issues.push_back({ValidationSeverity::kError, "SpanEndpointOverrideTargetMissing",
-                               "Span endpoint override target is missing", span_id});
-    } else if ((override_value.socket_a_id.has_value() && *override_value.socket_a_id < -1) ||
-               (override_value.socket_b_id.has_value() && *override_value.socket_b_id < -1)) {
-      result.issues.push_back({ValidationSeverity::kError, "SpanEndpointOverrideInvalid",
-                               "Span endpoint socket override must be -1 or a valid socket id", span_id});
-    }
+    check_span_endpoint_override(edit_state, span_id, override_value, &result);
   }
 
   for (const auto& [span_id, override_value] : authoritative_.override_state.span_support_by_span) {
-    if (edit_state.spans.find(span_id) == nullptr) {
-      result.issues.push_back({ValidationSeverity::kError, "SpanSupportOverrideTargetMissing",
-                               "Span support override target is missing", span_id});
-    } else if (override_value.branch_down_offset_m.has_value() &&
-               (!std::isfinite(*override_value.branch_down_offset_m) || *override_value.branch_down_offset_m < 0.0)) {
-      result.issues.push_back({ValidationSeverity::kError, "SpanSupportOverrideInvalid",
-                               "Span support override branch down offset must be finite and >= 0", span_id});
-    }
+    check_span_support_override(edit_state, span_id, override_value, &result);
   }
 
   return result;
 }
+
+ValidationResult CoreState::ValidateEditScope(const ChangeSet& change) const {
+  // A reference an edit never wrote stood before the edit and stands after it,
+  // so the check reads what this edit touched rather than the whole world.
+  ValidationResult result;
+  const CoreView core = view();
+  const EditState& edit_state = core.edit_state();
+  const auto& overrides = authoritative_.override_state;
+  const auto check_object = [&](ObjectId id) {
+    if (const Port* port = edit_state.ports.find(id); port != nullptr) {
+      check_port_references(edit_state, *port, &result);
+    }
+    if (const Span* span = edit_state.spans.find(id); span != nullptr) {
+      check_span_references(edit_state, *span, &result);
+    }
+    if (const Bundle* bundle = edit_state.bundles.find(id); bundle != nullptr) {
+      check_bundle_references(core, *bundle, &result);
+    }
+    if (const auto held = overrides.pole_orientation_by_pole.find(id);
+        held != overrides.pole_orientation_by_pole.end()) {
+      check_pole_override(edit_state, id, held->second, &result);
+    }
+    if (const auto held = overrides.span_endpoint_by_span.find(id);
+        held != overrides.span_endpoint_by_span.end()) {
+      check_span_endpoint_override(edit_state, id, held->second, &result);
+    }
+    if (const auto held = overrides.span_support_by_span.find(id);
+        held != overrides.span_support_by_span.end()) {
+      check_span_support_override(edit_state, id, held->second, &result);
+    }
+  };
+  for (ObjectId id : change.created_ids) check_object(id);
+  for (ObjectId id : change.updated_ids) check_object(id);
+  for (ObjectId id : change.deleted_ids) check_object(id);
+  validate_backbone_bundle_variations(*this, &result);
+  return result;
+}
+
 
 ValidationResult CoreState::Validate() const {
   ValidationResult result;
@@ -466,6 +533,7 @@ ValidationResult CoreState::Validate() const {
   const auto& port_resolution_debug_records = core.port_resolution_debug_records();
   const SavedBackboneGraph& backbone = core.backbone();
   validate_backbone_bundle_variations(*this, &result);
+  validate_retained_edge_owners(*this, &result);
 
   const auto finite_vec3 = [](const Vec3d& value) {
     return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);

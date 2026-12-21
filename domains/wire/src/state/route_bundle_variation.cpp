@@ -8,16 +8,19 @@
 #include "route_bundle_variation_validation.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace city::wire {
+
 namespace {
 
 constexpr std::uint64_t kJavascriptExactIntegerMask = (std::uint64_t{1} << 53) - 1;
@@ -342,7 +345,8 @@ CoreState::ResolveRouteBundleVariation(const RouteBundleVariationInput& input) c
   return result;
 }
 
-EditResult<bool> CoreState::finalize_bundle_variation(const SavedBackboneBundleVariation& route) {
+EditResult<bool> CoreState::finalize_bundle_variation(const SavedBackboneBundleVariation& route,
+                                                      const ChangeSet& change) {
   // Topology edits temporarily release recipe ownership. Rebuild the affected
   // sections once their exact scope is known, before publishing the trial.
   EditResult<bool> result{};
@@ -362,25 +366,44 @@ EditResult<bool> CoreState::finalize_bundle_variation(const SavedBackboneBundleV
     }
   };
   for (ObjectId span_id : runtime_.redrawn_spans) note_poles_of(span_id);
-  auto meets_the_edit = [&](ObjectId span_id) {
-    if (runtime_.redrawn_spans.contains(span_id)) return true;
-    const Span* span = current.spans().find(span_id);
-    if (span == nullptr) return false;
-    for (ObjectId port_id : {span->port_a_id, span->port_b_id}) {
-      const Port* port = current.ports().find(port_id);
-      if (port != nullptr && touched_poles.contains(port->owner_pole_id)) return true;
+  // The lines that meet the edit are read off the poles it drew: asking the
+  // route which of its spans those are would grow with the route on every click.
+  std::unordered_map<ObjectId, std::vector<ObjectId>> met_by_bundle;
+  if (!drew_everything) {
+    const RelationIndex& relations = runtime_.relation_index;
+    const ConnectionIndex& connections = runtime_.connection_index;
+    auto note_span = [&](ObjectId span_id) {
+      const Span* span = current.spans().find(span_id);
+      if (span == nullptr || span->bundle_id == kInvalidObjectId) return;
+      met_by_bundle[span->bundle_id].push_back(span_id);
+    };
+    for (ObjectId span_id : runtime_.redrawn_spans) note_span(span_id);
+    for (ObjectId pole_id : touched_poles) {
+      const auto ports = relations.ports_by_pole.find(pole_id);
+      if (ports == relations.ports_by_pole.end()) continue;
+      for (ObjectId port_id : ports->second) {
+        const auto at_port = connections.spans_by_port.find(port_id);
+        if (at_port == connections.spans_by_port.end()) continue;
+        for (ObjectId span_id : at_port->second) note_span(span_id);
+      }
     }
-    return false;
-  };
+    for (auto& [bundle_id, found] : met_by_bundle) {
+      std::sort(found.begin(), found.end());
+      found.erase(std::unique(found.begin(), found.end()), found.end());
+    }
+  }
   std::vector<ObjectId> spans;
   for (const auto& instance : route.instances) {
     if (!generation::backbone::route_member_count(current, instance.bundle_id)) continue;
+    if (!drew_everything) {
+      const auto met = met_by_bundle.find(instance.bundle_id);
+      if (met == met_by_bundle.end()) continue;
+      spans.insert(spans.end(), met->second.begin(), met->second.end());
+      continue;
+    }
     const auto it = index.find(instance.bundle_id);
     if (it == index.end()) continue;
-    for (ObjectId span_id : it->second) {
-      if (!drew_everything && !meets_the_edit(span_id)) continue;
-      spans.push_back(span_id);
-    }
+    spans.insert(spans.end(), it->second.begin(), it->second.end());
   }
   if (!spans.empty()) {
     generation::backbone::VisualCurvePartScope scope{};
@@ -397,7 +420,7 @@ EditResult<bool> CoreState::finalize_bundle_variation(const SavedBackboneBundleV
   }
   // The variation's own consistency, not the whole world's geometry: the full
   // check walks every cache and grows with the world on each edit.
-  for (const auto& issue : ValidateFast().issues) {
+  for (const auto& issue : ValidateEditScope(change).issues) {
     if (issue.severity == ValidationSeverity::kError) {
       result.error = "backbone invalid input: variation validation failed: " + issue.code + ": " + issue.message;
       return result;
@@ -471,7 +494,7 @@ CoreState::GenerateBackboneBundleVariation(
               return a.placement_key < b.placement_key;
             });
   trial.authoritative_.backbone_bundle_variations.push_back(variation);
-  const auto finalized = trial.finalize_bundle_variation(variation);
+  const auto finalized = trial.finalize_bundle_variation(variation, generated.change_set);
   if (!finalized.ok) return reject(finalized.error);
   publish_trial_state(trial);
   result.ok = true;
@@ -635,7 +658,7 @@ CoreState::ExtendBackboneBundleVariation(
         "backbone internal: variation extension ownership scope is missing");
   }
   *placeholder = std::move(updated);
-  const auto finalized = trial.finalize_bundle_variation(*placeholder);
+  const auto finalized = trial.finalize_bundle_variation(*placeholder, generated.change_set);
   if (!finalized.ok) return reject(finalized.error);
   publish_trial_state(trial);
   return generated;
@@ -779,7 +802,7 @@ EditResult<bool> CoreState::ApplyBackboneBundleVariation(
         "backbone internal: variation Apply ownership scope is missing");
   }
   *placeholder = std::move(updated);
-  const auto finalized = trial.finalize_bundle_variation(*placeholder);
+  const auto finalized = trial.finalize_bundle_variation(*placeholder, reconciled.change_set);
   if (!finalized.ok) return reject(finalized.error);
   *this = std::move(trial);
   result.ok = true;

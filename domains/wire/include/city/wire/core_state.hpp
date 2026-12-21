@@ -162,6 +162,7 @@ public:
   [[nodiscard]] const VisualModelInstanceCache& visual_model_instances() const;
   [[nodiscard]] const AttachmentTemplate* find_attachment_template(AttachmentTemplateId attachment_template_id) const;
   [[nodiscard]] ValidationResult ValidateFast() const;
+  [[nodiscard]] ValidationResult ValidateEditScope(const ChangeSet& change) const;
   [[nodiscard]] double effective_pole_layout_yaw_deg(const Pole& pole) const;
   [[nodiscard]] double effective_port_layout_yaw_deg(const Pole& pole, ObjectId port_id,
                                                      ConnectionCategory category,
@@ -176,7 +177,8 @@ public:
 private:
   [[nodiscard]] const SavedBackboneBundleVariation* backbone_bundle_variation_for_bundle(
       ObjectId bundle_id) const;
-  [[nodiscard]] EditResult<bool> finalize_bundle_variation(const SavedBackboneBundleVariation& route);
+  [[nodiscard]] EditResult<bool> finalize_bundle_variation(const SavedBackboneBundleVariation& route,
+                                                           const ChangeSet& change);
   // A trial borrows the derived caches instead of copying them: they are most
   // of what copying the world costs.
   [[nodiscard]] CoreState lend_derived_state();

@@ -1,5 +1,4 @@
 #include "city/wire/core_state.hpp"
-
 #include "city/wire/core_view.hpp"
 #include "city/wire/coord_utils.hpp"
 
@@ -57,33 +56,29 @@ const RelationIndex& CoreView::relation_index() const { return state_.runtime_.r
 const BackboneIndex& CoreView::backbone_index() const { return state_.runtime_.backbone_index; }
 namespace {
 
-// Derivation asks for a node or an edge once per saved binding, so a scan here
-// costs the square of the graph. The index can lag a mutation that has not
-// rebuilt it yet, so a miss still falls back to the scan and the answer never
-// depends on whether the index is current.
+// Derivation asks for a node or an edge once per saved binding, so reading the
+// rows themselves would cost the square of the graph. Every writer records the
+// row's place, and a lookup that asks for what the graph does not hold, such as
+// a pole id where a node id may stand, must stay as cheap as one that finds it.
 template <typename Item, typename Id>
-const Item* indexed_or_scanned(const std::vector<Item>& items,
-                               const std::unordered_map<ObjectId, std::size_t>& positions,
-                               ObjectId id, Id Item::*field) {
+const Item* indexed_row(const std::vector<Item>& items,
+                        const std::unordered_map<ObjectId, std::size_t>& positions,
+                        ObjectId id, Id Item::*field) {
   const auto position = positions.find(id);
-  if (position != positions.end() && position->second < items.size() &&
-      items[position->second].*field == id) {
-    return &items[position->second];
-  }
-  const auto it = std::find_if(items.begin(), items.end(),
-                               [&](const Item& item) { return item.*field == id; });
-  return it == items.end() ? nullptr : &*it;
+  if (position == positions.end() || position->second >= items.size()) return nullptr;
+  const Item& item = items[position->second];
+  return item.*field == id ? &item : nullptr;
 }
 
 } // namespace
 
 const SavedBackboneNode* CoreView::backbone_node(ObjectId node_id) const {
-  return indexed_or_scanned(state_.authoritative_.backbone.nodes,
+  return indexed_row(state_.authoritative_.backbone.nodes,
                             state_.runtime_.backbone_index.node_positions, node_id,
                             &SavedBackboneNode::node_id);
 }
 const SavedBackboneEdge* CoreView::backbone_edge(ObjectId edge_id) const {
-  return indexed_or_scanned(state_.authoritative_.backbone.edges,
+  return indexed_row(state_.authoritative_.backbone.edges,
                             state_.runtime_.backbone_index.edge_positions, edge_id,
                             &SavedBackboneEdge::edge_id);
 }
@@ -412,24 +407,21 @@ const VisualModelInstanceCache& CoreView::visual_model_instances() const {
 
 namespace {
 
-const SavedBackboneNode* find_saved_node(const SavedBackboneGraph& graph, ObjectId node_id) {
-  const auto it = std::find_if(graph.nodes.begin(), graph.nodes.end(),
-                               [&](const SavedBackboneNode& node) { return node.node_id == node_id; });
-  return it == graph.nodes.end() ? nullptr : &*it;
+const SavedBackboneNode* find_saved_node(const SavedBackboneGraph& graph, const BackboneIndex& index,
+                                         ObjectId node_id) {
+  return indexed_row(graph.nodes, index.node_positions, node_id, &SavedBackboneNode::node_id);
 }
 
-const SavedBackboneEdge* find_saved_edge(const SavedBackboneGraph& graph, ObjectId edge_id) {
-  const auto it = std::find_if(graph.edges.begin(), graph.edges.end(),
-                               [&](const SavedBackboneEdge& edge) { return edge.edge_id == edge_id; });
-  return it == graph.edges.end() ? nullptr : &*it;
+const SavedBackboneEdge* find_saved_edge(const SavedBackboneGraph& graph, const BackboneIndex& index,
+                                         ObjectId edge_id) {
+  return indexed_row(graph.edges, index.edge_positions, edge_id, &SavedBackboneEdge::edge_id);
 }
 
-const SavedBackboneEdgeBundle* find_saved_edge_bundle(const SavedBackboneGraph& graph, ObjectId edge_bundle_id) {
-  const auto it = std::find_if(graph.edge_bundles.begin(), graph.edge_bundles.end(),
-                               [&](const SavedBackboneEdgeBundle& item) {
-                                 return item.edge_bundle_id == edge_bundle_id;
-                               });
-  return it == graph.edge_bundles.end() ? nullptr : &*it;
+const SavedBackboneEdgeBundle* find_saved_edge_bundle(const SavedBackboneGraph& graph,
+                                                      const BackboneIndex& index,
+                                                      ObjectId edge_bundle_id) {
+  return indexed_row(graph.edge_bundles, index.edge_bundle_positions, edge_bundle_id,
+                            &SavedBackboneEdgeBundle::edge_bundle_id);
 }
 
 void add_id(std::vector<ObjectId>* ids, ObjectId id) {
@@ -441,12 +433,13 @@ void add_id(std::vector<ObjectId>* ids, ObjectId id) {
   }
 }
 
-void add_frontier_node(const SavedBackboneGraph& graph, ObjectId node_id, BackboneFrontier* out) {
+void add_frontier_node(const SavedBackboneGraph& graph, const BackboneIndex& index, ObjectId node_id,
+                       BackboneFrontier* out) {
   if (node_id == kInvalidObjectId || out == nullptr) {
     return;
   }
   add_id(&out->node_ids, node_id);
-  if (const SavedBackboneNode* node = find_saved_node(graph, node_id);
+  if (const SavedBackboneNode* node = find_saved_node(graph, index, node_id);
       node != nullptr && node->pole_id != kInvalidObjectId) {
     add_id(&out->pole_ids, node->pole_id);
   }
@@ -458,14 +451,14 @@ void add_frontier_edge(const SavedBackboneGraph& graph, const BackboneIndex& ind
     return;
   }
   add_id(&out->edge_ids, edge_id);
-  if (const SavedBackboneEdge* edge = find_saved_edge(graph, edge_id)) {
-    add_frontier_node(graph, edge->node_a, out);
-    add_frontier_node(graph, edge->node_b, out);
+  if (const SavedBackboneEdge* edge = find_saved_edge(graph, index, edge_id)) {
+    add_frontier_node(graph, index, edge->node_a, out);
+    add_frontier_node(graph, index, edge->node_b, out);
   }
   if (const auto bundles = index.edge_bundles.find(edge_id); bundles != index.edge_bundles.end()) {
     for (ObjectId edge_bundle_id : bundles->second) {
       add_id(&out->edge_bundle_ids, edge_bundle_id);
-      const SavedBackboneEdgeBundle* edge_bundle = find_saved_edge_bundle(graph, edge_bundle_id);
+      const SavedBackboneEdgeBundle* edge_bundle = find_saved_edge_bundle(graph, index, edge_bundle_id);
       if (edge_bundle != nullptr) {
         add_id(&out->bundle_ids, edge_bundle->bundle_id);
       }
@@ -489,7 +482,7 @@ BackboneFrontier CoreView::pole_frontier(ObjectId pole_id) const {
     return out;
   }
   out.node_id = node_it->second;
-  add_frontier_node(state_.authoritative_.backbone, out.node_id, &out);
+  add_frontier_node(state_.authoritative_.backbone, index, out.node_id, &out);
   if (const auto edges = index.node_edges.find(out.node_id); edges != index.node_edges.end()) {
     for (ObjectId edge_id : edges->second) {
       const auto live = index.edge_bundles.find(edge_id);
@@ -511,7 +504,8 @@ BackboneFrontier CoreView::span_frontier(ObjectId span_id) const {
   out.edge_bundle_id = edge_bundle_it->second;
   add_id(&out.edge_bundle_ids, out.edge_bundle_id);
   const SavedBackboneEdgeBundle* edge_bundle =
-      find_saved_edge_bundle(state_.authoritative_.backbone, out.edge_bundle_id);
+      find_saved_edge_bundle(state_.authoritative_.backbone, state_.runtime_.backbone_index,
+                             out.edge_bundle_id);
   if (edge_bundle == nullptr) {
     return out;
   }

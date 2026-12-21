@@ -7,6 +7,7 @@
 #include "../generation/support_policy.hpp"
 #include "../geometry/curve_support.hpp"
 #include "../state/route_bundle_variation_validation.hpp"
+#include "../support/instrumentation.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -195,6 +196,7 @@ void validate_retained_edge_owners(const CoreState& state, ValidationResult* res
   const CoreView core = state.view();
   const BackboneIndex& index = core.backbone_index();
   for (const SavedBackboneEdge& edge : core.backbone().edges) {
+    instrumentation::count_graph_scan_visit();
     const auto owners = index.edge_bundles.find(edge.edge_id);
     if (owners != index.edge_bundles.end() && !owners->second.empty()) continue;
     result->issues.push_back({ValidationSeverity::kError, "BackboneRetainedEdgeOwnerMissing",
@@ -449,10 +451,12 @@ ValidationResult CoreState::ValidateFast() const {
   const EditState& edit_state = core.edit_state();
 
   for (const Port& port : edit_state.ports.items()) {
+    instrumentation::count_graph_scan_visit();
     check_port_references(edit_state, port, &result);
   }
 
   for (const Span& span : edit_state.spans.items()) {
+    instrumentation::count_graph_scan_visit();
     check_span_references(edit_state, span, &result);
   }
 

@@ -239,6 +239,11 @@ struct VisualCurvePartCache {
   // An edit appends what it drew and leaves the order to whoever reads the
   // world, so a click does not move every part that stands.
   bool ordered = true;
+  // Which parts a span or a node owns. Without it an edit reads every part in
+  // the world to find the few it redrew.
+  bool indexed = false;
+  std::unordered_map<ObjectId, std::vector<std::size_t>> parts_by_span{};
+  std::unordered_map<ObjectId, std::vector<std::size_t>> parts_by_node{};
   std::vector<VisualCurvePart> parts{};
   std::vector<VisualCurveDiagnostic> diagnostics{};
   std::vector<CablePopulationDiagnostic> population_diagnostics{};
@@ -265,10 +270,17 @@ struct VisualModelInstanceCache {
   // An edit appends what it placed and leaves the order to whoever reads the
   // world, so a click does not move every fitting that stands.
   bool ordered = true;
+  // Which fittings a pole owns. Without it an edit reads every fitting in the
+  // world to find the ones it replaced.
+  bool indexed = false;
+  std::unordered_map<ObjectId, std::vector<std::size_t>> instances_by_pole{};
   std::vector<VisualModelInstance> instances{};
   std::unordered_map<ObjectId, PoleDecorationPlacement> pole_decorations{};
 
   void order();
+  void add(VisualModelInstance instance);
+  [[nodiscard]] std::vector<VisualModelInstance> copy_poles(const std::unordered_set<ObjectId>& pole_ids);
+  [[nodiscard]] std::vector<VisualModelInstance> take_poles(const std::unordered_set<ObjectId>& pole_ids);
 
   // Takes over the named poles' share from a derivation that covered only
   // those poles, and leaves every other pole's instances as they were.

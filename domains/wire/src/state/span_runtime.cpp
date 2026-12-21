@@ -594,7 +594,7 @@ void CoreState::record_visual_parts(const std::unordered_set<ObjectId>& changed_
     runtime_.cache_state.visual_curve_part_cache = {};
   } else {
     step.share = generation::backbone::visual_parts_share(
-        runtime_.cache_state.visual_curve_part_cache, changed_spans, affected_nodes);
+        &runtime_.cache_state.visual_curve_part_cache, changed_spans, affected_nodes);
   }
   cache_rollback_->visual_parts.push_back(std::move(step));
 }
@@ -610,9 +610,7 @@ void CoreState::record_model_instances(const std::unordered_set<ObjectId>& pole_
     step.share = std::move(held);
     held = {};
   } else {
-    for (const VisualModelInstance& instance : held.instances) {
-      if (pole_ids.contains(instance.owner_pole_id)) step.share.instances.push_back(instance);
-    }
+    step.share.instances = held.copy_poles(pole_ids);
     for (ObjectId pole_id : pole_ids) {
       if (const auto it = held.pole_decorations.find(pole_id); it != held.pole_decorations.end()) {
         step.share.pole_decorations.emplace(pole_id, it->second);
@@ -761,25 +759,17 @@ void CoreState::cache_visual_model_instances_for_poles(
     cache_visual_model_instances(std::move(model_instances));
     return;
   }
-  // One pass over the world's fittings: what the edit takes out is what the
-  // viewer drops and what puts the edit back.
+  // What the edit takes out is what the viewer drops and what puts the edit
+  // back, found by pole rather than by reading every fitting in the world.
   VisualModelInstanceCache& held = runtime_.cache_state.visual_model_instance_cache;
   VisualPartUpdate& update = runtime_.visual_part_update;
   CacheRollback::ModelStep step{};
   const bool rolling_back = cache_rollback_.has_value();
   if (rolling_back) step.pole_ids = pole_ids;
-  std::size_t write = 0;
-  for (std::size_t read = 0; read < held.instances.size(); ++read) {
-    VisualModelInstance& instance = held.instances[read];
-    if (pole_ids.contains(instance.owner_pole_id)) {
-      update.models_removed.push_back(instance.stable_key);
-      if (rolling_back) step.share.instances.push_back(instance);
-      continue;
-    }
-    if (write != read) held.instances[write] = std::move(instance);
-    write += 1;
+  for (VisualModelInstance& instance : held.take_poles(pole_ids)) {
+    update.models_removed.push_back(instance.stable_key);
+    if (rolling_back) step.share.instances.push_back(std::move(instance));
   }
-  held.instances.resize(write);
   for (ObjectId pole_id : pole_ids) {
     const auto it = held.pole_decorations.find(pole_id);
     if (it == held.pole_decorations.end()) continue;
@@ -790,15 +780,67 @@ void CoreState::cache_visual_model_instances_for_poles(
     update.models_added.push_back(instance);
   }
   if (!model_instances.instances.empty()) {
-    held.instances.insert(held.instances.end(),
-                          std::make_move_iterator(model_instances.instances.begin()),
-                          std::make_move_iterator(model_instances.instances.end()));
+    for (VisualModelInstance& instance : model_instances.instances) held.add(std::move(instance));
     held.ordered = false;
   }
   for (auto& [pole_id, decoration] : model_instances.pole_decorations) {
     held.pole_decorations[pole_id] = decoration;
   }
   if (rolling_back) cache_rollback_->models.push_back(std::move(step));
+}
+
+void VisualModelInstanceCache::add(VisualModelInstance instance) {
+  instances.push_back(std::move(instance));
+  if (indexed) instances_by_pole[instances.back().owner_pole_id].push_back(instances.size() - 1);
+}
+
+std::vector<std::size_t> model_instance_slots(VisualModelInstanceCache& cache,
+                                              const std::unordered_set<ObjectId>& pole_ids) {
+  if (!cache.indexed) {
+    cache.instances_by_pole.clear();
+    for (std::size_t slot = 0; slot < cache.instances.size(); ++slot) {
+      cache.instances_by_pole[cache.instances[slot].owner_pole_id].push_back(slot);
+    }
+    cache.indexed = true;
+  }
+  std::vector<std::size_t> slots{};
+  for (ObjectId pole_id : pole_ids) {
+    const auto held = cache.instances_by_pole.find(pole_id);
+    if (held == cache.instances_by_pole.end()) continue;
+    slots.insert(slots.end(), held->second.begin(), held->second.end());
+  }
+  std::sort(slots.begin(), slots.end());
+  return slots;
+}
+
+std::vector<VisualModelInstance> VisualModelInstanceCache::copy_poles(
+    const std::unordered_set<ObjectId>& pole_ids) {
+  std::vector<VisualModelInstance> out{};
+  for (std::size_t slot : model_instance_slots(*this, pole_ids)) out.push_back(instances[slot]);
+  return out;
+}
+
+// Highest slot first, so what moves into a freed slot is always one that stays.
+std::vector<VisualModelInstance> VisualModelInstanceCache::take_poles(
+    const std::unordered_set<ObjectId>& pole_ids) {
+  const std::vector<std::size_t> slots = model_instance_slots(*this, pole_ids);
+  std::vector<VisualModelInstance> out{};
+  for (auto it = slots.rbegin(); it != slots.rend(); ++it) {
+    const std::size_t slot = *it;
+    std::erase(instances_by_pole[instances[slot].owner_pole_id], slot);
+    out.push_back(std::move(instances[slot]));
+    const std::size_t last = instances.size() - 1;
+    if (slot != last) {
+      instances[slot] = std::move(instances[last]);
+      for (std::size_t& held : instances_by_pole[instances[slot].owner_pole_id]) {
+        if (held == last) held = slot;
+      }
+      // What moved up came from the end, so the list no longer reads in order.
+      ordered = false;
+    }
+    instances.pop_back();
+  }
+  return out;
 }
 
 void VisualModelInstanceCache::order() {
@@ -809,19 +851,15 @@ void VisualModelInstanceCache::order() {
             [](const VisualModelInstance& a, const VisualModelInstance& b) {
               return a.stable_key < b.stable_key;
             });
+  indexed = false;
   ordered = true;
 }
 
 void VisualModelInstanceCache::replace_poles(const std::unordered_set<ObjectId>& pole_ids,
                                              VisualModelInstanceCache replacement) {
-  instances.erase(std::remove_if(instances.begin(), instances.end(),
-                                 [&](const VisualModelInstance& instance) {
-                                   return pole_ids.contains(instance.owner_pole_id);
-                                 }),
-                  instances.end());
+  take_poles(pole_ids);
   if (!replacement.instances.empty()) {
-    instances.insert(instances.end(), std::make_move_iterator(replacement.instances.begin()),
-                     std::make_move_iterator(replacement.instances.end()));
+    for (VisualModelInstance& instance : replacement.instances) add(std::move(instance));
     ordered = false;
   }
   for (ObjectId pole_id : pole_ids) {
@@ -847,18 +885,8 @@ void CoreState::remove_span_from_caches(ObjectId span_id) {
   runtime_.cache_state.span_layout_cache.erase_record(span_id);
   runtime_.cache_state.visual_cache.by_span.erase(span_id);
   runtime_.cache_state.render_cache.by_span.erase(span_id);
-  auto& parts = runtime_.cache_state.visual_curve_part_cache.parts;
-  std::size_t write = 0;
-  for (std::size_t read = 0; read < parts.size(); ++read) {
-    VisualCurvePart& part = parts[read];
-    if (part.source_span_id == span_id) {
-      runtime_.visual_part_update.removed.push_back(std::move(part));
-      continue;
-    }
-    if (write != read) parts[write] = std::move(part);
-    write += 1;
-  }
-  parts.resize(write);
+  generation::backbone::drop_span_visual_parts(&runtime_.cache_state.visual_curve_part_cache,
+                                               span_id, &runtime_.visual_part_update);
 }
 
 EditResult<bool> CoreState::merge_cached_span_outputs_from(

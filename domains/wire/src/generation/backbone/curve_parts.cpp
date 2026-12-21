@@ -1577,7 +1577,97 @@ void sort_visual_parts(VisualCurvePartCache* cache) {
     return;
   }
   std::sort(cache->parts.begin(), cache->parts.end(), visual_part_less);
+  cache->indexed = false;
   cache->ordered = true;
+}
+
+void each_part_key(const VisualCurvePart& part, auto&& on_span, auto&& on_node) {
+  if (part.source_span_id != kInvalidObjectId) on_span(part.source_span_id);
+  if (part.has_section_key && part.section_key.logical_span_id != kInvalidObjectId &&
+      part.section_key.logical_span_id != part.source_span_id) {
+    on_span(part.section_key.logical_span_id);
+  }
+  if (part.source_node_id != kInvalidObjectId) on_node(part.source_node_id);
+}
+
+void register_part_slot(VisualCurvePartCache* cache, std::size_t slot) {
+  each_part_key(
+      cache->parts[slot],
+      [&](ObjectId span_id) { cache->parts_by_span[span_id].push_back(slot); },
+      [&](ObjectId node_id) { cache->parts_by_node[node_id].push_back(slot); });
+}
+
+void forget_part_slot(VisualCurvePartCache* cache, std::size_t slot) {
+  const auto drop = [&](auto& by, ObjectId key) {
+    const auto held = by.find(key);
+    if (held == by.end()) return;
+    std::erase(held->second, slot);
+    if (held->second.empty()) by.erase(held);
+  };
+  each_part_key(
+      cache->parts[slot], [&](ObjectId span_id) { drop(cache->parts_by_span, span_id); },
+      [&](ObjectId node_id) { drop(cache->parts_by_node, node_id); });
+}
+
+void renumber_part_slot(VisualCurvePartCache* cache, std::size_t from, std::size_t to) {
+  const auto move = [&](auto& by, ObjectId key) {
+    const auto held = by.find(key);
+    if (held == by.end()) return;
+    for (std::size_t& slot : held->second) {
+      if (slot == from) slot = to;
+    }
+  };
+  each_part_key(
+      cache->parts[to], [&](ObjectId span_id) { move(cache->parts_by_span, span_id); },
+      [&](ObjectId node_id) { move(cache->parts_by_node, node_id); });
+}
+
+void index_visual_parts(VisualCurvePartCache* cache) {
+  if (cache->indexed) return;
+  cache->parts_by_span.clear();
+  cache->parts_by_node.clear();
+  for (std::size_t slot = 0; slot < cache->parts.size(); ++slot) register_part_slot(cache, slot);
+  cache->indexed = true;
+}
+
+std::vector<std::size_t> part_slots_for(VisualCurvePartCache* cache,
+                                        const std::unordered_set<ObjectId>& changed_spans,
+                                        const std::unordered_set<ObjectId>& affected_nodes) {
+  index_visual_parts(cache);
+  std::vector<std::size_t> slots{};
+  const auto take = [&](const auto& by, ObjectId key) {
+    const auto held = by.find(key);
+    if (held == by.end()) return;
+    slots.insert(slots.end(), held->second.begin(), held->second.end());
+  };
+  for (ObjectId span_id : changed_spans) take(cache->parts_by_span, span_id);
+  for (ObjectId node_id : affected_nodes) take(cache->parts_by_node, node_id);
+  std::sort(slots.begin(), slots.end());
+  slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+  return slots;
+}
+
+// Highest slot first, so what moves into a freed slot is always a part that stays.
+void drop_part_slots(VisualCurvePartCache* cache, const std::vector<std::size_t>& slots,
+                     auto&& on_removed) {
+  for (auto it = slots.rbegin(); it != slots.rend(); ++it) {
+    const std::size_t slot = *it;
+    forget_part_slot(cache, slot);
+    on_removed(std::move(cache->parts[slot]));
+    const std::size_t last = cache->parts.size() - 1;
+    if (slot != last) {
+      cache->parts[slot] = std::move(cache->parts[last]);
+      renumber_part_slot(cache, last, slot);
+      // What moved up came from the end, so the list no longer reads in order.
+      cache->ordered = false;
+    }
+    cache->parts.pop_back();
+  }
+}
+
+void append_visual_part(VisualCurvePartCache* cache, VisualCurvePart part) {
+  cache->parts.push_back(std::move(part));
+  if (cache->indexed) register_part_slot(cache, cache->parts.size() - 1);
 }
 
 bool visual_part_touches(const VisualCurvePart& part,
@@ -2310,9 +2400,10 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
   const auto takeoffs = fit_midspan_branches(state, source_lead_specs, out);
   // Every caller saves its models before drawing, so the saved cache is the one
   // placement these wires may read; assembling a second one here would copy the
-  // whole world on every edit.
+  // whole world on every edit. These wires look their fittings up by key, so the
+  // cache is read as it stands rather than put in order first.
   append_pole_decoration_curves(state, endpoints, affected_nodes,
-                                state.view().visual_model_instances(), &out);
+                                state.view().cache_state().visual_model_instance_cache, &out);
   const auto seats = add_span_equipment(state, endpoints, source_curves, takeoffs, out);
   std::vector<ObjectId> emitted_jumper_ports{};
   for (const curve_endpoint_ref& endpoint : endpoints) {
@@ -2405,20 +2496,21 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
   return result;
 }
 
-VisualCurvePartCache visual_parts_share(const VisualCurvePartCache& cache,
+VisualCurvePartCache visual_parts_share(VisualCurvePartCache* cache,
                                        const std::unordered_set<ObjectId>& changed_spans,
                                        const std::unordered_set<ObjectId>& affected_nodes) {
   VisualCurvePartCache out{};
-  for (const VisualCurvePart& part : cache.parts) {
-    if (visual_part_touches(part, changed_spans, affected_nodes)) out.parts.push_back(part);
+  if (cache == nullptr) return out;
+  for (std::size_t slot : part_slots_for(cache, changed_spans, affected_nodes)) {
+    out.parts.push_back(cache->parts[slot]);
   }
-  for (const VisualCurveDiagnostic& diagnostic : cache.diagnostics) {
+  for (const VisualCurveDiagnostic& diagnostic : cache->diagnostics) {
     if (visual_diagnostic_touches(diagnostic, changed_spans, affected_nodes)) {
       out.diagnostics.push_back(diagnostic);
     }
   }
   // Put back by the same call that overwrote them.
-  out.stats = cache.stats;
+  out.stats = cache->stats;
   return out;
 }
 
@@ -2442,6 +2534,18 @@ VisualCurvePartCache affected_visual_parts(VisualCurvePartCache rebuilt,
   return rebuilt;
 }
 
+void drop_span_visual_parts(VisualCurvePartCache* cache, ObjectId span_id,
+                            VisualPartUpdate* update) {
+  if (cache == nullptr) return;
+  std::vector<std::size_t> slots{};
+  for (std::size_t slot : part_slots_for(cache, {span_id}, {})) {
+    if (cache->parts[slot].source_span_id == span_id) slots.push_back(slot);
+  }
+  drop_part_slots(cache, slots, [&](VisualCurvePart part) {
+    if (update != nullptr) update->removed.push_back(std::move(part));
+  });
+}
+
 void order_visual_parts(VisualCurvePartCache* cache) {
   if (cache == nullptr || cache->ordered) {
     return;
@@ -2461,23 +2565,15 @@ void replace_affected_visual_parts(VisualCurvePartCache* cache,
   if (update != nullptr) {
     update->added.insert(update->added.end(), rebuilt.parts.begin(), rebuilt.parts.end());
   }
-  // In place, so an edit does not move every part in the world into a second
-  // list: what goes is handed to the viewer and to what puts the edit back.
-  std::size_t write = 0;
-  for (std::size_t read = 0; read < cache->parts.size(); ++read) {
-    VisualCurvePart& part = cache->parts[read];
-    if (visual_part_touches(part, changed_spans, affected_nodes)) {
-      if (taken != nullptr) taken->parts.push_back(part);
-      if (update != nullptr) update->removed.push_back(std::move(part));
-      continue;
-    }
-    if (write != read) cache->parts[write] = std::move(part);
-    write += 1;
-  }
-  cache->parts.resize(write);
+  // What the edit redrew is looked up, so a click does not read every part that
+  // stands: what goes is handed to the viewer and to what puts the edit back.
+  drop_part_slots(cache, part_slots_for(cache, changed_spans, affected_nodes),
+                  [&](VisualCurvePart part) {
+                    if (taken != nullptr) taken->parts.push_back(part);
+                    if (update != nullptr) update->removed.push_back(std::move(part));
+                  });
   if (!rebuilt.parts.empty()) {
-    cache->parts.insert(cache->parts.end(), std::make_move_iterator(rebuilt.parts.begin()),
-                        std::make_move_iterator(rebuilt.parts.end()));
+    for (VisualCurvePart& part : rebuilt.parts) append_visual_part(cache, std::move(part));
     cache->ordered = false;
   }
   std::size_t diagnostic_write = 0;

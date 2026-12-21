@@ -13,7 +13,7 @@ namespace city::wire::generation::backbone {
 // Copies out only the share belonging to the named spans and nodes, so a caller
 // keeping what it overwrites does not copy the whole world.
 [[nodiscard]] VisualCurvePartCache visual_parts_share(
-    const VisualCurvePartCache& cache, const std::unordered_set<ObjectId>& changed_spans,
+    VisualCurvePartCache* cache, const std::unordered_set<ObjectId>& changed_spans,
     const std::unordered_set<ObjectId>& affected_nodes);
 
 // The share of a cache that belongs to the named spans and nodes, in part order.
@@ -23,6 +23,11 @@ namespace city::wire::generation::backbone {
 
 // Puts the parts in reading order if an edit has appended what it drew.
 void order_visual_parts(VisualCurvePartCache* cache);
+
+// Drops what one span drew, found through the index rather than by reading
+// every part in the world.
+void drop_span_visual_parts(VisualCurvePartCache* cache, ObjectId span_id,
+                            VisualPartUpdate* update);
 
 // Takes over the named spans' and nodes' share from a run that rebuilt only
 // those, and leaves every other part in the cache standing.

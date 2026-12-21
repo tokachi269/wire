@@ -60,6 +60,7 @@ export interface ViewerSnapshot {
   poles: PoleInfo[];
   supportNodes: SupportNodeInfo[];
   backboneEdges: BackboneEdgeInfo[];
+  sceneRevision: number;
   error: string;
   lastCommitFailure: CommitFailure | null;
   lastDrawActionResult: DrawActionResult | null;
@@ -140,6 +141,7 @@ export function createViewerSnapshot(): ViewerSnapshot {
     parts: [],
     models: [],
     poles: [],
+    sceneRevision: 0,
     supportNodes: [],
     backboneEdges: [],
     error: "",

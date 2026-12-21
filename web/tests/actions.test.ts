@@ -337,7 +337,8 @@ describe("viewer actions", () => {
       models: [],
       poles: [],
       supportNodes: [],
-      backboneEdges: []
+      backboneEdges: [],
+      sceneRevision: 0
     };
     const bridge = {
       bundleTemplates: () => [
@@ -610,7 +611,8 @@ function actionBridge(overrides: BridgeOverrides = {}): WireBridge {
     models: [],
     poles: [],
     supportNodes: [],
-    backboneEdges: []
+    backboneEdges: [],
+    sceneRevision: 0
   };
   const bridge = {
     spanById: (spanId: string) => ({
@@ -1131,7 +1133,7 @@ describe("viewport tool routing", () => {
       backboneBundleVariationForBundle: () => ({ ...descriptor, rules: appliedRules }),
       backboneBundleVariation: () => ({ ...descriptor, rules: appliedRules }),
       scene: () => ({
-        parts: [], models: [], poles: [], supportNodes: [], backboneEdges: []
+        parts: [], models: [], poles: [], supportNodes: [], backboneEdges: [], sceneRevision: 0
       }),
       applyBackboneBundleVariation
     }), store);
@@ -2984,7 +2986,8 @@ describe("P1 action contracts", () => {
         ports: [],
         spans: [],
         supportNodes: [],
-        backboneEdges: []
+        backboneEdges: [],
+        sceneRevision: 0
       }),
       applyPoleTilt: tilt,
       resetSpanReferenceLengths: reset,
@@ -3149,7 +3152,8 @@ describe("P1 action contracts", () => {
           ports: [],
           spans: [],
           supportNodes: [],
-          backboneEdges: []
+          backboneEdges: [],
+          sceneRevision: 0
         })
       }), store);
       actions.initialize();
@@ -3201,7 +3205,8 @@ describe("P1 action contracts", () => {
         ports: [],
         spans: [],
         supportNodes: [],
-        backboneEdges: []
+        backboneEdges: [],
+        sceneRevision: 0
       })
     }), store);
     actions.initialize();

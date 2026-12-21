@@ -783,4 +783,31 @@ describe("scene model reuse", () => {
     });
     patternSpy.mockRestore();
   });
+
+  it("says the scene changed when wires are redrawn and the poles stand still", async () => {
+    const bridge = await WireBridge.create();
+    const generated = bridge.generate(
+      new Float64Array([0, 0, 0, 12, 0, 0]),
+      defaultHvPlacement(),
+      0,
+      1,
+      0,
+      0,
+      []
+    );
+    expect(generated.ok, generated.error).toBe(true);
+
+    const before = bridge.scene();
+    const settings = bridge.geometrySettings();
+    const applied = bridge.updateGeometrySettings({
+      ...settings,
+      curveSamples: settings.curveSamples + 6
+    });
+    expect(applied.ok, applied.error).toBe(true);
+    const after = bridge.scene();
+
+    expect(after.parts).toBe(before.parts);
+    expect(after.poles).toBe(before.poles);
+    expect(after.sceneRevision).not.toBe(before.sceneRevision);
+  });
 });

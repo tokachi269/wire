@@ -426,6 +426,7 @@ export class WireScene {
   private guideSignature = "";
   private roadContentSignature = "";
   private roadOverlaySignature = "";
+  private contentRevision = -1;
   private contentParts: ViewerSnapshot["parts"] | null = null;
   private contentModels: ViewerSnapshot["models"] | null = null;
   private contentPoles: ViewerSnapshot["poles"] | null = null;
@@ -1131,10 +1132,14 @@ export class WireScene {
   }
 
   private wireContentSourcesChanged(snapshot: ViewerSnapshot): boolean {
-    const changed = this.contentParts !== snapshot.parts ||
+    // The part and model lists are written in place, so what the core redrew
+    // shows in the revision rather than in a new list.
+    const changed = this.contentRevision !== snapshot.sceneRevision ||
+      this.contentParts !== snapshot.parts ||
       this.contentModels !== snapshot.models ||
       this.contentPoles !== snapshot.poles ||
       this.contentSolidSupportRender !== snapshot.solidSupportRender;
+    this.contentRevision = snapshot.sceneRevision;
     this.contentParts = snapshot.parts;
     this.contentModels = snapshot.models;
     this.contentPoles = snapshot.poles;

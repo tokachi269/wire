@@ -61,6 +61,7 @@ export interface SceneData {
   poles: PoleInfo[];
   supportNodes: SupportNodeInfo[];
   backboneEdges: BackboneEdgeInfo[];
+  sceneRevision: number;
   lastGenerationTiming?: GenerationTiming | null;
 }
 
@@ -482,7 +483,7 @@ export class WireBridge {
 
   // An edit leaves most of the world alone, and the lists it did not touch are
   // handed back as they were, so the viewer can tell at a glance.
-  private readonly decodedLists = new Map<string, { key: string; value: unknown }>();
+  private readonly decodedLists = new Map<string, { key: string; text: string; value: unknown }>();
 
   private decodedList<T>(name: string, list: PackedList, decode: (list: PackedList) => T[]): T[] {
     let hash = 2166136261;
@@ -491,11 +492,13 @@ export class WireBridge {
     }
     const key = `${list.count}:${list.text.length}:${hash >>> 0}`;
     const held = this.decodedLists.get(name);
-    if (held !== undefined && held.key === key) {
+    // The ids a list names live in its text, so two different worlds can agree
+    // on every number it carries.
+    if (held !== undefined && held.key === key && held.text === list.text) {
       return held.value as T[];
     }
     const value = decode(list);
-    this.decodedLists.set(name, { key, value });
+    this.decodedLists.set(name, { key, text: list.text, value });
     return value;
   }
 
@@ -579,8 +582,17 @@ export class WireBridge {
     this.sceneModelKeyBySlot.length = last;
   }
 
+  // The scene lists are kept across edits and written in place, so their
+  // identity cannot say whether the viewer has to draw again.
+  private sceneRevision = 0;
+
   scene(): SceneData {
     const visual = this.state.visualSceneUpdate();
+    if (visual.whole || visual.wholeModels !== false || visual.partCount > 0 ||
+        (visual.removedCount ?? 0) > 0 || (visual.removedModelCount ?? 0) > 0 ||
+        visual.standaloneModelCount > 0) {
+      this.sceneRevision += 1;
+    }
     const parts = decodeVisualParts(visual);
     const decodedModels = decodeVisualModels(visual);
     // The WASM view is one scene-owned scratch buffer. Copy it before any
@@ -653,6 +665,7 @@ export class WireBridge {
       poles,
       supportNodes,
       backboneEdges,
+      sceneRevision: this.sceneRevision,
       lastGenerationTiming
     };
   }

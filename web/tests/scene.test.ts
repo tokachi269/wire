@@ -810,4 +810,96 @@ describe("scene model reuse", () => {
     expect(after.poles).toBe(before.poles);
     expect(after.sceneRevision).not.toBe(before.sceneRevision);
   });
+
+  it("redraws a reused pole when the support render option is toggled", () => {
+    const pole: PoleInfo = {
+      id: "pole-9",
+      poleTypeId: 1,
+      height: 9,
+      positionX: 0,
+      positionY: 0,
+      positionZ: 0,
+      rotationX: 0,
+      rotationY: 0,
+      rotationZ: 0,
+      scaleX: 1,
+      scaleY: 1,
+      scaleZ: 1
+    };
+    const scene = Object.create(WireScene.prototype) as any;
+    scene.content = new THREE.Group();
+    scene.partMeshes = new Map();
+    scene.modelObjects = new Map();
+    scene.modelBatches = new Map();
+    scene.pendingModelKeys = new Set();
+    scene.poleMeshes = new Map();
+    const snapshot = createViewerSnapshot();
+    snapshot.poles = [pole];
+    snapshot.solidSupportRender = true;
+
+    expect(scene.syncContent(snapshot)).toBe(true);
+    const solid = scene.poleMeshes.get("pole-9").object as THREE.Mesh;
+    expect((solid.material as THREE.MeshStandardMaterial).wireframe).toBe(false);
+
+    // The same pole object comes back: only the option changed.
+    snapshot.solidSupportRender = false;
+    expect(scene.syncContent(snapshot)).toBe(true);
+    const wire = scene.poleMeshes.get("pole-9").object as THREE.Mesh;
+    expect((wire.material as THREE.MeshStandardMaterial).wireframe).toBe(true);
+  });
+
+  it("clears the old batch when an instance moves to another model", () => {
+    const asset = (kind: string, modelKey: string) => {
+      const source = new THREE.Group();
+      source.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()));
+      (modelAssetCache as any).loaded.set(kind, {
+        kind,
+        modelKey,
+        source,
+        bounds: new THREE.Box3(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5)),
+        size: new THREE.Vector3(1, 1, 1),
+        mountAnchor: new THREE.Vector3(),
+        descriptorVersion: 1,
+        adapter: { modelKey, url: "test", mountRule: "center" }
+      });
+    };
+    asset("poleBody", "pole_body");
+    asset("strainBead", "strain_bead");
+
+    const scene = Object.create(WireScene.prototype) as any;
+    scene.content = new THREE.Group();
+    scene.partMeshes = new Map();
+    scene.modelObjects = new Map();
+    scene.modelBatches = new Map();
+    scene.pendingModelKeys = new Set();
+    scene.poleMeshes = new Map();
+    const model = (stableKey: string, modelKey: string, x: number) => ({
+      stableKey,
+      modelKey,
+      contentVersion: "1",
+      positionX: x,
+      positionY: 0,
+      positionZ: 0,
+      rotationX: 0,
+      rotationY: 0,
+      rotationZ: 0,
+      scaleX: 1,
+      scaleY: 1,
+      scaleZ: 1
+    });
+    const snapshot = createViewerSnapshot();
+    snapshot.models = [model("fit:1", "pole_body", 1), model("fit:2", "pole_body", 2)];
+    expect(scene.syncContent(snapshot)).toBe(true);
+    expect(scene.modelBatches.get("pole_body")!.used).toBe(2);
+
+    // The same fitting now draws another model: its old slot has to go.
+    snapshot.models = [model("fit:1", "strain_bead", 1), model("fit:2", "pole_body", 2)];
+    expect(scene.syncContent(snapshot)).toBe(true);
+    expect(scene.modelBatches.get("pole_body")!.slots.has("fit:1")).toBe(false);
+    expect(scene.modelBatches.get("pole_body")!.slots.has("fit:2")).toBe(true);
+    expect(scene.modelBatches.get("strain_bead")!.slots.has("fit:1")).toBe(true);
+
+    (modelAssetCache as any).loaded.delete("poleBody");
+    (modelAssetCache as any).loaded.delete("strainBead");
+  });
 });

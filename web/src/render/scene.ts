@@ -427,6 +427,7 @@ export class WireScene {
   private roadContentSignature = "";
   private roadOverlaySignature = "";
   private contentRevision = -1;
+  private poleSupportRender: boolean | null = null;
   private contentParts: ViewerSnapshot["parts"] | null = null;
   private contentModels: ViewerSnapshot["models"] | null = null;
   private contentPoles: ViewerSnapshot["poles"] | null = null;
@@ -1558,6 +1559,9 @@ export class WireScene {
         continue;
       }
       if (previous !== undefined) {
+        // The instance is leaving the model it was drawn from, so that model's
+        // batch has to be written again without it.
+        touchedModelKeys.add(previous.modelKey);
         this.modelObjects.delete(model.stableKey);
       }
       this.modelObjects.set(model.stableKey, {
@@ -1600,13 +1604,17 @@ export class WireScene {
     }
 
     const nextPoleKeys = new Set<string>();
+    // An untouched pole is reused by identity, which says nothing about how it
+    // is drawn, so the option is answered for the pass rather than per pole.
+    const poleRenderChanged = this.poleSupportRender !== snapshot.solidSupportRender;
+    this.poleSupportRender = snapshot.solidSupportRender;
     for (const pole of snapshot.poles) {
       if (modeledPoleIds.has(pole.id)) continue;
       const key = pole.id;
       nextPoleKeys.add(key);
       const previousPole = this.poleMeshes.get(key);
       // An untouched pole arrives as the object it was drawn from.
-      if (previousPole?.drawn === pole) continue;
+      if (previousPole?.drawn === pole && !poleRenderChanged) continue;
       const version = [
         pole.poleTypeId,
         pole.positionX,

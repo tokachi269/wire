@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "city/wire/edit_pages.hpp"
 #include "city/wire/entities.hpp"
 #include "city/wire/id.hpp"
 #include "city/wire/workflow_types.hpp"
@@ -30,9 +31,9 @@ struct SpanSupportOverride {
 };
 
 struct OverrideState {
-  std::unordered_map<ObjectId, PoleOrientationOverride> pole_orientation_by_pole{};
-  std::unordered_map<ObjectId, SpanEndpointOverride> span_endpoint_by_span{};
-  std::unordered_map<ObjectId, SpanSupportOverride> span_support_by_span{};
+  EditMap<ObjectId, PoleOrientationOverride> pole_orientation_by_pole{};
+  EditMap<ObjectId, SpanEndpointOverride> span_endpoint_by_span{};
+  EditMap<ObjectId, SpanSupportOverride> span_support_by_span{};
 };
 
 struct PortResolutionHints {

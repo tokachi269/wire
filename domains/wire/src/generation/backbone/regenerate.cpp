@@ -654,6 +654,9 @@ EditResult<bool> CoreState::regenerate_backbone_edge_bundles(BundleTemplateId bu
 EditResult<ObjectId> CoreState::AddBackboneBundleInstance(
     ObjectId anchor_bundle_id, std::uint64_t placement_key,
     double height_m, double lateral_m, double spacing_m) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.AddBackboneBundleInstance(anchor_bundle_id, placement_key, height_m, lateral_m, spacing_m); });
+  }
   EditResult<ObjectId> result{};
   auto reject = [&](std::string error) {
     result.error = std::move(error);
@@ -1080,6 +1083,9 @@ EditResult<ObjectId> CoreState::AddBackboneBundleInstance(
 
 EditResult<bool> CoreState::ReconcileBackboneBundleInstances(
     const BackboneBundleReconcileInput& input) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.ReconcileBackboneBundleInstances(input); });
+  }
   EditResult<bool> result{};
   auto reject = [&](std::string error) {
     result.error = std::move(error);
@@ -1311,6 +1317,9 @@ EditResult<bool> CoreState::ReconcileBackboneBundleInstances(
 }
 
 EditResult<bool> CoreState::RetireBackboneBundle(ObjectId bundle_id) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.RetireBackboneBundle(bundle_id); });
+  }
   EditResult<bool> result{};
   auto reject = [&](std::string error) {
     result.error = std::move(error);

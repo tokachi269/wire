@@ -1,4 +1,5 @@
 #pragma once
+#include "city/wire/edit_pages.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -373,7 +374,7 @@ struct SupportGroupCache {
 };
 
 struct SpanLayoutCache {
-  std::unordered_map<ObjectId, SpanLayoutCacheRecord> records_by_span{};
+  EditMap<ObjectId, SpanLayoutCacheRecord> records_by_span{};
   SupportGroupCache support_groups{};
 
   [[nodiscard]] SpanLayoutRulesView rules_view(ObjectId span_id) const {

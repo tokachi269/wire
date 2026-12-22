@@ -1131,6 +1131,57 @@ describe("wire wasm smoke", () => {
     target.delete();
   });
 
+  it("undoes and redoes one wire edit at a time across settings, tilt and placement", () => {
+    const wire = createState();
+    try {
+      const place = (y: number) => wire.generate(
+        new Float64Array([0, y, 0, 30, y, 0, 60, y, 0]), [101], 0, 1, [0], 0, 0, []
+      );
+      const first = place(0);
+      expect(first.ok, first.error).toBe(true);
+      const versions = [savedBytes(wire)];
+      wire.visualSceneUpdate();
+      expect(place(50).ok).toBe(true);
+      versions.push(savedBytes(wire));
+      const second = wire.visualSceneUpdate();
+      expect(second.whole).toBe(false);
+      expect(second.partCount).toBeGreaterThan(0);
+      expect(wire.undoLastEdit().ok).toBe(true);
+      const inverse = wire.visualSceneUpdate();
+      expect(inverse.whole).toBe(false);
+      expect(inverse.removedCount).toBe(second.partCount);
+      expect(wire.poleCount()).toBe(3);
+      expect(wire.redoLastEdit().ok).toBe(true);
+      expect(wire.visualSceneUpdate().partCount).toBe(second.partCount);
+      expect(wire.poleCount()).toBe(6);
+      expect(wire.applyPoleTilt([first.generatedPoleIds![0]], 1).ok).toBe(true);
+      versions.push(savedBytes(wire));
+      expect(sameBytes(versions[1], versions[2])).toBe(false);
+      expect(wire.updateLayoutSettings({ ...wire.layoutSettings(), cornerThresholdDeg: 55 }).ok).toBe(true);
+      versions.push(savedBytes(wire));
+      for (const expected of versions.slice(0, -1).reverse()) {
+        expect(wire.undoLastEdit().ok).toBe(true);
+        expect(sameBytes(savedBytes(wire), expected)).toBe(true);
+      }
+      expect(wire.layoutSettings().cornerThresholdDeg).toBe(70);
+      wire.beginPreviewEdit();
+      expect(wire.updateLayoutSettings({ ...wire.layoutSettings(), cornerThresholdDeg: 45 }).ok).toBe(true);
+      wire.cancelPreviewEdit();
+      expect(wire.applyPoleTilt(["99999999"], 1).ok).toBe(false);
+      for (const expected of versions.slice(1)) {
+        expect(wire.redoLastEdit().ok).toBe(true);
+        expect(sameBytes(savedBytes(wire), expected)).toBe(true);
+      }
+      expect(wire.undoLastEdit().ok).toBe(true);
+      expect(wire.updateLayoutSettings({ ...wire.layoutSettings(), cornerThresholdDeg: 51 }).ok).toBe(true);
+      expect(wire.redoLastEdit().ok).toBe(false);
+      expect(wire.loadStateBytes(versions[0]).ok).toBe(true);
+      expect(wire.undoDepth()).toBe(0);
+    } finally {
+      wire.delete();
+    }
+  });
+
   it("resolves default Bundle placement through Core", () => {
     const placement = state.resolveDefaultBundlePlacement(101, 1, 3);
     expect(placement.ok, placement.error).toBe(true);

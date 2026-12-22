@@ -223,7 +223,14 @@
         target instanceof HTMLSelectElement ||
         target instanceof HTMLTextAreaElement ||
         target?.isContentEditable;
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && !editing) {
+      const key = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && !editing && snapshot.activeTool === "wire" &&
+          (key === "y" || (event.shiftKey && key === "z"))) {
+        event.preventDefault();
+        actions.redoWireEdit();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && key === "z" && !editing) {
         event.preventDefault();
         actions.undoActiveTool();
         return;

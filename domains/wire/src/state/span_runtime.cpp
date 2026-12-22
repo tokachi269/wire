@@ -1,3 +1,4 @@
+#include "city/wire/visual_delta.hpp"
 #include "city/wire/core_state.hpp"
 #include "city/wire/core_view.hpp"
 #include "../generation/backbone/curve_parts.hpp"
@@ -75,39 +76,29 @@ const SpanRuntimeState* CoreState::find_span_runtime_state(ObjectId span_id) con
 }
 
 void CoreState::remove_span_from_indexes(const Span& span) {
-  record_index(&ConnectionIndex::spans_by_port, span.port_a_id);
-  record_index(&ConnectionIndex::spans_by_port, span.port_b_id);
   index_remove(runtime_.connection_index.spans_by_port, span.port_a_id, span.id);
   index_remove(runtime_.connection_index.spans_by_port, span.port_b_id, span.id);
   if (span.anchor_a_id != kInvalidObjectId) {
-    record_index(&ConnectionIndex::spans_by_anchor, span.anchor_a_id);
     index_remove(runtime_.connection_index.spans_by_anchor, span.anchor_a_id, span.id);
   }
   if (span.anchor_b_id != kInvalidObjectId) {
-    record_index(&ConnectionIndex::spans_by_anchor, span.anchor_b_id);
     index_remove(runtime_.connection_index.spans_by_anchor, span.anchor_b_id, span.id);
   }
   if (span.bundle_id != kInvalidObjectId) {
-    record_index(&RelationIndex::spans_by_bundle, span.bundle_id);
     index_remove(runtime_.relation_index.spans_by_bundle, span.bundle_id, span.id);
   }
 }
 
 void CoreState::add_span_to_index(const Span& span) {
-  record_index(&ConnectionIndex::spans_by_port, span.port_a_id);
-  record_index(&ConnectionIndex::spans_by_port, span.port_b_id);
   index_add(runtime_.connection_index.spans_by_port, span.port_a_id, span.id);
   index_add(runtime_.connection_index.spans_by_port, span.port_b_id, span.id);
   if (span.anchor_a_id != kInvalidObjectId) {
-    record_index(&ConnectionIndex::spans_by_anchor, span.anchor_a_id);
     index_add(runtime_.connection_index.spans_by_anchor, span.anchor_a_id, span.id);
   }
   if (span.anchor_b_id != kInvalidObjectId) {
-    record_index(&ConnectionIndex::spans_by_anchor, span.anchor_b_id);
     index_add(runtime_.connection_index.spans_by_anchor, span.anchor_b_id, span.id);
   }
   if (span.bundle_id != kInvalidObjectId) {
-    record_index(&RelationIndex::spans_by_bundle, span.bundle_id);
     index_add(runtime_.relation_index.spans_by_bundle, span.bundle_id, span.id);
   }
 }
@@ -412,265 +403,17 @@ EditResult<UpdatePlan> CoreState::complete_update_plan(UpdatePlan plan) const {
   return out;
 }
 
-CoreState CoreState::lend_derived_state() {
-  const auto started = std::chrono::steady_clock::now();
-  CoreState trial;
-  if (rehearsing_) {
-    // A rehearsal already works on its own copy of the world and is thrown away
-    // whole, so the edit inside it borrows that copy instead of copying again.
-    trial.identity_ = std::move(identity_);
-    trial.authoritative_ = std::move(authoritative_);
-    trial.session_ = std::move(session_);
-    trial.debug_ = std::move(debug_);
-    trial.runtime_.span_runtime_states = std::move(runtime_.span_runtime_states);
-    trial.borrowed_world_ = true;
-  } else {
-    trial.identity_ = identity_;
-    trial.authoritative_ = authoritative_;
-    trial.session_ = session_;
-    trial.debug_ = debug_;
-    trial.runtime_.span_runtime_states = runtime_.span_runtime_states;
-  }
-  trial.runtime_.connection_index = std::move(runtime_.connection_index);
-  trial.runtime_.relation_index = std::move(runtime_.relation_index);
-  trial.runtime_.backbone_index = std::move(runtime_.backbone_index);
-  trial.runtime_.cache_state = std::move(runtime_.cache_state);
-  trial.runtime_.visual_part_update = std::move(runtime_.visual_part_update);
-  // A rehearsal's record of what to put back follows what it covers.
-  trial.rehearsing_ = rehearsing_;
-  trial.cache_rollback_ = std::move(cache_rollback_);
-  cache_rollback_.reset();
-  trial.index_rollback_ = std::move(index_rollback_);
-  index_rollback_.reset();
-  // This is the only copy of the world an edit makes, so its cost is left where
-  // the generation timing can report it.
-  trial.debug_.last_generation_timing.state_copy_ms =
-      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-  return trial;
-}
-
-void CoreState::take_derived_state_back(CoreState& trial, bool trial_drew_an_edit) {
-  if (trial.borrowed_world_) {
-    // The trial worked this state's own world: what it wrote stands here, and a
-    // rehearsal being thrown away whole is what undoes it.
-    identity_ = std::move(trial.identity_);
-    authoritative_ = std::move(trial.authoritative_);
-    session_ = std::move(trial.session_);
-    debug_ = std::move(trial.debug_);
-    runtime_.span_runtime_states = std::move(trial.runtime_.span_runtime_states);
-    trial.borrowed_world_ = false;
-  }
-  runtime_.cache_state = std::move(trial.runtime_.cache_state);
-  runtime_.visual_part_update = std::move(trial.runtime_.visual_part_update);
-  cache_rollback_ = std::move(trial.cache_rollback_);
-  trial.cache_rollback_.reset();
-  if (rehearsing_) begin_cache_rollback();
-  if (trial_drew_an_edit) {
-    // The trial drew an edit this state never took, so its derived outputs are
-    // read again from what it kept.
-    rebuild_indexes();
-    rebuild_from_authoritative();
-    return;
-  }
-  // The trial worked the world it was lent, so the indexes follow what it tried
-  // rather than what stands here: either it kept what it overwrote, or they are
-  // read back out of this state.
-  if (trial.undo_index_rollback()) {
-    runtime_.connection_index = std::move(trial.runtime_.connection_index);
-    runtime_.relation_index = std::move(trial.runtime_.relation_index);
-    runtime_.backbone_index = std::move(trial.runtime_.backbone_index);
-    if (rehearsing_) begin_index_rollback();
-    return;
-  }
-  rebuild_indexes();
-  if (rehearsing_) begin_index_rollback();
-}
-
-CoreStateRehearsal::CoreStateRehearsal(CoreState& owner)
-    : owner_(owner), trial_(owner.lend_derived_state()) {
-  trial_.rehearsing_ = true;
-  trial_.begin_cache_rollback();
-  trial_.begin_index_rollback();
-}
-
-CoreStateRehearsal::~CoreStateRehearsal() noexcept {
-  trial_.undo_cache_rollback();
-  owner_.take_derived_state_back(trial_, false);
-}
-
 void CoreState::publish_trial_state(CoreState& trial) {
-  cache_rollback_ = std::move(trial.cache_rollback_);
-  trial.cache_rollback_.reset();
-  index_rollback_ = std::move(trial.index_rollback_);
-  trial.index_rollback_.reset();
-  identity_ = std::move(trial.identity_);
-  authoritative_ = std::move(trial.authoritative_);
-  runtime_ = std::move(trial.runtime_);
+  static_cast<EditVersion&>(*this) = std::move(trial);
   session_ = std::move(trial.session_);
   debug_ = std::move(trial.debug_);
 }
 
-void CoreState::begin_index_rollback() {
-  if (index_rollback_.has_value()) {
-    return;
-  }
-  index_rollback_.emplace();
-}
-
-bool CoreState::undo_index_rollback() {
-  if (!index_rollback_.has_value()) {
-    return false;
-  }
-  IndexRollback record = std::move(*index_rollback_);
-  index_rollback_.reset();
-  if (record.broken) {
-    return false;
-  }
-  for (auto step = record.steps.rbegin(); step != record.steps.rend(); ++step) {
-    (*step)(runtime_.relation_index, runtime_.connection_index, runtime_.backbone_index);
-  }
-  return true;
-}
-
-void CoreState::begin_cache_rollback() {
-  // A rehearsal starts the record before the edit does, and what it already
-  // keeps is what the whole run has to put back.
-  if (cache_rollback_.has_value()) return;
-  cache_rollback_.emplace();
-  cache_rollback_->found_update = runtime_.visual_part_update;
-}
-
-void CoreState::record_span_caches(ObjectId span_id) {
-  if (!cache_rollback_.has_value() || span_id == kInvalidObjectId) {
-    return;
-  }
-  // Only the first touch is kept: that is the value the edit found.
-  if (cache_rollback_->spans.contains(span_id)) {
-    return;
-  }
-  const CacheState& caches = runtime_.cache_state;
-  CacheRollback::SpanEntries entries{};
-  if (const auto it = caches.span_layout_cache.records_by_span.find(span_id);
-      it != caches.span_layout_cache.records_by_span.end()) {
-    entries.layout = it->second;
-  }
-  if (const auto it = caches.curve_cache.by_span.find(span_id);
-      it != caches.curve_cache.by_span.end()) {
-    entries.curve = it->second;
-  }
-  if (const auto it = caches.bounds_cache.by_span.find(span_id);
-      it != caches.bounds_cache.by_span.end()) {
-    entries.bounds = it->second;
-  }
-  if (const auto it = caches.visual_cache.by_span.find(span_id);
-      it != caches.visual_cache.by_span.end()) {
-    entries.visual = it->second;
-  }
-  if (const auto it = caches.render_cache.by_span.find(span_id);
-      it != caches.render_cache.by_span.end()) {
-    entries.render = it->second;
-  }
-  cache_rollback_->spans.emplace(span_id, std::move(entries));
-}
-
-void CoreState::record_support_groups() {
-  if (!cache_rollback_.has_value() || cache_rollback_->support_groups.has_value()) {
-    return;
-  }
-  cache_rollback_->support_groups = runtime_.cache_state.span_layout_cache.support_groups;
-}
-
-void CoreState::record_visual_parts(const std::unordered_set<ObjectId>& changed_spans,
-                                    const std::unordered_set<ObjectId>& affected_nodes) {
-  if (!cache_rollback_.has_value()) {
-    return;
-  }
-  CacheRollback::VisualPartStep step{};
-  step.changed_spans = changed_spans;
-  step.affected_nodes = affected_nodes;
-  if (changed_spans.empty() && affected_nodes.empty()) {
-    // The caller replaces the whole cache, so take what is there.
-    step.share = std::move(runtime_.cache_state.visual_curve_part_cache);
-    runtime_.cache_state.visual_curve_part_cache = {};
-  } else {
-    step.share = generation::backbone::visual_parts_share(
-        &runtime_.cache_state.visual_curve_part_cache, changed_spans, affected_nodes);
-  }
-  cache_rollback_->visual_parts.push_back(std::move(step));
-}
-
-void CoreState::record_model_instances(const std::unordered_set<ObjectId>& pole_ids) {
-  if (!cache_rollback_.has_value()) {
-    return;
-  }
-  CacheRollback::ModelStep step{};
-  step.pole_ids = pole_ids;
-  VisualModelInstanceCache& held = runtime_.cache_state.visual_model_instance_cache;
-  if (pole_ids.empty()) {
-    step.share = std::move(held);
-    held = {};
-  } else {
-    step.share.instances = held.copy_poles(pole_ids);
-    for (ObjectId pole_id : pole_ids) {
-      if (const auto it = held.pole_decorations.find(pole_id); it != held.pole_decorations.end()) {
-        step.share.pole_decorations.emplace(pole_id, it->second);
-      }
-    }
-  }
-  cache_rollback_->models.push_back(std::move(step));
-}
-
-void CoreState::undo_cache_rollback() {
-  if (!cache_rollback_.has_value()) {
-    return;
-  }
-  CacheRollback record = std::move(*cache_rollback_);
-  cache_rollback_.reset();
-  CacheState& caches = runtime_.cache_state;
-  runtime_.visual_part_update = std::move(record.found_update);
-  for (auto step = record.models.rbegin(); step != record.models.rend(); ++step) {
-    if (step->pole_ids.empty()) {
-      caches.visual_model_instance_cache = std::move(step->share);
-      continue;
-    }
-    caches.visual_model_instance_cache.replace_poles(step->pole_ids, std::move(step->share));
-  }
-  for (auto step = record.visual_parts.rbegin(); step != record.visual_parts.rend(); ++step) {
-    if (step->changed_spans.empty() && step->affected_nodes.empty()) {
-      caches.visual_curve_part_cache = std::move(step->share);
-      continue;
-    }
-    generation::backbone::replace_affected_visual_parts(&caches.visual_curve_part_cache,
-                                                        step->changed_spans,
-                                                        step->affected_nodes,
-                                                        std::move(step->share));
-  }
-  if (record.support_groups.has_value()) {
-    caches.span_layout_cache.support_groups = std::move(*record.support_groups);
-  }
-  for (auto& [span_id, entries] : record.spans) {
-    const auto put_back = [&](auto& by_span, auto& saved) {
-      if (saved.has_value()) {
-        by_span[span_id] = std::move(*saved);
-      } else {
-        by_span.erase(span_id);
-      }
-    };
-    put_back(caches.span_layout_cache.records_by_span, entries.layout);
-    put_back(caches.curve_cache.by_span, entries.curve);
-    put_back(caches.bounds_cache.by_span, entries.bounds);
-    put_back(caches.visual_cache.by_span, entries.visual);
-    put_back(caches.render_cache.by_span, entries.render);
-  }
-}
-
 void CoreState::cache_span_layout(SpanLayoutEntry layout) {
-  record_span_caches(layout.span_id);
   runtime_.cache_state.span_layout_cache.store_layout(std::move(layout));
 }
 
 void CoreState::cache_span_curve(ObjectId span_id, DetailCurve detail) {
-  record_span_caches(span_id);
   if (span_id == kInvalidObjectId || detail.sample_points.size() < 2) {
     return;
   }
@@ -683,7 +426,6 @@ void CoreState::cache_span_curve(ObjectId span_id, DetailCurve detail) {
 }
 
 void CoreState::cache_span_bounds(ObjectId span_id, BoundsCacheEntry bounds) {
-  record_span_caches(span_id);
   if (span_id == kInvalidObjectId) {
     return;
   }
@@ -693,7 +435,6 @@ void CoreState::cache_span_bounds(ObjectId span_id, BoundsCacheEntry bounds) {
 }
 
 void CoreState::cache_span_visual(ObjectId span_id, SpanVisualCacheEntry visual) {
-  record_span_caches(span_id);
   if (span_id == kInvalidObjectId) {
     return;
   }
@@ -703,7 +444,6 @@ void CoreState::cache_span_visual(ObjectId span_id, SpanVisualCacheEntry visual)
 }
 
 void CoreState::cache_span_render(ObjectId span_id, SpanRenderCacheEntry render) {
-  record_span_caches(span_id);
   if (span_id == kInvalidObjectId) {
     return;
   }
@@ -713,7 +453,6 @@ void CoreState::cache_span_render(ObjectId span_id, SpanRenderCacheEntry render)
 }
 
 void CoreState::cache_visual_curve_parts(VisualCurvePartCache visual_curves) {
-  record_visual_parts({}, {});
   runtime_.redrawn_spans.clear();
   runtime_.visual_part_update = {};
   runtime_.visual_part_update.whole_cache = true;
@@ -722,7 +461,6 @@ void CoreState::cache_visual_curve_parts(VisualCurvePartCache visual_curves) {
 }
 
 void CoreState::cache_visual_model_instances(VisualModelInstanceCache model_instances) {
-  record_model_instances({});
   runtime_.visual_part_update.whole_models = true;
   runtime_.cache_state.visual_model_instance_cache = std::move(model_instances);
 }
@@ -731,19 +469,9 @@ void CoreState::merge_visual_curve_parts(const std::unordered_set<ObjectId>& cha
                                          const std::unordered_set<ObjectId>& affected_nodes,
                                          VisualCurvePartCache parts) {
   runtime_.redrawn_spans.insert(changed_spans.begin(), changed_spans.end());
-  // What the edit replaces is what puts it back, so the world is read once.
-  CacheRollback::VisualPartStep step{};
-  const bool rolling_back = cache_rollback_.has_value();
-  if (rolling_back) {
-    step.changed_spans = changed_spans;
-    step.affected_nodes = affected_nodes;
-  }
   generation::backbone::replace_affected_visual_parts(
       &runtime_.cache_state.visual_curve_part_cache, changed_spans, affected_nodes,
-      std::move(parts), &runtime_.visual_part_update, rolling_back ? &step.share : nullptr);
-  if (rolling_back) {
-    cache_rollback_->visual_parts.push_back(std::move(step));
-  }
+      std::move(parts), &runtime_.visual_part_update);
 }
 
 VisualPartUpdate CoreState::take_visual_part_update() {
@@ -763,17 +491,15 @@ void CoreState::cache_visual_model_instances_for_poles(
   // back, found by pole rather than by reading every fitting in the world.
   VisualModelInstanceCache& held = runtime_.cache_state.visual_model_instance_cache;
   VisualPartUpdate& update = runtime_.visual_part_update;
-  CacheRollback::ModelStep step{};
-  const bool rolling_back = cache_rollback_.has_value();
-  if (rolling_back) step.pole_ids = pole_ids;
+  const auto start = update.models_removed.size();
   for (VisualModelInstance& instance : held.take_poles(pole_ids)) {
-    update.models_removed.push_back(instance.stable_key);
-    if (rolling_back) step.share.instances.push_back(std::move(instance));
+    update.models_removed.push_back(std::move(instance));
   }
+  cancel_intermediate_additions(update.models_added, update.models_removed, start,
+                                [](const VisualModelInstance& item) { return item.stable_key; });
   for (ObjectId pole_id : pole_ids) {
     const auto it = held.pole_decorations.find(pole_id);
     if (it == held.pole_decorations.end()) continue;
-    if (rolling_back) step.share.pole_decorations.emplace(pole_id, it->second);
     held.pole_decorations.erase(it);
   }
   for (const VisualModelInstance& instance : model_instances.instances) {
@@ -786,7 +512,6 @@ void CoreState::cache_visual_model_instances_for_poles(
   for (auto& [pole_id, decoration] : model_instances.pole_decorations) {
     held.pole_decorations[pole_id] = decoration;
   }
-  if (rolling_back) cache_rollback_->models.push_back(std::move(step));
 }
 
 void VisualModelInstanceCache::add(VisualModelInstance instance) {
@@ -871,15 +596,10 @@ void VisualModelInstanceCache::replace_poles(const std::unordered_set<ObjectId>&
 }
 
 void CoreState::cache_span_rules(const SpanLayoutRules& rules) {
-  for (const SpanLayoutRule& rule : rules.spans) {
-    record_span_caches(rule.span_id);
-  }
   runtime_.cache_state.span_layout_cache.store_rules(rules);
 }
 
 void CoreState::remove_span_from_caches(ObjectId span_id) {
-  record_span_caches(span_id);
-  record_visual_parts({span_id}, {});
   runtime_.cache_state.curve_cache.by_span.erase(span_id);
   runtime_.cache_state.bounds_cache.by_span.erase(span_id);
   runtime_.cache_state.span_layout_cache.erase_record(span_id);
@@ -892,7 +612,6 @@ void CoreState::remove_span_from_caches(ObjectId span_id) {
 EditResult<bool> CoreState::merge_cached_span_outputs_from(
     const CoreState& source, ObjectId span_id) {
   EditResult<bool> out{};
-  record_span_caches(span_id);
   const auto layout_it =
       source.runtime_.cache_state.span_layout_cache.records_by_span.find(span_id);
   const auto curve_it =

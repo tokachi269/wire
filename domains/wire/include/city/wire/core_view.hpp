@@ -28,7 +28,7 @@ public:
   [[nodiscard]] const ObjectStore<Span>& spans() const;
   [[nodiscard]] const ObjectStore<Attachment>& attachments() const;
   [[nodiscard]] const SavedBackboneGraph& backbone() const;
-  [[nodiscard]] const std::vector<SavedBackboneBundleVariation>& backbone_bundle_variations() const;
+  [[nodiscard]] const EditRows<SavedBackboneBundleVariation>& backbone_bundle_variations() const;
   [[nodiscard]] const SavedBackboneBundleVariation* backbone_bundle_variation(ObjectId variation_id) const;
   [[nodiscard]] const SavedBackboneBundleVariation* backbone_bundle_variation_for_bundle(
       ObjectId bundle_id) const;
@@ -64,7 +64,7 @@ public:
   [[nodiscard]] const LayoutSettings& layout_settings() const;
   [[nodiscard]] const PathDirectionEvaluationDebug& last_path_direction_debug() const;
   [[nodiscard]] const std::vector<PathDirectionEvaluationDebug>& path_direction_debug_records() const;
-  [[nodiscard]] const std::unordered_map<ObjectId, PoleOrientationDebugRecord>& pole_orientation_debug_records() const;
+  [[nodiscard]] const EditMap<ObjectId, PoleOrientationDebugRecord>& pole_orientation_debug_records() const;
   [[nodiscard]] const std::vector<BackboneEdgeOrientation>& last_generation_edge_orientations() const;
   [[nodiscard]] const GenerationTiming& last_generation_timing() const;
   [[nodiscard]] const CacheState& cache_state() const;

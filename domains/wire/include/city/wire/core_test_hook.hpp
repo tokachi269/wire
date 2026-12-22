@@ -12,7 +12,7 @@ struct CoreStateTestHook {
   static CacheState& cache_state(CoreState& state) { return state.runtime_.cache_state; }
   static RelationIndex& relation_index(CoreState& state) { return state.runtime_.relation_index; }
   static OverrideState& override_state(CoreState& state) { return state.authoritative_.override_state; }
-  static std::vector<SavedBackboneBundleVariation>& backbone_bundle_variations(
+  static EditRows<SavedBackboneBundleVariation>& backbone_bundle_variations(
       CoreState& state) {
     return state.authoritative_.backbone_bundle_variations;
   }
@@ -28,9 +28,9 @@ struct CoreStateTestHook {
     return state.runtime_.span_runtime_states;
   }
   static ValidationResult validate(CoreState& state) { return state.Validate(); }
-  static void begin_cache_rollback(CoreState& state) { state.begin_cache_rollback(); }
+  static void begin_cache_rollback(CoreState& state) { state.BeginPreview(); }
   static void rebuild_indexes(CoreState& state) { state.rebuild_indexes(); }
-  static void undo_cache_rollback(CoreState& state) { state.undo_cache_rollback(); }
+  static void undo_cache_rollback(CoreState& state) { state.CancelPreview(); }
   static EditResult<bool> bind_backbone_row_continuity(
       CoreState& state, ObjectId node_id, ObjectId edge_bundle_a,
       std::size_t lane_a, ObjectId edge_bundle_b, std::size_t lane_b) {
@@ -51,12 +51,11 @@ struct CoreStateTestHook {
                                           std::size_t lane_index) {
     SavedBackboneGraph& graph = state.authoritative_.backbone;
     const std::size_t before = graph.span_bindings.size();
-    std::erase_if(
-        graph.span_bindings,
+    graph.span_bindings.erase(std::remove_if(graph.span_bindings.begin(), graph.span_bindings.end(),
         [&](const SavedBackboneSpanBinding& binding) {
           return binding.edge_bundle_id == edge_bundle_id &&
                  binding.lane_index == lane_index;
-        });
+        }), graph.span_bindings.end());
     if (graph.span_bindings.size() + 1 != before) {
       return false;
     }
@@ -79,14 +78,13 @@ struct CoreStateTestHook {
                                             std::size_t lane_index) {
     SavedBackboneGraph& graph = state.authoritative_.backbone;
     const std::size_t before = graph.row_continuities.size();
-    std::erase_if(
-        graph.row_continuities,
+    graph.row_continuities.erase(std::remove_if(graph.row_continuities.begin(), graph.row_continuities.end(),
         [&](const SavedBackboneRowContinuity& continuity) {
           return (continuity.a.edge_bundle_id == edge_bundle_id &&
                   continuity.a.lane_index == lane_index) ||
                  (continuity.b.edge_bundle_id == edge_bundle_id &&
                   continuity.b.lane_index == lane_index);
-        });
+        }), graph.row_continuities.end());
     return graph.row_continuities.size() + 1 == before;
   }
   static EditResult<bool> update_backbone_port_binding_frame_exact(

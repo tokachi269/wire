@@ -20,7 +20,7 @@ const ObjectStore<Bundle>& CoreView::bundles() const { return state_.authoritati
 const ObjectStore<Span>& CoreView::spans() const { return state_.authoritative_.edit_state.spans; }
 const ObjectStore<Attachment>& CoreView::attachments() const { return state_.authoritative_.edit_state.attachments; }
 const SavedBackboneGraph& CoreView::backbone() const { return state_.authoritative_.backbone; }
-const std::vector<SavedBackboneBundleVariation>& CoreView::backbone_bundle_variations() const {
+const EditRows<SavedBackboneBundleVariation>& CoreView::backbone_bundle_variations() const {
   return state_.authoritative_.backbone_bundle_variations;
 }
 const SavedBackboneBundleVariation* CoreView::backbone_bundle_variation(ObjectId variation_id) const {
@@ -61,8 +61,8 @@ namespace {
 // row's place, and a lookup that asks for what the graph does not hold, such as
 // a pole id where a node id may stand, must stay as cheap as one that finds it.
 template <typename Item, typename Id>
-const Item* indexed_row(const std::vector<Item>& items,
-                        const std::unordered_map<ObjectId, std::size_t>& positions,
+const Item* indexed_row(const EditRows<Item>& items,
+                        const EditMap<ObjectId, std::size_t>& positions,
                         ObjectId id, Id Item::*field) {
   const auto position = positions.find(id);
   if (position == positions.end() || position->second >= items.size()) return nullptr;
@@ -190,7 +190,7 @@ std::vector<const SavedBackbonePortBinding*> CoreView::backbone_port_bindings_fo
   if (held == state_.runtime_.backbone_index.port_bindings_by_node.end()) {
     return out;
   }
-  const std::vector<SavedBackbonePortBinding>& all = state_.authoritative_.backbone.port_bindings;
+  const auto& all = state_.authoritative_.backbone.port_bindings;
   out.reserve(held->second.size());
   for (const std::size_t position : held->second) {
     if (position < all.size()) out.push_back(&all[position]);
@@ -215,7 +215,7 @@ std::vector<const SavedBackboneRowContinuity*> CoreView::backbone_row_continuiti
   if (held == state_.runtime_.backbone_index.row_continuities_by_node.end()) {
     return out;
   }
-  const std::vector<SavedBackboneRowContinuity>& all = state_.authoritative_.backbone.row_continuities;
+  const auto& all = state_.authoritative_.backbone.row_continuities;
   out.reserve(held->second.size());
   for (const std::size_t position : held->second) {
     if (position < all.size()) out.push_back(&all[position]);
@@ -306,7 +306,7 @@ const PathDirectionEvaluationDebug& CoreView::last_path_direction_debug() const 
 const std::vector<PathDirectionEvaluationDebug>& CoreView::path_direction_debug_records() const {
   return state_.debug_.path_direction_debug_records;
 }
-const std::unordered_map<ObjectId, PoleOrientationDebugRecord>& CoreView::pole_orientation_debug_records() const {
+const EditMap<ObjectId, PoleOrientationDebugRecord>& CoreView::pole_orientation_debug_records() const {
   return state_.debug_.pole_orientation_debug_records;
 }
 const std::vector<BackboneEdgeOrientation>& CoreView::last_generation_edge_orientations() const {

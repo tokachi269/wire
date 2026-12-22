@@ -598,8 +598,9 @@ static_assert(sizeof(SavedBackboneRowContinuityEndpoint) == 16, "field added: up
 static_assert(sizeof(SavedBackboneRowContinuity) == 40, "field added: update archive visitor and full-fat persistence fixture");
 #endif
 
-template <typename T, typename Id, typename Write>
-void write_id_vector(StateWriter& writer, const std::string& prefix, const std::vector<T>& values, Id id, Write write) {
+template <typename Rows, typename Id, typename Write>
+void write_id_vector(StateWriter& writer, const std::string& prefix, const Rows& values, Id id, Write write) {
+  using T = typename Rows::value_type;
   std::vector<const T*> ordered{};
   ordered.reserve(values.size());
   for (const T& value : values) {
@@ -613,9 +614,10 @@ void write_id_vector(StateWriter& writer, const std::string& prefix, const std::
   }
 }
 
-template <typename T, typename Less, typename Write>
-void write_ordered_vector(StateWriter& writer, const std::string& prefix, const std::vector<T>& values,
+template <typename Rows, typename Less, typename Write>
+void write_ordered_vector(StateWriter& writer, const std::string& prefix, const Rows& values,
                           Less less, Write write) {
+  using T = typename Rows::value_type;
   std::vector<const T*> ordered{};
   ordered.reserve(values.size());
   for (const T& value : values) ordered.push_back(&value);
@@ -673,7 +675,7 @@ void write_backbone_as(StateWriter& writer, const SavedBackboneGraph& graph) {
 template <typename FieldArchive>
 void write_backbone_bundle_variations_as(
     StateWriter& writer,
-    const std::vector<SavedBackboneBundleVariation>& variations) {
+    const EditRows<SavedBackboneBundleVariation>& variations) {
   write_id_vector(
       writer, "authoritative.backbone_bundle_variations", variations,
       [](const SavedBackboneBundleVariation& value) {
@@ -1002,8 +1004,9 @@ bool archive_model_assembly_template(Archive& archive, const std::string& prefix
   return true;
 }
 
-template <typename K, typename V, typename Write>
-void write_map(StateWriter& writer, const std::string& prefix, const std::unordered_map<K, V>& values, Write write) {
+template <typename Map, typename Write>
+void write_map(StateWriter& writer, const std::string& prefix, const Map& values, Write write) {
+  using K = typename Map::key_type;
   std::vector<K> keys{};
   keys.reserve(values.size());
   for (const auto& [key, value] : values) {
@@ -1233,7 +1236,7 @@ bool read_edit_state(StateReader& reader, EditState* state) {
 }
 
 template <typename T, typename Id, typename Read>
-bool read_id_vector(StateReader& reader, const std::string& prefix, std::vector<T>* values, Id id, Read read) {
+bool read_id_vector(StateReader& reader, const std::string& prefix, EditRows<T>* values, Id id, Read read) {
   std::size_t count = 0;
   if (!reader.count(child(prefix, "count"), &count)) return false;
   std::vector<std::uint64_t> ids{};
@@ -1294,7 +1297,7 @@ bool read_backbone(StateReader& reader, SavedBackboneGraph* graph) {
 
 bool read_backbone_bundle_variations(
     StateReader& reader,
-    std::vector<SavedBackboneBundleVariation>* variations) {
+    EditRows<SavedBackboneBundleVariation>* variations) {
   const std::string root = "authoritative.backbone_bundle_variations";
   std::size_t count = 0;
   if (!reader.count(child(root, "count"), &count)) return false;
@@ -1361,7 +1364,7 @@ bool read_map(StateReader& reader, const std::string& prefix, std::unordered_map
 
 template <typename V, typename Read>
 bool read_object_id_map(StateReader& reader, const std::string& prefix,
-                        std::unordered_map<ObjectId, V>* values, Read read) {
+                        EditMap<ObjectId, V>* values, Read read) {
   std::size_t count = 0;
   if (!reader.count(child(prefix, "count"), &count)) return false;
   std::vector<std::uint64_t> keys{};
@@ -1669,7 +1672,10 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
   session_ = std::move(trial.session_);
   debug_ = std::move(trial.debug_);
   // The kept steps belong to the world that was open, not to this one.
-  undo_history_.snapshots.clear();
+  history_.undo.clear();
+  history_.redo.clear();
+  history_.pending = false;
+  history_.preview.reset();
   result.ok = true;
   result.value = true;
   return result;
@@ -1698,60 +1704,71 @@ EditResult<bool> CoreState::rebuild_from_authoritative() {
   return out;
 }
 
+void CoreState::keep_version(EditVersion version) {
+  version.runtime_.visual_part_update = {};
+  version.runtime_.redrawn_spans.clear();
+  history_.undo.push_back(std::move(version));
+  if (history_.undo.size() > EditHistory::limit) history_.undo.pop_front();
+}
+
 EditResult<bool> CoreState::PushUndoSnapshot() {
-  UndoSnapshot snapshot{};
-  snapshot.identity = identity_;
-  snapshot.authoritative = authoritative_;
-  snapshot.caches = runtime_.cache_state;
-  // Parts and model instances are drawn again from the rest on the way back,
-  // and they are most of what a cache weighs.
-  snapshot.caches.visual_curve_part_cache = {};
-  snapshot.caches.visual_model_instance_cache = {};
-  undo_history_.snapshots.push_back(std::move(snapshot));
+  EnableHistory();
+  history_.pending = true;
   EditResult<bool> out{};
-  out.ok = true;
-  out.value = true;
+  out.ok = out.value = true;
   return out;
 }
 
 void CoreState::DropUndoSnapshot() {
-  if (!undo_history_.snapshots.empty()) {
-    undo_history_.snapshots.pop_back();
-  }
+  history_.pending = false;
 }
 
-EditResult<bool> CoreState::UndoLastEdit() {
+void CoreState::BeginPreview() {
+  if (!history_.preview) history_.preview = std::make_unique<EditVersion>(static_cast<const EditVersion&>(*this));
+}
+
+void CoreState::CancelPreview() {
+  if (!history_.preview) return;
+  static_cast<EditVersion&>(*this) = std::move(*history_.preview);
+  history_.preview.reset();
+  runtime_.visual_part_update = {};
+  runtime_.visual_part_update.whole_cache = runtime_.visual_part_update.whole_models = true;
+}
+
+EditResult<bool> CoreState::navigate_history(std::deque<EditVersion>& from, std::deque<EditVersion>& to) {
   EditResult<bool> out{};
-  if (undo_history_.snapshots.empty()) {
-    out.error = "core unsupported: there is no kept step to go back to";
+  if (from.empty() || history_.preview || history_.pending) {
+    out.error = "core unsupported: no available history step";
     out.classify_error();
     return out;
   }
-  CoreState trial{};
-  trial.identity_ = undo_history_.snapshots.back().identity;
-  trial.authoritative_ = undo_history_.snapshots.back().authoritative;
-  trial.runtime_.cache_state = undo_history_.snapshots.back().caches;
-  trial.rebuild_indexes();
-  std::uint64_t data_version = 1;
-  for (const Span& span : trial.authoritative_.edit_state.spans.items()) {
-    trial.initialize_span_runtime_state(span.id);
-    trial.runtime_.span_runtime_states.find(span.id)->data_version = data_version++;
+  // Keep the forward delta with the version even after the viewer consumes it.
+  const bool unread = !runtime_.visual_part_update.empty();
+  runtime_.visual_part_update = from.back().runtime_.visual_part_update;
+  runtime_.redrawn_spans.clear();
+  to.push_back(std::move(*this));
+  static_cast<EditVersion&>(*this) = std::move(from.back());
+  from.pop_back();
+  session_ = {};
+  debug_ = {};
+  auto& update = runtime_.visual_part_update;
+  if (unread) {
+    update = {};
+    update.whole_cache = update.whole_models = true;
+  } else if (&from == &history_.undo) {
+    std::swap(update.added, update.removed);
+    std::swap(update.models_added, update.models_removed);
   }
-  const auto drawn = trial.redraw_from_caches();
-  if (!drawn.ok) {
-    out.error = drawn.error;
-    out.failure_category = drawn.effective_failure_category();
-    return out;
-  }
-  undo_history_.snapshots.pop_back();
-  identity_ = std::move(trial.identity_);
-  authoritative_ = std::move(trial.authoritative_);
-  runtime_ = std::move(trial.runtime_);
-  session_ = std::move(trial.session_);
-  debug_ = std::move(trial.debug_);
-  out.ok = true;
-  out.value = true;
+  out.ok = out.value = true;
   return out;
+}
+
+EditResult<bool> CoreState::UndoLastEdit() {
+  return navigate_history(history_.undo, history_.redo);
+}
+
+EditResult<bool> CoreState::RedoLastEdit() {
+  return navigate_history(history_.redo, history_.undo);
 }
 
 } // namespace city::wire

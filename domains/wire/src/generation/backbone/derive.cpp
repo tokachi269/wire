@@ -396,7 +396,6 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
       out.error = rebuilt_groups.error;
       return out;
     }
-    record_support_groups();
     runtime_.cache_state.span_layout_cache.support_groups = std::move(rebuilt_groups.value);
   }
   generation::backbone::FixturePlacementPlanByPort model_fixture_plan{};

@@ -28,10 +28,15 @@ std::unordered_set<ObjectId> referenced_pending_node_ids(const BackboneSpec& spe
 } // namespace
 
 EditResult<GenerateBundleFromPathResult> CoreState::GenerateFromBackboneSpec(const BackboneSpec& spec) {
-  CoreState trial = lend_derived_state();
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.GenerateFromBackboneSpec(spec); });
+  }
+  const auto start = std::chrono::steady_clock::now();
+  CoreState trial(*this);
+  trial.debug_.last_generation_timing.state_copy_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
   EditResult<GenerateBundleFromPathResult> out = trial.generate_from_backbone_here(spec);
   if (!out.ok) {
-    take_derived_state_back(trial, false);
     return out;
   }
   publish_trial_state(trial);
@@ -53,18 +58,7 @@ EditResult<GenerateBundleFromPathResult> CoreState::generate_from_backbone_here(
     }
   }
   const auto total_started = std::chrono::steady_clock::now();
-  // The copy was made by whoever lent this world, which left its cost here.
   const double state_copy_ms = debug_.last_generation_timing.state_copy_ms;
-  begin_cache_rollback();
-  struct kept_caches {
-    CoreState* state;
-    bool committed = false;
-    ~kept_caches() {
-      if (!committed) {
-        state->undo_cache_rollback();
-      }
-    }
-  } caches{this};
   generation::backbone::pipeline pipeline(*this, spec);
   const auto prepare_started = std::chrono::steady_clock::now();
   EditResult<bool> prepare_out = pipeline.prepare();
@@ -110,8 +104,6 @@ EditResult<GenerateBundleFromPathResult> CoreState::generate_from_backbone_here(
     out.value.timing.total_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - total_started).count();
     debug_.last_generation_timing = out.value.timing;
-    if (!rehearsing_) cache_rollback_.reset();
-    caches.committed = true;
   } else {
     out.classify_error();
   }

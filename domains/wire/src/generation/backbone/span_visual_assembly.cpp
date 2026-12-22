@@ -492,7 +492,7 @@ void apply_support_wire_appearance(const CoreState& state, VisualCurvePart* part
 
 void append_connection_members(const RouteMemberCounts& counts, const SpanVisualAssemblyTemplate& settings,
                                const VisualCurvePart& center,
-                               std::vector<VisualCurvePart>* parts) {
+                               EditRows<VisualCurvePart>* parts) {
   for (auto& member : make_visual_members(counts, settings, center))
     parts->push_back(std::move(member));
 }

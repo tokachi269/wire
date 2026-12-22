@@ -167,19 +167,27 @@ export class DrawActions {
     return { kind: "session-ended" };
   }
 
-  undoCommitted(clearSelection: () => void): void {
-    if (this.ctx.bridge.undoDepth() === 0) {
+  undoCommitted(clearSelection: () => void, redo = false): void {
+    if (this.ctx.readSnapshot().interaction) this.ctx.cancel(true);
+    if (!redo && this.ctx.bridge.undoDepth() === 0) {
       clearSelection();
       return;
     }
-    const undone = this.ctx.bridge.undoLastEdit();
+    const undone = redo ? this.ctx.bridge.redoLastEdit() : this.ctx.bridge.undoLastEdit();
     if (!undone.ok) {
       this.ctx.store.setError(undone.error);
       return;
     }
+    this.ctx.refreshCatalogs();
     this.ctx.refreshScene();
     this.ctx.store.update((current) => ({
       ...current,
+      geometry: this.ctx.bridge.geometrySettings(),
+      layout: this.ctx.bridge.layoutSettings(),
+      visual: this.ctx.bridge.visualSettings(),
+      variation: this.ctx.bridge.variationSettings(),
+      selection: null,
+      selectedRouteVariation: null,
       pathPoints: [],
       pathPointSpecs: [],
       wireRouteSeed: null,

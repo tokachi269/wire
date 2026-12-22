@@ -18,6 +18,9 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#if defined(_MSC_VER) && defined(_DEBUG)
+#include <crtdbg.h>
+#endif
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -3857,8 +3860,7 @@ namespace {
 std::string index_signature(const city::wire::CoreState& state) {
   std::vector<std::string> rows;
   const auto record = [&rows](const char* name,
-                              const std::unordered_map<city::wire::ObjectId,
-                                                       std::vector<city::wire::ObjectId>>& map) {
+                              const auto& map) {
     for (const auto& [key, values] : map) {
       std::vector<city::wire::ObjectId> sorted = values;
       std::sort(sorted.begin(), sorted.end());
@@ -3992,7 +3994,7 @@ bool C912_an_edit_tells_the_viewer_only_the_parts_it_changed() {
   const auto first = state.GenerateFromBackboneSpec(spec);
   WIRE_TEST_EXPECT(first.ok, first.error);
 
-  const auto signatures = [](const std::vector<city::wire::VisualCurvePart>& parts) {
+  const auto signatures = [](const auto& parts) {
     std::vector<std::string> out;
     out.reserve(parts.size());
     for (const city::wire::VisualCurvePart& part : parts) out.push_back(visual_part_signature(part));
@@ -4268,7 +4270,9 @@ bool C911_undo_lands_on_the_state_that_was_kept() {
   WIRE_TEST_EXPECT(state.AddAttachment(first.value.generated_span_ids.front(), 0.4).ok,
                    "add an attachment");
 
+  city::wire::page_copies = {};
   WIRE_TEST_EXPECT(state.PushUndoSnapshot().ok, "keep a step");
+  WIRE_TEST_EXPECT_ORACLE(city::wire::page_copies.bytes == 0, "checkpoint copied world pages");
   WIRE_TEST_EXPECT_PRESENCE(state.undo_depth() == 1, "the kept step was not counted");
   const std::string before = derived_state_signature(state);
   const city::wire::CoreState kept = state;
@@ -4282,7 +4286,25 @@ bool C911_undo_lands_on_the_state_that_was_kept() {
   WIRE_TEST_EXPECT_PRESENCE(derived_state_signature(state) != before,
                             "the edit changed nothing to undo");
 
+  const city::wire::CoreState placed = state;
+  WIRE_TEST_EXPECT(state.SetPoleTilt(branch_pole, 1.0).ok, "tilt existing pole");
+  const city::wire::CoreState tilted = state;
+  auto settings = state.view().layout_settings();
+  settings.corner_threshold_deg = 55;
+  WIRE_TEST_EXPECT(state.UpdateLayoutSettings(settings).ok, "change layout");
+  WIRE_TEST_EXPECT_ORACLE(state.UndoLastEdit().ok &&
+      city::wire::CoreStateTestHook::authoritative_equals(state, tilted),
+      "layout undo consumed the tilt or the placement");
+  WIRE_TEST_EXPECT_ORACLE(state.UndoLastEdit().ok &&
+      city::wire::CoreStateTestHook::authoritative_equals(state, placed),
+      "tilt undo consumed the placement");
+  WIRE_TEST_EXPECT_ORACLE(state.RedoLastEdit().ok &&
+      city::wire::CoreStateTestHook::authoritative_equals(state, tilted),
+      "redo did not restore tilt");
+  WIRE_TEST_EXPECT(state.UndoLastEdit().ok, "undo the restored tilt");
+  city::wire::page_copies = {};
   const auto undone = state.UndoLastEdit();
+  WIRE_TEST_EXPECT_ORACLE(city::wire::page_copies.bytes == 0, "undo copied world pages");
   WIRE_TEST_EXPECT(undone.ok, undone.error);
   WIRE_TEST_EXPECT_PRESENCE(state.undo_depth() == 0, "the kept step was not dropped");
   WIRE_TEST_EXPECT_ORACLE(
@@ -4303,6 +4325,47 @@ bool C911_undo_lands_on_the_state_that_was_kept() {
   const city::wire::CoreState copy = state;
   WIRE_TEST_EXPECT_PRESENCE(copy.undo_depth() == 0 && state.undo_depth() == 1,
                             "a copy of the state took the kept steps with it");
+
+  // The same small edit in a larger world must not retain a copy of its
+  // untouched poles. Count live allocations independently of page counters.
+  const auto measure = [](int poles) {
+    city::wire::CoreState world;
+    for (int i = 0; i < poles; ++i) {
+      if (!world.AddPole({}).ok) return std::size_t{0};
+    }
+    world.EnableHistory();
+    city::wire::page_copies = {};
+#if defined(_MSC_VER) && defined(_DEBUG)
+    _CrtMemState before_heap{}, after_heap{};
+    _CrtMemCheckpoint(&before_heap);
+#endif
+    for (int i = 0; i < 10; ++i) {
+      if (!world.AddPole({}).ok) return std::size_t{0};
+    }
+#if defined(_MSC_VER) && defined(_DEBUG)
+    _CrtMemCheckpoint(&after_heap);
+    return after_heap.lSizes[_NORMAL_BLOCK] - before_heap.lSizes[_NORMAL_BLOCK];
+#else
+    return city::wire::page_copies.bytes;
+#endif
+  };
+  const auto small = measure(30);
+  const auto large = measure(300);
+  WIRE_TEST_EXPECT_ORACLE(small && large && large < small * 3,
+                          "ten single-pole edits retained " + std::to_string(large) +
+                          " bytes vs " + std::to_string(small));
+
+  city::wire::CoreState bounded;
+  bounded.EnableHistory();
+  for (int step = 0; step < 105; ++step) {
+    WIRE_TEST_EXPECT(bounded.AddPole({}).ok, "append a pole");
+  }
+  WIRE_TEST_EXPECT_ORACLE(bounded.undo_depth() == 100, "undo retention limit");
+  for (int step = 0; step < 100; ++step) {
+    WIRE_TEST_EXPECT(bounded.UndoLastEdit().ok, "retained edits must be reachable");
+  }
+  WIRE_TEST_EXPECT_ORACLE(bounded.view().poles().size() == 5 && !bounded.UndoLastEdit().ok,
+                          "history did not expire oldest first");
 
   // The variation route takes up a whole trial state, which must leave the
   // kept steps where they are.
@@ -4325,6 +4388,11 @@ bool C911_undo_lands_on_the_state_that_was_kept() {
   WIRE_TEST_EXPECT(varied.ok, varied.error);
   WIRE_TEST_EXPECT_PRESENCE(route_state.undo_depth() == 1,
                             "generating a route variation dropped the kept step");
+  const auto route_placed = route_state;
+  WIRE_TEST_EXPECT(route_state.UpdateLayoutSettings(settings).ok, "layout on a variable-count route");
+  WIRE_TEST_EXPECT_ORACLE(route_state.UndoLastEdit().ok &&
+      city::wire::CoreStateTestHook::authoritative_equals(route_state, route_placed),
+      "undo layout on a variation route changed its bundles");
   const auto route_undone = route_state.UndoLastEdit();
   WIRE_TEST_EXPECT(route_undone.ok, route_undone.error);
   WIRE_TEST_EXPECT_DERIVED_EQUALITY(derived_state_signature(route_state) == route_before,

@@ -13,6 +13,7 @@
 #include <emscripten/bind.h>
 #include <emscripten/val.h>
 
+#include "city/wire/visual_delta.hpp"
 #include "city/wire/core_state.hpp"
 #include "city/wire/core_view.hpp"
 #include "city/wire/model_descriptor.hpp"
@@ -482,7 +483,7 @@ enum class ModelBootstrap { Configure, Restore };
 
 class WireState {
 public:
-  WireState() : state_(std::make_unique<CoreState>()) {}
+  WireState() : state_(std::make_unique<CoreState>()) { state_->EnableHistory(); }
 
   val generate(const val& flat_points, const val& bundle_template_ids, double interval_m, int pole_type_id,
                const val& counts, int direction_mode, double max_tilt_deg,
@@ -840,7 +841,12 @@ public:
 
 private:
   val visual_scene_for(const CoreState& source, const city::wire::VisualPartUpdate* update) {
-    const auto& parts = update == nullptr ? source.visual_curve_parts().parts : update->added;
+    if (update) return encode_scene(source, update, update->added);
+    return encode_scene(source, nullptr, source.visual_curve_parts().parts);
+  }
+
+  template<class Parts>
+  val encode_scene(const CoreState& source, const city::wire::VisualPartUpdate* update, const Parts& parts) {
     const CoreView view(source);
     sample_buffer_.clear();
     std::size_t sample_value_count = 0;
@@ -934,8 +940,8 @@ private:
     } else {
       for (const auto& instance : update->models_added) append_model(instance);
       removed_model_text_.clear();
-      for (const std::string& key : update->models_removed) {
-        removed_model_text_.append(key);
+      for (const auto& removed : update->models_removed) {
+        removed_model_text_.append(removed.stable_key);
         removed_model_text_.push_back('\n');
       }
       result.set("removedModelCount", update->models_removed.size());
@@ -953,27 +959,6 @@ private:
     result.set("modelText", model_text_);
     result.set("samples", val(emscripten::typed_memory_view(sample_buffer_.size(), sample_buffer_.data())));
     return result;
-  }
-
-  static std::string part_key_for(const city::wire::VisualCurvePart& part) {
-    std::string key = std::to_string(static_cast<int>(part.kind)) + ":" +
-                      std::to_string(static_cast<int>(part.supplemental_kind)) + ":" +
-                      std::to_string(part.source_node_id) + ":" + std::to_string(part.source_edge_id) + ":" +
-                      std::to_string(part.source_span_id) + ":" + std::to_string(part.source_bundle_id) + ":" +
-                      std::to_string(part.bundle_template_id) + ":" + std::to_string(part.lane_index);
-    if (part.has_section_key) {
-      key += ":s:" + std::to_string(part.section_key.logical_span_id) + ":" +
-             std::to_string(part.section_key.edge_bundle_id) + ":" +
-             std::to_string(part.section_key.rule_owner_id) + ":" + std::to_string(part.section_key.rule_id) +
-             ":" + std::to_string(part.section_key.instance_index);
-    } else if (part.section_count > 1) {
-      key += ":m:" + std::to_string(part.section_key.instance_index);
-    }
-    for (ObjectId edge_id : part.incident_edge_ids) {
-      key += ":e:" + std::to_string(edge_id);
-    }
-    if (part.piece_index) key += ":piece:" + std::to_string(part.piece_index);
-    return key;
   }
 
   static val pole_value(const city::wire::Pole& pole) {
@@ -997,6 +982,7 @@ public:
 
   val configure_model_assemblies(const val& input) {
     const auto configured = apply_model_bootstrap(*state_, input, ModelBootstrap::Configure);
+    state_->EnableHistory();
     return result_value(configured.ok, configured.error);
   }
 
@@ -1929,6 +1915,14 @@ public:
     return result_value(kept.ok, kept.error);
   }
 
+  void begin_preview_edit() { state_->BeginPreview(); }
+  void cancel_preview_edit() { state_->CancelPreview(); }
+
+  val redo_last_edit() {
+    const auto redone = state_->RedoLastEdit();
+    return result_value(redone.ok, redone.error);
+  }
+
   val undo_last_edit() {
     const auto undone = state_->UndoLastEdit();
     return result_value(undone.ok, undone.error);
@@ -1962,6 +1956,7 @@ public:
       return result_value(false, configured.error);
     }
     *state_ = std::move(trial);
+    state_->EnableHistory();
     return result_value(true, {});
   }
 
@@ -2996,6 +2991,9 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("loadStateBytes", &WireState::load_state_bytes)
       .function("loadStateBytesWithModels", &WireState::load_state_bytes_with_models)
       .function("pushUndoSnapshot", &WireState::push_undo_snapshot)
+      .function("beginPreviewEdit", &WireState::begin_preview_edit)
+      .function("cancelPreviewEdit", &WireState::cancel_preview_edit)
+      .function("redoLastEdit", &WireState::redo_last_edit)
       .function("undoLastEdit", &WireState::undo_last_edit)
       .function("dropUndoSnapshot", &WireState::drop_undo_snapshot)
       .function("undoDepth", &WireState::undo_depth);

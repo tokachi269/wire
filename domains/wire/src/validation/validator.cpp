@@ -20,10 +20,9 @@ namespace city::wire {
 
 namespace {
 
-template <typename TKey>
-std::unordered_map<TKey, std::vector<ObjectId>>
-canonical_index_map(const std::unordered_map<TKey, std::vector<ObjectId>>& map) {
-  auto out = map;
+template <typename Map>
+auto canonical_index_map(const Map& map) {
+  std::unordered_map<typename Map::key_type, std::vector<ObjectId>> out(map.begin(), map.end());
   for (auto& [_, ids] : out) {
     std::sort(ids.begin(), ids.end());
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());

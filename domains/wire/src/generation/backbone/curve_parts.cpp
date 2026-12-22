@@ -1,3 +1,4 @@
+#include "city/wire/visual_delta.hpp"
 #include "city/wire/line_fitting.hpp"
 
 #include "curve_parts.hpp"
@@ -2541,9 +2542,11 @@ void drop_span_visual_parts(VisualCurvePartCache* cache, ObjectId span_id,
   for (std::size_t slot : part_slots_for(cache, {span_id}, {})) {
     if (cache->parts[slot].source_span_id == span_id) slots.push_back(slot);
   }
+  const auto start = update ? update->removed.size() : 0;
   drop_part_slots(cache, slots, [&](VisualCurvePart part) {
     if (update != nullptr) update->removed.push_back(std::move(part));
   });
+  if (update) cancel_intermediate_additions(update->added, update->removed, start, part_key_for);
 }
 
 void order_visual_parts(VisualCurvePartCache* cache) {
@@ -2562,9 +2565,7 @@ void replace_affected_visual_parts(VisualCurvePartCache* cache,
   if (cache == nullptr) {
     return;
   }
-  if (update != nullptr) {
-    update->added.insert(update->added.end(), rebuilt.parts.begin(), rebuilt.parts.end());
-  }
+  const auto start = update ? update->removed.size() : 0;
   // What the edit redrew is looked up, so a click does not read every part that
   // stands: what goes is handed to the viewer and to what puts the edit back.
   drop_part_slots(cache, part_slots_for(cache, changed_spans, affected_nodes),
@@ -2572,6 +2573,10 @@ void replace_affected_visual_parts(VisualCurvePartCache* cache,
                     if (taken != nullptr) taken->parts.push_back(part);
                     if (update != nullptr) update->removed.push_back(std::move(part));
                   });
+  if (update != nullptr) {
+    cancel_intermediate_additions(update->added, update->removed, start, part_key_for);
+    update->added.insert(update->added.end(), rebuilt.parts.begin(), rebuilt.parts.end());
+  }
   if (!rebuilt.parts.empty()) {
     for (VisualCurvePart& part : rebuilt.parts) append_visual_part(cache, std::move(part));
     cache->ordered = false;

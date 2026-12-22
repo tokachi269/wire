@@ -722,6 +722,9 @@ function actionBridge(overrides: BridgeOverrides = {}): WireBridge {
     roadClear: () => ({ ok: true, error: "" }),
     roadSaveState: () => "factory-road-state",
     roadLoadState: () => ({ ok: true, error: "" }),
+    beginPreviewEdit: () => undefined,
+    cancelPreviewEdit: () => undefined,
+    redoLastEdit: () => ({ ok: true, error: "" }),
     pushUndoSnapshot: () => ({ ok: true, error: "" }),
     undoLastEdit: () => ({ ok: true, error: "" }),
     dropUndoSnapshot: () => undefined,
@@ -2858,6 +2861,25 @@ describe("P1 action contracts", () => {
       longFrameCount: 1
     });
     vi.useRealTimers();
+  });
+
+  it("refreshes settings and template catalogs on undo and redo", () => {
+    let angle = 55;
+    const store = new ViewerStore();
+    const actions = new ViewerActions(actionBridge({
+      undoDepth: () => 1,
+      undoLastEdit: () => { angle = 70; return { ok: true, error: "" }; },
+      redoLastEdit: () => { angle = 55; return { ok: true, error: "" }; },
+      layoutSettings: () => ({ ...actionBridge().layoutSettings(), cornerThresholdDeg: angle }),
+      bundleTemplates: () => [{ ...bundleTemplate, name: String(angle) }]
+    }), store);
+    actions.initialize();
+    actions.undoActiveTool();
+    expect(current(store).layout.cornerThresholdDeg).toBe(70);
+    expect(current(store).bundleTemplates[0].name).toBe("70");
+    actions.redoWireEdit();
+    expect(current(store).layout.cornerThresholdDeg).toBe(55);
+    expect(current(store).bundleTemplates[0].name).toBe("55");
   });
 
   it("routes layout failure to the visible error", () => {

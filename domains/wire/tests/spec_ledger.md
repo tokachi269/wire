@@ -628,7 +628,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C919 | Behavior | Invariant | 1回の編集が丸ごと読む保存済みレコードの件数が、経路の長さに関係なく同じであること | `oracle` `presence` | 編集のたびに世界ぜんぶを走査する経路が戻る回帰を検出する |
 | C909 | Behavior | Invariant | 触れた範囲だけ描き直しても、保持しているvisual curve partが全Spanを描き直した結果と一致する。分岐・移動・傾き・Span削除のいずれの後でも一致し、離れた電柱のpartは描き直されない | `derived_equality` `differential` `presence` | 範囲外に古いpartが残る、または範囲の取り違えでpartが消える回帰を検出する |
 | C910 | Behavior | Invariant | 却下された編集が派生キャッシュと索引を一切変えない。layout・curve・bounds・visual・render・visual part・モデルインスタンス・support groupが元のままで、索引3つを作り直した結果が編集で積み上げたものと一致する | `oracle` `presence` `derived_equality` | 試行コピーをやめた分の巻き戻し漏れと、索引の作り直し漏れを検出する |
-| C911 | Behavior | Invariant | undoが、取っておいた時点のauthoritativeと派生出力の両方へ正確に戻る。取っていない分まで戻ろうとすると拒否され状態は変わらない。状態の複製は履歴を持たない。試行状態を丸ごと受け取る経路でも履歴は残る | `oracle` `presence` `derived_equality` | テキスト化をやめた履歴が、戻り先を取り違える回帰を検出する |
+| C911 | Behavior | Invariant | 可変本数の経路を含め、設置・傾き・Layoutの間をUndoとRedoで1件ずつ移動する。履歴は直近100件を保持し、記録開始・復元時に共有ページを複製しない。30本と300本で10回の追加時の保持量を比較する。undoが、取っておいた時点のauthoritativeと派生出力の両方へ正確に戻る。取っていない分まで戻ろうとすると拒否され状態は変わらない。状態の複製は履歴を持たない。試行状態を丸ごと受け取る経路でも履歴は残る | `oracle` `presence` `derived_equality` | テキスト化をやめた履歴が、戻り先を取り違える回帰を検出する |
 | C912 | Behavior | Invariant | 編集のたびに、ビューアへ渡すのは変わったパーツだけになる。最初の描画は全体、却下された編集は何も渡さず、編集後の差分を前回のパーツへ当てると状態が持つパーツと一致する | `oracle` `presence` `differential` | 全体を渡し直す経路へ戻る回帰と、差分の取りこぼしを検出する |
 | C913 | Behavior | Invariant | 既に立っている柱を起点にルートを引ける。合流した線は元のルートの持ち物のままで、新しいルートは自分で立てた線だけを持つ。状態はvalidのまま、引いたスパンはすべて描かれる | `oracle` `presence` `differential` | 合流した線をバリエーションが取り違えて内部エラーになる回帰を検出する |
 | C914 | Behavior | Invariant | 合流した線を含め、ルートが運んでいる線は延長でもすべて続く。元のルートの持ち物は動かず、状態はvalidのまま | `oracle` `presence` `differential` | 延長が合流分を落として線が細くなる回帰を検出する |

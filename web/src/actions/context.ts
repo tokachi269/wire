@@ -199,6 +199,7 @@ export class ViewerActionContext {
     }));
     this.interactionFrames = [];
     this.interactionActive = true;
+    this.bridge.beginPreviewEdit();
     this.activeCancel = cancel;
   }
 
@@ -233,12 +234,7 @@ export class ViewerActionContext {
       }
       this.beginInteraction(controlId, param, startValue, () => {
         this.store.update((current) => write(current, startValue));
-        const result = apply();
-        if (result.ok) {
-          this.refreshScene();
-        } else {
-          this.store.setError(result.error);
-        }
+        this.refreshScene();
         this.store.update((current) => ({ ...current, interaction: null }));
       });
     }
@@ -263,14 +259,12 @@ export class ViewerActionContext {
     recover: () => void
   ): void {
     if (this.consumeCancelledCommit()) return;
-    this.clearPendingPreview();
+    this.finishInteractionBeforeCommit();
     this.store.update((current) => write(current, value));
     const result = apply();
-    this.activeCancel = null;
-    this.store.update((current) => ({ ...current, interaction: null }));
-    this.finishFrameMeasurement();
     if (!result.ok) {
       recover();
+      this.refreshScene();
     }
     this.finishOperation(result, `${controlId}=${String(value)}`);
   }
@@ -297,6 +291,7 @@ export class ViewerActionContext {
   finishTemplateOperation(result: OperationResult, log: string): void {
     if (!result.ok) {
       this.refreshCatalogs();
+      this.refreshScene();
       this.store.setError(result.error);
       return;
     }
@@ -306,6 +301,7 @@ export class ViewerActionContext {
 
   cancel(suppressBlurCommit = false): void {
     this.clearPendingPreview();
+    if (this.activeCancel) this.bridge.cancelPreviewEdit();
     this.activeCancel?.();
     this.activeCancel = null;
     this.finishFrameMeasurement();
@@ -363,6 +359,7 @@ export class ViewerActionContext {
 
   finishInteractionBeforeCommit(): void {
     this.clearPendingPreview();
+    if (this.activeCancel) this.bridge.cancelPreviewEdit();
     this.activeCancel = null;
     this.store.update((current) => ({ ...current, interaction: null }));
     this.finishFrameMeasurement();

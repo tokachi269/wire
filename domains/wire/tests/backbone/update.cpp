@@ -377,8 +377,8 @@ bool same_edge_bundle_identity_snapshot(const EdgeBundleIdentitySnapshot& lhs,
   return true;
 }
 
-bool same_saved_nodes(const std::vector<city::wire::SavedBackboneNode>& lhs,
-                      const std::vector<city::wire::SavedBackboneNode>& rhs) {
+bool same_saved_nodes(const city::wire::EditRows<city::wire::SavedBackboneNode>& lhs,
+                      const city::wire::EditRows<city::wire::SavedBackboneNode>& rhs) {
   if (lhs.size() != rhs.size()) {
     return false;
   }
@@ -403,8 +403,8 @@ bool same_saved_nodes(const std::vector<city::wire::SavedBackboneNode>& lhs,
   return true;
 }
 
-bool same_saved_edges(const std::vector<city::wire::SavedBackboneEdge>& lhs,
-                      const std::vector<city::wire::SavedBackboneEdge>& rhs) {
+bool same_saved_edges(const city::wire::EditRows<city::wire::SavedBackboneEdge>& lhs,
+                      const city::wire::EditRows<city::wire::SavedBackboneEdge>& rhs) {
   if (lhs.size() != rhs.size()) {
     return false;
   }
@@ -1221,9 +1221,9 @@ bool C660_backbone_bundle_fixed_count_migration_updates_downstream_only() {
     return false;
   }
 
-  const std::vector<city::wire::SavedBackboneNode> nodes_before = state.view().backbone().nodes;
-  const std::vector<city::wire::SavedBackboneEdge> edges_before = state.view().backbone().edges;
-  const std::vector<city::wire::SavedBackboneEdgeBundle> edge_bundles_before =
+  const city::wire::EditRows<city::wire::SavedBackboneNode> nodes_before = state.view().backbone().nodes;
+  const city::wire::EditRows<city::wire::SavedBackboneEdge> edges_before = state.view().backbone().edges;
+  const city::wire::EditRows<city::wire::SavedBackboneEdgeBundle> edge_bundles_before =
       state.view().backbone().edge_bundles;
   const std::size_t span_count_before = state.view().spans().size();
 
@@ -1611,9 +1611,9 @@ bool C698_backbone_regenerate_fixed_count_decrease_retires_lanes() {
       state.view().backbone().edge_bundles.empty()) {
     return false;
   }
-  const std::vector<city::wire::SavedBackboneNode> nodes_before = state.view().backbone().nodes;
-  const std::vector<city::wire::SavedBackboneEdge> edges_before = state.view().backbone().edges;
-  const std::vector<city::wire::SavedBackboneEdgeBundle> edge_bundles_before =
+  const city::wire::EditRows<city::wire::SavedBackboneNode> nodes_before = state.view().backbone().nodes;
+  const city::wire::EditRows<city::wire::SavedBackboneEdge> edges_before = state.view().backbone().edges;
+  const city::wire::EditRows<city::wire::SavedBackboneEdgeBundle> edge_bundles_before =
       state.view().backbone().edge_bundles;
   const std::vector<city::wire::ObjectId> retired_spans = span_ids_for_lane(state, 1);
   const std::vector<city::wire::ObjectId> retired_ports = port_ids_for_lane(state, 1);

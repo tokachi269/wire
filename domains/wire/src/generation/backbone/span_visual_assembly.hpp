@@ -39,7 +39,7 @@ using RouteMemberCounts = std::unordered_map<ObjectId, RouteSection>;
 void apply_support_wire_appearance(const CoreState& state, VisualCurvePart* part);
 void append_connection_members(const RouteMemberCounts& counts, const SpanVisualAssemblyTemplate& settings,
                                const VisualCurvePart& center,
-                               std::vector<VisualCurvePart>* parts);
+                               EditRows<VisualCurvePart>* parts);
 
 // Resolves center-path variation and visual members from each source logical span.
 // Endpoint input comes from the same placed layout consumed by body construction.

@@ -292,6 +292,9 @@ CoreState::CoreState() {
 
 EditResult<ObjectId> CoreState::AddPole(const Transformd& world_transform, double height_m, std::string_view name,
                                         PoleKind kind, PlacementMode placement_mode) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.AddPole(world_transform, height_m, name, kind, placement_mode); });
+  }
   EditResult<ObjectId> result;
   if (height_m <= 0.0) {
     result.error = "core invalid input: pole height must be > 0";
@@ -317,11 +320,17 @@ EditResult<ObjectId> CoreState::AddPole(const Transformd& world_transform, doubl
 
 EditResult<ObjectId> CoreState::AddPort(ObjectId owner_pole_id, const Vec3d& world_position, PortKind kind,
                                         PortLayer layer) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.AddPort(owner_pole_id, world_position, kind, layer); });
+  }
   return AddPort(owner_pole_id, world_position, kind, layer, Frame3d{});
 }
 
 EditResult<ObjectId> CoreState::AddPort(ObjectId owner_pole_id, const Vec3d& world_position, PortKind kind,
                                         PortLayer layer, const Frame3d& direction) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.AddPort(owner_pole_id, world_position, kind, layer, direction); });
+  }
   EditResult<ObjectId> result;
   if (owner_pole_id != kInvalidObjectId && authoritative_.edit_state.poles.find(owner_pole_id) == nullptr) {
     result.error = "core invalid input: owner pole does not exist";
@@ -348,7 +357,6 @@ EditResult<ObjectId> CoreState::AddPort(ObjectId owner_pole_id, const Vec3d& wor
   apply_port_position_mode(port, PortPositionMode::kAuto, PortPlacementSourceKind::kGenerated);
   authoritative_.edit_state.ports.insert(port);
   if (owner_pole_id != kInvalidObjectId) {
-    record_index(&RelationIndex::ports_by_pole, owner_pole_id);
     index_add(runtime_.relation_index.ports_by_pole, owner_pole_id, port.id);
   }
 
@@ -360,6 +368,9 @@ EditResult<ObjectId> CoreState::AddPort(ObjectId owner_pole_id, const Vec3d& wor
 
 EditResult<ObjectId> CoreState::AddAnchor(ObjectId owner_pole_id, const Vec3d& world_position,
                                           AnchorSupportKind support_kind, double support_strength) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.AddAnchor(owner_pole_id, world_position, support_kind, support_strength); });
+  }
   EditResult<ObjectId> result;
   if (owner_pole_id != kInvalidObjectId && authoritative_.edit_state.poles.find(owner_pole_id) == nullptr) {
     result.error = "core invalid input: owner pole does not exist";
@@ -379,7 +390,6 @@ EditResult<ObjectId> CoreState::AddAnchor(ObjectId owner_pole_id, const Vec3d& w
   anchor.support_strength = support_strength;
   authoritative_.edit_state.anchors.insert(anchor);
   if (owner_pole_id != kInvalidObjectId) {
-    record_index(&RelationIndex::anchors_by_pole, owner_pole_id);
     index_add(runtime_.relation_index.anchors_by_pole, owner_pole_id, anchor.id);
   }
 
@@ -394,6 +404,9 @@ EditResult<ObjectId> CoreState::AddBundle(int conductor_count, double phase_spac
                                           bool placement_explicit, double height_m, double lateral_m,
                                           double spacing_override_m,
                                           std::uint64_t placement_key) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.AddBundle(conductor_count, phase_spacing_m, bundle_template_id, placement_explicit, height_m, lateral_m, spacing_override_m, placement_key); });
+  }
   EditResult<ObjectId> result;
   if (conductor_count <= 0) {
     result.error = "core invalid input: conductor count must be > 0";
@@ -431,6 +444,9 @@ EditResult<ObjectId> CoreState::AddBundle(int conductor_count, double phase_spac
 
 EditResult<ObjectId> CoreState::AddSpan(ObjectId port_a_id, ObjectId port_b_id, SpanKind kind, SpanLayer layer,
                                         ObjectId bundle_id, ObjectId anchor_a_id, ObjectId anchor_b_id) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.AddSpan(port_a_id, port_b_id, kind, layer, bundle_id, anchor_a_id, anchor_b_id); });
+  }
   EditResult<ObjectId> result;
   const Port* port_a = authoritative_.edit_state.ports.find(port_a_id);
   const Port* port_b = authoritative_.edit_state.ports.find(port_b_id);
@@ -498,6 +514,9 @@ EditResult<bool> CoreState::set_span_endpoint_nodes(ObjectId span_id, ObjectId n
 
 EditResult<ObjectId> CoreState::AddAttachment(ObjectId span_id, double t, AttachmentKind kind, double display_offset_m,
                                               AttachmentTemplateId template_id) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.AddAttachment(span_id, t, kind, display_offset_m, template_id); });
+  }
   EditResult<ObjectId> result;
   if (authoritative_.edit_state.spans.find(span_id) == nullptr) {
     result.error = "core invalid input: span does not exist";
@@ -529,7 +548,6 @@ EditResult<ObjectId> CoreState::AddAttachment(ObjectId span_id, double t, Attach
   attachment.kind = kind;
   attachment.display_offset_m = display_offset_m;
   authoritative_.edit_state.attachments.insert(attachment);
-  record_index(&RelationIndex::attachments_by_span, span_id);
   index_add(runtime_.relation_index.attachments_by_span, span_id, attachment.id);
   touch_span(span_id, true);
 
@@ -542,6 +560,9 @@ EditResult<ObjectId> CoreState::AddAttachment(ObjectId span_id, double t, Attach
 
 
 EditResult<ObjectId> CoreState::MovePole(ObjectId pole_id, const Transformd& new_world_transform) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.MovePole(pole_id, new_world_transform); });
+  }
   EditResult<ObjectId> result;
   Pole* pole = authoritative_.edit_state.poles.find(pole_id);
   if (pole == nullptr) {
@@ -606,6 +627,9 @@ EditResult<bool> CoreState::apply_pole_tilt_from_pull(ObjectId pole_id, double m
 }
 
 EditResult<bool> CoreState::ApplyPoleTilt(const std::vector<ObjectId>& pole_ids, double max_tilt_deg) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.ApplyPoleTilt(pole_ids, max_tilt_deg); });
+  }
   EditResult<bool> result;
   std::vector<ObjectId> targets = pole_ids;
   if (targets.empty()) {
@@ -716,6 +740,9 @@ EditResult<bool> CoreState::ApplyPoleTilt(const std::vector<ObjectId>& pole_ids,
 }
 
 EditResult<ObjectId> CoreState::SetPoleTilt(ObjectId pole_id, double max_tilt_deg) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.SetPoleTilt(pole_id, max_tilt_deg); });
+  }
   EditResult<ObjectId> result;
   const auto apply = ApplyPoleTilt({pole_id}, max_tilt_deg);
   result.ok = apply.ok;
@@ -726,14 +753,23 @@ EditResult<ObjectId> CoreState::SetPoleTilt(ObjectId pole_id, double max_tilt_de
 }
 
 EditResult<bool> CoreState::SetAllPoleTilt(double max_tilt_deg) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.SetAllPoleTilt(max_tilt_deg); });
+  }
   return ApplyPoleTilt({}, max_tilt_deg);
 }
 
 EditResult<ObjectId> CoreState::MovePort(ObjectId port_id, const Vec3d& new_world_position) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.MovePort(port_id, new_world_position); });
+  }
   return SetPortWorldPositionManual(port_id, new_world_position);
 }
 
 EditResult<ObjectId> CoreState::SetPortWorldPositionManual(ObjectId port_id, const Vec3d& new_world_position) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.SetPortWorldPositionManual(port_id, new_world_position); });
+  }
   EditResult<ObjectId> result;
   Port* port = authoritative_.edit_state.ports.find(port_id);
   if (port == nullptr) {
@@ -760,6 +796,9 @@ EditResult<ObjectId> CoreState::SetPortWorldPositionManual(ObjectId port_id, con
 }
 
 EditResult<ObjectId> CoreState::ResetPortPositionToAuto(ObjectId port_id) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.ResetPortPositionToAuto(port_id); });
+  }
   EditResult<ObjectId> result;
   Port* port = authoritative_.edit_state.ports.find(port_id);
   if (port == nullptr) {
@@ -837,6 +876,9 @@ EditResult<ObjectId> CoreState::ResetPortPositionToAuto(ObjectId port_id) {
 }
 
 EditResult<ObjectId> CoreState::MoveAnchor(ObjectId anchor_id, const Vec3d& new_world_position) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.MoveAnchor(anchor_id, new_world_position); });
+  }
   EditResult<ObjectId> result;
   Anchor* anchor = authoritative_.edit_state.anchors.find(anchor_id);
   if (anchor == nullptr) {
@@ -852,6 +894,9 @@ EditResult<ObjectId> CoreState::MoveAnchor(ObjectId anchor_id, const Vec3d& new_
 }
 
 EditResult<ObjectId> CoreState::SetPoleFlip180(ObjectId pole_id, bool flip_180) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.SetPoleFlip180(pole_id, flip_180); });
+  }
   EditResult<ObjectId> result;
   Pole* pole = authoritative_.edit_state.poles.find(pole_id);
   if (pole == nullptr) {
@@ -879,6 +924,9 @@ EditResult<ObjectId> CoreState::SetPoleFlip180(ObjectId pole_id, bool flip_180) 
 }
 
 EditResult<ObjectId> CoreState::SetPoleManualYawOverride(ObjectId pole_id, double manual_yaw_deg) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.SetPoleManualYawOverride(pole_id, manual_yaw_deg); });
+  }
   EditResult<ObjectId> result;
   Pole* pole = authoritative_.edit_state.poles.find(pole_id);
   if (pole == nullptr) {
@@ -922,6 +970,9 @@ EditResult<ObjectId> CoreState::SetPoleManualYawOverride(ObjectId pole_id, doubl
 }
 
 EditResult<ObjectId> CoreState::ClearPoleOrientationOverride(ObjectId pole_id) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.ClearPoleOrientationOverride(pole_id); });
+  }
   EditResult<ObjectId> result;
   Pole* pole = authoritative_.edit_state.poles.find(pole_id);
   if (pole == nullptr) {
@@ -960,6 +1011,9 @@ EditResult<ObjectId> CoreState::ClearPoleOrientationOverride(ObjectId pole_id) {
 }
 
 EditResult<ObjectId> CoreState::SetSpanEndpointSocketOverride(ObjectId span_id, bool is_start_endpoint, int socket_id) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.SetSpanEndpointSocketOverride(span_id, is_start_endpoint, socket_id); });
+  }
   EditResult<ObjectId> result;
   Span* span = authoritative_.edit_state.spans.find(span_id);
   if (span == nullptr) {
@@ -1007,6 +1061,9 @@ EditResult<ObjectId> CoreState::SetSpanEndpointSocketOverride(ObjectId span_id, 
 }
 
 EditResult<ObjectId> CoreState::ClearSpanEndpointSocketOverride(ObjectId span_id, bool is_start_endpoint) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.ClearSpanEndpointSocketOverride(span_id, is_start_endpoint); });
+  }
   EditResult<ObjectId> result;
   Span* span = authoritative_.edit_state.spans.find(span_id);
   if (span == nullptr) {
@@ -1061,6 +1118,9 @@ EditResult<ObjectId> CoreState::ClearSpanEndpointSocketOverride(ObjectId span_id
 }
 
 EditResult<ObjectId> CoreState::SetSpanBranchDownOffsetOverride(ObjectId span_id, double branch_down_offset_m) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.SetSpanBranchDownOffsetOverride(span_id, branch_down_offset_m); });
+  }
   EditResult<ObjectId> result;
   Span* span = authoritative_.edit_state.spans.find(span_id);
   if (span == nullptr) {
@@ -1121,6 +1181,9 @@ EditResult<ObjectId> CoreState::SetSpanBranchDownOffsetOverride(ObjectId span_id
 }
 
 EditResult<ObjectId> CoreState::ClearSpanBranchDownOffsetOverride(ObjectId span_id) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.ClearSpanBranchDownOffsetOverride(span_id); });
+  }
   EditResult<ObjectId> result;
   Span* span = authoritative_.edit_state.spans.find(span_id);
   if (span == nullptr) {
@@ -1171,6 +1234,9 @@ EditResult<ObjectId> CoreState::ClearSpanBranchDownOffsetOverride(ObjectId span_
 }
 
 EditResult<ObjectId> CoreState::SetPolePlacementMode(ObjectId pole_id, PlacementMode mode) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.SetPolePlacementMode(pole_id, mode); });
+  }
   EditResult<ObjectId> result;
   Pole* pole = authoritative_.edit_state.poles.find(pole_id);
   if (pole == nullptr) {
@@ -1384,6 +1450,9 @@ void CoreState::refresh_owned_endpoints_from_pole(ObjectId pole_id, ChangeSet* c
 }
 
 EditResult<ObjectId> CoreState::DeletePole(ObjectId pole_id) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.DeletePole(pole_id); });
+  }
   EditResult<ObjectId> result;
   const Pole* pole = authoritative_.edit_state.poles.find(pole_id);
   if (pole == nullptr) {
@@ -1416,23 +1485,19 @@ EditResult<ObjectId> CoreState::DeletePole(ObjectId pole_id) {
   }
 
   for (ObjectId port_id : owned_ports) {
-    record_index(&ConnectionIndex::spans_by_port, port_id);
     runtime_.connection_index.spans_by_port.erase(port_id);
     if (authoritative_.edit_state.ports.remove(port_id)) {
       add_unique_id(result.change_set.deleted_ids, port_id);
     }
   }
-  record_index(&RelationIndex::ports_by_pole, pole_id);
   runtime_.relation_index.ports_by_pole.erase(pole_id);
 
   for (ObjectId anchor_id : owned_anchors) {
-    record_index(&ConnectionIndex::spans_by_anchor, anchor_id);
     runtime_.connection_index.spans_by_anchor.erase(anchor_id);
     if (authoritative_.edit_state.anchors.remove(anchor_id)) {
       add_unique_id(result.change_set.deleted_ids, anchor_id);
     }
   }
-  record_index(&RelationIndex::anchors_by_pole, pole_id);
   runtime_.relation_index.anchors_by_pole.erase(pole_id);
 
   authoritative_.override_state.pole_orientation_by_pole.erase(pole_id);
@@ -1453,6 +1518,9 @@ EditResult<ObjectId> CoreState::DeletePole(ObjectId pole_id) {
 }
 
 EditResult<ObjectId> CoreState::DeleteSpan(ObjectId span_id) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.DeleteSpan(span_id); });
+  }
   EditResult<ObjectId> result;
   const Span* span = authoritative_.edit_state.spans.find(span_id);
   if (span == nullptr) {
@@ -1482,7 +1550,6 @@ EditResult<ObjectId> CoreState::DeleteSpan(ObjectId span_id) {
     authoritative_.edit_state.attachments.remove(attachment_id);
     add_unique_id(result.change_set.deleted_ids, attachment_id);
   }
-  record_index(&RelationIndex::attachments_by_span, span_id);
   runtime_.relation_index.attachments_by_span.erase(span_id);
 
   EditResult<bool> refreshed = refresh_model_instances_for_poles(affected_poles);
@@ -1498,6 +1565,9 @@ EditResult<ObjectId> CoreState::DeleteSpan(ObjectId span_id) {
 }
 
 EditResult<ObjectId> CoreState::ApplyPoleType(ObjectId pole_id, PoleTypeId pole_type_id) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.ApplyPoleType(pole_id, pole_type_id); });
+  }
   EditResult<ObjectId> result;
   Pole* pole = authoritative_.edit_state.poles.find(pole_id);
   if (pole == nullptr) {
@@ -1682,6 +1752,9 @@ EditResult<ObjectId> CoreState::ApplyPoleType(ObjectId pole_id, PoleTypeId pole_
 }
 
 EditResult<bool> CoreState::UpdateGeometrySettings(const GeometrySettings& settings, bool mark_all_spans_dirty) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.UpdateGeometrySettings(settings, mark_all_spans_dirty); });
+  }
   EditResult<bool> result;
   GeometrySettings normalized = settings;
   normalized.curve_samples = std::max(2, normalized.curve_samples);
@@ -1732,6 +1805,9 @@ EditResult<bool> CoreState::UpdateGeometrySettings(const GeometrySettings& setti
 }
 
 EditResult<bool> CoreState::UpdateLayoutSettings(const LayoutSettings& settings) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.UpdateLayoutSettings(settings); });
+  }
   EditResult<bool> result;
   LayoutSettings normalized = settings;
   normalized.corner_threshold_deg = std::clamp(normalized.corner_threshold_deg, 0.0, 179.0);
@@ -1752,6 +1828,7 @@ EditResult<bool> CoreState::UpdateLayoutSettings(const LayoutSettings& settings)
 
   if (!authoritative_.backbone.span_bindings.empty()) {
     struct LayoutRegenerateScope {
+      int conductor_count = 0;
       BundleTemplateId bundle_template_id = kInvalidBundleTemplateId;
       ObjectId bundle_id = kInvalidObjectId;
       std::vector<ObjectId> edge_bundle_ids{};
@@ -1794,6 +1871,7 @@ EditResult<bool> CoreState::UpdateLayoutSettings(const LayoutSettings& settings)
         return result;
       }
       LayoutRegenerateScope scope{};
+      scope.conductor_count = seed_bundle->conductor_count;
       scope.bundle_template_id = seed_bundle->bundle_template_id;
       scope.bundle_id = seed_edge_bundle.bundle_id;
       std::vector<ObjectId> pending{seed_edge_bundle.edge_bundle_id};
@@ -1839,10 +1917,11 @@ EditResult<bool> CoreState::UpdateLayoutSettings(const LayoutSettings& settings)
         return result;
       }
       const BundleTemplate previous = bundle_template_it->second;
-      const auto regenerated = trial.regenerate_backbone_edge_bundles(scope.bundle_template_id, previous, previous,
-                                                                      &regenerated_changes, nullptr,
-                                                                      &scope.edge_bundle_ids, nullptr,
-                                                                      BackboneRegenerateCause::kLayoutSettings);
+      // A layout edit preserves the resolved count of each concrete Bundle.
+      const BackboneLaneCountTransition lanes{scope.conductor_count, scope.conductor_count};
+      const auto regenerated = trial.regenerate_backbone_edge_bundles(
+          scope.bundle_template_id, previous, previous, &regenerated_changes, nullptr,
+          &scope.edge_bundle_ids, nullptr, BackboneRegenerateCause::kLayoutSettings, &lanes);
       if (!regenerated.ok) {
         result.error = regenerated.error;
         return result;
@@ -1865,6 +1944,9 @@ EditResult<bool> CoreState::UpdateLayoutSettings(const LayoutSettings& settings)
 }
 
 EditResult<bool> CoreState::UpdateVisualSettings(const VisualSettings& settings, bool mark_all_spans_dirty) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.UpdateVisualSettings(settings, mark_all_spans_dirty); });
+  }
   EditResult<bool> result;
   VisualSettings normalized = settings;
   normalized.insulator_radius_m = std::max(0.0, normalized.insulator_radius_m);
@@ -1899,6 +1981,9 @@ EditResult<bool> CoreState::UpdateVisualSettings(const VisualSettings& settings,
 }
 
 EditResult<bool> CoreState::UpdateVariationSettings(const VariationSettings& settings, bool mark_all_spans_dirty) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.UpdateVariationSettings(settings, mark_all_spans_dirty); });
+  }
   EditResult<bool> result;
   VariationSettings normalized = settings;
   normalized.global_seed = (normalized.global_seed == 0) ? 1 : normalized.global_seed;
@@ -1954,6 +2039,9 @@ EditResult<bool> CoreState::UpdateVariationSettings(const VariationSettings& set
 }
 
 EditResult<bool> CoreState::UpdateContextProfile(const ContextProfile& profile, bool mark_all_spans_dirty) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.UpdateContextProfile(profile, mark_all_spans_dirty); });
+  }
   EditResult<bool> result;
   ContextProfile normalized = profile;
   normalized.age = std::clamp(normalized.age, 0.0, 1.0);
@@ -1980,24 +2068,39 @@ EditResult<bool> CoreState::UpdateContextProfile(const ContextProfile& profile, 
 }
 
 EditResult<bool> CoreState::UpdateCableTemplate(const CableTemplate& cable_template) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.UpdateCableTemplate(cable_template); });
+  }
   static const std::vector<ObjectId> kNoPreferredVisibleSpans{};
   return UpdateCableTemplate(cable_template, kNoPreferredVisibleSpans);
 }
 
 EditResult<bool> CoreState::UpdateCableTemplate(const CableTemplate& cable_template,
                                                 const std::vector<ObjectId>& preferred_visible_span_ids) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.UpdateCableTemplate(cable_template, preferred_visible_span_ids); });
+  }
   return state_internal::TemplateMutationService::UpdateCableTemplate(*this, cable_template, preferred_visible_span_ids);
 }
 
 EditResult<bool> CoreState::UpdatePoleTypeDefinition(const PoleTypeDefinition& pole_type) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.UpdatePoleTypeDefinition(pole_type); });
+  }
   return update_pole_type_and_refresh_instances(pole_type);
 }
 
 EditResult<bool> CoreState::UpdateBundleTemplate(const BundleTemplate& bundle_template) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.UpdateBundleTemplate(bundle_template); });
+  }
   return state_internal::TemplateMutationService::UpdateBundleTemplate(*this, bundle_template);
 }
 
 EditResult<bool> CoreState::UpdateBackboneBundleConductorCount(ObjectId bundle_id, int conductor_count) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.UpdateBackboneBundleConductorCount(bundle_id, conductor_count); });
+  }
   if (backbone_bundle_variation_for_bundle(bundle_id) != nullptr) {
     EditResult<bool> result{};
     result.error =
@@ -2011,6 +2114,9 @@ EditResult<bool> CoreState::UpdateBackboneBundleConductorCount(ObjectId bundle_i
 
 EditResult<bool> CoreState::UpdateBackboneBundlePlacement(ObjectId bundle_id, bool placement_explicit,
                                                           double height_m, double lateral_m, double spacing_m) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.UpdateBackboneBundlePlacement(bundle_id, placement_explicit, height_m, lateral_m, spacing_m); });
+  }
   EditResult<bool> result;
   const Bundle* bundle = authoritative_.edit_state.bundles.find(bundle_id);
   if (bundle == nullptr) {
@@ -2167,7 +2273,7 @@ EditResult<bool> CoreState::UpdateBackboneBundlePlacement(ObjectId bundle_id, bo
     }
   }
 
-  *this = std::move(trial);
+  publish_trial_state(trial);
   result.change_set = std::move(change_set);
   result.ok = true;
   result.value = true;
@@ -2176,6 +2282,9 @@ EditResult<bool> CoreState::UpdateBackboneBundlePlacement(ObjectId bundle_id, bo
 
 EditResult<bool> CoreState::RegisterModelAssemblyTemplate(
     const ModelAssemblyTemplate& model_assembly_template) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.RegisterModelAssemblyTemplate(model_assembly_template); });
+  }
   EditResult<bool> result{};
   if (model_assembly_template.id == kInvalidModelAssemblyTemplateId) {
     result.error = "model assembly invalid input: model assembly registration requires a valid id";
@@ -2207,6 +2316,9 @@ EditResult<bool> CoreState::RegisterModelAssemblyTemplate(
 
 EditResult<bool> CoreState::UpdateModelAssemblyTemplate(
     const ModelAssemblyTemplate& model_assembly_template) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.UpdateModelAssemblyTemplate(model_assembly_template); });
+  }
   EditResult<bool> result{};
   const auto existing = authoritative_.model_assembly_templates.find(model_assembly_template.id);
   if (existing == authoritative_.model_assembly_templates.end()) {
@@ -2250,7 +2362,7 @@ EditResult<bool> CoreState::UpdateModelAssemblyTemplate(
   }
   const auto updated = trial.execute_update_plan(scoped.value);
   if (!updated.ok) return updated;
-  *this = std::move(trial);
+  publish_trial_state(trial);
   result.ok = true;
   result.value = true;
   result.change_set.updated_ids = std::move(scoped.value.affected.spans);
@@ -2258,6 +2370,9 @@ EditResult<bool> CoreState::UpdateModelAssemblyTemplate(
 }
 
 EditResult<bool> CoreState::ApplyBundleRelatedPoleTypeToExistingPoles(BundleTemplateId bundle_template_id) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.ApplyBundleRelatedPoleTypeToExistingPoles(bundle_template_id); });
+  }
   EditResult<bool> result;
   const BundleTemplate* bundle_template = find_bundle_template(bundle_template_id);
   if (bundle_template == nullptr) {
@@ -2472,11 +2587,17 @@ EditResult<bool> CoreState::ApplyBundleRelatedPoleTypeToExistingPoles(BundleTemp
 
 EditResult<bool> CoreState::UpdateAttachmentTemplate(const AttachmentTemplate& attachment_template,
                                                      bool mark_dependent_spans_dirty) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.UpdateAttachmentTemplate(attachment_template, mark_dependent_spans_dirty); });
+  }
   return state_internal::TemplateMutationService::UpdateAttachmentTemplate(*this, attachment_template,
                                                                           mark_dependent_spans_dirty);
 }
 
 EditResult<bool> CoreState::ResetAllSpanReferenceLengths(bool mark_all_spans_dirty) {
+  if (history_.enabled && !history_.preview) {
+    return commit_edit([&](CoreState& trial) { return trial.ResetAllSpanReferenceLengths(mark_all_spans_dirty); });
+  }
   return state_internal::TemplateMutationService::ResetAllSpanReferenceLengths(*this, mark_all_spans_dirty);
 }
 
@@ -2530,7 +2651,6 @@ EditResult<bool> CoreState::ensure_default_endpoint_attachments_for_span(ObjectI
       }
       const ObjectId old_attachment_id = existing->id;
       authoritative_.edit_state.attachments.remove(old_attachment_id);
-      record_index(&RelationIndex::attachments_by_span, span_id);
       index_remove(runtime_.relation_index.attachments_by_span, span_id, old_attachment_id);
       attachment_slot = kInvalidObjectId;
       touch_span(span_id, true);
@@ -3002,7 +3122,7 @@ void CoreState::add_unique_id(std::vector<ObjectId>& ids, ObjectId id) {
   }
 }
 
-void CoreState::index_add(std::unordered_map<ObjectId, std::vector<ObjectId>>& map, ObjectId key, ObjectId value) {
+void CoreState::index_add(EditMap<ObjectId, std::vector<ObjectId>>& map, ObjectId key, ObjectId value) {
   if (key == kInvalidObjectId || value == kInvalidObjectId) {
     return;
   }
@@ -3012,7 +3132,7 @@ void CoreState::index_add(std::unordered_map<ObjectId, std::vector<ObjectId>>& m
   }
 }
 
-void CoreState::index_remove(std::unordered_map<ObjectId, std::vector<ObjectId>>& map, ObjectId key, ObjectId value) {
+void CoreState::index_remove(EditMap<ObjectId, std::vector<ObjectId>>& map, ObjectId key, ObjectId value) {
   if (key == kInvalidObjectId || value == kInvalidObjectId) {
     return;
   }

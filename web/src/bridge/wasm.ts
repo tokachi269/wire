@@ -224,6 +224,9 @@ export interface WireStateHandle {
   loadStateBytes(bytes: Uint8Array): OperationResult;
   loadStateBytesWithModels(bytes: Uint8Array, models: unknown): OperationResult;
   pushUndoSnapshot(): OperationResult;
+  beginPreviewEdit(): void;
+  cancelPreviewEdit(): void;
+  redoLastEdit(): OperationResult;
   undoLastEdit(): OperationResult;
   dropUndoSnapshot(): void;
   undoDepth(): number;

@@ -105,9 +105,7 @@ export class TemplateActions {
           ),
           interaction: null
         }));
-        const rollback = this.ctx.bridge.updateBundleTemplate(original);
-        if (rollback.ok) this.ctx.refreshScene();
-        else this.ctx.store.setError(rollback.error);
+        this.ctx.refreshScene();
       });
     }
     this.ctx.store.update((current) => ({
@@ -189,9 +187,7 @@ export class TemplateActions {
           ),
           interaction: null
         }));
-        const rollback = this.ctx.bridge.updatePoleTemplate(original);
-        if (rollback.ok) this.ctx.refreshScene();
-        else this.ctx.store.setError(rollback.error);
+        this.ctx.refreshScene();
       });
     }
     this.ctx.store.update((current) => ({

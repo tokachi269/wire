@@ -3632,7 +3632,7 @@ bool C849_backbone_load_rejects_ambiguous_edge_bundle_component() {
                          return id == city::wire::kInvalidObjectId;
                        }),
       "ambiguous component edge bundles are missing");
-  std::vector<city::wire::SavedBackboneRowContinuity> ambiguous{};
+  city::wire::EditRows<city::wire::SavedBackboneRowContinuity> ambiguous{};
   for (std::size_t lane = 0; lane < peer_edge_bundles.size(); ++lane) {
     city::wire::SavedBackboneRowContinuity continuity{};
     continuity.node_id = junction_node_id;

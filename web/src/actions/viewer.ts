@@ -105,6 +105,12 @@ export class ViewerActions {
     this.drawSession.leave();
   }
 
+  redoWireEdit(): void {
+    if (this.ctx.readSnapshot().activeTool === "wire") {
+      this.draw.undoCommitted(() => this.selection.clearSelection(), true);
+    }
+  }
+
   undoActiveTool(): void {
     this.drawSession.undo();
   }

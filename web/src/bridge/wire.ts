@@ -463,6 +463,18 @@ export class WireBridge {
     return this.state.pushUndoSnapshot();
   }
 
+  beginPreviewEdit(): void {
+    this.state.beginPreviewEdit();
+  }
+
+  cancelPreviewEdit(): void {
+    this.state.cancelPreviewEdit();
+  }
+
+  redoLastEdit(): OperationResult {
+    return this.state.redoLastEdit();
+  }
+
   undoLastEdit(): OperationResult {
     return this.state.undoLastEdit();
   }

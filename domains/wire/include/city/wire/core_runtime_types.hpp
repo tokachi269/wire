@@ -1,5 +1,7 @@
 #pragma once
 
+#include "city/wire/edit_pages.hpp"
+
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -46,7 +48,7 @@ struct CurveCacheEntry {
 };
 
 struct CurveCache {
-  std::unordered_map<ObjectId, CurveCacheEntry> by_span{};
+  EditMap<ObjectId, CurveCacheEntry> by_span{};
 };
 
 struct BoundsCacheEntry {
@@ -56,7 +58,7 @@ struct BoundsCacheEntry {
 };
 
 struct BoundsCache {
-  std::unordered_map<ObjectId, BoundsCacheEntry> by_span{};
+  EditMap<ObjectId, BoundsCacheEntry> by_span{};
 };
 
 enum class VisualPartKind : std::uint8_t {
@@ -77,7 +79,7 @@ struct SpanVisualCacheEntry {
 };
 
 struct VisualCache {
-  std::unordered_map<ObjectId, SpanVisualCacheEntry> by_span{};
+  EditMap<ObjectId, SpanVisualCacheEntry> by_span{};
 };
 
 struct SpanRenderCacheEntry {
@@ -92,7 +94,7 @@ struct SpanRenderCacheEntry {
 };
 
 struct RenderCache {
-  std::unordered_map<ObjectId, SpanRenderCacheEntry> by_span{};
+  EditMap<ObjectId, SpanRenderCacheEntry> by_span{};
 };
 
 enum class VisualCurvePartKind : std::uint8_t {
@@ -242,9 +244,9 @@ struct VisualCurvePartCache {
   // Which parts a span or a node owns. Without it an edit reads every part in
   // the world to find the few it redrew.
   bool indexed = false;
-  std::unordered_map<ObjectId, std::vector<std::size_t>> parts_by_span{};
-  std::unordered_map<ObjectId, std::vector<std::size_t>> parts_by_node{};
-  std::vector<VisualCurvePart> parts{};
+  EditMap<ObjectId, std::vector<std::size_t>> parts_by_span{};
+  EditMap<ObjectId, std::vector<std::size_t>> parts_by_node{};
+  EditRows<VisualCurvePart> parts{};
   std::vector<VisualCurveDiagnostic> diagnostics{};
   std::vector<CablePopulationDiagnostic> population_diagnostics{};
   VisualCurvePartStats stats{};
@@ -258,7 +260,12 @@ struct VisualPartUpdate {
   std::vector<VisualCurvePart> added{};
   std::vector<VisualCurvePart> removed{};
   std::vector<VisualModelInstance> models_added{};
-  std::vector<std::string> models_removed{};
+  std::vector<VisualModelInstance> models_removed{};
+
+  bool empty() const {
+    return !whole_cache && !whole_models && added.empty() && removed.empty() &&
+           models_added.empty() && models_removed.empty();
+  }
 };
 
 struct PoleDecorationPlacement {
@@ -273,9 +280,9 @@ struct VisualModelInstanceCache {
   // Which fittings a pole owns. Without it an edit reads every fitting in the
   // world to find the ones it replaced.
   bool indexed = false;
-  std::unordered_map<ObjectId, std::vector<std::size_t>> instances_by_pole{};
-  std::vector<VisualModelInstance> instances{};
-  std::unordered_map<ObjectId, PoleDecorationPlacement> pole_decorations{};
+  EditMap<ObjectId, std::vector<std::size_t>> instances_by_pole{};
+  EditRows<VisualModelInstance> instances{};
+  EditMap<ObjectId, PoleDecorationPlacement> pole_decorations{};
 
   void order();
   void add(VisualModelInstance instance);
@@ -316,15 +323,15 @@ struct LayoutSettings {
 };
 
 struct ConnectionIndex {
-  std::unordered_map<ObjectId, std::vector<ObjectId>> spans_by_port;
-  std::unordered_map<ObjectId, std::vector<ObjectId>> spans_by_anchor;
+  EditMap<ObjectId, std::vector<ObjectId>> spans_by_port;
+  EditMap<ObjectId, std::vector<ObjectId>> spans_by_anchor;
 };
 
 struct RelationIndex {
-  std::unordered_map<ObjectId, std::vector<ObjectId>> ports_by_pole;
-  std::unordered_map<ObjectId, std::vector<ObjectId>> anchors_by_pole;
-  std::unordered_map<ObjectId, std::vector<ObjectId>> spans_by_bundle;
-  std::unordered_map<ObjectId, std::vector<ObjectId>> attachments_by_span;
+  EditMap<ObjectId, std::vector<ObjectId>> ports_by_pole;
+  EditMap<ObjectId, std::vector<ObjectId>> anchors_by_pole;
+  EditMap<ObjectId, std::vector<ObjectId>> spans_by_bundle;
+  EditMap<ObjectId, std::vector<ObjectId>> attachments_by_span;
 };
 
 struct BackboneEdgeKey {
@@ -365,32 +372,32 @@ struct BackboneEdgeBundleKeyHash {
 };
 
 struct BackboneIndex {
-  std::unordered_map<ObjectId, std::vector<ObjectId>> node_edges;
-  std::unordered_map<BackboneEdgeKey, ObjectId, BackboneEdgeKeyHash> edge_by_nodes;
-  std::unordered_map<ObjectId, std::vector<ObjectId>> edge_bundles;
-  std::unordered_map<BackboneEdgeBundleKey, ObjectId, BackboneEdgeBundleKeyHash>
+  EditMap<ObjectId, std::vector<ObjectId>> node_edges;
+  EditMap<BackboneEdgeKey, ObjectId, BackboneEdgeKeyHash> edge_by_nodes;
+  EditMap<ObjectId, std::vector<ObjectId>> edge_bundles;
+  EditMap<BackboneEdgeBundleKey, ObjectId, BackboneEdgeBundleKeyHash>
       edge_bundle_by_edge_and_bundle;
-  std::unordered_map<ObjectId, std::size_t> edge_bundle_positions;
-  std::unordered_map<ObjectId, std::size_t> node_positions;
-  std::unordered_map<ObjectId, std::size_t> edge_positions;
-  std::unordered_map<ObjectId, std::vector<ObjectId>> bundle_edge;
-  std::unordered_map<ObjectId, std::vector<ObjectId>> edge_bundle_spans;
-  std::unordered_map<ObjectId, ObjectId> span_edge_bundle;
-  std::unordered_map<ObjectId, std::vector<std::size_t>> edge_bundle_span_bindings;
-  std::unordered_map<ObjectId, std::vector<std::size_t>> span_bindings_by_span;
-  std::unordered_map<ObjectId, std::vector<std::size_t>> edge_bundle_ports;
-  std::unordered_map<ObjectId, std::vector<std::size_t>> port_bindings_by_port;
-  std::unordered_map<BackboneEdgeKey, std::vector<ObjectId>, BackboneEdgeKeyHash> nodes_by_source_edge;
+  EditMap<ObjectId, std::size_t> edge_bundle_positions;
+  EditMap<ObjectId, std::size_t> node_positions;
+  EditMap<ObjectId, std::size_t> edge_positions;
+  EditMap<ObjectId, std::vector<ObjectId>> bundle_edge;
+  EditMap<ObjectId, std::vector<ObjectId>> edge_bundle_spans;
+  EditMap<ObjectId, ObjectId> span_edge_bundle;
+  EditMap<ObjectId, std::vector<std::size_t>> edge_bundle_span_bindings;
+  EditMap<ObjectId, std::vector<std::size_t>> span_bindings_by_span;
+  EditMap<ObjectId, std::vector<std::size_t>> edge_bundle_ports;
+  EditMap<ObjectId, std::vector<std::size_t>> port_bindings_by_port;
+  EditMap<BackboneEdgeKey, std::vector<ObjectId>, BackboneEdgeKeyHash> nodes_by_source_edge;
   // Whether a point already carries a support is asked per point, so the nodes
   // are kept in metre cells instead of being read in full.
-  std::unordered_map<std::int64_t, std::vector<ObjectId>> nodes_by_cell;
-  std::unordered_map<ObjectId, std::vector<std::size_t>> port_bindings_by_node;
-  std::unordered_map<ObjectId, std::vector<std::size_t>> row_continuities_by_node;
+  EditMap<std::int64_t, std::vector<ObjectId>> nodes_by_cell;
+  EditMap<ObjectId, std::vector<std::size_t>> port_bindings_by_node;
+  EditMap<ObjectId, std::vector<std::size_t>> row_continuities_by_node;
   // Saved joints tie edges into through routes. A ring is a route that reaches
   // itself, so the check asks which route an edge belongs to.
-  std::unordered_map<ObjectId, ObjectId> row_route_parent;
-  std::unordered_map<ObjectId, std::size_t> row_route_size;
-  std::unordered_map<ObjectId, ObjectId> pole_node;
+  EditMap<ObjectId, ObjectId> row_route_parent;
+  EditMap<ObjectId, std::size_t> row_route_size;
+  EditMap<ObjectId, ObjectId> pole_node;
 };
 
 enum class UpdateKind : std::uint8_t {

@@ -75,7 +75,7 @@ bool make_hv_corner(CoreState& state) {
 
 using Kind = VisualCurvePartKind;
 using Detail = VisualSupplementalKind;
-using Parts = std::vector<VisualCurvePart>;
+using Parts = EditRows<VisualCurvePart>;
 
 // Keep owned snapshots across edits, and compare the binding and geometry of each route.
 Parts select(const Parts& all, Kind kind, Detail detail = Detail::kNone, ObjectId span = kInvalidObjectId) {
@@ -739,7 +739,7 @@ bool wireless_port_instance(const CoreState& state, const VisualModelInstance& i
 }
 
 std::vector<VisualModelInstance> wired_instances(const CoreState& state,
-                                                 const std::vector<VisualModelInstance>& all) {
+                                                 const EditRows<VisualModelInstance>& all) {
   std::vector<VisualModelInstance> out{};
   for (const VisualModelInstance& instance : all) {
     if (!wireless_port_instance(state, instance)) out.push_back(instance);

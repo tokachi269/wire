@@ -443,7 +443,7 @@ EditResult<RowFixtureContexts> row_fixture_contexts(const CoreState& state,
   std::map<row_key, std::size_t> row_index{};
   // Only the bindings at the scope's poles survive the filter below, so they
   // are gathered through the index rather than by reading the world's.
-  const std::vector<SavedBackbonePortBinding>& all_bindings = view.backbone().port_bindings;
+  const auto& all_bindings = view.backbone().port_bindings;
   std::vector<std::size_t> binding_positions{};
   if (scope == nullptr) {
     binding_positions.resize(all_bindings.size());

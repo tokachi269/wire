@@ -19,17 +19,6 @@ namespace state_internal {
 struct OverrideResolutionService;
 struct EndpointRefreshService;
 struct TemplateMutationService;
-// Picks the index a recorded step belongs to, so a step can name its table by
-// a member pointer and still find it after the state has been handed on.
-inline RelationIndex& index_for(RelationIndex*, RelationIndex& relations, ConnectionIndex&, BackboneIndex&) {
-  return relations;
-}
-inline ConnectionIndex& index_for(ConnectionIndex*, RelationIndex&, ConnectionIndex& connections, BackboneIndex&) {
-  return connections;
-}
-inline BackboneIndex& index_for(BackboneIndex*, RelationIndex&, ConnectionIndex&, BackboneIndex& backbone) {
-  return backbone;
-}
 }
 namespace generation::backbone {
 class pipeline;
@@ -40,9 +29,18 @@ struct PortLayoutYawOverride {
   double yaw_deg = 0.0;
 };
 
-class CoreState {
+class CoreState : private EditVersion {
 public:
   CoreState();
+  CoreState(const CoreState& source)
+      : EditVersion(source), session_(source.session_), debug_(source.debug_) {}
+  CoreState& operator=(const CoreState& source) {
+    if (this != &source) *this = CoreState(source);
+    return *this;
+  }
+  CoreState(CoreState&&) noexcept = default;
+  CoreState& operator=(CoreState&&) noexcept = default;
+  ~CoreState() = default;
 
   EditResult<ObjectId> AddPole(const Transformd& world_transform, double height_m = 10.0, std::string_view name = {},
                                PoleKind kind = PoleKind::kGeneric,
@@ -143,13 +141,17 @@ public:
   EditResult<bool> ResetAllSpanReferenceLengths(bool mark_all_spans_dirty = true);
   [[nodiscard]] EditResult<bool> SerializeAuthoritative(std::string* out) const;
   EditResult<bool> DeserializeAuthoritative(const std::string& text);
-  // Keeps the state as it stands, for a later undo to come back to.
+  // Start recording. The next successful edit retains its pre-edit version.
   EditResult<bool> PushUndoSnapshot();
   // Puts the newest kept state back and drops it.
   EditResult<bool> UndoLastEdit();
-  // Drops the newest kept state without going back to it.
+  EditResult<bool> RedoLastEdit();
+  void EnableHistory() { history_.enabled = true; }
+  void BeginPreview();
+  void CancelPreview();
+  // Cancel a pending checkpoint after a rejected edit.
   void DropUndoSnapshot();
-  [[nodiscard]] std::size_t undo_depth() const { return undo_history_.snapshots.size(); }
+  [[nodiscard]] std::size_t undo_depth() const { return history_.undo.size() + history_.pending; }
   [[nodiscard]] const CurveCacheEntry* find_curve_cache(ObjectId span_id) const;
   [[nodiscard]] const BoundsCacheEntry* find_bounds_cache(ObjectId span_id) const;
   [[nodiscard]] SpanLayoutView span_layout(ObjectId span_id) const;
@@ -179,10 +181,6 @@ private:
       ObjectId bundle_id) const;
   [[nodiscard]] EditResult<bool> finalize_bundle_variation(const SavedBackboneBundleVariation& route,
                                                            const ChangeSet& change);
-  // A trial borrows the derived caches instead of copying them: they are most
-  // of what copying the world costs.
-  [[nodiscard]] CoreState lend_derived_state();
-  void take_derived_state_back(CoreState& trial, bool trial_drew_an_edit);
   // Draws into this world as it stands. The caller's own trial is the way back,
   // so a failed edit here leaves the world as the pipeline left it.
   EditResult<GenerateBundleFromPathResult> generate_from_backbone_here(const BackboneSpec& spec);
@@ -223,20 +221,6 @@ private:
   void cache_visual_curve_parts(VisualCurvePartCache visual_curves);
   void cache_visual_model_instances(VisualModelInstanceCache model_instances);
 
-  // Starts keeping what the indexes held, so a trial that is thrown away does
-  // not have to read them back out of the world.
-  void begin_index_rollback();
-  // Puts back everything recorded since. False when the record cannot stand in
-  // for a rebuild, which is what a wholesale rebuild during the trial leaves.
-  [[nodiscard]] bool undo_index_rollback();
-  // Keeps what one index holds under this key, before it is written.
-  template <typename Index, typename Map>
-  void record_index(Map Index::* which, const typename Map::key_type& key);
-  // Starts keeping what a rejected edit would have to put back, so the caches
-  // can be handed to a trial instead of copied.
-  void begin_cache_rollback();
-  // Puts back everything recorded since, newest write first.
-  void undo_cache_rollback();
   // Replaces only the named spans' and nodes' share of the visual curve parts,
   // leaving the rest of the world's standing.
   void merge_visual_curve_parts(const std::unordered_set<ObjectId>& changed_spans,
@@ -357,8 +341,8 @@ private:
   [[nodiscard]] static bool is_valid_slot_role(SlotRole role);
   [[nodiscard]] double compute_side_scale(PoleContextKind context, double corner_angle_deg) const;
   static void add_unique_id(std::vector<ObjectId>& ids, ObjectId id);
-  static void index_add(std::unordered_map<ObjectId, std::vector<ObjectId>>& map, ObjectId key, ObjectId value);
-  static void index_remove(std::unordered_map<ObjectId, std::vector<ObjectId>>& map, ObjectId key, ObjectId value);
+  static void index_add(EditMap<ObjectId, std::vector<ObjectId>>& map, ObjectId key, ObjectId value);
+  static void index_remove(EditMap<ObjectId, std::vector<ObjectId>>& map, ObjectId key, ObjectId value);
   static void apply_pole_placement_mode(Pole& pole, PlacementMode mode);
   static void apply_port_position_mode(Port& port, PortPositionMode mode, PortPlacementSourceKind source_hint);
   [[nodiscard]] double pole_radius_at_height_m(const Pole& pole, double local_z_m) const;
@@ -387,73 +371,44 @@ private:
   [[nodiscard]] static std::unordered_map<ObjectId, std::vector<ObjectId>>
   make_expected_span_attachment_index(const EditState& edit_state);
 
-  CoreStateIdentityStorage identity_{};
-  CoreStateAuthoritativeStorage authoritative_{};
-  CoreStateRuntimeStorage runtime_{};
   CoreStateSessionStorage session_{};
   CoreStateDebugStorage debug_{};
-  std::optional<CacheRollback> cache_rollback_{};
-  std::optional<IndexRollback> index_rollback_{};
-  // A rehearsal keeps what it would have to put back until it has read what it
-  // drew, so a run that succeeds does not drop the record.
-  bool rehearsing_ = false;
-  bool borrowed_world_ = false;
-  UndoHistory undo_history_{};
+  EditHistory history_{};
+  void keep_version(EditVersion version);
+  EditResult<bool> navigate_history(std::deque<EditVersion>& from, std::deque<EditVersion>& to);
+  template<class Apply> auto commit_edit(Apply apply) {
+    CoreState trial(*this);
+    const bool unread = !runtime_.visual_part_update.empty();
+    trial.runtime_.visual_part_update = {};
+    trial.runtime_.redrawn_spans.clear();
+    auto result = apply(trial);
+    if (!result.ok) return result;
+    keep_version(std::move(*this));
+    history_.undo.back().runtime_.visual_part_update = trial.runtime_.visual_part_update;
+    history_.pending = false;
+    history_.redo.clear();
+    if (unread) trial.runtime_.visual_part_update.whole_cache = true;
+    publish_trial_state(trial);
+    return result;
+  }
 
   // Reads the derived outputs back by replaying the saved routes.
   EditResult<bool> rebuild_from_authoritative();
   // Draws the models and curve parts again from the per span caches.
   EditResult<bool> redraw_from_caches();
 
-  void record_span_caches(ObjectId span_id);
-  void record_support_groups();
-  void record_visual_parts(const std::unordered_set<ObjectId>& changed_spans,
-                           const std::unordered_set<ObjectId>& affected_nodes);
-  void record_model_instances(const std::unordered_set<ObjectId>& pole_ids);
   friend class CoreStateRehearsal;
 };
 
-template <typename Index, typename Map>
-void CoreState::record_index(Map Index::* which, const typename Map::key_type& key) {
-  if (!index_rollback_.has_value() || index_rollback_->broken) {
-    return;
-  }
-  Map& live = state_internal::index_for(static_cast<Index*>(nullptr), runtime_.relation_index,
-                                        runtime_.connection_index, runtime_.backbone_index)
-                  .*which;
-  const auto found = live.find(key);
-  if (found == live.end()) {
-    index_rollback_->steps.push_back(
-        [which, key](RelationIndex& relations, ConnectionIndex& connections, BackboneIndex& backbone) {
-          (state_internal::index_for(static_cast<Index*>(nullptr), relations, connections, backbone)
-               .*which)
-              .erase(key);
-        });
-    return;
-  }
-  index_rollback_->steps.push_back(
-      [which, key, kept = found->second](RelationIndex& relations, ConnectionIndex& connections,
-                                         BackboneIndex& backbone) {
-        (state_internal::index_for(static_cast<Index*>(nullptr), relations, connections, backbone)
-             .*which)[key] = kept;
-      });
-}
-
-// A run that is always thrown away. The world is copied once and the derived
-// caches are borrowed, so a rehearsal costs what it drew, not what stands.
 class CoreStateRehearsal {
 public:
-  explicit CoreStateRehearsal(CoreState& owner);
-  // Putting the world back is not something a caller can retry around: if it
-  // cannot be done the program stops rather than carry a half-restored world.
-  ~CoreStateRehearsal() noexcept;
+  explicit CoreStateRehearsal(const CoreState& owner) : trial_(owner) {}
   CoreStateRehearsal(const CoreStateRehearsal&) = delete;
   CoreStateRehearsal& operator=(const CoreStateRehearsal&) = delete;
 
   [[nodiscard]] CoreState& state() { return trial_; }
 
 private:
-  CoreState& owner_;
   CoreState trial_;
 };
 

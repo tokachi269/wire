@@ -58,3 +58,8 @@ Wire Coreはroad、rail、building、terrain、cityのドメイン型を参照�
 - テストownership guard: `tools/test_family_lint.py`
 
 architecture observationのDSMやdeltaは、レビューの判断材料として使う。上記guardを再実装するものではない。実行方法は[`../command_cheatsheet.md`](../command_cheatsheet.md)を参照する。
+
+## 編集セッションと履歴
+
+Coreの編集セッションが確定の境界とUndo / Redoを所有する。Webは連続入力の開始・確定・取消を伝える。作業用CoreStateの複製は独立したセッションを開始する。trialの採用は編集データだけを移す。
+正本・索引・派生結果の同じ版を復元する。変更単位を共有するコピーオンライトでtrialと履歴を分離し、履歴は直近100件に制限する。保存形式に履歴を含めない。画面の未配信差分は履歴に含めず復元時に再通知する。

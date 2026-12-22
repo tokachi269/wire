@@ -461,6 +461,32 @@ describe("viewer numeric inputs", () => {
     expect(current(mounted.store).road.scene.segmentCount).toBe(1);
   });
 
+  it("navigates committed settings and placement with Wire shortcuts", async () => {
+    const { actions, store, bridge } = await mountViewer(false);
+    actions.addViewportPoint([0, 0, 0]);
+    expect(actions.addViewportPoint([20, 0, 0])).toEqual({ kind: "commit-succeeded" });
+    actions.commitLayout("cornerThresholdDeg", 55);
+    await tick();
+    expect(bridge.layoutSettings().cornerThresholdDeg, current(store).error).toBe(55);
+    expect(bridge.undoDepth()).toBe(2);
+    const key = async (letter: string, shiftKey = false) => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: letter, ctrlKey: true, shiftKey }));
+      await tick();
+      expect(current(store).layout).toEqual(bridge.layoutSettings());
+    };
+    await key("z");
+    expect(current(store).layout.cornerThresholdDeg).toBe(70);
+    expect(current(store).poles).toHaveLength(2);
+    await key("z");
+    expect(current(store).poles).toHaveLength(0);
+    expect(current(store).parts).toHaveLength(0);
+    await key("z", true);
+    expect(current(store).poles).toHaveLength(2);
+    expect(current(store).parts.length).toBeGreaterThan(0);
+    await key("y");
+    expect(current(store).layout.cornerThresholdDeg).toBe(55);
+  });
+
   it("runs repeated wire and road sessions through ViewerActions and the real wasm bridge", async () => {
     const mounted = await mountViewer(false);
 

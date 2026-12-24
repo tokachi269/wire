@@ -1070,7 +1070,10 @@ bool C749_backbone_zero_offset_keeps_bundle_centers_on_band_center() {
     }
     const city::wire::PoleFrame frame = city::wire::BuildPoleFrame(pole->world_transform, bindings[lane]->layout_yaw_deg);
     const city::wire::Vec3d local = city::wire::WorldPointToLocal(frame, port->world_position);
-    if (!almost_equal(local.y, expected_bands[lane]->lateral_center_m, 1e-9)) {
+    if (!almost_equal(local.y,
+                      expected_bands[lane]->lateral_center_m +
+                          dressing_for_binding(hv_state, *bindings[lane]).lateral_offset_m,
+                      1e-9)) {
       return false;
     }
   }
@@ -1147,12 +1150,12 @@ bool C408_backbone_existing_pole_uses_actual_pole_type_height() {
     for (const city::wire::Port* port : {a, b}) {
       if (port->owner_pole_id == pole) {
         saw_existing = true;
-        if (!almost_equal(port->world_position.z, existing_z, 1e-9)) {
+        if (!almost_equal(port->world_position.z, worn_band_z(state, port->id, existing_z), 1e-9)) {
           return false;
         }
       } else {
         saw_new = true;
-        if (!almost_equal(port->world_position.z, request_z, 1e-9)) {
+        if (!almost_equal(port->world_position.z, worn_band_z(state, port->id, request_z), 1e-9)) {
           return false;
         }
       }

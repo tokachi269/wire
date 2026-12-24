@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace city::wire {
 namespace {
@@ -13,6 +14,8 @@ constexpr std::uint64_t kWorldSalt = 0x9E3779B97F4A7C15ull;
 constexpr std::uint64_t kFlowSalt = 0xBF58476D1CE4E5B9ull;
 constexpr std::uint64_t kPoleSalt = 0x94D049BB133111EBull;
 constexpr std::uint64_t kLocalSalt = 0xD6E8FEB86659FD93ull;
+
+constexpr double kPlantingLengthM = 0.45;
 
 using support::hash_combine;
 using support::splitmix64;
@@ -64,6 +67,17 @@ double world_noise_2d(std::uint64_t global_seed, double x, double y, double cell
   return lerp(vx0, vx1, fy);
 }
 
+std::uint64_t standing_key(const Vec3d& position) {
+  const auto on_the_ground = [](double value) {
+    const double held = std::round(value * 20.0) / 20.0;
+    return held == 0.0 ? 0.0 : held;
+  };
+  std::uint64_t key = kPoleSalt;
+  key = hash_combine(key, mix_double_bits(on_the_ground(position.x)));
+  key = hash_combine(key, mix_double_bits(on_the_ground(position.y)));
+  return key;
+}
+
 double pole_noise(std::uint64_t global_seed, ObjectId pole_a, ObjectId pole_b) {
   if (pole_a == kInvalidObjectId && pole_b == kInvalidObjectId) {
     return 0.0;
@@ -98,13 +112,81 @@ HierarchicalVariationSample EvaluateHierarchicalVariation(const VariationSetting
                       settings.world_bias_scale;
   sample.flow_bias =
       unit_from_hash(hash_combine(settings.global_seed ^ kFlowSalt, context.flow_key)) * settings.flow_bias_scale;
-  sample.pole_delta = pole_noise(settings.global_seed, context.pole_id, context.secondary_pole_id) *
+  sample.pole_delta = (context.pole_key != 0
+                           ? unit_from_hash(hash_combine(settings.global_seed ^ kPoleSalt, context.pole_key))
+                           : pole_noise(settings.global_seed, context.pole_id, context.secondary_pole_id)) *
                       settings.pole_delta_scale;
   sample.local_jitter =
       unit_from_hash(hash_combine(settings.global_seed ^ kLocalSalt, context.local_key)) * settings.local_jitter_scale;
   sample.final_value =
       std::max(-1.0, std::min(1.0, sample.world_bias + sample.flow_bias + sample.pole_delta + sample.local_jitter));
   return sample;
+}
+
+namespace {
+
+// An arm is bolted through the pole at the height the design calls for. What
+// hangs below it is strapped on by hand, at whatever height and standoff the
+// crew left, and that is where a street stops looking built to one drawing.
+bool hangs(ConnectionCategory category) {
+  return category == ConnectionCategory::kCommunication || category == ConnectionCategory::kOptical ||
+         category == ConnectionCategory::kDrop;
+}
+
+// What a route carries is shared, but what one crew did at one pole is not: the
+// flow layer is dropped and the weight moved to the pole itself, so neighbours
+// differ while a neighbourhood still drifts together.
+VariationSettings own_work(const VariationSettings& settings) {
+  VariationSettings own = settings;
+  own.flow_bias_scale = 0.0;
+  own.pole_delta_scale = 0.5;
+  own.local_jitter_scale = 0.2;
+  return own;
+}
+
+} // namespace
+
+BandDressing DressingForBand(const VariationSettings& settings, const Pole& pole,
+                             const PoleTypeDefinition& pole_type, const PortPlacementBand& band) {
+  BandDressing dressing{};
+  if (!settings.enabled || !hangs(band.category)) return dressing;
+  const VariationSettings own = own_work(settings);
+  const std::uint64_t key = standing_key(pole.world_transform.position);
+  VariationContext context{};
+  context.world_position = pole.world_transform.position;
+  context.pole_key = key;
+  context.flow_key = kFlowSalt;
+  context.local_key = hash_combine(key, kLocalSalt);
+  const double height_draw = EvaluateHierarchicalVariation(own, context).final_value;
+  context.pole_key = hash_combine(key, kLocalSalt);
+  context.local_key = hash_combine(key, kWorldSalt);
+  const double lateral_draw = EvaluateHierarchicalVariation(own, context).final_value;
+  // Everything strapped to the pole moved together when it was put up, so the
+  // reach is the least any of it may travel: a shared belt stays one belt.
+  double height_reach = std::numeric_limits<double>::max();
+  double lateral_reach = std::numeric_limits<double>::max();
+  for (const PortPlacementBand& held : pole_type.port_bands) {
+    if (!held.enabled || !hangs(held.category)) continue;
+    height_reach = std::min(height_reach, std::max(0.0, (held.height_max_m - held.height_min_m) * 0.5));
+    lateral_reach = std::min(lateral_reach, std::max(0.0, (held.lateral_max_m - held.lateral_min_m) * 0.5));
+  }
+  if (height_reach == std::numeric_limits<double>::max()) return dressing;
+  dressing.height_offset_m = height_draw * height_reach;
+  dressing.lateral_offset_m = lateral_draw * lateral_reach;
+  return dressing;
+}
+
+double PlantedPoleHeightM(const VariationSettings& settings, const Vec3d& position,
+                          double nominal_height_m) {
+  if (!settings.enabled) return nominal_height_m;
+  const VariationSettings own = own_work(settings);
+  const std::uint64_t key = standing_key(position);
+  VariationContext context{};
+  context.world_position = position;
+  context.pole_key = key;
+  context.local_key = hash_combine(key, kLocalSalt);
+  const double draw = EvaluateHierarchicalVariation(own, context).final_value;
+  return std::max(1.0, nominal_height_m + kPlantingLengthM * draw);
 }
 
 } // namespace city::wire

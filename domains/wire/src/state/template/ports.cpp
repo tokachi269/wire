@@ -3,6 +3,7 @@
 #include "city/wire/support/numeric_tolerances.hpp"
 #include "../../collection_utils.hpp"
 #include "../port_placement.hpp"
+#include "city/wire/variation.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -512,15 +513,20 @@ EditResult<ObjectId> CoreState::ensure_pole_connection_port(const PortResolution
           candidate.role_score += 30;
         }
       }
+      // The band is aimed at a place; this pole wears it a little off that.
+      const BandDressing dressing =
+          DressingForBand(authoritative_.variation_settings, *pole, *pole_type, band);
+      const double aimed_lateral = band.lateral_center_m + dressing.lateral_offset_m;
+      const double aimed_height = band.height_center_m + dressing.height_offset_m;
       const double preferred_lateral =
           (prefer_non_center && band.side == preferred_side)
-              ? std::clamp(band.lateral_center_m + ((preferred_side == SlotSide::kLeft) ? -0.05 : 0.05),
+              ? std::clamp(aimed_lateral + ((preferred_side == SlotSide::kLeft) ? -0.05 : 0.05),
                            band.lateral_min_m, band.lateral_max_m)
-              : std::clamp(band.lateral_center_m, band.lateral_min_m, band.lateral_max_m);
+              : std::clamp(aimed_lateral, band.lateral_min_m, band.lateral_max_m);
       const double preferred_height =
           request.prefer_template_match && band.layer == request.preferred_template_layer
-              ? std::clamp(band.height_center_m + 0.05, band.height_min_m, band.height_max_m)
-              : std::clamp(band.height_center_m, band.height_min_m, band.height_max_m);
+              ? std::clamp(aimed_height + 0.05, band.height_min_m, band.height_max_m)
+              : std::clamp(aimed_height, band.height_min_m, band.height_max_m);
 
       if (!same_level_feasible_hint) {
         if (band.side != SlotSide::kCenter) {

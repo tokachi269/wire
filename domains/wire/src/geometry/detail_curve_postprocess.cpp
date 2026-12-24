@@ -5,6 +5,7 @@
 #include "city/wire/support/numeric_tolerances.hpp"
 #include "city/wire/coord_utils.hpp"
 #include "../support/hash_mix.hpp"
+#include "../state/port_placement.hpp"
 #include "detail_curve_input_resolution.hpp"
 #include "curve_support.hpp"
 
@@ -214,12 +215,14 @@ std::vector<Vec3d> build_cable_supplemental_points(const CableSupplementalPathTe
         state.effective_port_layout_yaw_deg(*pole_a, port_a->id, port_a->category);
     const double layout_yaw_b =
         state.effective_port_layout_yaw_deg(*pole_b, port_b->id, port_b->category);
+    const PortPlacementBand worn_a = WithDressing(*band_a, state_internal::DressingOnPole(state, *pole_a, *band_a));
+    const PortPlacementBand worn_b = WithDressing(*band_b, state_internal::DressingOnPole(state, *pole_b, *band_b));
     const double lateral_a =
-        pole_band_chord_lateral_m(state, span, true, *pole_a, layout_yaw_a, *port_a, band_a->lateral_center_m);
+        pole_band_chord_lateral_m(state, span, true, *pole_a, layout_yaw_a, *port_a, worn_a.lateral_center_m);
     const double lateral_b =
-        pole_band_chord_lateral_m(state, span, false, *pole_b, layout_yaw_b, *port_b, band_b->lateral_center_m);
-    const Vec3d local_a{0.0, lateral_a, band_a->height_center_m};
-    const Vec3d local_b{0.0, lateral_b, band_b->height_center_m};
+        pole_band_chord_lateral_m(state, span, false, *pole_b, layout_yaw_b, *port_b, worn_b.lateral_center_m);
+    const Vec3d local_a{0.0, lateral_a, worn_a.height_center_m};
+    const Vec3d local_b{0.0, lateral_b, worn_b.height_center_m};
     const Vec3d world_a = LocalPointToWorld(BuildPoleFrame(pole_a->world_transform, layout_yaw_a), local_a);
     const Vec3d world_b = LocalPointToWorld(BuildPoleFrame(pole_b->world_transform, layout_yaw_b), local_b);
     points.push_back(world_a);
@@ -326,11 +329,13 @@ std::optional<std::pair<Vec3d, Vec3d>> resolve_pole_band_chord_endpoints(
   if (band_a == nullptr || band_b == nullptr) return std::nullopt;
   const double yaw_a = state.effective_port_layout_yaw_deg(*pole_a, port_a->id, port_a->category);
   const double yaw_b = state.effective_port_layout_yaw_deg(*pole_b, port_b->id, port_b->category);
-  const double lateral_a = pole_band_chord_lateral_m(state, span, true, *pole_a, yaw_a, *port_a, band_a->lateral_center_m);
-  const double lateral_b = pole_band_chord_lateral_m(state, span, false, *pole_b, yaw_b, *port_b, band_b->lateral_center_m);
+  const PortPlacementBand worn_a = WithDressing(*band_a, state_internal::DressingOnPole(state, *pole_a, *band_a));
+  const PortPlacementBand worn_b = WithDressing(*band_b, state_internal::DressingOnPole(state, *pole_b, *band_b));
+  const double lateral_a = pole_band_chord_lateral_m(state, span, true, *pole_a, yaw_a, *port_a, worn_a.lateral_center_m);
+  const double lateral_b = pole_band_chord_lateral_m(state, span, false, *pole_b, yaw_b, *port_b, worn_b.lateral_center_m);
   return std::pair<Vec3d, Vec3d>{
-      LocalPointToWorld(BuildPoleFrame(pole_a->world_transform, yaw_a), {0.0, lateral_a, band_a->height_center_m}),
-      LocalPointToWorld(BuildPoleFrame(pole_b->world_transform, yaw_b), {0.0, lateral_b, band_b->height_center_m})};
+      LocalPointToWorld(BuildPoleFrame(pole_a->world_transform, yaw_a), {0.0, lateral_a, worn_a.height_center_m}),
+      LocalPointToWorld(BuildPoleFrame(pole_b->world_transform, yaw_b), {0.0, lateral_b, worn_b.height_center_m})};
 }
 
 void apply_attachment_line_effects_to_curve(const CoreState& state, ObjectId span_id, DetailCurve* curve) {

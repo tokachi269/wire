@@ -2425,8 +2425,10 @@ describe("wire wasm smoke", () => {
       expect(result.ok, result.error).toBe(true);
       const peaks = visualSceneOf(restored).models.filter(m => m.modelKey === "ground_peak");
       expect(peaks).toHaveLength(2);
-      for (const peak of peaks) expect(peak.positionZ).toBeCloseTo(11.35, 8);
-      expect(restored.pole(0).height).toBeCloseTo(11.35, 8);
+      // Each pole is cut near, not at, the length its type calls for.
+      const tops = [restored.pole(0).height, restored.pole(1).height];
+      for (const top of tops) expect(Math.abs(top - 11.35)).toBeLessThan(0.5);
+      for (const peak of peaks) expect(tops.some(top => Math.abs(peak.positionZ - top) < 1e-8)).toBe(true);
       expect(visualSceneOf(restored).models.some(m => m.modelKey === "strain_bead")).toBe(true);
     } finally {
       saved.delete();

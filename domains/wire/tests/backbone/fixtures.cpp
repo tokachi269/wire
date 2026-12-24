@@ -9,6 +9,7 @@
 #include "city/wire/support/numeric_tolerances.hpp"
 
 #include "../../src/generation/backbone/curve_parts.hpp"
+#include "../../src/state/port_placement.hpp"
 #include "../../src/generation/backbone/emit_shared.hpp"
 #include "../../src/generation/backbone/model_assembly.hpp"
 #include "../../src/generation/backbone/mount_graph.hpp"
@@ -121,6 +122,25 @@ double band_height(const city::wire::CoreState& state, city::wire::PoleTypeId po
   return best == nullptr ? -1.0 : best->height_center_m;
 }
 
+city::wire::BandDressing dressing_for_binding(const city::wire::CoreState& state,
+                                              const city::wire::SavedBackbonePortBinding& binding) {
+  const city::wire::Port* port = state.view().ports().find(binding.port_id);
+  const city::wire::Pole* pole =
+      port == nullptr ? nullptr : state.view().poles().find(port->owner_pole_id);
+  if (pole == nullptr) return {};
+  const auto pole_type = state.view().pole_types().find(pole->pole_type_id);
+  if (pole_type == state.view().pole_types().end()) return {};
+  const city::wire::PortPlacementBand* band = city::wire::state_internal::FindPortPlacementBandById(
+      pole_type->second, binding.placement_band_id);
+  if (band == nullptr) return {};
+  return city::wire::state_internal::DressingOnPole(state, *pole, *band);
+}
+
+double worn_band_z(const city::wire::CoreState& state, city::wire::ObjectId port_id, double nominal_z) {
+  const city::wire::SavedBackbonePortBinding* binding = state.view().backbone_port_binding_for_port(port_id);
+  return nominal_z + (binding == nullptr ? 0.0 : dressing_for_binding(state, *binding).height_offset_m);
+}
+
 bool span_ports_match_z(const city::wire::CoreState& state, city::wire::ObjectId span_id, double expected_z) {
   const auto* span = state.view().spans().find(span_id);
   if (span == nullptr) {
@@ -128,8 +148,9 @@ bool span_ports_match_z(const city::wire::CoreState& state, city::wire::ObjectId
   }
   const auto* a = state.view().ports().find(span->port_a_id);
   const auto* b = state.view().ports().find(span->port_b_id);
-  return a != nullptr && b != nullptr && almost_equal(a->world_position.z, expected_z, 1e-9) &&
-         almost_equal(b->world_position.z, expected_z, 1e-9);
+  return a != nullptr && b != nullptr &&
+         almost_equal(a->world_position.z, worn_band_z(state, a->id, expected_z), 1e-9) &&
+         almost_equal(b->world_position.z, worn_band_z(state, b->id, expected_z), 1e-9);
 }
 
 bool contains_text(const std::string& haystack, const std::string& needle) {
@@ -1095,17 +1116,18 @@ bool backbone_common_invariants_pass(const city::wire::CoreState& state, std::st
                                  lane_band_ids.size() ==
                                      static_cast<std::size_t>(bundle->conductor_count);
     const double expected_lateral =
-        bundle->placement_explicit
-            ? bundle->lateral_m +
-                  city::wire::generation::backbone::LaneOffset(
-                      binding.lane_index, bundle->conductor_count,
-                      bundle->phase_spacing_m)
-            : band->lateral_center_m +
-                  (uses_lane_bands
-                       ? 0.0
-                       : city::wire::generation::backbone::LaneOffset(
-                             binding.lane_index, bundle->conductor_count,
-                             bundle->phase_spacing_m));
+        dressing_for_binding(state, binding).lateral_offset_m +
+        (bundle->placement_explicit
+             ? bundle->lateral_m +
+                   city::wire::generation::backbone::LaneOffset(
+                       binding.lane_index, bundle->conductor_count,
+                       bundle->phase_spacing_m)
+             : band->lateral_center_m +
+                   (uses_lane_bands
+                        ? 0.0
+                        : city::wire::generation::backbone::LaneOffset(
+                              binding.lane_index, bundle->conductor_count,
+                              bundle->phase_spacing_m)));
     const city::wire::PoleFrame frame =
         city::wire::BuildPoleFrame(pole->world_transform, binding.layout_yaw_deg);
     const city::wire::Vec3d local =
@@ -1149,7 +1171,8 @@ bool backbone_common_invariants_pass(const city::wire::CoreState& state, std::st
         template_it == view.bundle_templates().end() ||
         !template_it->second.enable_branch_down_offset);
     const double expected_height =
-        bundle->placement_explicit ? bundle->height_m : band->height_center_m;
+        dressing_for_binding(state, binding).height_offset_m +
+        (bundle->placement_explicit ? bundle->height_m : band->height_center_m);
     if (height_is_direct_anchor && std::abs(local.z - expected_height) > 1e-9) {
       return fail("row frame coherence binding " + std::to_string(binding.edge_bundle_id) +
                   " port " + std::to_string(binding.port_id) +

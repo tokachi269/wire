@@ -48,6 +48,11 @@ int layer_rank(city::wire::SpanLayer layer);
 double band_height(const city::wire::CoreState& state, city::wire::PoleTypeId pole_type_id,
                    city::wire::BundleKind bundle_kind);
 bool span_ports_match_z(const city::wire::CoreState& state, city::wire::ObjectId span_id, double expected_z);
+// The band says where the row is aimed; each pole wears it a little high or low.
+city::wire::BandDressing dressing_for_binding(const city::wire::CoreState& state,
+                                              const city::wire::SavedBackbonePortBinding& binding);
+
+double worn_band_z(const city::wire::CoreState& state, city::wire::ObjectId port_id, double nominal_z);
 bool contains_text(const std::string& haystack, const std::string& needle);
 std::filesystem::path repo_root();
 bool file_text(const std::filesystem::path& path, std::string* out);

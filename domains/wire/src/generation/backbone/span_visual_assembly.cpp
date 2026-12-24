@@ -9,6 +9,7 @@
 #include "out.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <unordered_map>
@@ -276,6 +277,16 @@ std::vector<VisualCurvePart> make_visual_members(
                settings.visual_member_spacing_m * scale);
   std::vector<VisualCurvePart> members(
       static_cast<std::size_t>(count), center);
+  // The cable is the same one, but it is dressed again at every span: it leaves
+  // one pole a little wider and more turned than it left the last. Keyed on
+  // where the span runs so a rebuild dresses it the same way.
+  std::uint64_t span_key = section.key;
+  if (!center.samples.empty()) {
+    const Vec3d middle = ScaleVec(center.samples.front() + center.samples.back(), 0.5);
+    for (const double component : {middle.x, middle.y, middle.z}) {
+      span_key = support::hash_combine(span_key, std::bit_cast<std::uint64_t>(component));
+    }
+  }
   std::vector<cross_section_offset> offsets = compact_cross_section(count, spacing);
   for (int member_index = 0; member_index < count; ++member_index) {
     VisualCurvePart& member = members[static_cast<std::size_t>(member_index)];
@@ -286,11 +297,12 @@ std::vector<VisualCurvePart> make_visual_members(
     const double reach = std::hypot(offset.lateral, offset.up);
     if (reach <= kLengthToleranceM || section.spread_scale <= 0.0) continue;
     const double push = 1.0 + section.spread_scale *
-        unit_fraction(support::hash_combine(section.key,
+        unit_fraction(support::hash_combine(span_key,
                                             static_cast<std::uint64_t>(member_index)));
     offset.lateral *= push;
     offset.up *= push;
   }
+  const double twist_rad = section.twist_rad * (unit_fraction(span_key) * 2.0 - 1.0);
 
   for (std::size_t sample_index = 0; sample_index < center.samples.size();
        ++sample_index) {
@@ -302,11 +314,11 @@ std::vector<VisualCurvePart> make_visual_members(
     Vec3d lateral{};
     Vec3d up{};
     frame_for(tangent, &lateral, &up);
-    if (section.twist_rad != 0.0 && center.samples.size() > 1) {
+    if (twist_rad != 0.0 && center.samples.size() > 1) {
       // Zero at both ends so the members still arrive at their fitting square on.
       const double t = static_cast<double>(sample_index) /
                        static_cast<double>(center.samples.size() - 1);
-      const double angle = section.twist_rad * std::sin(3.14159265358979323846 * t);
+      const double angle = twist_rad * std::sin(3.14159265358979323846 * t);
       const Vec3d turned_lateral = ScaleVec(lateral, std::cos(angle)) + ScaleVec(up, std::sin(angle));
       up = ScaleVec(up, std::cos(angle)) - ScaleVec(lateral, std::sin(angle));
       lateral = turned_lateral;

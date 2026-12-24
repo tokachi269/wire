@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include "city/wire/entities.hpp"
 #include "city/wire/id.hpp"
 #include "city/wire/types.hpp"
 
@@ -32,6 +33,9 @@ struct VariationSettings {
 struct VariationContext {
   Vec3d world_position{};
   std::uint64_t flow_key = 0;
+  // Where the pole stands rather than which pole it is: regenerating a route
+  // hands out new ids, and that must not redress the poles it rebuilt.
+  std::uint64_t pole_key = 0;
   ObjectId pole_id = kInvalidObjectId;
   ObjectId secondary_pole_id = kInvalidObjectId;
   std::uint64_t local_key = 0;
@@ -48,6 +52,28 @@ struct HierarchicalVariationSample {
   ObjectId secondary_pole_id = kInvalidObjectId;
   std::uint64_t local_key = 0;
 };
+
+// How far off its aimed place a pole carries the gear on one band.
+struct BandDressing {
+  double height_offset_m = 0.0;
+  double lateral_offset_m = 0.0;
+};
+
+[[nodiscard]] BandDressing DressingForBand(const VariationSettings& settings, const Pole& pole,
+                                           const PoleTypeDefinition& pole_type,
+                                           const PortPlacementBand& band);
+
+[[nodiscard]] inline PortPlacementBand WithDressing(PortPlacementBand band,
+                                                    const BandDressing& dressing) {
+  band.height_center_m += dressing.height_offset_m;
+  band.lateral_center_m += dressing.lateral_offset_m;
+  return band;
+}
+
+// How long this pole was cut: the route decides where it stands and what it
+// carries, so its length is what it may differ in on its own.
+[[nodiscard]] double PlantedPoleHeightM(const VariationSettings& settings, const Vec3d& position,
+                                        double nominal_height_m);
 
 [[nodiscard]] HierarchicalVariationSample EvaluateHierarchicalVariation(const VariationSettings& settings,
                                                                         const VariationContext& context);

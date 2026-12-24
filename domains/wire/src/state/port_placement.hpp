@@ -1,6 +1,7 @@
 #pragma once
 
 #include "city/wire/entities.hpp"
+#include "city/wire/variation.hpp"
 
 namespace city::wire {
 
@@ -13,6 +14,11 @@ namespace state_internal {
 
 [[nodiscard]] const PortPlacementBand* FindPortPlacementBandForPort(
     const CoreState& state, const PoleTypeDefinition& pole_type, const Port& port);
+
+// What this pole wears on that band, read wherever a band anchor is turned into
+// a position so that every derivation puts the gear in the same place.
+[[nodiscard]] BandDressing DressingOnPole(const CoreState& state, const Pole& pole,
+                                          const PortPlacementBand& band);
 
 [[nodiscard]] SlotSide inner_side_for_turn(double turn_sign);
 [[nodiscard]] double apply_corner_side_scale(

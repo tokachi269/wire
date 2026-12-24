@@ -535,8 +535,14 @@ bool test_bundle_related_pole_type_regenerates_generated_topology() {
   }
   return pole_a_after->pole_type_id == communication_pole_type->id &&
          pole_b_after->pole_type_id == communication_pole_type->id &&
-         std::abs(pole_a_after->height_m - communication_pole_type->default_height_m) < 1e-9 &&
-         std::abs(pole_b_after->height_m - communication_pole_type->default_height_m) < 1e-9 &&
+         std::abs(pole_a_after->height_m -
+                  city::wire::PlantedPoleHeightM(state.view().variation_settings(),
+                                                 pole_a_after->world_transform.position,
+                                                 communication_pole_type->default_height_m)) < 1e-9 &&
+         std::abs(pole_b_after->height_m -
+                  city::wire::PlantedPoleHeightM(state.view().variation_settings(),
+                                                 pole_b_after->world_transform.position,
+                                                 communication_pole_type->default_height_m)) < 1e-9 &&
          pole_a_after->pole_type_id != before_a.pole_type_id &&
          pole_b_after->pole_type_id != before_b.pole_type_id &&
          validate_now(state).ok();

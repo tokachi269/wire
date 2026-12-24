@@ -1147,6 +1147,17 @@ bool C906_shared_support_preserves_vertical_placements() {
     const auto made = state.GenerateFromBackboneSpec(request_with(state, stack, {{0, 0, 0}, {25, 0, 0}}));
     WIRE_TEST_EXPECT(made.ok, made.error);
     const auto check = [&](const CoreState& scene, double mount_shift = 0.0) {
+      // Everything strapped to this pole was put up together, a little off the
+      // height it was drawn at; the binding records by how much.
+      double worn = 0.0;
+      for (const auto& binding : scene.view().backbone().port_bindings) {
+        const Port* port = scene.view().ports().find(binding.port_id);
+        const Pole* owner = port == nullptr ? nullptr : scene.view().poles().find(port->owner_pole_id);
+        if (owner != nullptr && owner->world_transform.position.x <= 1.0) {
+          worn = dressing_for_binding(scene, binding).height_offset_m;
+          break;
+        }
+      }
       std::vector<Vec3d> sockets;
       for (const auto& m : scene.view().visual_model_instances().instances) {
         if (m.model_key != "test_non_hv_clamp" || m.world_transform.position.x > 1.0) continue;
@@ -1156,7 +1167,7 @@ bool C906_shared_support_preserves_vertical_placements() {
       WIRE_TEST_EXPECT_PRESENCE(sockets.size() == stack.size(), "missing terminal fixtures");
       std::ranges::sort(sockets, {}, &Vec3d::z);
       for (std::size_t i = 0; i < stack.size(); ++i) {
-        WIRE_TEST_EXPECT_ORACLE(std::abs(sockets[i].z - (stack[i].height_m + mount_shift)) < 1e-8 &&
+        WIRE_TEST_EXPECT_ORACLE(std::abs(sockets[i].z - (stack[i].height_m + mount_shift + worn)) < 1e-8 &&
                                 std::abs(sockets[i].y - sockets.front().y) < 1e-8,
                                 "shared hardware flattened or spread an explicit vertical stack");
         Vec3d center{};

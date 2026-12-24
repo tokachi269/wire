@@ -3308,7 +3308,8 @@ bool C770_backbone_bundle_placement_update_preserves_resolved_row_placement() {
           port == nullptr || owner == nullptr || owner->id != pole_id || band == nullptr) {
         continue;
       }
-      sum += bundle->placement_explicit ? bundle->height_m : band->height_center_m;
+      sum += dressing_for_binding(state, binding).height_offset_m +
+             (bundle->placement_explicit ? bundle->height_m : band->height_center_m);
       ++count;
     }
     if (count == 0) return std::nullopt;

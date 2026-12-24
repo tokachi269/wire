@@ -37,6 +37,12 @@ const PortPlacementBand* FindPortPlacementBandForPort(
   return best;
 }
 
+BandDressing DressingOnPole(const CoreState& state, const Pole& pole, const PortPlacementBand& band) {
+  const auto pole_type = state.view().pole_types().find(pole.pole_type_id);
+  if (pole_type == state.view().pole_types().end()) return {};
+  return DressingForBand(state.view().variation_settings(), pole, pole_type->second, band);
+}
+
 SlotSide inner_side_for_turn(double turn_sign) {
   if (turn_sign > kLengthToleranceM) {
     return SlotSide::kLeft;

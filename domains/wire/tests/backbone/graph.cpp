@@ -1433,8 +1433,9 @@ LaneBandAudit audit_hv_lane_bands(const city::wire::CoreState& state) {
           city::wire::WorldPointToLocal(frame, port->world_position).y;
       const auto physical = std::find_if(
           bands.begin(), bands.end(), [&](const auto* band) {
-            return std::abs(band->lateral_center_m - physical_lateral) <=
-                   1e-9;
+            return std::abs(band->lateral_center_m +
+                            dressing_for_binding(state, binding).lateral_offset_m -
+                            physical_lateral) <= 1e-9;
           });
       if (physical == bands.end()) {
         out.ok = false;
@@ -2151,7 +2152,7 @@ std::optional<double> nominal_band_height_for_binding(
   if (band_it == pole_type_it->second.port_bands.end()) {
     return std::nullopt;
   }
-  return band_it->height_center_m;
+  return band_it->height_center_m + dressing_for_binding(state, binding).height_offset_m;
 }
 
 } // namespace
@@ -4821,7 +4822,7 @@ bool C796_backbone_incremental_explicit_placement_height_is_not_row_reflowed() {
     if (std::find(key_ports.begin(), key_ports.end(), port->id) == key_ports.end()) {
       key_ports.push_back(port->id);
     }
-    const double delta = *local_height - bundle->height_m;
+    const double delta = *local_height - bundle->height_m - dressing_for_binding(state, binding).height_offset_m;
     if (!almost_equal(delta, 0.0, 1e-9)) {
       return false;
     }
@@ -4893,7 +4894,7 @@ bool C796_backbone_incremental_explicit_placement_height_is_not_row_reflowed() {
     } else if (!row_key_equal(*new_open_row, binding.row_key)) {
       return false;
     }
-    const double delta = *local_height - bundle->height_m;
+    const double delta = *local_height - bundle->height_m - dressing_for_binding(pair_state, binding).height_offset_m;
     if (!almost_equal(delta, 0.0, 1e-9)) {
       return false;
     }
@@ -6837,8 +6838,10 @@ bool C853_backbone_row_placement_has_one_resolved_height_authority() {
           !nominal_height.has_value() || endpoint == nullptr) {
         return std::nullopt;
       }
-      const double expected_base =
-          bundle->placement_explicit ? bundle->height_m : *nominal_height;
+      const double expected_base = bundle->placement_explicit
+                                       ? bundle->height_m +
+                                             dressing_for_binding(state, binding).height_offset_m
+                                       : *nominal_height;
       if (!almost_equal(*port_height, expected_base, 1e-9) ||
           !almost_equal(endpoint->branch_down_offset_m,
                         step * static_cast<double>(binding.support_level), 1e-9) ||

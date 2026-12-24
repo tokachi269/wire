@@ -1,6 +1,7 @@
 ﻿#include "pipeline.hpp"
 
 #include "../../collection_utils.hpp"
+#include "../../state/port_placement.hpp"
 #include "../../support/instrumentation.hpp"
 #include "city/wire/core_view.hpp"
 #include "city/wire/support/numeric_tolerances.hpp"
@@ -3642,8 +3643,10 @@ EditResult<bool> pipeline::emit_poles(topo* made, const pairs& ps, ChangeSet* ch
       }
     }
     tf.rotation_euler_deg.z = YawDegFromXY(dir);
-    EditResult<ObjectId> pole = state_.AddPole(tf, 10.0, "backbone-pole", PoleKind::kConcrete,
-                                               g_.nodes[i].pinned ? PlacementMode::kManual : PlacementMode::kAuto);
+    EditResult<ObjectId> pole =
+        state_.AddPole(tf, PlantedPoleHeightM(state_.view().variation_settings(), tf.position, 10.0),
+                       "backbone-pole", PoleKind::kConcrete,
+                       g_.nodes[i].pinned ? PlacementMode::kManual : PlacementMode::kAuto);
     if (!pole.ok) {
       out.error = pole.error;
       return out;
@@ -3869,8 +3872,10 @@ EditResult<bool> pipeline::emit_ports(topo* made, const pairs& ps,
             out.error = "backbone internal: backbone topology: row pole missing";
             return out;
           }
-          p = PortWorldPosition(*pole, r.axis, placement_band, lane_offset,
-                                spec_.constraints.lateral_offset_m, Vec3d{});
+          p = PortWorldPosition(
+              *pole, r.axis,
+              WithDressing(placement_band, state_internal::DressingOnPole(state_, *pole, placement_band)),
+              lane_offset, spec_.constraints.lateral_offset_m, Vec3d{});
         }
         ObjectId planned_port = kInvalidObjectId;
         PromotionPlanEntry* planned_entry = nullptr;
@@ -3964,8 +3969,10 @@ EditResult<bool> pipeline::emit_ports(topo* made, const pairs& ps,
                   return out;
                 }
                 p = PortWorldPosition(
-                    *pole, resolved_row_axis, placement_band, lane_offset,
-                    spec_.constraints.lateral_offset_m, Vec3d{});
+                    *pole, resolved_row_axis,
+                    WithDressing(placement_band,
+                                 state_internal::DressingOnPole(state_, *pole, placement_band)),
+                    lane_offset, spec_.constraints.lateral_offset_m, Vec3d{});
               }
             }
             const double layout_yaw_deg =

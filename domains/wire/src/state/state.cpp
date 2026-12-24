@@ -1595,8 +1595,10 @@ EditResult<ObjectId> CoreState::ApplyPoleType(ObjectId pole_id, PoleTypeId pole_
 
   pole->pole_type_id = pole_type_id;
   result.change_set.updated_ids.push_back(pole_id);
-  if (std::abs(pole->height_m - pole_type->default_height_m) > kStrictLengthToleranceM) {
-    pole->height_m = pole_type->default_height_m;
+  const double planted = PlantedPoleHeightM(view().variation_settings(), pole->world_transform.position,
+                                            pole_type->default_height_m);
+  if (std::abs(pole->height_m - planted) > kStrictLengthToleranceM) {
+    pole->height_m = planted;
     add_unique_id(result.change_set.updated_ids, pole_id);
   }
 
@@ -1643,7 +1645,9 @@ EditResult<ObjectId> CoreState::ApplyPoleType(ObjectId pole_id, PoleTypeId pole_
 
       double applied_scale = 1.0;
       bool apply_angle_correction = false;
-      const Vec3d adjusted_local = recompute_band_local(*band_ptr, &applied_scale, &apply_angle_correction);
+      const PortPlacementBand dressed_band = WithDressing(
+          *band_ptr, state_internal::DressingOnPole(*this, *pole, *band_ptr));
+      const Vec3d adjusted_local = recompute_band_local(dressed_band, &applied_scale, &apply_angle_correction);
       const Vec3d world_position =
           local_to_world_on_pole(pole->world_transform,
                                  effective_port_layout_yaw_deg(*pole, existing_port->id, existing_port->category),
@@ -1679,7 +1683,9 @@ EditResult<ObjectId> CoreState::ApplyPoleType(ObjectId pole_id, PoleTypeId pole_
     }
     double applied_scale = 1.0;
     bool apply_angle_correction = false;
-    const Vec3d adjusted_local = recompute_band_local(band, &applied_scale, &apply_angle_correction);
+    const Vec3d adjusted_local = recompute_band_local(
+        WithDressing(band, DressingForBand(authoritative_.variation_settings, *pole, *pole_type, band)),
+        &applied_scale, &apply_angle_correction);
     const Vec3d world_position =
         local_to_world_on_pole(pole->world_transform,
                                effective_port_layout_yaw_deg(*pole, kInvalidObjectId, band.category),
@@ -2221,8 +2227,9 @@ EditResult<bool> CoreState::UpdateBackboneBundlePlacement(ObjectId bundle_id, bo
                                      : generation::backbone::LaneOffset(
                                            binding->lane_index, trial_bundle->conductor_count, spacing_m);
       const Vec3d next_position = generation::backbone::PortWorldPositionForLayoutYaw(
-          *pole, binding->layout_yaw_deg, placement_band, lane_offset, edge->lateral_offset_m,
-          0.0);
+          *pole, binding->layout_yaw_deg,
+          WithDressing(placement_band, state_internal::DressingOnPole(trial, *pole, placement_band)),
+          lane_offset, edge->lateral_offset_m, 0.0);
       if ((port->position_mode == PortPositionMode::kManual || port->user_edited_position) &&
           Length(port->world_position - next_position) > kStrictLengthToleranceM) {
         result.error = "backbone unsupported: bundle placement update unsupported: manual port would move";
@@ -2528,8 +2535,11 @@ EditResult<bool> CoreState::ApplyBundleRelatedPoleTypeToExistingPoles(BundleTemp
           return result;
         }
         pole->pole_type_id = bundle_template->related_pole_type_id;
-        if (std::abs(pole->height_m - related_type->default_height_m) > kStrictLengthToleranceM) {
-          pole->height_m = related_type->default_height_m;
+        const double planted = PlantedPoleHeightM(
+            trial.view().variation_settings(), pole->world_transform.position,
+            related_type->default_height_m);
+        if (std::abs(pole->height_m - planted) > kStrictLengthToleranceM) {
+          pole->height_m = planted;
         }
         add_unique_id(trial_changes.updated_ids, pole_id);
         continue;
@@ -2821,8 +2831,10 @@ EditResult<bool> CoreState::update_pole_type_and_refresh_instances(const PoleTyp
         result.error = "core invalid input: pole not found";
         return result;
       }
-      if (std::abs(pole->height_m - pole_type.default_height_m) > kStrictLengthToleranceM) {
-        pole->height_m = pole_type.default_height_m;
+      const double planted = PlantedPoleHeightM(
+          trial.view().variation_settings(), pole->world_transform.position, pole_type.default_height_m);
+      if (std::abs(pole->height_m - planted) > kStrictLengthToleranceM) {
+        pole->height_m = planted;
         add_unique_id(result.change_set.updated_ids, pole_id);
       }
       if (std::find(active_backbone_pole_ids.begin(), active_backbone_pole_ids.end(), pole_id) ==
@@ -2907,8 +2919,10 @@ EditResult<bool> CoreState::update_pole_type_and_refresh_instances(const PoleTyp
       applied.error = "core invalid input: pole not found";
       return applied;
     }
-    if (std::abs(pole->height_m - pole_type.default_height_m) > kStrictLengthToleranceM) {
-      pole->height_m = pole_type.default_height_m;
+    const double planted = PlantedPoleHeightM(view().variation_settings(), pole->world_transform.position,
+                                              pole_type.default_height_m);
+    if (std::abs(pole->height_m - planted) > kStrictLengthToleranceM) {
+      pole->height_m = planted;
       add_unique_id(result.change_set.updated_ids, pole_id);
       applied.value = true;
     }

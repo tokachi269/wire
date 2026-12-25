@@ -800,21 +800,13 @@ using node_taps = std::unordered_map<ObjectId, tap_side>;
 
 void append_pole_decoration_curves_for_node(const CoreState& state,
                                             ObjectId node_id,
+                                            const Pole* pole,
+                                            const PoleDecorationPlacement& decoration,
                                             const node_taps& taps,
                                             const VisualModelInstanceCache& model_instances,
                                             const ModelPoleScope* scope,
                                             RowLeadSupportScratch* scratch,
                                             VisualCurvePartCache* out) {
-  if (out == nullptr) {
-    return;
-  }
-  const Pole* pole = pole_for_saved_node(state, node_id);
-  if (pole == nullptr) {
-    return;
-  }
-  const auto placed = model_instances.pole_decorations.find(pole->id);
-  if (placed == model_instances.pole_decorations.end()) return;
-  const auto& decoration = placed->second;
   const ModelAssemblyTemplate& assembly = state.view().model_assembly_templates().at(decoration.assembly_id);
 
   const PoleFrame frame =
@@ -992,8 +984,14 @@ void append_pole_decoration_curves(const CoreState& state,
     by_node[endpoint.node_id].emplace(span_id, tap_side{&endpoint, tap, room});
   }
   for (const auto& [node_id, taps] : by_node) {
-    append_pole_decoration_curves_for_node(state, node_id, taps, model_instances,
-                                           poles.empty() ? nullptr : &poles, &scratch, out);
+    const Pole* pole = pole_for_saved_node(state, node_id);
+    if (pole == nullptr) continue;
+    const auto placed = model_instances.pole_decorations.find(pole->id);
+    if (placed == model_instances.pole_decorations.end()) continue;
+    for (const PoleDecorationPlacement& decoration : placed->second) {
+      append_pole_decoration_curves_for_node(state, node_id, pole, decoration, taps, model_instances,
+                                             poles.empty() ? nullptr : &poles, &scratch, out);
+    }
   }
 }
 

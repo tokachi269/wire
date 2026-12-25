@@ -283,7 +283,7 @@ struct VisualModelInstanceCache {
   bool indexed = false;
   EditMap<ObjectId, std::vector<std::size_t>> instances_by_pole{};
   EditRows<VisualModelInstance> instances{};
-  EditMap<ObjectId, PoleDecorationPlacement> pole_decorations{};
+  EditMap<ObjectId, std::vector<PoleDecorationPlacement>> pole_decorations{};
 
   void order();
   void add(VisualModelInstance instance);

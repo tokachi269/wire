@@ -500,6 +500,7 @@ bool C908_placement_cost_does_not_follow_the_world_size();
 bool C919_an_edit_reads_no_more_of_the_world_as_it_grows();
 bool C909_kept_visual_parts_match_a_full_rebuild();
 bool C920_a_scattered_midair_branch_stays_on_the_drawn_line();
+bool C921_poles_mix_high_voltage_gear_with_shaft_gear();
 bool C918_a_rehearsal_leaves_the_world_it_drew_in_alone();
 bool C910_a_rejected_edit_leaves_the_derived_caches_alone();
 bool C911_undo_lands_on_the_state_that_was_kept();

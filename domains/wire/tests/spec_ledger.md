@@ -627,6 +627,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C908 | Behavior | Invariant | 1回の設置が読む行バインディング数が、経路の長さに関係なく同じであること | `oracle` `presence` | 設置のたびに重くなる回帰（派生範囲が世界全体へ広がる変更）を検出する |
 | C919 | Behavior | Invariant | 1回の編集が丸ごと読む保存済みレコードの件数が、経路の長さに関係なく同じであること | `oracle` `presence` | 編集のたびに世界ぜんぶを走査する経路が戻る回帰を検出する |
 | C920 | Behavior | Invariant | 空中分岐の引き出し位置は線ごとにずれても必ず描かれた線の上にあり、編集で描き直しても同じ位置に残る | `presence` `oracle` `differential` `derived_equality` | 引き出しが線から浮く回帰と、部分再計算でずれが二重に掛かる回帰を検出する |
+| C921 | Behavior | Invariant | 電柱には高圧につながる機材とそれ以外の機材がそれぞれ高々1つ付き、すべての組み合わせが現れる。先に登録した機材ほど多く、引下げ支持は高圧の機材がある柱だけに付く | `presence` `oracle` `derived_equality` | 同じ場所に機材が重なる回帰、どの柱も同じ機材になる回帰、線のない引下げ支持が残る回帰を検出する |
 | C909 | Behavior | Invariant | 触れた範囲だけ描き直しても、保持しているvisual curve partが全Spanを描き直した結果と一致する。分岐・移動・傾き・Span削除のいずれの後でも一致し、離れた電柱のpartは描き直されない | `derived_equality` `differential` `presence` | 範囲外に古いpartが残る、または範囲の取り違えでpartが消える回帰を検出する |
 | C910 | Behavior | Invariant | 却下された編集が派生キャッシュと索引を一切変えない。layout・curve・bounds・visual・render・visual part・モデルインスタンス・support groupが元のままで、索引3つを作り直した結果が編集で積み上げたものと一致する | `oracle` `presence` `derived_equality` | 試行コピーをやめた分の巻き戻し漏れと、索引の作り直し漏れを検出する |
 | C911 | Behavior | Invariant | 可変本数の経路を含め、設置・傾き・Layoutの間をUndoとRedoで1件ずつ移動する。履歴は直近100件を保持し、記録開始・復元時に共有ページを複製しない。30本と300本で10回の追加時の保持量を比較する。undoが、取っておいた時点のauthoritativeと派生出力の両方へ正確に戻る。取っていない分まで戻ろうとすると拒否され状態は変わらない。状態の複製は履歴を持たない。試行状態を丸ごと受け取る経路でも履歴は残る | `oracle` `presence` `derived_equality` | テキスト化をやめた履歴が、戻り先を取り違える回帰を検出する |

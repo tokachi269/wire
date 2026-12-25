@@ -4068,9 +4068,11 @@ std::string cache_signature(const city::wire::CoreState& state) {
         << instance.world_transform.position.z;
     rows.push_back(row.str());
   }
-  for (const auto& [pole_id, decoration] : caches.visual_model_instance_cache.pole_decorations) {
-    rows.push_back("decoration " + std::to_string(pole_id) + ' ' +
-                   std::to_string(decoration.assembly_id));
+  for (const auto& [pole_id, decorations] : caches.visual_model_instance_cache.pole_decorations) {
+    for (const auto& decoration : decorations) {
+      rows.push_back("decoration " + std::to_string(pole_id) + ' ' +
+                     std::to_string(decoration.assembly_id));
+    }
   }
   for (const city::wire::VisualCurvePart& part : caches.visual_curve_part_cache.parts) {
     rows.push_back("part " + visual_part_signature(part));

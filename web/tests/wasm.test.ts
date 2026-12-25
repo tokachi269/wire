@@ -19,7 +19,8 @@ import { CommitFailureCategory, type BundlePlacement, type ModelAssemblyBootstra
 import {
   buildDefaultModelBootstrap,
   loadModelAssets,
-  ModelAssetCache
+  ModelAssetCache,
+  patternRootNodes
 } from "../src/render/modelAssets";
 import { missingBackboneEntryCells } from "./backbone_semantics_contract";
 import {
@@ -188,7 +189,7 @@ async function productionLikeModelBootstrap(): Promise<ModelAssemblyBootstrapInp
     }
     const geometry = new THREE.BoxGeometry(0.1, 0.2, 0.4);
     const source = new THREE.Group();
-    for (const name of ["transformer_m_01_ROOT", "lead_support_h_01_ROOT"]) {
+    for (const name of patternRootNodes) {
       const root = new THREE.Group();
       root.name = name;
       root.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial()));
@@ -1343,9 +1344,8 @@ describe("wire wasm smoke", () => {
 
     const bridge = await WireBridge.create();
     expect(bridge.configureModelAssemblies(bootstrap).ok).toBe(true);
-    dressEveryPoleAlike(bridge);
     const generated = bridge.generate(
-      SUPPORT_DETAIL_SCENE_POINTS,
+      new Float64Array(Array.from({ length: 16 }, (_, i) => [26 * i, 0, 0]).flat()),
       SUPPORT_DETAIL_SCENE_BUNDLE_TEMPLATE_IDS, 0, 1,
       SUPPORT_DETAIL_SCENE_COUNTS, 0, 0, []
     );
@@ -1357,15 +1357,18 @@ describe("wire wasm smoke", () => {
     expect(new Set(decorations.map((model) => model.modelKey)))
       .toEqual(new Set(["pole_decoration_x", "pole_decoration_y"]));
 
-    const endHeights = scene.parts
-      .filter((part) =>
-        part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable
-      )
-      .map((part) => Number(part.samples[part.samples.length - 1].toFixed(3)));
-    expect(endHeights.length).toBeGreaterThan(0);
-    // The wires are built in another translation unit. If it still picked one
-    // assembly for every pole, no wire would end a metre above another.
-    expect(endHeights.some((z) => endHeights.includes(Number((z + 1).toFixed(3))))).toBe(true);
+    const leads = scene.parts.filter((part) =>
+      part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable);
+    expect(leads.length).toBeGreaterThan(0);
+    // The wires are built in another translation unit. If it picked its own
+    // assembly, a wire would end a metre off the sockets of what stands there.
+    const socketHeights = base.parts[0].sockets.map((socket) => socket.positionZ);
+    for (const lead of leads) {
+      const [x, y, z] = lead.samples.slice(-3);
+      const near = (model: (typeof decorations)[number]) => Math.hypot(model.positionX - x, model.positionY - y);
+      const device = decorations.reduce((a, b) => (near(b) < near(a) ? b : a));
+      expect(Math.min(...socketHeights.map((height) => Math.abs(device.positionZ + height - z)))).toBeLessThan(1e-6);
+    }
   });
 
   it("turns the pole decoration to the same yaw as the row fittings on that pole", async () => {

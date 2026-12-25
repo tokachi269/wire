@@ -15,6 +15,7 @@
 #include "city/wire/core_view.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -675,14 +676,20 @@ VisualModelInstance place_line_model(const ModelAssemblyPart& part, const Vec3d&
 
 constexpr double kDecorationTurnDeg = 16.0;
 constexpr double kDecorationRiseM = 0.22;
+constexpr double kBareAbove = 0.3;
+
+static bool taps_high_voltage(const ModelAssemblyTemplate& assembly) {
+  const std::vector<ConnectionCategory> taps = connect_socket_categories(assembly);
+  return std::ranges::find(taps, ConnectionCategory::kHighVoltage) != taps.end();
+}
 
 // Keep the chosen assembly and root with the instances for downstream wiring.
-static PoleDecorationPlacement pole_decoration_for(const CoreView& view, const Pole& pole) {
+static std::vector<PoleDecorationPlacement> pole_decorations_for(const CoreView& view, const Pole& pole) {
   const VariationSettings& settings = view.variation_settings();
   const Vec3d& place = pole.world_transform.position;
-  // A transformer serves the houses around it, so the poles between do without.
-  if (DrawAt(settings, place, 0x6765617255ull) > 0.1) return {};
-  std::vector<PoleDecorationPlacement> usable{};
+  // High voltage gear hangs in the upper part of the pole and the rest keeps
+  // to the shaft, so one of each fits on the same pole.
+  std::array<std::vector<PoleDecorationPlacement>, 2> usable{};
   for (const auto& [id, assembly] : view.model_assembly_templates()) {
     const std::optional<double> yaw_deg = decoration_target_yaw_deg(view, pole, assembly);
     if (!yaw_deg.has_value()) {
@@ -691,25 +698,30 @@ static PoleDecorationPlacement pole_decoration_for(const CoreView& view, const P
     PoleDecorationPlacement placement{};
     placement.assembly_id = id;
     placement.root = pole.world_transform;
+    const auto key = [id](std::uint64_t what) {
+      return support::hash_combine(what, static_cast<std::uint64_t>(id));
+    };
     // Turn around the physical pole axis, preserving its tilt. Replacing only
     // Euler Z would also turn the tilt direction and move the mounting datum.
     const PoleFrame frame = BuildPoleFrame(
-        pole.world_transform, *yaw_deg - 90.0 + kDecorationTurnDeg * DrawAt(settings, place, 0x7475726Eull));
+        pole.world_transform, *yaw_deg - 90.0 + kDecorationTurnDeg * DrawAt(settings, place, key(0x7475726Eull)));
     placement.root.rotation_euler_deg = transform_from_frame(frame, frame.origin).rotation_euler_deg;
     placement.root.position = placement.root.position +
-        ScaleVec(frame.up, kDecorationRiseM * DrawAt(settings, place, 0x72697365ull));
-    usable.push_back(placement);
+        ScaleVec(frame.up, kDecorationRiseM * DrawAt(settings, place, key(0x72697365ull)));
+    usable[taps_high_voltage(assembly) ? 0 : 1].push_back(placement);
   }
-  if (usable.empty()) {
-    return {};
+  std::vector<PoleDecorationPlacement> chosen{};
+  for (std::size_t kind = 0; kind < usable.size(); ++kind) {
+    std::vector<PoleDecorationPlacement>& candidates = usable[kind];
+    if (candidates.empty() || DrawAt(settings, place, 0x6765617255ull + kind) > kBareAbove) continue;
+    std::ranges::sort(candidates, {}, &PoleDecorationPlacement::assembly_id);
+    // Squared, so the first registered device stays the common one and each
+    // later one is a rarer sight.
+    const double u = 0.5 + 0.5 * DrawAt(settings, place, 0x7069636Bull + kind);
+    const auto pick = static_cast<std::size_t>(u * u * static_cast<double>(candidates.size()));
+    chosen.push_back(candidates[std::min(pick, candidates.size() - 1)]);
   }
-  std::sort(usable.begin(), usable.end(),
-            [](const PoleDecorationPlacement& a, const PoleDecorationPlacement& b) {
-              return a.assembly_id < b.assembly_id;
-            });
-  const std::uint64_t pick =
-      support::hash_combine(0x706f6c65ull, static_cast<std::uint64_t>(pole.id));
-  return usable[pick % usable.size()];
+  return chosen;
 }
 
 namespace {
@@ -1253,20 +1265,23 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
     }
   }
 
+  std::unordered_set<ObjectId> lead_poles{};
   for (const Pole* pole_held : poles) {
     const Pole& pole = *pole_held;
-    const PoleDecorationPlacement decoration = pole_decoration_for(view, pole);
-    if (decoration.assembly_id == kInvalidModelAssemblyTemplateId) {
-      continue;
+    std::vector<PoleDecorationPlacement> decorations = pole_decorations_for(view, pole);
+    if (decorations.empty()) continue;
+    for (const PoleDecorationPlacement& decoration : decorations) {
+      const ModelAssemblyTemplate& assembly = view.model_assembly_templates().at(decoration.assembly_id);
+      if (taps_high_voltage(assembly)) lead_poles.insert(pole.id);
+      std::string error{};
+      append_instances(state, pole, 0.0, assembly, decoration.root, {},
+                       "pole-decoration:" + std::to_string(pole.id), &out.value, &error);
+      if (!error.empty()) {
+        out.error = std::move(error);
+        return out;
+      }
     }
-    std::string error{};
-    out.value.pole_decorations.emplace(pole.id, decoration);
-    append_instances(state, pole, 0.0, view.model_assembly_templates().at(decoration.assembly_id), decoration.root, {},
-                     "pole-decoration:" + std::to_string(pole.id), &out.value, &error);
-    if (!error.empty()) {
-      out.error = std::move(error);
-      return out;
-    }
+    out.value.pole_decorations.emplace(pole.id, std::move(decorations));
   }
 
   EditResult<RowFixtureContexts> contexts = row_fixture_contexts(state, scope);
@@ -1393,7 +1408,7 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
         row_plan->rigid_offset_world,
         "row:" + std::to_string(row.pole->id) + ":" + row_key_text(row.row_key) + ":" +
             std::to_string(row.bundle_id),
-        &out.value, &error, out.value.pole_decorations.contains(row.pole->id));
+        &out.value, &error, lead_poles.contains(row.pole->id));
     if (!error.empty()) {
       out.error = std::move(error);
       return out;

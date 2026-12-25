@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -786,9 +787,11 @@ bool models_match_full_rebuild(const CoreState& state, std::string* why) {
     *why = "decoration count differs";
     return false;
   }
-  for (const auto& [pole_id, decoration] : rebuilt.value.pole_decorations) {
+  for (const auto& [pole_id, decorations] : rebuilt.value.pole_decorations) {
     const auto it = kept.pole_decorations.find(pole_id);
-    if (it == kept.pole_decorations.end() || it->second.assembly_id != decoration.assembly_id) {
+    if (it == kept.pole_decorations.end() ||
+        !std::ranges::equal(it->second, decorations, {}, &city::wire::PoleDecorationPlacement::assembly_id,
+                            &city::wire::PoleDecorationPlacement::assembly_id)) {
       *why = "decoration differs on pole " + std::to_string(pole_id);
       return false;
     }
@@ -1035,6 +1038,66 @@ bool C919_an_edit_reads_no_more_of_the_world_as_it_grows() {
                               " kept records in a world of " + std::to_string(late_spans) +
                               " spans against " + std::to_string(early) + " in a world of " +
                               std::to_string(early_spans));
+  return true;
+}
+
+bool C921_poles_mix_high_voltage_gear_with_shaft_gear() {
+  CoreState state;
+  auto spec = line_req(state);
+  spec.bundles.clear();
+  add_backbone_bundle(spec, BundleKind::kHighVoltage);
+  add_backbone_bundle(spec, BundleKind::kLowVoltage);
+  constexpr int pole_count = 60;
+  spec.path.polyline.clear();
+  for (int i = 0; i < pole_count; ++i) spec.path.polyline.push_back({30.0 * i, 0.0, 0.0});
+
+  auto row = rigid_part(support_id, "row", {{"endpoint_mount", {0, 0, 0.05}}, {"lead_hv_0", {0.23, -0.31, 0.10}}});
+  row.endpoint_mount_socket = AssemblySocketRef{1, "endpoint_mount"};
+  std::vector<ModelAssemblyTemplate> devices;
+  for (const std::string key : {"common_hv", "rare_hv", "common_shaft", "rare_shaft"}) {
+    const bool high = key.ends_with("_hv");
+    devices.push_back(rigid_part(8100 + static_cast<ModelAssemblyTemplateId>(devices.size()), key,
+                                 {{high ? "connect_hv_0" : "connect_lv_0", {0.4, 0.0, high ? 8.0 : 5.0}}}));
+  }
+  WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(row).ok, "register the row");
+  for (const auto& device : devices) {
+    WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(device).ok, "register a device");
+  }
+  auto hv = state.view().bundle_templates().at(kDefaultHighVoltageBundleTemplateId);
+  hv.row_fixture_assembly_id = row.id;
+  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(hv).ok, "assign the row");
+  const auto generated = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(generated.ok, generated.error);
+
+  std::map<std::string, int> seen;
+  std::set<std::string> dressings;
+  for (const ObjectId pole_id : generated.value.generated_pole_ids) {
+    std::string high, shaft;
+    bool lead_support = false;
+    for (const auto& instance : state.view().visual_model_instances().instances) {
+      if (instance.owner_pole_id != pole_id) continue;
+      lead_support |= instance.model_key == "row";
+      if (!instance.stable_key.starts_with("pole-decoration:")) continue;
+      auto& slot = instance.model_key.ends_with("_hv") ? high : shaft;
+      WIRE_TEST_EXPECT_ORACLE(slot.empty(), "two devices took the same place on a pole");
+      slot = instance.model_key;
+      ++seen[slot];
+    }
+    WIRE_TEST_EXPECT_ORACLE(lead_support == !high.empty(), "a lead support stands without a high voltage lead");
+    dressings.insert(high + "/" + shaft);
+  }
+  WIRE_TEST_EXPECT_PRESENCE(dressings.size() == 9, "the poles do not show every pairing of devices");
+  WIRE_TEST_EXPECT_ORACLE(seen["common_hv"] > seen["rare_hv"] && seen["common_shaft"] > seen["rare_shaft"],
+                          "the first registered device is not the common one");
+  std::string why{};
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+  WIRE_TEST_EXPECT(state.MovePole(generated.value.generated_pole_ids[7],
+                                  [&] {
+                                    auto root = state.view().poles().find(generated.value.generated_pole_ids[7])->world_transform;
+                                    root.position.y += 1.5;
+                                    return root;
+                                  }()).ok, "move a pole");
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
   return true;
 }
 

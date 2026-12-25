@@ -1578,6 +1578,9 @@ bool C665_backbone_midair_attachment_uses_derived_curve() {
     city::wire::GeometrySettings geometry = state.view().geometry_settings();
     geometry.sag_enabled = true;
     if (!state.UpdateGeometrySettings(geometry).ok) return result;
+    city::wire::VariationSettings variation = state.view().variation_settings();
+    variation.enabled = false;
+    if (!state.UpdateVariationSettings(variation).ok) return result;
     result.stage = 1;
     city::wire::BackboneSpec source_request = line_req(state);
     source_request.direction_mode = direction_mode;
@@ -3080,11 +3083,17 @@ bool C769_bundle_placements_duplicate_template_as_independent_bundles() {
         city::wire::BuildPoleFrame(pole->world_transform, binding->layout_yaw_deg),
         port->world_position);
   };
+  const auto pole_of = [&](const city::wire::Span& span, bool start) {
+    const city::wire::Port* port = state.view().ports().find(start ? span.port_a_id : span.port_b_id);
+    return state.view().poles().find(port->owner_pole_id)->world_transform.position;
+  };
   for (bool start : {true, false}) {
     const auto a = local_port(*bundle_a_first_span, start);
     const auto b = local_port(*bundle_b_first_span, start);
     if (!a.has_value() || !b.has_value() ||
-        std::abs((b->y - a->y) - 0.4) > 1e-9 ||
+        std::abs((b->y - a->y) - city::wire::SeatedLateralM(
+            state.view().variation_settings(), pole_of(*bundle_b_first_span, start),
+            city::wire::ConnectionCategory::kOptical, 0.4)) > 1e-9 ||
         std::abs((b->z - a->z) - 1.0) > 1e-9) {
       return false;
     }
@@ -3693,6 +3702,9 @@ bool C813_backbone_move_pole_rederives_pair_representation() {
 
 bool C855_backbone_non_auto_main_span_sag_is_parabolic_once() {
   city::wire::CoreState state;
+  auto settings = state.view().variation_settings();
+  settings.enabled = false;
+  WIRE_TEST_EXPECT(state.UpdateVariationSettings(settings).ok, "pin the sag");
   const auto generated = state.GenerateFromBackboneSpec(hv_poly3_req(state));
   WIRE_TEST_EXPECT(generated.ok, generated.error);
   WIRE_TEST_EXPECT_PRESENCE(!generated.value.generated_span_ids.empty(),
@@ -3853,6 +3865,111 @@ bool C909_kept_visual_parts_match_a_full_rebuild() {
   const auto dropped = state.DeleteSpan(branch_spans.front());
   WIRE_TEST_EXPECT(dropped.ok, dropped.error);
   WIRE_TEST_EXPECT_DERIVED_EQUALITY(visual_parts_match_full_rebuild(state, &why), why);
+  return true;
+}
+
+bool C920_a_scattered_midair_branch_stays_on_the_drawn_line() {
+  city::wire::CoreState state;
+  const std::array<city::wire::BundleTemplateId, 2> templates{
+      city::wire::kDefaultLowVoltageBundleTemplateId,
+      city::wire::DefaultBundleTemplateId(city::wire::BundleKind::kOptical)};
+  city::wire::BackboneSpec route = line_req(state);
+  route.path.polyline = {{0, 0, 0}, {30, 0, 0}};
+  route.bundles.clear();
+  for (const auto id : templates) {
+    city::wire::BackboneBundleSpec bundle{};
+    bundle.bundle_template_id = id;
+    bundle.layer = state.view().bundle_templates().at(id).default_layer;
+    route.bundles.push_back(bundle);
+  }
+  const auto main = state.GenerateFromBackboneSpec(route);
+  WIRE_TEST_EXPECT(main.ok, main.error);
+
+  city::wire::PickResult pick{};
+  pick.hit_kind = city::wire::PickHitKind::kSegment;
+  pick.hit_id = main.value.generated_span_ids.front();
+  pick.hit_pos_world = {15.0, 0.0, 0.0};
+  city::wire::ResolveBranchPickOptions resolve{};
+  resolve.selected_bundle_template_ids.assign(templates.begin(), templates.end());
+  const auto picked = state.ResolveBranchPick(pick, resolve);
+  WIRE_TEST_EXPECT(picked.ok, picked.error);
+
+  city::wire::BackboneSpec branch = route;
+  branch.path.polyline = {picked.value.position, {15.0, 20.0, 0.0}};
+  city::wire::BackboneInputSpec::NodeSpec source{};
+  source.point_index = 0;
+  source.support_kind = picked.value.support_kind;
+  source.node_id = picked.value.resolved_node_id;
+  branch.path.node_specs = {source};
+  const auto branched = state.GenerateFromBackboneSpec(branch);
+  WIRE_TEST_EXPECT(branched.ok, branched.error);
+
+  const auto taps = [&]() {
+    std::vector<city::wire::Vec3d> out;
+    for (const auto& part : state.view().visual_curve_parts().parts) {
+      if (part.kind == city::wire::VisualCurvePartKind::kLead &&
+          std::ranges::find(branched.value.generated_span_ids, part.source_span_id) !=
+              branched.value.generated_span_ids.end()) out.push_back(part.boundary_a);
+    }
+    return out;
+  };
+  const auto off_the_line = [&](const city::wire::Vec3d& tap) {
+    double best = std::numeric_limits<double>::infinity();
+    for (const auto& part : state.view().visual_curve_parts().parts) {
+      if (part.kind != city::wire::VisualCurvePartKind::kEdgeBody ||
+          std::ranges::find(main.value.generated_span_ids, part.source_span_id) ==
+              main.value.generated_span_ids.end()) continue;
+      for (std::size_t i = 1; i < part.samples.size(); ++i) {
+        const city::wire::Vec3d a = part.samples[i - 1];
+        const city::wire::Vec3d run = part.samples[i] - a;
+        const double length_sq = city::wire::Dot(run, run);
+        const double t = length_sq > 0.0
+            ? std::clamp(city::wire::Dot(tap - a, run) / length_sq, 0.0, 1.0) : 0.0;
+        best = std::min(best, city::wire::Length(tap - (a + city::wire::ScaleVec(run, t))));
+      }
+    }
+    return best;
+  };
+
+  std::string why{};
+  const std::vector<city::wire::Vec3d> scattered = taps();
+  WIRE_TEST_EXPECT_PRESENCE(scattered.size() > 1, "the branch drew " + std::to_string(scattered.size()) + " leads");
+  const auto worst_gap = [&]() {
+    double worst = 0.0;
+    for (const auto& tap : taps()) worst = std::max(worst, off_the_line(tap));
+    return worst;
+  };
+  double nearest = std::numeric_limits<double>::infinity();
+  double farthest = -nearest;
+  for (const auto& tap : scattered) {
+    nearest = std::min(nearest, tap.x);
+    farthest = std::max(farthest, tap.x);
+  }
+  // The line is drawn as chords, so even an unmoved tap sits a little off it.
+  const double moved_gap = worst_gap();
+  auto settings = state.view().variation_settings();
+  settings.enabled = false;
+  WIRE_TEST_EXPECT(state.UpdateVariationSettings(settings, true).ok, "stop the scatter");
+  const double unmoved_gap = worst_gap();
+  settings.enabled = true;
+  WIRE_TEST_EXPECT(state.UpdateVariationSettings(settings, true).ok, "scatter again");
+  WIRE_TEST_EXPECT_ORACLE(moved_gap < unmoved_gap + 1e-3,
+                          "taps left the line by " + std::to_string(moved_gap) + " m against " +
+                              std::to_string(unmoved_gap) + " m unmoved");
+  WIRE_TEST_EXPECT_ORACLE(farthest - nearest > 0.02, "every cable was tapped at one place");
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(visual_parts_match_full_rebuild(state, &why), why);
+
+  // Carrying the branch on may keep the line it hangs from, which must move the
+  // taps neither twice nor back.
+  city::wire::BackboneSpec onward = route;
+  onward.path.polyline = {{15.0, 20.0, 0.0}, {15.0, 45.0, 0.0}};
+  onward.path.node_specs = {pole_spec(0, branched.value.generated_pole_ids.back())};
+  const auto extended = state.GenerateFromBackboneSpec(onward);
+  WIRE_TEST_EXPECT(extended.ok, extended.error);
+  WIRE_TEST_EXPECT_DIFFERENTIAL(
+      std::ranges::equal(taps(), scattered,
+                         [](const auto& a, const auto& b) { return almost_equal(a, b, 1e-9); }),
+      "carrying the branch on moved its taps");
   return true;
 }
 

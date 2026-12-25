@@ -186,7 +186,10 @@ ResolvedSpanCurveInputs resolve_span_curve_inputs(const CoreState& state, const 
   sag_variation_context.world_position = {};
   sag_variation_context.pole_id = kInvalidObjectId;
   sag_variation_context.secondary_pole_id = kInvalidObjectId;
-  std::uint64_t local_key = bundle == nullptr
+  const bool one_tension = bundle_template != nullptr &&
+      (bundle_template->category == ConnectionCategory::kHighVoltage ||
+       bundle_template->category == ConnectionCategory::kLowVoltage);
+  std::uint64_t local_key = bundle == nullptr || one_tension
       ? static_cast<std::uint64_t>(span.layer)
       : (bundle->placement_key == 0
              ? static_cast<std::uint64_t>(bundle->bundle_template_id)
@@ -207,7 +210,7 @@ ResolvedSpanCurveInputs resolve_span_curve_inputs(const CoreState& state, const 
   }
   // The lane is read from the index: a sag key must not cost what the world holds.
   const auto held = view.backbone_index().span_bindings_by_span.find(span.id);
-  if (held != view.backbone_index().span_bindings_by_span.end() && !held->second.empty() &&
+  if (!one_tension && held != view.backbone_index().span_bindings_by_span.end() && !held->second.empty() &&
       held->second.front() < view.backbone().span_bindings.size()) {
     local_key = support::hash_combine(
         local_key,
@@ -216,10 +219,14 @@ ResolvedSpanCurveInputs resolve_span_curve_inputs(const CoreState& state, const 
   }
   sag_variation_context.flow_key = local_key;
   sag_variation_context.local_key = local_key;
-  inputs.sag_variation = EvaluateHierarchicalVariation(view.variation_settings(), sag_variation_context);
-  const double sag_multiplier = bundle_template != nullptr &&
-          bundle_template->category != ConnectionCategory::kHighVoltage
-      ? std::max(0.0, 1.0 + inputs.sag_variation.final_value *
+  VariationSettings pulled = view.variation_settings();
+  pulled.flow_bias_scale = 1.0;
+  inputs.sag_variation = EvaluateHierarchicalVariation(pulled, sag_variation_context);
+  // Conductors on an arm are drawn up together to one tension. What is strapped
+  // on below was pulled by hand, one cable at a time, years apart.
+  const double looseness = one_tension ? 1.0 : 2.0;
+  const double sag_multiplier = bundle_template != nullptr
+      ? std::max(0.2, 1.0 + inputs.sag_variation.final_value * looseness *
                             view.variation_settings().sag_variation_scale)
       : 1.0;
   inputs.effective_sag_ratio =

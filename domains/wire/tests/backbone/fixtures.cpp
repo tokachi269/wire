@@ -1117,7 +1117,8 @@ bool backbone_common_invariants_pass(const city::wire::CoreState& state, std::st
                                      static_cast<std::size_t>(bundle->conductor_count);
     const double expected_lateral =
         (bundle->placement_explicit
-             ? bundle->lateral_m +
+             ? city::wire::SeatedLateralM(view.variation_settings(), pole->world_transform.position,
+                                          band->category, bundle->lateral_m) +
                    city::wire::generation::backbone::LaneOffset(
                        binding.lane_index, bundle->conductor_count,
                        bundle->phase_spacing_m)

@@ -1057,7 +1057,68 @@ void splice_path_end(VisualCurvePart& path, bool start, double cut, const ModelA
 
 using Takeoffs = std::unordered_map<ObjectId, std::vector<Vec3d>>;
 
-Takeoffs fit_midspan_branches(const CoreState& state, const std::vector<source_lead_spec>& specs,
+void set_path(VisualCurvePart &part, std::vector<Vec3d> points) {
+  part.bezier_control_points.clear();
+  part.samples = std::move(points);
+  part.boundary_a = part.samples.front();
+  part.boundary_b = part.samples.back();
+  part.tangent_a = safe_unit(part.samples[1] - part.boundary_a, part.tangent_a);
+  part.tangent_b = safe_unit(part.samples[part.samples.size() - 2] - part.boundary_b, part.tangent_b);
+  part.bounds = curve_part_bounds(part.samples);
+}
+
+void pull_path_end(VisualCurvePart& path, bool start, const Vec3d& by) {
+  const double total = PolylineLength(path.samples);
+  if (total <= kLengthToleranceM) return;
+  double distance = 0.0;
+  Vec3d previous = path.samples.front();
+  for (Vec3d& point : path.samples) {
+    distance += Length(point - previous);
+    previous = point;
+    point = point + ScaleVec(by, start ? 1.0 - distance / total : distance / total);
+  }
+  set_path(path, std::move(path.samples));
+}
+
+// Each cable was tapped where the ladder stood that day, not all on one plumb
+// line, and the whole branch runs straight from there.
+void scatter_branch(const CoreState& state, source_lead_spec& spec, branch_paths& branch,
+                    const branch_paths& source) {
+  const VisualCurvePart* host = source.support;
+  if (!host && !source.bodies.empty()) host = source.bodies.begin()->second;
+  if (!host) return;
+  const double aimed = distance_on_path(host->samples, spec.source_point);
+  const double room = std::min(aimed, PolylineLength(host->samples) - aimed);
+  const Bundle* held = state.view().bundles().find(spec.endpoint.bundle_id);
+  const double shift = std::min(0.45, room * 0.25) *
+      DrawAt(state.view().variation_settings(), spec.source_point, held ? held->placement_key : 0);
+  if (std::abs(shift) <= kLengthToleranceM) return;
+  const auto moved = [&](const std::vector<Vec3d>& path, const Vec3d& from) {
+    const double at = distance_on_path(path, from);
+    return sample_at_distance(path, at + shift).point - sample_at_distance(path, at).point;
+  };
+  const Vec3d by = moved(host->samples, spec.source_point);
+  const bool start = spec.endpoint.is_start;
+  if (branch.support) pull_path_end(*branch.support, start, by);
+  if (branch.helix) pull_path_end(*branch.helix, start, by);
+  for (auto& [member, body] : branch.bodies) pull_path_end(*body, start, by);
+  for (VisualCurvePart* lead : branch.leads) {
+    if (lead->source_node_id != spec.endpoint.node_id || lead->samples.size() < 2) continue;
+    const auto feeder = source.bodies.find(lead->section_key.instance_index);
+    const Vec3d tap = feeder == source.bodies.end() ? by : moved(feeder->second->samples, lead->samples.front());
+    std::vector<Vec3d> points = lead->samples;
+    const double last = static_cast<double>(points.size() - 1);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      const double t = static_cast<double>(i) / last;
+      points[i] = points[i] + ScaleVec(tap, 1.0 - t) + ScaleVec(by, t);
+    }
+    set_path(*lead, std::move(points));
+    lead->attachment_point = lead->boundary_a;
+  }
+  spec.source_point = spec.source_point + by;
+}
+
+Takeoffs fit_midspan_branches(const CoreState& state, std::vector<source_lead_spec> specs,
                                VisualCurvePartCache& cache) {
   if (specs.empty()) return {};
   std::unordered_map<ObjectId, branch_paths> paths;
@@ -1072,6 +1133,17 @@ Takeoffs fit_midspan_branches(const CoreState& state, const std::vector<source_l
         paths[part.source_span_id].bodies.emplace(part.section_key.instance_index, &part);
       }
     }
+  }
+  // A branch that carries branches of its own stays put for them.
+  std::unordered_set<ObjectId> hosts;
+  for (const auto& spec : specs) hosts.insert(spec.source_span_id);
+  for (auto& spec : specs) {
+    const ObjectId span_id = spec.endpoint.section_key.logical_span_id;
+    const auto branch = paths.find(span_id);
+    const auto source = paths.find(spec.source_span_id);
+    if (!spec.endpoint.section_key.is_base() || hosts.contains(span_id) || branch == paths.end() ||
+        source == paths.end()) continue;
+    scatter_branch(state, spec, branch->second, source->second);
   }
   for (const auto& spec : specs) {
     const auto& endpoint = spec.endpoint;
@@ -1172,16 +1244,6 @@ std::vector<Vec3d> slice_path(const std::vector<Vec3d> &path, double a, double b
   return result;
 }
 
-void set_path(VisualCurvePart &part, std::vector<Vec3d> points) {
-  part.bezier_control_points.clear();
-  part.samples = std::move(points);
-  part.boundary_a = part.samples.front();
-  part.boundary_b = part.samples.back();
-  part.tangent_a = safe_unit(part.samples[1] - part.boundary_a, part.tangent_a);
-  part.tangent_b = safe_unit(part.samples[part.samples.size() - 2] - part.boundary_b, part.tangent_b);
-  part.bounds = curve_part_bounds(part.samples);
-}
-
 // The model carries the line through its own sockets, so the carrier is only
 // cut back far enough for the join to meet them squarely.
 constexpr double kInlineJoinM = 0.025;
@@ -1248,6 +1310,48 @@ void insert_inline_attachment(const LineFitting &fit, const std::vector<VisualCu
   carrier.fittings.push_back(std::move(pose));
 }
 
+// Lines hung later than the cable they share a clamp with. How many, and how
+// slack, is decided span by span: a street's lines do not all run its length.
+void hang_loose_lines(const CoreState& state, const SavedBackboneEdge& edge, const BundleTemplate& bundle,
+                      const VisualCurvePart& body, std::vector<VisualCurvePart>* extra) {
+  if (bundle.category != ConnectionCategory::kCommunication &&
+      bundle.category != ConnectionCategory::kOptical) return;
+  const VariationSettings& settings = state.view().variation_settings();
+  if (!settings.enabled || !state.view().geometry_settings().sag_enabled || body.samples.size() < 3 ||
+      !pole_for_saved_node(state, edge.node_a) || !pole_for_saved_node(state, edge.node_b)) return;
+  const Vec3d chord = body.samples.back() - body.samples.front();
+  const Vec3d middle = ScaleVec(body.samples.front() + body.samples.back(), 0.5);
+  const Bundle* held = state.view().bundles().find(body.source_bundle_id);
+  const std::uint64_t cable = hash_combine(held ? held->placement_key : 0, body.lane_index);
+  const Vec3d across = safe_unit(Cross(WorldUp(), chord), WorldLateral());
+  const double total = PolylineLength(body.samples);
+  constexpr int kMostLines = 2;
+  for (int line = 0; line < kMostLines; ++line) {
+    const std::uint64_t work = hash_combine(cable, static_cast<std::uint64_t>(line) + 1);
+    if (DrawAt(settings, middle, work) > 0.0) continue;
+    const double drop = total * (0.012 + 0.010 * DrawAt(settings, middle, hash_combine(work, 1)));
+    const double aside = 0.07 * DrawAt(settings, middle, hash_combine(work, 2));
+    // Off the middle, so the lowest points of a stack do not line up.
+    const double lean = 0.3 * DrawAt(settings, middle, hash_combine(work, 3));
+    VisualCurvePart loose = body;
+    loose.kind = VisualCurvePartKind::kSupplemental;
+    loose.supplemental_kind = VisualSupplementalKind::kLooseLine;
+    loose.piece_index = static_cast<std::size_t>(line);
+    loose.fittings.clear();
+    loose.wire_radius_m = body.wire_radius_m * (0.75 + 0.25 * DrawAt(settings, middle, hash_combine(work, 4)));
+    std::vector<Vec3d> points = body.samples;
+    double along = 0.0;
+    for (std::size_t i = 1; i + 1 < points.size(); ++i) {
+      along += Length(body.samples[i] - body.samples[i - 1]);
+      const double t = along / total;
+      const double hang = 4.0 * t * (1.0 - t) * (1.0 + lean * (2.0 * t - 1.0));
+      points[i] = points[i] - ScaleVec(WorldUp(), drop * hang) + ScaleVec(across, aside * hang);
+    }
+    set_path(loose, std::move(points));
+    extra->push_back(std::move(loose));
+  }
+}
+
 using GripSeats = std::unordered_map<ObjectId, std::vector<path_sample>>;
 
 GripSeats add_span_equipment(const CoreState& state, const std::vector<curve_endpoint_ref>& endpoints,
@@ -1309,8 +1413,11 @@ GripSeats add_span_equipment(const CoreState& state, const std::vector<curve_end
         context.local_key = support::hash_combine(context.local_key,
                                                   std::bit_cast<std::uint64_t>(component));
       }
-      const double draw =
-          EvaluateHierarchicalVariation(state.view().variation_settings(), context).final_value;
+      const auto& settings = state.view().variation_settings();
+      // A splice is where one reel ran out, so most spans have none.
+      if (tpl.category != ConnectionCategory::kHighVoltage &&
+          DrawAt(settings, context.world_position, context.flow_key) > 0.0) return;
+      const double draw = DrawAt(settings, context.world_position, context.local_key);
       const auto along = inline_placement(tpl, PolylineLength(carrier.samples), draw);
       if (!along) return;
       const auto anchor = sample_at_distance(carrier.samples, *along);
@@ -1328,6 +1435,7 @@ GripSeats add_span_equipment(const CoreState& state, const std::vector<curve_end
                                tpl.inline_assembly_id, extra);
     };
     if (tpl.category != ConnectionCategory::kHighVoltage) {
+      if (ep.is_start) hang_loose_lines(state, *edge, tpl, body, &extra);
       if (ep.is_start && suspended.contains(body.source_span_id))
         place_inline(it->second);
       continue;
@@ -1345,7 +1453,8 @@ GripSeats add_span_equipment(const CoreState& state, const std::vector<curve_end
         apply_support_wire_appearance(state, &ground);
         ground.fittings.clear();
         std::vector<Vec3d> points;
-        const double sag = state.view().geometry_settings().sag_enabled ? std::min(0.65, length * 0.017) : 0.0;
+        const double loose = 1.0 + 0.5 * DrawAt(state.view().variation_settings(), ScaleVec(*a + *b, 0.5), 0);
+        const double sag = state.view().geometry_settings().sag_enabled ? std::min(0.65, length * 0.017) * loose : 0.0;
         for (int j = 0; j <= 24; ++j) {
           double t = j / 24.0;
           points.push_back(*a + ScaleVec(*b - *a, t) - ScaleVec(WorldUp(), 4 * t * (1 - t) * sag));

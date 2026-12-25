@@ -2220,7 +2220,8 @@ EditResult<bool> CoreState::UpdateBackboneBundlePlacement(ObjectId bundle_id, bo
       PortPlacementBand placement_band = *band;
       if (placement_explicit) {
         placement_band.height_center_m = height_m;
-        placement_band.lateral_center_m = lateral_m;
+        placement_band.lateral_center_m =
+            SeatedLateralM(trial.view().variation_settings(), pole->world_transform.position, band->category, lateral_m);
       }
       const double lane_offset = uses_lane_bands
                                      ? 0.0

@@ -40,7 +40,7 @@ std::optional<double> inline_placement(const BundleTemplate& bundle, double leng
   if (bundle.inline_distance_m > 0.0) {
     // Tied to the pole it serves, so the draw only lengthens or shortens its
     // own reach, and its sign decides which of the two poles it sits by.
-    const double reach = bundle.inline_distance_m * (1.0 + 0.25 * clamped);
+    const double reach = std::min(bundle.inline_distance_m * (1.0 + 1.5 * std::abs(clamped)), length_m * 0.4);
     return clamped > 0.0 ? length_m - reach : reach;
   }
   const double t = std::clamp(bundle.inline_fraction, 0.0, 1.0);

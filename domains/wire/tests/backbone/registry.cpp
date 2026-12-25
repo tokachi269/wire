@@ -1492,6 +1492,9 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C909_kept_visual_parts_match_a_full_rebuild",
                          "Visual curve parts kept across edits say what drawing every span would say",
                          "Invariant", false, C909_kept_visual_parts_match_a_full_rebuild);
+  test_registry::AddTest(tests, "C920_a_scattered_midair_branch_stays_on_the_drawn_line",
+                         "A midair branch scattered along its line stays on it, whether kept or redrawn",
+                         "Invariant", false, C920_a_scattered_midair_branch_stays_on_the_drawn_line);
   test_registry::AddTest(tests, "C918_a_rehearsal_leaves_the_world_it_drew_in_alone",
                          "A rehearsal leaves the world and every derived cache as it found them",
                          "Invariant", false, C918_a_rehearsal_leaves_the_world_it_drew_in_alone);

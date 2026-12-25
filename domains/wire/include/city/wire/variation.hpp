@@ -68,10 +68,20 @@ struct BandDressing {
   return band;
 }
 
+// Where a cable asked to sit at lateral_m ends up on this pole. One arm carries
+// everything of its kind, so they move out together; a cable clamped straight to
+// the pole has no arm to lengthen and stays.
+[[nodiscard]] double SeatedLateralM(const VariationSettings& settings, const Vec3d& position,
+                                    ConnectionCategory category, double lateral_m);
+
 // How long this pole was cut: the route decides where it stands and what it
 // carries, so its length is what it may differ in on its own.
 [[nodiscard]] double PlantedPoleHeightM(const VariationSettings& settings, const Vec3d& position,
                                         double nominal_height_m);
+
+// An even draw in [-1, 1] for the work done at one place. The layered sample
+// sums its layers and so lands near the middle, which reads as no difference.
+[[nodiscard]] double DrawAt(const VariationSettings& settings, const Vec3d& place, std::uint64_t work);
 
 [[nodiscard]] HierarchicalVariationSample EvaluateHierarchicalVariation(const VariationSettings& settings,
                                                                         const VariationContext& context);

@@ -359,12 +359,19 @@ EditResult<Vec3d> resolve_part_socket_world(const Transformd& part_world,
   return out;
 }
 
+bool holds_leads(const ModelAssemblyPart& part) {
+  return std::ranges::any_of(part.sockets, [](const ModelAssemblySocket& socket) {
+    return socket.name.starts_with("lead_");
+  });
+}
+
 void append_instances(const CoreState& state, const Pole& pole, double placement_height_m,
                       const ModelAssemblyTemplate& assembly, const Transformd& root,
                       const Vec3d& rigid_offset_world,
                       const std::string& key_prefix, VisualModelInstanceCache* cache,
-                      std::string* error) {
+                      std::string* error, bool has_leads = true) {
   for (const ModelAssemblyPart& part : assembly.parts) {
+    if (!has_leads && holds_leads(part)) continue;
     const PoleFrame frame = BuildPoleFrame(pole.world_transform, root.rotation_euler_deg.z);
     const EditResult<Transformd> world =
         resolve_model_part_world_transform(state, pole, frame, placement_height_m, root, rigid_offset_world, part);
@@ -412,7 +419,8 @@ EditResult<double> row_lateral_position(const CoreState& state,
                                                 static_cast<int>(row.members.size()),
                                                 member.phase_spacing_m);
     const double placement_lateral = placement_explicit
-                                         ? member.bundle_lateral_m
+                                         ? SeatedLateralM(view.variation_settings(), row.pole->world_transform.position,
+                                                          band_it->category, member.bundle_lateral_m)
                                          : band_it->lateral_center_m;
     sum += placement_lateral + lane_offset + member.edge_lateral_offset_m;
   }
@@ -665,8 +673,15 @@ VisualModelInstance place_line_model(const ModelAssemblyPart& part, const Vec3d&
   return instance;
 }
 
+constexpr double kDecorationTurnDeg = 16.0;
+constexpr double kDecorationRiseM = 0.22;
+
 // Keep the chosen assembly and root with the instances for downstream wiring.
 static PoleDecorationPlacement pole_decoration_for(const CoreView& view, const Pole& pole) {
+  const VariationSettings& settings = view.variation_settings();
+  const Vec3d& place = pole.world_transform.position;
+  // A transformer serves the houses around it, so the poles between do without.
+  if (DrawAt(settings, place, 0x6765617255ull) > 0.1) return {};
   std::vector<PoleDecorationPlacement> usable{};
   for (const auto& [id, assembly] : view.model_assembly_templates()) {
     const std::optional<double> yaw_deg = decoration_target_yaw_deg(view, pole, assembly);
@@ -678,8 +693,11 @@ static PoleDecorationPlacement pole_decoration_for(const CoreView& view, const P
     placement.root = pole.world_transform;
     // Turn around the physical pole axis, preserving its tilt. Replacing only
     // Euler Z would also turn the tilt direction and move the mounting datum.
-    const PoleFrame frame = BuildPoleFrame(pole.world_transform, *yaw_deg - 90.0);
+    const PoleFrame frame = BuildPoleFrame(
+        pole.world_transform, *yaw_deg - 90.0 + kDecorationTurnDeg * DrawAt(settings, place, 0x7475726Eull));
     placement.root.rotation_euler_deg = transform_from_frame(frame, frame.origin).rotation_euler_deg;
+    placement.root.position = placement.root.position +
+        ScaleVec(frame.up, kDecorationRiseM * DrawAt(settings, place, 0x72697365ull));
     usable.push_back(placement);
   }
   if (usable.empty()) {
@@ -1375,7 +1393,7 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
         row_plan->rigid_offset_world,
         "row:" + std::to_string(row.pole->id) + ":" + row_key_text(row.row_key) + ":" +
             std::to_string(row.bundle_id),
-        &out.value, &error);
+        &out.value, &error, out.value.pole_decorations.contains(row.pole->id));
     if (!error.empty()) {
       out.error = std::move(error);
       return out;

@@ -96,6 +96,11 @@ double pole_noise(std::uint64_t global_seed, ObjectId pole_a, ObjectId pole_b) {
 
 } // namespace
 
+double DrawAt(const VariationSettings& settings, const Vec3d& place, std::uint64_t work) {
+  if (!settings.enabled) return 0.0;
+  return unit_from_hash(hash_combine(hash_combine(settings.global_seed, standing_key(place)), work));
+}
+
 HierarchicalVariationSample EvaluateHierarchicalVariation(const VariationSettings& settings,
                                                           const VariationContext& context) {
   HierarchicalVariationSample sample{};
@@ -168,6 +173,17 @@ BandDressing DressingForBand(const VariationSettings& settings, const Pole& pole
   if (height_reach == std::numeric_limits<double>::max()) return dressing;
   dressing.height_offset_m = height_draw * height_reach;
   return dressing;
+}
+
+double SeatedLateralM(const VariationSettings& settings, const Vec3d& position,
+                      ConnectionCategory category, double lateral_m) {
+  constexpr double kClampedReachM = 0.18;
+  constexpr double kArmLengthM = 0.28;
+  if (!settings.enabled || category == ConnectionCategory::kHighVoltage ||
+      std::abs(lateral_m) <= kClampedReachM) return lateral_m;
+  const std::uint64_t arm = category == ConnectionCategory::kLowVoltage ? 1 : 2;
+  const double out = kArmLengthM * (0.5 + 0.5 * DrawAt(settings, position, hash_combine(0x61726Dull, arm)));
+  return lateral_m + std::copysign(out, lateral_m);
 }
 
 double PlantedPoleHeightM(const VariationSettings& settings, const Vec3d& position,

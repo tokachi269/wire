@@ -112,6 +112,7 @@ enum class VisualSupplementalKind : std::uint8_t {
   kLocalDecoration = 3,
   kGroundWire,
   kGripWire,
+  kLooseLine,
 };
 
 enum class NodePatchClassification : std::uint8_t {

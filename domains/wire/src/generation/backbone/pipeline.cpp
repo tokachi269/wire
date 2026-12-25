@@ -3872,6 +3872,11 @@ EditResult<bool> pipeline::emit_ports(topo* made, const pairs& ps,
             out.error = "backbone internal: backbone topology: row pole missing";
             return out;
           }
+          if (bundle_spec.placement_explicit) {
+            placement_band.lateral_center_m =
+                SeatedLateralM(state_.view().variation_settings(), pole->world_transform.position,
+                               v.value.tmpl->category, bundle_spec.lateral_m);
+          }
           p = PortWorldPosition(
               *pole, r.axis,
               WithDressing(placement_band, state_internal::DressingOnPole(state_, *pole, placement_band)),

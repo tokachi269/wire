@@ -81,6 +81,11 @@ const identityTransform = (): ModelTransformInput => ({
   scaleX: 1, scaleY: 1, scaleZ: 1
 });
 
+// For what is asked of every pole, whichever ones the draw would leave bare.
+function dressEveryPoleAlike(world: Pick<WireBridge, "variationSettings" | "updateVariationSettings">): void {
+  expect(world.updateVariationSettings({ ...world.variationSettings(), enabled: false }).ok).toBe(true);
+}
+
 function modelBootstrap(): ModelAssemblyBootstrapInput {
   return {
     assemblies: [{
@@ -1338,6 +1343,7 @@ describe("wire wasm smoke", () => {
 
     const bridge = await WireBridge.create();
     expect(bridge.configureModelAssemblies(bootstrap).ok).toBe(true);
+    dressEveryPoleAlike(bridge);
     const generated = bridge.generate(
       SUPPORT_DETAIL_SCENE_POINTS,
       SUPPORT_DETAIL_SCENE_BUNDLE_TEMPLATE_IDS, 0, 1,
@@ -1365,6 +1371,7 @@ describe("wire wasm smoke", () => {
   it("turns the pole decoration to the same yaw as the row fittings on that pole", async () => {
     const bridge = await WireBridge.create();
     expect(bridge.configureModelAssemblies(modelBootstrap()).ok).toBe(true);
+    dressEveryPoleAlike(bridge);
     const generated = bridge.generate(
       SUPPORT_DETAIL_SCENE_POINTS,
       SUPPORT_DETAIL_SCENE_BUNDLE_TEMPLATE_IDS, 0, 1,
@@ -1621,6 +1628,7 @@ describe("wire wasm smoke", () => {
     for (const count of [1, 3]) {
       const bridge = await WireBridge.create();
       expect(bridge.configureModelAssemblies(config).ok).toBe(true);
+      dressEveryPoleAlike(bridge);
       const made = bridge.generate(new Float64Array([0, 0, 0, 20, 0, 0, 25, 18, 0]),
         defaultBundlePlacements().slice(0, count + 1));
       expect(made.ok, made.error).toBe(true);
@@ -1679,6 +1687,7 @@ describe("wire wasm smoke", () => {
     }
     const bridge = await WireBridge.create();
     expect(bridge.configureModelAssemblies(bootstrap).ok).toBe(true);
+    dressEveryPoleAlike(bridge);
     const generated = bridge.generate(new Float64Array([0, 0, 0, 20, 0, 0, 40, 0, 0]),
       defaultBundlePlacements().slice(0, 4));
     expect(generated.ok, generated.error).toBe(true);
@@ -1876,7 +1885,11 @@ describe("wire wasm smoke", () => {
         .add(new THREE.Vector3(decoration.positionX, decoration.positionY, decoration.positionZ));
       const expected = new THREE.Vector3(owner.positionX, owner.positionY, owner.positionZ)
         .addScaledVector(poleUp, local.positionZ);
-      expect(datum.distanceTo(expected), `pole ${poleId}: mount datum left the pole axis`).toBeLessThan(1e-9);
+      const drift = datum.clone().sub(expected);
+      const along = drift.dot(poleUp);
+      expect(drift.addScaledVector(poleUp, -along).length(),
+        `pole ${poleId}: mount datum left the pole axis`).toBeLessThan(1e-9);
+      expect(Math.abs(along)).toBeLessThan(0.25);
 
       const nodeId = scene.supportNodes.find((node) => node.poleId === poleId)!.id;
       const cables = scene.parts.filter((part) => part.info.sourceNodeId === nodeId &&
@@ -2304,6 +2317,7 @@ describe("wire wasm smoke", () => {
     try {
       const config = await productionLikeModelBootstrap();
       expect(state.configureModelAssemblies(config).ok).toBe(true);
+      dressEveryPoleAlike(state);
       const rows = [
         { id: 1, bundleTemplateId: 101, count: 3, explicit: true, height: 11.15, offset: 0, spacing: 0.62 },
         { id: 2, bundleTemplateId: 105, count: 1, explicit: true, height: 7.4, offset: -0.22, spacing: 0.2 }

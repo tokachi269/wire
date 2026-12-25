@@ -28,6 +28,9 @@ export interface WirePatternAsset {
 export interface WirePatternPiece {
   curveStart: number;
   curveEnd: number;
+  // How much of the authored pattern this piece shows. A run rarely ends on a
+  // whole turn, and the leftover is cut rather than wound tighter.
+  sourceFraction: number;
   variant: WirePatternVariant;
   flipAroundLongitudinalAxis: boolean;
 }
@@ -217,12 +220,26 @@ export function planWirePatternPieces(
   family: WirePatternFamily
 ): WirePatternPiece[] {
   if (!(curveLength > 0) || !(sourceLength > 0)) throw new Error("wire pattern lengths must be positive");
-  const count = Math.max(1, Math.ceil(curveLength / sourceLength));
-  return Array.from({ length: count }, (_, index) => ({
-    curveStart: curveLength * index / count,
-    curveEnd: curveLength * (index + 1) / count,
-    ...resolveWirePatternVariation(partKey, family, index)
-  }));
+  const whole = Math.floor(curveLength / sourceLength + 1e-9);
+  const pieces: WirePatternPiece[] = [];
+  for (let index = 0; index < whole; index += 1) {
+    pieces.push({
+      curveStart: sourceLength * index,
+      curveEnd: Math.min(sourceLength * (index + 1), curveLength),
+      sourceFraction: 1,
+      ...resolveWirePatternVariation(partKey, family, index)
+    });
+  }
+  const leftover = curveLength - sourceLength * whole;
+  if (leftover > 1e-9 || pieces.length === 0) {
+    pieces.push({
+      curveStart: curveLength - leftover,
+      curveEnd: curveLength,
+      sourceFraction: Math.min(1, leftover / sourceLength),
+      ...resolveWirePatternVariation(partKey, family, pieces.length)
+    });
+  }
+  return pieces;
 }
 
 export function wirePatternSection(kind: number): WirePatternSection {
@@ -242,10 +259,29 @@ export function deformWirePattern(
   if (piece.curveEnd - piece.curveStart > asset.sourceLength + 1e-9) {
     throw new Error("wire pattern piece would stretch its source asset");
   }
+  const limit = Math.min(1, Math.max(0, piece.sourceFraction));
+  const authoredU = (point: THREE.Vector3) =>
+    THREE.MathUtils.clamp((point.x - asset.minX) / asset.sourceLength, 0, 1);
+  const shown: THREE.Vector3[] = [];
+  for (let index = 0; index < asset.points.length; index += 1) {
+    const point = asset.points[index];
+    if (authoredU(point) <= limit + 1e-12) {
+      shown.push(point);
+      continue;
+    }
+    const previous = asset.points[index - 1];
+    if (previous !== undefined) {
+      const span = authoredU(point) - authoredU(previous);
+      if (span > 1e-12) {
+        shown.push(previous.clone().lerp(point, (limit - authoredU(previous)) / span));
+      }
+    }
+    break;
+  }
   let previousLateral: THREE.Vector3 | null = null;
-  return asset.points.map((authored) => {
-    const u = THREE.MathUtils.clamp((authored.x - asset.minX) / asset.sourceLength, 0, 1);
-    const sampled = sampleCurve(table, piece.curveStart + (piece.curveEnd - piece.curveStart) * u);
+  return shown.map((authored) => {
+    const u = authoredU(authored);
+    const sampled = sampleCurve(table, piece.curveStart + (piece.curveEnd - piece.curveStart) * (u / limit));
     let lateral = new THREE.Vector3(0, 0, 1).cross(sampled.tangent);
     if (lateral.lengthSq() <= 1e-12) {
       lateral = previousLateral?.clone() ?? new THREE.Vector3(1, 0, 0).cross(sampled.tangent);

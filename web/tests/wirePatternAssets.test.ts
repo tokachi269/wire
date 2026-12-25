@@ -124,6 +124,24 @@ describe("wire pattern assets", () => {
     expect(planWirePatternPieces(0.4, 3.7, "part", "straight")).toHaveLength(1);
   });
 
+  it("winds a short run at the authored pitch and cuts what does not fit", async () => {
+    const asset = await loadAsset("main/helix_1");
+    const short = asset.sourceLength / 4;
+    const [piece] = planWirePatternPieces(short, asset.sourceLength, "part", "helix");
+    expect(piece.sourceFraction).toBeCloseTo(0.25, 9);
+    const line = new Float64Array([0, 0, 0, short, 0, 0]);
+    const deformed = deformWirePattern(asset, line, { ...piece, variant: 1 });
+    expect(deformed.length).toBeLessThan(asset.points.length);
+    expect(deformed.at(-1)?.x).toBeCloseTo(short, 6);
+    const whole = deformWirePattern(asset, new Float64Array([0, 0, 0, asset.sourceLength, 0, 0]),
+      { curveStart: 0, curveEnd: asset.sourceLength, sourceFraction: 1, variant: 1, flipAroundLongitudinalAxis: false });
+    // The same stretch of pattern lands at the same distance along either run;
+    // the last point of the short one is where the pattern was cut.
+    for (let index = 0; index + 1 < deformed.length; index += 1) {
+      expect(deformed[index].x).toBeCloseTo(whole[index].x, 6);
+    }
+  });
+
   it("selects presentation variation deterministically without sourceVersion", () => {
     const first = resolveWirePatternVariation("stable-part", "jitter", 7);
     const repeated = resolveWirePatternVariation("stable-part", "jitter", 7);
@@ -138,6 +156,7 @@ describe("wire pattern assets", () => {
     const deformed = deformWirePattern(asset, sag, {
       curveStart: 0,
       curveEnd: sagLength,
+      sourceFraction: 1,
       variant: 1,
       flipAroundLongitudinalAxis: false
     });
@@ -155,10 +174,10 @@ describe("wire pattern assets", () => {
     };
     const curve = new Float64Array([0, 0, 0, 2, 0, 0]);
     const normal = deformWirePattern(asset, curve, {
-      curveStart: 0, curveEnd: 2, variant: 1, flipAroundLongitudinalAxis: false
+      curveStart: 0, curveEnd: 2, sourceFraction: 1, variant: 1, flipAroundLongitudinalAxis: false
     });
     const flipped = deformWirePattern(asset, curve, {
-      curveStart: 0, curveEnd: 2, variant: 1, flipAroundLongitudinalAxis: true
+      curveStart: 0, curveEnd: 2, sourceFraction: 1, variant: 1, flipAroundLongitudinalAxis: true
     });
     expect(flipped[0].toArray()).toEqual(normal[0].toArray());
     expect(flipped.at(-1)?.toArray()).toEqual(normal.at(-1)?.toArray());

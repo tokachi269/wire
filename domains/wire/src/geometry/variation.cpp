@@ -139,8 +139,8 @@ bool hangs(ConnectionCategory category) {
 VariationSettings own_work(const VariationSettings& settings) {
   VariationSettings own = settings;
   own.flow_bias_scale = 0.0;
-  own.pole_delta_scale = 0.5;
-  own.local_jitter_scale = 0.2;
+  own.pole_delta_scale = 0.8;
+  own.local_jitter_scale = 0.3;
   return own;
 }
 
@@ -158,21 +158,15 @@ BandDressing DressingForBand(const VariationSettings& settings, const Pole& pole
   context.flow_key = kFlowSalt;
   context.local_key = hash_combine(key, kLocalSalt);
   const double height_draw = EvaluateHierarchicalVariation(own, context).final_value;
-  context.pole_key = hash_combine(key, kLocalSalt);
-  context.local_key = hash_combine(key, kWorldSalt);
-  const double lateral_draw = EvaluateHierarchicalVariation(own, context).final_value;
   // Everything strapped to the pole moved together when it was put up, so the
   // reach is the least any of it may travel: a shared belt stays one belt.
   double height_reach = std::numeric_limits<double>::max();
-  double lateral_reach = std::numeric_limits<double>::max();
   for (const PortPlacementBand& held : pole_type.port_bands) {
     if (!held.enabled || !hangs(held.category)) continue;
     height_reach = std::min(height_reach, std::max(0.0, (held.height_max_m - held.height_min_m) * 0.5));
-    lateral_reach = std::min(lateral_reach, std::max(0.0, (held.lateral_max_m - held.lateral_min_m) * 0.5));
   }
   if (height_reach == std::numeric_limits<double>::max()) return dressing;
   dressing.height_offset_m = height_draw * height_reach;
-  dressing.lateral_offset_m = lateral_draw * lateral_reach;
   return dressing;
 }
 

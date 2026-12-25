@@ -513,11 +513,11 @@ EditResult<ObjectId> CoreState::ensure_pole_connection_port(const PortResolution
           candidate.role_score += 30;
         }
       }
-      // The band is aimed at a place; this pole wears it a little off that.
-      const BandDressing dressing =
-          DressingForBand(authoritative_.variation_settings, *pole, *pole_type, band);
-      const double aimed_lateral = band.lateral_center_m + dressing.lateral_offset_m;
-      const double aimed_height = band.height_center_m + dressing.height_offset_m;
+      // The band is aimed at a height; this pole wears it a little off that.
+      const double aimed_lateral = band.lateral_center_m;
+      const double aimed_height =
+          band.height_center_m +
+          DressingForBand(authoritative_.variation_settings, *pole, *pole_type, band).height_offset_m;
       const double preferred_lateral =
           (prefer_non_center && band.side == preferred_side)
               ? std::clamp(aimed_lateral + ((preferred_side == SlotSide::kLeft) ? -0.05 : 0.05),

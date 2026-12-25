@@ -53,10 +53,9 @@ struct HierarchicalVariationSample {
   std::uint64_t local_key = 0;
 };
 
-// How far off its aimed place a pole carries the gear on one band.
+// How far off its aimed height a pole carries the gear on one band.
 struct BandDressing {
   double height_offset_m = 0.0;
-  double lateral_offset_m = 0.0;
 };
 
 [[nodiscard]] BandDressing DressingForBand(const VariationSettings& settings, const Pole& pole,
@@ -66,7 +65,6 @@ struct BandDressing {
 [[nodiscard]] inline PortPlacementBand WithDressing(PortPlacementBand band,
                                                     const BandDressing& dressing) {
   band.height_center_m += dressing.height_offset_m;
-  band.lateral_center_m += dressing.lateral_offset_m;
   return band;
 }
 

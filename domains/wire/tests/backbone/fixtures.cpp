@@ -1116,7 +1116,6 @@ bool backbone_common_invariants_pass(const city::wire::CoreState& state, std::st
                                  lane_band_ids.size() ==
                                      static_cast<std::size_t>(bundle->conductor_count);
     const double expected_lateral =
-        dressing_for_binding(state, binding).lateral_offset_m +
         (bundle->placement_explicit
              ? bundle->lateral_m +
                    city::wire::generation::backbone::LaneOffset(

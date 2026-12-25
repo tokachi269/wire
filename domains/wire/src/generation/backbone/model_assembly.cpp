@@ -6,7 +6,6 @@
 #include "row_representation.hpp"
 #include "route_support.hpp"
 
-#include "../../state/port_placement.hpp"
 #include "../../support/hash_mix.hpp"
 #include "../../support/instrumentation.hpp"
 
@@ -415,9 +414,7 @@ EditResult<double> row_lateral_position(const CoreState& state,
     const double placement_lateral = placement_explicit
                                          ? member.bundle_lateral_m
                                          : band_it->lateral_center_m;
-    sum += placement_lateral +
-           state_internal::DressingOnPole(state, *row.pole, *band_it).lateral_offset_m + lane_offset +
-           member.edge_lateral_offset_m;
+    sum += placement_lateral + lane_offset + member.edge_lateral_offset_m;
   }
   out.value = sum / static_cast<double>(row.members.size());
   out.ok = true;

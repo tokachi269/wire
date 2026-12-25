@@ -1433,9 +1433,7 @@ LaneBandAudit audit_hv_lane_bands(const city::wire::CoreState& state) {
           city::wire::WorldPointToLocal(frame, port->world_position).y;
       const auto physical = std::find_if(
           bands.begin(), bands.end(), [&](const auto* band) {
-            return std::abs(band->lateral_center_m +
-                            dressing_for_binding(state, binding).lateral_offset_m -
-                            physical_lateral) <= 1e-9;
+            return std::abs(band->lateral_center_m - physical_lateral) <= 1e-9;
           });
       if (physical == bands.end()) {
         out.ok = false;

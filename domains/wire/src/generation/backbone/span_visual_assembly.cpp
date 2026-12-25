@@ -278,13 +278,15 @@ std::vector<VisualCurvePart> make_visual_members(
   std::vector<VisualCurvePart> members(
       static_cast<std::size_t>(count), center);
   // The cable is the same one, but it is dressed again at every span: it leaves
-  // one pole a little wider and more turned than it left the last. Keyed on
-  // where the span runs so a rebuild dresses it the same way.
+  // one pole a little wider and more turned than it left the last. Keyed on the
+  // ground the span crosses, so a rebuild dresses it the same way and raising
+  // the row it hangs from does not deal it a new one.
   std::uint64_t span_key = section.key;
   if (!center.samples.empty()) {
     const Vec3d middle = ScaleVec(center.samples.front() + center.samples.back(), 0.5);
-    for (const double component : {middle.x, middle.y, middle.z}) {
-      span_key = support::hash_combine(span_key, std::bit_cast<std::uint64_t>(component));
+    for (const double component : {middle.x, middle.y}) {
+      const double held = std::round(component * 20.0) / 20.0;
+      span_key = support::hash_combine(span_key, std::bit_cast<std::uint64_t>(held == 0.0 ? 0.0 : held));
     }
   }
   std::vector<cross_section_offset> offsets = compact_cross_section(count, spacing);

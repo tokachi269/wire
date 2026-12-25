@@ -1071,8 +1071,7 @@ bool C749_backbone_zero_offset_keeps_bundle_centers_on_band_center() {
     const city::wire::PoleFrame frame = city::wire::BuildPoleFrame(pole->world_transform, bindings[lane]->layout_yaw_deg);
     const city::wire::Vec3d local = city::wire::WorldPointToLocal(frame, port->world_position);
     if (!almost_equal(local.y,
-                      expected_bands[lane]->lateral_center_m +
-                          dressing_for_binding(hv_state, *bindings[lane]).lateral_offset_m,
+                      expected_bands[lane]->lateral_center_m,
                       1e-9)) {
       return false;
     }

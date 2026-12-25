@@ -1316,7 +1316,7 @@ bool C663_backbone_sharp_corner_uses_dead_end_rows_and_jumpers() {
   city::wire::BackboneSpec req = line_req(state);
   req.bundles.clear();
   add_backbone_bundle(req, city::wire::BundleKind::kHighVoltage);
-  req.path.polyline = {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0}, {5.0, 8.660254037844386, 0.0}};
+  req.path.polyline = {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0}, {1.339745962155614, 5.0, 0.0}};
   const auto generated = state.GenerateFromBackboneSpec(req);
   WIRE_TEST_EXPECT_PRESENCE(generated.ok, generated.error);
   WIRE_TEST_EXPECT_BACKBONE_INVARIANTS(state);
@@ -1422,7 +1422,7 @@ bool C663_backbone_sharp_corner_uses_dead_end_rows_and_jumpers() {
 bool C664_backbone_sharp_pole_facing_consumes_pair_decision() {
   city::wire::CoreState state;
   city::wire::BackboneSpec req = line_req(state);
-  req.path.polyline = {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0}, {5.0, 8.660254037844386, 0.0}};
+  req.path.polyline = {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0}, {1.339745962155614, 5.0, 0.0}};
   const auto generated = state.GenerateFromBackboneSpec(req);
   const city::wire::ObjectId corner_pole_id =
       pole_at(state, generated.value.generated_pole_ids, {10.0, 0.0, 0.0});

@@ -12,7 +12,7 @@
 namespace city::wire::generation::backbone {
 namespace {
 
-constexpr double kSharpCornerInteriorAngleMaxDeg = 74.0;
+constexpr double kSharpCornerInteriorAngleMaxDeg = 60.0;
 constexpr double kRadiansToDegrees = 57.2957795130823208768;
 
 Vec3d node_position(const CoreState& state, ObjectId node_id) {

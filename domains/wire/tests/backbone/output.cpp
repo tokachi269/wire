@@ -1135,7 +1135,7 @@ bool C637_backbone_node_patch_edge_body_boundary_tangents_are_g1() {
 bool C755_backbone_sharp_jumper_boundaries_are_g1_with_edge_bodies() {
   city::wire::CoreState state;
   city::wire::BackboneSpec req = line_req(state);
-  req.path.polyline = {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0}, {5.0, 8.660254037844386, 0.0}};
+  req.path.polyline = {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0}, {1.339745962155614, 5.0, 0.0}};
   const auto generated = state.GenerateFromBackboneSpec(req);
   if (!generated.ok) return false;
   for (const city::wire::VisualCurvePart& jumper : state.view().visual_curve_parts().parts) {
@@ -1873,7 +1873,7 @@ bool C693_cable_run_id_keeps_branch_and_dead_end_separate() {
     return false;
   }
   city::wire::BackboneSpec sharp = line_req(sharp_state);
-  sharp.path.polyline = {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0}, {5.0, 8.660254037844386, 0.0}};
+  sharp.path.polyline = {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0}, {1.339745962155614, 5.0, 0.0}};
   const auto sharp_generated = sharp_state.GenerateFromBackboneSpec(sharp);
   const auto sharp_bodies = base_edge_bodies(sharp_state);
   return sharp_generated.ok && sharp_bodies.size() == 4 && all_distinct_nonzero_runs(sharp_bodies);

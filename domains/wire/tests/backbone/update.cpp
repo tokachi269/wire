@@ -3487,7 +3487,7 @@ bool C870_backbone_exact_bundle_retirement_covers_cross_and_sharp_outputs() {
       generate_exact_bundle_route(
           &state,
           {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0},
-           {5.0, 8.660254037844386, 0.0}},
+           {1.339745962155614, 5.0, 0.0}},
           &fixture, &base) && base.generated_pole_ids.size() == 3,
       "sharp exact Bundle fixture is incomplete");
   const city::wire::ObjectId junction_pole_id = base.generated_pole_ids[1];
@@ -4016,7 +4016,7 @@ bool C874_backbone_add_instance_clones_branch_cross_and_sharp() {
       generate_exact_bundle_route(
           &cross,
           {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0},
-           {5.0, 8.660254037844386, 0.0}},
+           {1.339745962155614, 5.0, 0.0}},
           &cross_fixture, &base),
       "cross/sharp clone base fixture is incomplete");
   const city::wire::Pole* junction =
@@ -4491,7 +4491,7 @@ bool C879_backbone_reconcile_is_order_independent_across_saved_topologies() {
       generate_exact_bundle_route(
           &cross,
           {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0},
-           {5.0, 8.660254037844386, 0.0}},
+           {1.339745962155614, 5.0, 0.0}},
           &cross_fixture, &base),
       "cross reconcile fixture is incomplete");
   const city::wire::Pole* junction =

@@ -845,7 +845,7 @@ bool C885_backbone_variation_apply_preserves_branch_cross_sharp_membership() {
   const auto generated = state.GenerateBackboneBundleVariation(
       request_with(state, {},
                    {{0.0, 0.0, 0.0}, {10.0, 0.0, 0.0},
-                    {5.0, 8.660254037844386, 0.0}}),
+                    {1.339745962155614, 5.0, 0.0}}),
       one);
   if (!generated.ok || generated.value.generation.generated_pole_ids.size() != 3 ||
       generated.value.generation.bundle_ids.size() != 1) return false;

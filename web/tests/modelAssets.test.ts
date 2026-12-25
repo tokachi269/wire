@@ -8,14 +8,15 @@ import {
   buildDefaultModelBootstrap,
   cloneSharedAsset,
   loadModelAssets,
-  ModelAssetCache
+  ModelAssetCache,
+  patternRootNodes
 } from "../src/render/modelAssets";
 
 afterEach(() => vi.unstubAllGlobals());
 
 function fixtureScene(): THREE.Group {
   const source = new THREE.Group();
-  for (const name of ["transformer_m_01_ROOT", "lead_support_h_01_ROOT"]) {
+  for (const name of patternRootNodes) {
     const root = new THREE.Group();
     root.name = name;
     root.add(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.2, 0.4), new THREE.MeshStandardMaterial()));
@@ -227,15 +228,17 @@ describe("model asset cache", () => {
   it("exports optical cable entries at both authored sockets, including the mirrored end", async () => {
     const scene = await readFittings("optical_splice.glb");
     scene.updateMatrixWorld(true);
-    const solids: THREE.Box3[] = [];
+    const bodies: THREE.Box3[] = [];
     const sockets = new Map<string, THREE.Vector3>();
     scene.traverse((node) => {
-      if (node instanceof THREE.Mesh) solids.push(new THREE.Box3().setFromObject(node, true));
+      if (node instanceof THREE.Mesh || node instanceof THREE.LineSegments) {
+        bodies.push(new THREE.Box3().setFromObject(node, true));
+      }
       if (node.userData.wire_socket) sockets.set(node.userData.wire_socket, node.getWorldPosition(new THREE.Vector3()));
     });
     for (const name of ["line_in", "line_out"]) {
       expect(sockets.has(name), name).toBe(true);
-      expect(Math.min(...solids.map(box => box.distanceToPoint(sockets.get(name)!))), name).toBeLessThan(0.001);
+      expect(Math.min(...bodies.map(box => box.distanceToPoint(sockets.get(name)!))), name).toBeLessThan(0.001);
     }
   });
   it("connects both ground-wire sockets to the bead's authored wire edges", async () => {
@@ -307,6 +310,22 @@ describe("model asset cache", () => {
     expect(armBounds.max.z).toBeCloseTo(0, 6);
     const insulator = transformer.source.getObjectByName("arm_insulator")!;
     expect(new THREE.Box3().setFromObject(insulator).min.z).toBeCloseTo(0, 6);
+  });
+
+  it.each([
+    ["switchM01", ["connect_hv_0", "connect_hv_1", "connect_hv_2"]],
+    ["riserLv01", ["connect_lv_0", "connect_lv_1", "connect_lv_2"]],
+    ["commBox01", ["connect_comm_0", "connect_comm_1", "connect_optical_0", "connect_optical_1"]]
+  ] as const)("hangs %s on the lines its sockets name", async (kind, sockets) => {
+    const cache = new ModelAssetCache(async (url) => {
+      return url.endsWith("pole_fittings.glb") ? readFittings() : fixtureScene();
+    });
+    const assets = await loadModelAssets(cache);
+    expect(assets[kind].sockets.map((socket) => socket.name)).toEqual(sockets);
+    const assembly = buildDefaultModelBootstrap(assets).assemblies
+      .find((entry) => entry.parts.some((part) => part.modelKey === assets[kind].modelKey))!;
+    expect(assembly.parts[0].fitMode).toBe(0);
+    expect(assembly.parts[0].sockets).toEqual(assets[kind].sockets);
   });
 
   it("carries the lead support sockets on the row pattern", async () => {

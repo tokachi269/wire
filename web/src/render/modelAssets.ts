@@ -61,8 +61,9 @@ export const polePrimitive = {
 export const poleRadiusAtDistanceFromTop = (distanceM: number): number =>
   (polePrimitive.topDiameterM + distanceM / polePrimitive.taperRatio) * 0.5;
 
-// Core placement height of the rigid pattern; child transforms live in Blender.
-const TRANSFORMER_MOUNT_HEIGHT_M = 7.17;
+// Every pattern on the pole is authored against this one height, so where a
+// device hangs is decided in Blender.
+const POLE_PATTERN_HEIGHT_M = 7.17;
 
 export const modelAssetAdapters = {
   strainBead: { modelKey: "strain_bead", url: beadUrl, mountRule: "origin" },
@@ -112,6 +113,24 @@ export const modelAssetAdapters = {
     modelKey: "pole_transformer_m_01",
     url: poleFittingsUrl,
     rootNode: "transformer_m_01_ROOT",
+    mountRule: "origin"
+  },
+  switchM01: {
+    modelKey: "switch_m_01",
+    url: poleFittingsUrl,
+    rootNode: "switch_m_01_ROOT",
+    mountRule: "origin"
+  },
+  commBox01: {
+    modelKey: "comm_box_01",
+    url: poleFittingsUrl,
+    rootNode: "comm_box_01_ROOT",
+    mountRule: "origin"
+  },
+  riserLv01: {
+    modelKey: "riser_lv_01",
+    url: poleFittingsUrl,
+    rootNode: "riser_lv_01_ROOT",
     mountRule: "origin"
   },
   leadSupportH01: {
@@ -171,6 +190,9 @@ export const modelAssetAdapters = {
 // names follow from it, so it cannot be registered by halves.
 export type ModelAssetKind = keyof typeof modelAssetAdapters;
 export type ModelKey = (typeof modelAssetAdapters)[ModelAssetKind]["modelKey"];
+
+export const patternRootNodes: readonly string[] = Object.values<ModelAssetAdapter>(modelAssetAdapters)
+  .flatMap(({ rootNode }) => rootNode ?? []);
 
 const kindByModelKey = new Map<ModelKey, ModelAssetKind>(
   Object.entries(modelAssetAdapters).map(([kind, adapter]) => [adapter.modelKey, kind as ModelAssetKind])
@@ -620,8 +642,8 @@ export function buildDefaultModelBootstrap(
 
   const communicationInsertion = insertionFixture(communicationClamp);
   const lowVoltageInsertion = insertionFixture(communicationClampLong);
-  const transformerTransform = identityTransform();
-  transformerTransform.positionZ = TRANSFORMER_MOUNT_HEIGHT_M;
+  const patternTransform = identityTransform();
+  patternTransform.positionZ = POLE_PATTERN_HEIGHT_M;
 
   const peakTransform = identityTransform();
   peakTransform.positionZ = 1;
@@ -707,10 +729,15 @@ export function buildDefaultModelBootstrap(
       {
         id: poleTransformerAssemblyId,
         parts: [
-          part(transformer, 1, 0, transformerTransform, transformer.sockets)
+          part(transformer, 1, 0, patternTransform, transformer.sockets)
         ],
         wireSocket: null
-      }
+      },
+      ...[assets.switchM01, assets.commBox01, assets.riserLv01].map((device, index) => ({
+        id: 9214 + index,
+        parts: [part(device, 1, 0, patternTransform, device.sockets)],
+        wireSocket: null
+      }))
     ],
     poleAssignments: [1, 2].map(poleTypeId => ({
       poleTypeId, assemblyId: poleAssemblyId,

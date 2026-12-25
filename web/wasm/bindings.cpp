@@ -395,6 +395,10 @@ enum class ModelBootstrap { Configure, Restore };
           property<std::string>(endpoint_mount_socket, "socketName"),
       };
     }
+    if (!assembly_input["poleSpace"].isUndefined()) {
+      assembly.pole_space = property<std::string>(assembly_input, "poleSpace");
+      assembly.pole_share = property<double>(assembly_input, "poleShare");
+    }
     const auto existing = CoreView(trial).model_assembly_templates().find(assembly.id);
     if (existing != CoreView(trial).model_assembly_templates().end()) {
       if (!(existing->second == assembly)) {

@@ -20,7 +20,7 @@ import {
   buildDefaultModelBootstrap,
   loadModelAssets,
   ModelAssetCache,
-  patternRootNodes
+  modelAssetAdapters
 } from "../src/render/modelAssets";
 import { missingBackboneEntryCells } from "./backbone_semantics_contract";
 import {
@@ -135,6 +135,8 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
       wireSocket: { partId: 1, socketName: "wire" }
     }, {
       id: 9905,
+      poleSpace: "front",
+      poleShare: 1,
       parts: [{
         partId: 1, modelKey: "pole_decoration_x", descriptorName: "poleDecorationX", descriptorVersion: 1,
         fitMode: 0,
@@ -189,9 +191,10 @@ async function productionLikeModelBootstrap(): Promise<ModelAssemblyBootstrapInp
     }
     const geometry = new THREE.BoxGeometry(0.1, 0.2, 0.4);
     const source = new THREE.Group();
-    for (const name of patternRootNodes) {
+    for (const [name, space] of [["device_ROOT", "front"], [modelAssetAdapters.leadSupportH01.rootNode, undefined]]) {
       const root = new THREE.Group();
-      root.name = name;
+      root.name = name!;
+      if (space !== undefined) root.userData = { pole_space: space, pole_share: 0.7 };
       root.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial()));
       source.add(root);
     }
@@ -1332,6 +1335,7 @@ describe("wire wasm smoke", () => {
     const base = bootstrap.assemblies.find((assembly) => assembly.id === 9905)!;
     // A second variation one metre higher, so a pole's instance and the wires
     // that end on it can be told apart by height alone.
+    base.poleShare = 0.5;
     bootstrap.assemblies.push({
       ...base,
       id: 9906,
@@ -2734,7 +2738,7 @@ describe("wire wasm smoke", () => {
     }));
 
     const text = savedBytes(savedState);
-    expect(savedText(text).startsWith("wire_state_b1\n")).toBe(true);
+    expect(savedText(text).startsWith("wire_state_b2\n")).toBe(true);
     const loadedState = createState();
     const loaded = loadedState.loadStateBytes(text);
     expect(loaded.ok, loaded.error).toBe(true);

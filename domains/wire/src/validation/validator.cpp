@@ -579,6 +579,11 @@ ValidationResult CoreState::Validate() const {
       result.issues.push_back({ValidationSeverity::kError, "ModelAssemblyIdentityInvalid",
                                "Model assembly id must be valid", kInvalidObjectId});
     }
+    if (!std::isfinite(assembly.pole_share) || assembly.pole_share < 0.0 || assembly.pole_share > 1.0 ||
+        assembly.pole_space.empty() != (assembly.pole_share == 0.0)) {
+      result.issues.push_back({ValidationSeverity::kError, "ModelAssemblyPoleSpaceInvalid",
+                               "A device on a pole needs both the space it takes and a share up to 1", kInvalidObjectId});
+    }
     std::unordered_set<std::uint32_t> part_ids{};
     bool wire_socket_found = !assembly.wire_socket.has_value();
     bool endpoint_mount_socket_found = !assembly.endpoint_mount_socket.has_value();

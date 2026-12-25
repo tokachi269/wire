@@ -1324,19 +1324,25 @@ void hang_loose_lines(const CoreState& state, const SavedBackboneEdge& edge, con
   const Vec3d across = safe_unit(Cross(WorldUp(), chord), WorldLateral());
   const double total = PolylineLength(body.samples);
   constexpr int kMostLines = 2;
+  constexpr double kDropPerLength = 0.012;
+  constexpr double kDropSpread = 0.010;
+  constexpr double kMostAsideM = 0.07;
+  constexpr double kMostLean = 0.3;
+  constexpr double kThinnest = 0.5;
   for (int line = 0; line < kMostLines; ++line) {
     const std::uint64_t work = hash_combine(cable, static_cast<std::uint64_t>(line) + 1);
     if (DrawAt(settings, middle, work) > 0.0) continue;
-    const double drop = total * (0.012 + 0.010 * DrawAt(settings, middle, hash_combine(work, 1)));
-    const double aside = 0.07 * DrawAt(settings, middle, hash_combine(work, 2));
+    const double drop = total * (kDropPerLength + kDropSpread * DrawAt(settings, middle, hash_combine(work, 1)));
+    const double aside = kMostAsideM * DrawAt(settings, middle, hash_combine(work, 2));
     // Off the middle, so the lowest points of a stack do not line up.
-    const double lean = 0.3 * DrawAt(settings, middle, hash_combine(work, 3));
+    const double lean = kMostLean * DrawAt(settings, middle, hash_combine(work, 3));
     VisualCurvePart loose = body;
     loose.kind = VisualCurvePartKind::kSupplemental;
     loose.supplemental_kind = VisualSupplementalKind::kLooseLine;
     loose.piece_index = static_cast<std::size_t>(line);
     loose.fittings.clear();
-    loose.wire_radius_m = body.wire_radius_m * (0.75 + 0.25 * DrawAt(settings, middle, hash_combine(work, 4)));
+    loose.wire_radius_m = body.wire_radius_m *
+        std::lerp(kThinnest, 1.0, 0.5 + 0.5 * DrawAt(settings, middle, hash_combine(work, 4)));
     std::vector<Vec3d> points = body.samples;
     double along = 0.0;
     for (std::size_t i = 1; i + 1 < points.size(); ++i) {

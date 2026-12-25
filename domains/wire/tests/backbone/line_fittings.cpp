@@ -37,6 +37,12 @@ ModelAssemblyTemplate rigid_part(ModelAssemblyTemplateId id, std::string key,
   return assembly;
 }
 
+ModelAssemblyTemplate pole_device(std::string space, double share, ModelAssemblyTemplate assembly) {
+  assembly.pole_space = std::move(space);
+  assembly.pole_share = share;
+  return assembly;
+}
+
 ModelAssemblyTemplate line_part(ModelAssemblyTemplateId id, std::string key) {
   return rigid_part(id, std::move(key), {{"line_in", inlet}, {"line_out", outlet}});
 }
@@ -419,8 +425,8 @@ bool C900_backbone_device_leads_follow_bound_members_and_authored_outlets() {
   row.endpoint_mount_socket = AssemblySocketRef{1, "endpoint_mount"};
   auto eye = rigid_part(eye_id, "eye", {{"wire", {0, 0, 0.15}}});
   eye.wire_socket = AssemblySocketRef{1, "wire"};
-  auto device = rigid_part(device_id, "device", {{"connect_hv_0", hv0}, {"connect_hv_1", hv1},
-                                                {"connect_lv_0", lv_exit}, {"connect_lv_1", lv_exit}});
+  auto device = pole_device("front", 1.0, rigid_part(device_id, "device",
+      {{"connect_hv_0", hv0}, {"connect_hv_1", hv1}, {"connect_lv_0", lv_exit}, {"connect_lv_1", lv_exit}}));
   auto tie = rigid_part(inline_id, "tie", {{"line_in", {-0.02, 0, 0}}, {"line_out", {0.035, 0, 0}}});
   for (const auto& assembly : {row, eye, device, branch_clamp(), tie}) {
     const auto result = state.RegisterModelAssemblyTemplate(assembly);
@@ -696,13 +702,13 @@ bool install_full_fittings(CoreState& state, PoleTypeId pole_type_id) {
   peak.parts.front().local_transform.position.z = 1;
   WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(peak).ok, "install pole visual");
   const auto hv_row = state.RegisterModelAssemblyTemplate(
-      rigid_part(row_id, "hv_row", {{"connect_hv_0", {0, 0, 0.1}}}));
+      pole_device("front", 0.6, rigid_part(row_id, "hv_row", {{"connect_hv_0", {0, 0, 0.1}}})));
   WIRE_TEST_EXPECT(hv_row.ok, hv_row.error);
   auto lv_eye = rigid_part(lv_eye_id, "lv_eye", {{"wire", {0, 0, 0.1}}});
   lv_eye.wire_socket = AssemblySocketRef{1, "wire"};
   WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(lv_eye).ok, "install LV endpoint");
   const auto lv_row = state.RegisterModelAssemblyTemplate(
-      rigid_part(lv_row_id, "lv_row", {{"connect_lv_0", {0, 0, 0.06}}}));
+      pole_device("shaft", 0.6, rigid_part(lv_row_id, "lv_row", {{"connect_lv_0", {0, 0, 0.06}}})));
   WIRE_TEST_EXPECT(lv_row.ok, lv_row.error);
 
   auto pole = state.view().pole_types().at(pole_type_id);
@@ -1041,24 +1047,26 @@ bool C919_an_edit_reads_no_more_of_the_world_as_it_grows() {
   return true;
 }
 
-bool C921_poles_mix_high_voltage_gear_with_shaft_gear() {
+bool C921_poles_draw_one_device_for_each_space() {
   CoreState state;
   auto spec = line_req(state);
   spec.bundles.clear();
   add_backbone_bundle(spec, BundleKind::kHighVoltage);
   add_backbone_bundle(spec, BundleKind::kLowVoltage);
-  constexpr int pole_count = 60;
+  constexpr int pole_count = 120;
   spec.path.polyline.clear();
   for (int i = 0; i < pole_count; ++i) spec.path.polyline.push_back({30.0 * i, 0.0, 0.0});
 
   auto row = rigid_part(support_id, "row", {{"endpoint_mount", {0, 0, 0.05}}, {"lead_hv_0", {0.23, -0.31, 0.10}}});
   row.endpoint_mount_socket = AssemblySocketRef{1, "endpoint_mount"};
-  std::vector<ModelAssemblyTemplate> devices;
-  for (const std::string key : {"common_hv", "rare_hv", "common_shaft", "rare_shaft"}) {
-    const bool high = key.ends_with("_hv");
-    devices.push_back(rigid_part(8100 + static_cast<ModelAssemblyTemplateId>(devices.size()), key,
-                                 {{high ? "connect_hv_0" : "connect_lv_0", {0.4, 0.0, high ? 8.0 : 5.0}}}));
-  }
+  const std::vector<ModelAssemblyTemplate> devices{
+      pole_device("front", 0.5, rigid_part(8100, "common_front", {{"connect_hv_0", {0.4, 0.0, 8.0}}})),
+      pole_device("front", 0.2, rigid_part(8101, "rare_front", {{"connect_hv_0", {0.4, 0.0, 8.0}}})),
+      pole_device("shaft", 0.2, rigid_part(8102, "rare_shaft", {{"connect_lv_0", {0.4, 0.0, 5.0}}})),
+      pole_device("shaft", 0.5, rigid_part(8103, "common_shaft", {{"connect_lv_0", {0.4, 0.0, 5.0}}})),
+      pole_device("skin", 0.4, rigid_part(8104, "plate", {})),
+      pole_device("eaves", 1.0, rigid_part(8105, "optical_only", {{"connect_optical_0", {0.4, 0.0, 4.0}}})),
+  };
   WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(row).ok, "register the row");
   for (const auto& device : devices) {
     WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(device).ok, "register a device");
@@ -1072,23 +1080,28 @@ bool C921_poles_mix_high_voltage_gear_with_shaft_gear() {
   std::map<std::string, int> seen;
   std::set<std::string> dressings;
   for (const ObjectId pole_id : generated.value.generated_pole_ids) {
-    std::string high, shaft;
+    std::map<std::string, std::string> held;
     bool lead_support = false;
     for (const auto& instance : state.view().visual_model_instances().instances) {
       if (instance.owner_pole_id != pole_id) continue;
       lead_support |= instance.model_key == "row";
       if (!instance.stable_key.starts_with("pole-decoration:")) continue;
-      auto& slot = instance.model_key.ends_with("_hv") ? high : shaft;
-      WIRE_TEST_EXPECT_ORACLE(slot.empty(), "two devices took the same place on a pole");
-      slot = instance.model_key;
-      ++seen[slot];
+      const auto device = std::ranges::find_if(devices, [&](const ModelAssemblyTemplate& candidate) {
+        return candidate.parts.front().model_key == instance.model_key;
+      });
+      WIRE_TEST_EXPECT_ORACLE(held.emplace(device->pole_space, instance.model_key).second,
+                              "two devices took the same space on a pole");
+      ++seen[instance.model_key];
     }
-    WIRE_TEST_EXPECT_ORACLE(lead_support == !high.empty(), "a lead support stands without a high voltage lead");
-    dressings.insert(high + "/" + shaft);
+    WIRE_TEST_EXPECT_ORACLE(lead_support == held.contains("front"), "a lead support stands without a lead to carry");
+    dressings.insert(held["front"] + "/" + held["shaft"] + "/" + held["skin"]);
   }
-  WIRE_TEST_EXPECT_PRESENCE(dressings.size() == 9, "the poles do not show every pairing of devices");
-  WIRE_TEST_EXPECT_ORACLE(seen["common_hv"] > seen["rare_hv"] && seen["common_shaft"] > seen["rare_shaft"],
-                          "the first registered device is not the common one");
+  WIRE_TEST_EXPECT_PRESENCE(dressings.size() == 18, "the poles do not show every pairing of devices");
+  for (const auto& device : devices) {
+    const double expected = device.pole_space == "eaves" ? 0.0 : device.pole_share * pole_count;
+    WIRE_TEST_EXPECT_ORACLE(std::abs(seen[device.parts.front().model_key] - expected) <= 0.12 * pole_count,
+                            device.parts.front().model_key + " is not carried by its share of the poles");
+  }
   std::string why{};
   WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
   WIRE_TEST_EXPECT(state.MovePole(generated.value.generated_pole_ids[7],

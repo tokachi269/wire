@@ -150,6 +150,8 @@ export interface ModelAssemblyTemplateInput {
   parts: ModelAssemblyPartInput[];
   wireSocket: { partId: number; socketName: string } | null;
   endpointMountSocket?: { partId: number; socketName: string } | null;
+  poleSpace?: string;
+  poleShare?: number;
 }
 
 export interface ModelAssemblyBootstrapInput {

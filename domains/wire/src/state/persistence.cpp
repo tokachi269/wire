@@ -20,9 +20,12 @@ namespace {
 
 // A saved state is a stream of values in visit order: the field names stay in
 // the code, so reading one depends on reading it in the order it was written.
+constexpr std::string_view kStateHeader = "wire_state_b2\n";
+constexpr std::string_view kStateHeaderWithoutPoleSpaces = "wire_state_b1\n";
+
 class StateWriter {
 public:
-  StateWriter() { bytes_ = "wire_state_b1\n"; }
+  StateWriter() { bytes_ = kStateHeader; }
 
   void value(std::string_view key, bool input) { field(key, {}, input); }
 
@@ -93,12 +96,13 @@ private:
 class StateReader {
 public:
   bool parse(const std::string& text) {
-    static constexpr std::string_view kHeader = "wire_state_b1\n";
-    if (!text.starts_with(kHeader)) {
+    static_assert(kStateHeader.size() == kStateHeaderWithoutPoleSpaces.size());
+    has_pole_spaces_ = text.starts_with(kStateHeader);
+    if (!has_pole_spaces_ && !text.starts_with(kStateHeaderWithoutPoleSpaces)) {
       error_ = "authoritative deserialization: unsupported or missing version";
       return false;
     }
-    stream_ = std::string_view(text).substr(kHeader.size());
+    stream_ = std::string_view(text).substr(kStateHeader.size());
     return true;
   }
 
@@ -171,6 +175,7 @@ public:
   }
 
   [[nodiscard]] const std::string& error() const { return error_; }
+  [[nodiscard]] bool has_pole_spaces() const { return has_pole_spaces_; }
 
 private:
   bool read_byte(std::uint8_t* out) {
@@ -224,6 +229,7 @@ private:
   std::string_view stream_{};
   std::size_t cursor_ = 0;
   std::string error_{};
+  bool has_pole_spaces_ = true;
 };
 
 // Writing never puts a key in the stream: it is the reader's error text. The
@@ -245,6 +251,7 @@ class WriteFieldArchive {
 public:
   static constexpr bool loading = false;
   explicit WriteFieldArchive(StateWriter& writer) : writer_(writer) {}
+  [[nodiscard]] bool has_pole_spaces() const { return true; }
 
   template <typename T> bool value(const std::string& key, const T& input) {
     writer_.value(key, input);
@@ -278,6 +285,7 @@ class ReadFieldArchive {
 public:
   static constexpr bool loading = true;
   explicit ReadFieldArchive(StateReader& reader) : reader_(reader) {}
+  [[nodiscard]] bool has_pole_spaces() const { return reader_.has_pole_spaces(); }
 
   template <typename T> bool value(const std::string& key, T& output) {
     return reader_.value(key, &output);
@@ -1001,6 +1009,10 @@ bool archive_model_assembly_template(Archive& archive, const std::string& prefix
         !archive.string_value(child(prefix, "endpoint_mount_socket.socket_name"),
                               value.endpoint_mount_socket->socket_name)) return false;
   }
+  if (archive.has_pole_spaces()) {
+    return archive.string_value(child(prefix, "pole_space"), value.pole_space) &&
+           archive.field(prefix, "pole_share", value.pole_share);
+  }
   return true;
 }
 
@@ -1114,6 +1126,7 @@ bool archive_variation_settings(Archive& archive, const std::string& prefix, Val
 class Comparer {
 public:
   static constexpr bool loading = false;
+  [[nodiscard]] bool has_pole_spaces() const { return true; }
   explicit Comparer(StateWriter& fields) : fields_(fields) {}
 
   template <typename T> bool value(const std::string& key, const T& input) {

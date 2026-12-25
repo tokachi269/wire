@@ -1495,9 +1495,9 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C920_a_scattered_midair_branch_stays_on_the_drawn_line",
                          "A midair branch scattered along its line stays on it, whether kept or redrawn",
                          "Invariant", false, C920_a_scattered_midair_branch_stays_on_the_drawn_line);
-  test_registry::AddTest(tests, "C921_poles_mix_high_voltage_gear_with_shaft_gear",
-                         "A pole carries at most one high voltage device and one other, in every pairing",
-                         "Invariant", false, C921_poles_mix_high_voltage_gear_with_shaft_gear);
+  test_registry::AddTest(tests, "C921_poles_draw_one_device_for_each_space",
+                         "A pole carries at most one device for each space, as often as its share says",
+                         "Invariant", false, C921_poles_draw_one_device_for_each_space);
   test_registry::AddTest(tests, "C918_a_rehearsal_leaves_the_world_it_drew_in_alone",
                          "A rehearsal leaves the world and every derived cache as it found them",
                          "Invariant", false, C918_a_rehearsal_leaves_the_world_it_drew_in_alone);

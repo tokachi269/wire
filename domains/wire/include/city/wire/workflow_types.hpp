@@ -143,6 +143,11 @@ struct ModelAssemblyTemplate {
   // Optional row-fixture point from which endpoint fixtures inherit position.
   // Rotation remains owned by the Port PoleFrame/layout yaw.
   std::optional<AssemblySocketRef> endpoint_mount_socket{};
+  // Devices naming the same space on a pole get in each other's way, so a pole
+  // carries at most one of them. The share is how many poles carry this one;
+  // what the shares of a space leave over stays bare.
+  std::string pole_space{};
+  double pole_share = 0.0;
 
   bool operator==(const ModelAssemblyTemplate&) const = default;
 };

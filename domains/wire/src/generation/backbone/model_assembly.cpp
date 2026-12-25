@@ -15,7 +15,6 @@
 #include "city/wire/core_view.hpp"
 
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -27,6 +26,7 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace city::wire::generation::backbone {
@@ -166,8 +166,9 @@ std::vector<ConnectionCategory> connect_socket_categories(const ModelAssemblyTem
 }
 
 // Layout yaw of the row this decoration taps, or nullopt when no such row
-// lands on the pole. A pole may carry rows at two angles, so the lowest
-// bundle and lane decide instead of the stored binding order.
+// lands on the pole. A device that taps nothing faces like any row there.
+// A pole may carry rows at two angles, so the lowest bundle and lane decide
+// instead of the stored binding order.
 std::optional<double> decoration_target_yaw_deg(const CoreView& view,
                                                 const Pole& pole,
                                                 const ModelAssemblyTemplate& assembly) {
@@ -176,9 +177,6 @@ std::optional<double> decoration_target_yaw_deg(const CoreView& view,
     return std::nullopt;
   }
   const std::vector<ConnectionCategory> categories = connect_socket_categories(assembly);
-  if (categories.empty()) {
-    return std::nullopt;
-  }
   const SavedBackbonePortBinding* chosen = nullptr;
   for (const SavedBackbonePortBinding* held : view.backbone_port_bindings_for_node(node->node_id)) {
     const SavedBackbonePortBinding& binding = *held;
@@ -186,8 +184,7 @@ std::optional<double> decoration_target_yaw_deg(const CoreView& view,
     if (bundle_it == view.bundle_templates().end()) {
       continue;
     }
-    if (std::find(categories.begin(), categories.end(), bundle_it->second.category) ==
-        categories.end()) {
+    if (!categories.empty() && std::ranges::find(categories, bundle_it->second.category) == categories.end()) {
       continue;
     }
     if (chosen == nullptr ||
@@ -674,52 +671,56 @@ VisualModelInstance place_line_model(const ModelAssemblyPart& part, const Vec3d&
   return instance;
 }
 
+// How far a crew's work strays from square to the line and from the drawn height.
 constexpr double kDecorationTurnDeg = 16.0;
 constexpr double kDecorationRiseM = 0.22;
-constexpr double kBareAbove = 0.3;
 
-static bool taps_high_voltage(const ModelAssemblyTemplate& assembly) {
-  const std::vector<ConnectionCategory> taps = connect_socket_categories(assembly);
-  return std::ranges::find(taps, ConnectionCategory::kHighVoltage) != taps.end();
+using PoleDevices = std::map<std::string_view, std::vector<const ModelAssemblyTemplate*>>;
+
+static PoleDevices pole_devices(const CoreView& view) {
+  PoleDevices out{};
+  for (const auto& [id, assembly] : view.model_assembly_templates()) {
+    if (!assembly.pole_space.empty()) out[assembly.pole_space].push_back(&assembly);
+  }
+  for (auto& [space, devices] : out) std::ranges::sort(devices, {}, &ModelAssemblyTemplate::id);
+  return out;
+}
+
+static PoleDecorationPlacement place_device(const VariationSettings& settings, const Pole& pole,
+                                            ModelAssemblyTemplateId id, double yaw_deg) {
+  const Vec3d& place = pole.world_transform.position;
+  const std::uint64_t turn = support::hash_combine(id, std::uint64_t{1});
+  const std::uint64_t rise = support::hash_combine(id, std::uint64_t{2});
+  PoleDecorationPlacement placement{};
+  placement.assembly_id = id;
+  placement.root = pole.world_transform;
+  // Turn around the physical pole axis, preserving its tilt. Replacing only
+  // Euler Z would also turn the tilt direction and move the mounting datum.
+  const PoleFrame frame = BuildPoleFrame(
+      pole.world_transform, yaw_deg - 90.0 + kDecorationTurnDeg * DrawAt(settings, place, turn));
+  placement.root.rotation_euler_deg = transform_from_frame(frame, frame.origin).rotation_euler_deg;
+  placement.root.position = placement.root.position +
+      ScaleVec(frame.up, kDecorationRiseM * DrawAt(settings, place, rise));
+  return placement;
 }
 
 // Keep the chosen assembly and root with the instances for downstream wiring.
-static std::vector<PoleDecorationPlacement> pole_decorations_for(const CoreView& view, const Pole& pole) {
+static std::vector<PoleDecorationPlacement> pole_decorations_for(const CoreView& view, const PoleDevices& spaces,
+                                                                 const Pole& pole) {
   const VariationSettings& settings = view.variation_settings();
-  const Vec3d& place = pole.world_transform.position;
-  // High voltage gear hangs in the upper part of the pole and the rest keeps
-  // to the shaft, so one of each fits on the same pole.
-  std::array<std::vector<PoleDecorationPlacement>, 2> usable{};
-  for (const auto& [id, assembly] : view.model_assembly_templates()) {
-    const std::optional<double> yaw_deg = decoration_target_yaw_deg(view, pole, assembly);
-    if (!yaw_deg.has_value()) {
-      continue;
-    }
-    PoleDecorationPlacement placement{};
-    placement.assembly_id = id;
-    placement.root = pole.world_transform;
-    const auto key = [id](std::uint64_t what) {
-      return support::hash_combine(what, static_cast<std::uint64_t>(id));
-    };
-    // Turn around the physical pole axis, preserving its tilt. Replacing only
-    // Euler Z would also turn the tilt direction and move the mounting datum.
-    const PoleFrame frame = BuildPoleFrame(
-        pole.world_transform, *yaw_deg - 90.0 + kDecorationTurnDeg * DrawAt(settings, place, key(0x7475726Eull)));
-    placement.root.rotation_euler_deg = transform_from_frame(frame, frame.origin).rotation_euler_deg;
-    placement.root.position = placement.root.position +
-        ScaleVec(frame.up, kDecorationRiseM * DrawAt(settings, place, key(0x72697365ull)));
-    usable[taps_high_voltage(assembly) ? 0 : 1].push_back(placement);
-  }
   std::vector<PoleDecorationPlacement> chosen{};
-  for (std::size_t kind = 0; kind < usable.size(); ++kind) {
-    std::vector<PoleDecorationPlacement>& candidates = usable[kind];
-    if (candidates.empty() || DrawAt(settings, place, 0x6765617255ull + kind) > kBareAbove) continue;
-    std::ranges::sort(candidates, {}, &PoleDecorationPlacement::assembly_id);
-    // Squared, so the first registered device stays the common one and each
-    // later one is a rarer sight.
-    const double u = 0.5 + 0.5 * DrawAt(settings, place, 0x7069636Bull + kind);
-    const auto pick = static_cast<std::size_t>(u * u * static_cast<double>(candidates.size()));
-    chosen.push_back(candidates[std::min(pick, candidates.size() - 1)]);
+  for (const auto& [space, devices] : spaces) {
+    std::uint64_t key = 1469598103934665603ull;
+    hash_bytes(&key, space.data(), space.size());
+    double left = 0.5 + 0.5 * DrawAt(settings, pole.world_transform.position, key);
+    for (const ModelAssemblyTemplate* device : devices) {
+      left -= device->pole_share;
+      if (left >= 0.0) continue;
+      if (const auto yaw_deg = decoration_target_yaw_deg(view, pole, *device)) {
+        chosen.push_back(place_device(settings, pole, device->id, *yaw_deg));
+      }
+      break;
+    }
   }
   return chosen;
 }
@@ -1265,14 +1266,15 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
     }
   }
 
-  std::unordered_set<ObjectId> lead_poles{};
+  const PoleDevices devices = pole_devices(view);
+  std::set<std::pair<ObjectId, ConnectionCategory>> tapped{};
   for (const Pole* pole_held : poles) {
     const Pole& pole = *pole_held;
-    std::vector<PoleDecorationPlacement> decorations = pole_decorations_for(view, pole);
+    std::vector<PoleDecorationPlacement> decorations = pole_decorations_for(view, devices, pole);
     if (decorations.empty()) continue;
     for (const PoleDecorationPlacement& decoration : decorations) {
       const ModelAssemblyTemplate& assembly = view.model_assembly_templates().at(decoration.assembly_id);
-      if (taps_high_voltage(assembly)) lead_poles.insert(pole.id);
+      for (const ConnectionCategory category : connect_socket_categories(assembly)) tapped.emplace(pole.id, category);
       std::string error{};
       append_instances(state, pole, 0.0, assembly, decoration.root, {},
                        "pole-decoration:" + std::to_string(pole.id), &out.value, &error);
@@ -1408,7 +1410,7 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
         row_plan->rigid_offset_world,
         "row:" + std::to_string(row.pole->id) + ":" + row_key_text(row.row_key) + ":" +
             std::to_string(row.bundle_id),
-        &out.value, &error, lead_poles.contains(row.pole->id));
+        &out.value, &error, tapped.contains({row.pole->id, view.bundle_templates().at(row.bundle_template_id).category}));
     if (!error.empty()) {
       out.error = std::move(error);
       return out;

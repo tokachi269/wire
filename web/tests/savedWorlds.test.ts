@@ -17,7 +17,12 @@ describe("saved worlds", () => {
     const loaded = bridge.loadStateBytes(bytes);
     expect(loaded.ok, loaded.error).toBe(true);
     expect(bridge.scene().poles.length).toBe(26);
-    expect(new Uint8Array(bridge.saveStateBytes())).toEqual(bytes);
+    const saved = new Uint8Array(bridge.saveStateBytes());
     bridge.dispose();
+    const reopened = await WireBridge.create();
+    const again = reopened.loadStateBytes(saved);
+    expect(again.ok, again.error).toBe(true);
+    expect(new Uint8Array(reopened.saveStateBytes())).toEqual(saved);
+    reopened.dispose();
   }, 120000);
 });

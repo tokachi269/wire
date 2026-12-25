@@ -28,7 +28,10 @@ FITTING_KEY = "wire_fitting_asset"
 EDGE_ONLY = "辺だけ出力"
 PARTS_ONLY = "部品だけ出力"
 RADIUS = "線の半径 (m)"
-AUTHORED_EXTRAS = frozenset({"wire_socket", "wire_radius_m", "wire_fitting_asset"})
+# A bend this much smaller than the wire is thick does not show, but every
+# point kept for it becomes six triangles once the reader gives the wire a body.
+SAG_PER_RADIUS = 0.5
+AUTHORED_EXTRAS = frozenset({"wire_socket", "wire_radius_m", "wire_fitting_asset", "pole_space", "pole_share"})
 # Blender is Z-up and the export runs with export_yup, which converts every
 # node transform. Appended geometry has to be converted the same way.
 TO_YUP = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)))
@@ -162,11 +165,14 @@ def append_wiring(output, guides):
             if mesh.edges:
                 if not isinstance(radius, (float, int)) or not isfinite(radius) or radius <= 0:
                     raise ValueError(f"{obj.name}: fixed wiring requires a positive wire_radius_m")
+                points, edges = glb_lines.straighten(
+                    [matrix @ v.co for v in mesh.vertices], [tuple(e.vertices) for e in mesh.edges],
+                    radius * SAG_PER_RADIUS)
                 lines.append({
                     "name": obj.name,
                     "parent": parent.name if parent else None,
-                    "points": [tuple(matrix @ v.co) for v in mesh.vertices],
-                    "edges": [tuple(e.vertices) for e in mesh.edges],
+                    "points": points,
+                    "edges": edges,
                     "extras": {"wire_radius_m": radius},
                 })
         if modifier and socket_value(modifier, PARTS_ONLY) is not None:

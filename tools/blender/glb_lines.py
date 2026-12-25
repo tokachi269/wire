@@ -72,6 +72,62 @@ def keep_extras(path, names):
     Path(path).write_bytes(_assemble(document, chunks.get(BIN_KIND, b"")))
 
 
+def _runs(count, edges):
+    """Split a wire into stretches between its ends and branches."""
+    links = [[] for _ in range(count)]
+    for index, (a, b) in enumerate(edges):
+        links[a].append((b, index))
+        links[b].append((a, index))
+    seen = set()
+    joints = [i for i, near in enumerate(links) if near and len(near) != 2]
+    for start in joints + [i for i, near in enumerate(links) if len(near) == 2]:
+        for step, index in links[start]:
+            if index in seen:
+                continue
+            seen.add(index)
+            run = [start, step]
+            while len(links[run[-1]]) == 2 and run[-1] != start:
+                onward = next((link for link in links[run[-1]] if link[1] not in seen), None)
+                if onward is None:
+                    break
+                seen.add(onward[1])
+                run.append(onward[0])
+            yield run
+
+
+def _off_chord(p, a, b):
+    chord = [y - x for x, y in zip(a, b)]
+    reach = [y - x for x, y in zip(a, p)]
+    length = sum(c * c for c in chord)
+    t = 0.0 if length == 0 else min(1.0, max(0.0, sum(c * r for c, r in zip(chord, reach)) / length))
+    return sum((r - t * c) ** 2 for c, r in zip(chord, reach)) ** 0.5
+
+
+def straighten(points, edges, tolerance):
+    """Drop points closer than `tolerance` to the line their neighbours draw."""
+    kept, joined, order = {}, [], []
+
+    def keep(i):
+        if i not in kept:
+            kept[i] = len(order)
+            order.append(tuple(points[i]))
+        return kept[i]
+
+    for run in _runs(len(points), edges):
+        corners, spans = {0, len(run) - 1}, [(0, len(run) - 1)]
+        while spans:
+            first, last = spans.pop()
+            if last - first < 2:
+                continue
+            far = max(range(first + 1, last), key=lambda i: _off_chord(points[run[i]], points[run[first]], points[run[last]]))
+            if _off_chord(points[run[far]], points[run[first]], points[run[last]]) > tolerance:
+                corners.add(far)
+                spans += [(first, far), (far, last)]
+        line = [keep(run[i]) for i in sorted(corners)]
+        joined += list(zip(line, line[1:]))
+    return order, joined
+
+
 def append_lines(path, lines, mode=LINES):
     """Add one mesh per entry of `lines` to the GLB at `path`.
 

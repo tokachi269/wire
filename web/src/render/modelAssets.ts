@@ -35,7 +35,7 @@ export interface ModelAssetAdapter {
 }
 
 export interface LoadedModelAsset {
-  kind: ModelAssetKind;
+  kind: string;
   modelKey: string;
   source: THREE.Group;
   bounds: THREE.Box3;
@@ -48,7 +48,17 @@ export interface LoadedModelAsset {
   adapter: ModelAssetAdapter;
 }
 
-export type LoadedModelAssets = Readonly<Record<ModelAssetKind, LoadedModelAsset>>;
+// What a pole may carry. The pattern root in Blender says which space on the
+// pole it takes and how many poles have it, so a new device needs no entry here.
+export interface PoleDevice {
+  asset: LoadedModelAsset;
+  space: string;
+  share: number;
+}
+
+export type LoadedModelAssets = Readonly<Record<ModelAssetKind, LoadedModelAsset>> & {
+  readonly poleDevices: readonly PoleDevice[];
+};
 
 type SceneLoader = (url: string) => Promise<THREE.Group>;
 
@@ -109,30 +119,6 @@ export const modelAssetAdapters = {
   messengerBranch: { modelKey: "messenger_branch", url: messengerBranchUrl, mountRule: "origin" },
   branchConnector: { modelKey: "branch_connector", url: branchConnectorUrl, mountRule: "origin" },
   outletBinding: { modelKey: "outlet_binding", url: outletBindingUrl, mountRule: "origin" },
-  poleTransformerM01: {
-    modelKey: "pole_transformer_m_01",
-    url: poleFittingsUrl,
-    rootNode: "transformer_m_01_ROOT",
-    mountRule: "origin"
-  },
-  switchM01: {
-    modelKey: "switch_m_01",
-    url: poleFittingsUrl,
-    rootNode: "switch_m_01_ROOT",
-    mountRule: "origin"
-  },
-  commBox01: {
-    modelKey: "comm_box_01",
-    url: poleFittingsUrl,
-    rootNode: "comm_box_01_ROOT",
-    mountRule: "origin"
-  },
-  riserLv01: {
-    modelKey: "riser_lv_01",
-    url: poleFittingsUrl,
-    rootNode: "riser_lv_01_ROOT",
-    mountRule: "origin"
-  },
   leadSupportH01: {
     modelKey: "lead_support_h_01",
     url: poleFittingsUrl,
@@ -191,9 +177,6 @@ export const modelAssetAdapters = {
 export type ModelAssetKind = keyof typeof modelAssetAdapters;
 export type ModelKey = (typeof modelAssetAdapters)[ModelAssetKind]["modelKey"];
 
-export const patternRootNodes: readonly string[] = Object.values<ModelAssetAdapter>(modelAssetAdapters)
-  .flatMap(({ rootNode }) => rootNode ?? []);
-
 const kindByModelKey = new Map<ModelKey, ModelAssetKind>(
   Object.entries(modelAssetAdapters).map(([kind, adapter]) => [adapter.modelKey, kind as ModelAssetKind])
 );
@@ -240,8 +223,17 @@ function extractSockets(source: THREE.Group): ModelSocketInput[] {
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+function fnv1a(text: string): number {
+  let hash = 2166136261;
+  for (const value of new TextEncoder().encode(text)) {
+    hash ^= value;
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
 function descriptorVersion(
-  kind: ModelAssetKind,
+  kind: string,
   bounds: THREE.Box3,
   anchor: THREE.Vector3,
   radialReferenceM: number | null,
@@ -249,7 +241,6 @@ function descriptorVersion(
   sockets: ModelSocketInput[],
   adapter: ModelAssetAdapter
 ): number {
-  let hash = 2166136261;
   const versionParts: Array<string | number> = [
     kind,
     bounds.min.x,
@@ -272,12 +263,7 @@ function descriptorVersion(
   if (radialReferenceM !== null) versionParts.push(radialReferenceM);
   if (radialTopM !== null) versionParts.push(radialTopM);
   if (adapter.visibleLengthM !== undefined) versionParts.push(adapter.visibleLengthM);
-  const bytes = new TextEncoder().encode(versionParts.join(":"));
-  for (const value of bytes) {
-    hash ^= value;
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0 || 1;
+  return fnv1a(versionParts.join(":")) || 1;
 }
 
 function material(color: number, metalness = 0.12, roughness = 0.72): THREE.MeshStandardMaterial {
@@ -395,10 +381,65 @@ function makeAerialOpticalClosureRca3aoProxy(): THREE.Group {
   return group;
 }
 
+function assetFromScene(kind: string, adapter: ModelAssetAdapter, scene: THREE.Group): LoadedModelAsset {
+  let rawSource: THREE.Group;
+  if (adapter.rootNode !== undefined) {
+    const roots: THREE.Object3D[] = [];
+    scene.traverse((node) => { if (node.name === adapter.rootNode) roots.push(node); });
+    if (roots.length !== 1) throw new Error(`GLB requires one pattern root: ${adapter.rootNode}`);
+    // Root TRS belongs to the side-by-side display in Blender. Descendant
+    // transforms remain untouched and are shared by meshes and sockets.
+    const root = roots[0].clone(true);
+    root.position.set(0, 0, 0);
+    root.quaternion.identity();
+    root.scale.set(1, 1, 1);
+    rawSource = new THREE.Group();
+    rawSource.add(root);
+  } else {
+    rawSource = scene.clone(true);
+  }
+  materializeFixedWiring(rawSource);
+  rawSource.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(rawSource, true);
+  if (bounds.isEmpty()) throw new Error(`GLB has no visible bounds: ${kind}`);
+  const size = bounds.getSize(new THREE.Vector3());
+  const anchor = mountAnchor(bounds, size, adapter.mountRule);
+  const radialReferenceM = adapter.radialReferenceM ?? null;
+  const radialTopM = adapter.radialTopM ?? null;
+
+  // Local adapter normalization only: glTF Y-up becomes Core-local Z-up,
+  // and the declared mount anchor becomes the assembly-local origin.
+  rawSource.position.sub(anchor);
+  const source = new THREE.Group();
+  source.rotation.x = Math.PI / 2;
+  source.add(rawSource);
+  source.updateMatrixWorld(true);
+  const sockets = extractSockets(source);
+
+  return {
+    kind,
+    modelKey: adapter.modelKey,
+    source,
+    bounds,
+    size,
+    mountAnchor: anchor,
+    radialReferenceM,
+    radialTopM,
+    sockets,
+    descriptorVersion: descriptorVersion(
+      kind, bounds, anchor, radialReferenceM, radialTopM, sockets, adapter
+    ),
+    adapter
+  };
+}
+
 export class ModelAssetCache {
   private readonly promises = new Map<ModelAssetKind, Promise<LoadedModelAsset>>();
   private readonly loaded = new Map<ModelAssetKind, LoadedModelAsset>();
   private readonly loads = new Map<ModelAssetKind, number>();
+  private readonly scenes = new Map<string, Promise<THREE.Group>>();
+  private readonly devices = new Map<string, LoadedModelAsset>();
+  private devicesPending: Promise<readonly PoleDevice[]> | undefined;
 
   constructor(private readonly loadScene: SceneLoader = loadGltfScene) {
     this.registerPrimitiveSource("nonHvSupportRowProxy", makeNonHvSupportRowProxy());
@@ -443,56 +484,8 @@ export class ModelAssetCache {
     if (cached !== undefined) return cached;
     const adapter: ModelAssetAdapter = modelAssetAdapters[kind];
     this.loads.set(kind, (this.loads.get(kind) ?? 0) + 1);
-    const pending = this.loadScene(adapter.url).then((scene) => {
-      let rawSource: THREE.Group;
-      if (adapter.rootNode !== undefined) {
-        const roots: THREE.Object3D[] = [];
-        scene.traverse((node) => { if (node.name === adapter.rootNode) roots.push(node); });
-        if (roots.length !== 1) throw new Error(`GLB requires one pattern root: ${adapter.rootNode}`);
-        // Root TRS belongs to the side-by-side display in Blender. Descendant
-        // transforms remain untouched and are shared by meshes and sockets.
-        const root = roots[0].clone(true);
-        root.position.set(0, 0, 0);
-        root.quaternion.identity();
-        root.scale.set(1, 1, 1);
-        rawSource = new THREE.Group();
-        rawSource.add(root);
-      } else {
-        rawSource = scene.clone(true);
-      }
-      materializeFixedWiring(rawSource);
-      rawSource.updateMatrixWorld(true);
-      const bounds = new THREE.Box3().setFromObject(rawSource, true);
-      if (bounds.isEmpty()) throw new Error(`GLB has no visible bounds: ${kind}`);
-      const size = bounds.getSize(new THREE.Vector3());
-      const anchor = mountAnchor(bounds, size, adapter.mountRule);
-      const radialReferenceM = adapter.radialReferenceM ?? null;
-      const radialTopM = adapter.radialTopM ?? null;
-
-      // Local adapter normalization only: glTF Y-up becomes Core-local Z-up,
-      // and the declared mount anchor becomes the assembly-local origin.
-      rawSource.position.sub(anchor);
-      const source = new THREE.Group();
-      source.rotation.x = Math.PI / 2;
-      source.add(rawSource);
-      source.updateMatrixWorld(true);
-      const sockets = extractSockets(source);
-
-      const asset: LoadedModelAsset = {
-        kind,
-        modelKey: adapter.modelKey,
-        source,
-        bounds,
-        size,
-        mountAnchor: anchor,
-        radialReferenceM,
-        radialTopM,
-        sockets,
-        descriptorVersion: descriptorVersion(
-          kind, bounds, anchor, radialReferenceM, radialTopM, sockets, adapter
-        ),
-        adapter
-      };
+    const pending = this.scene(adapter.url).then((scene) => {
+      const asset = assetFromScene(kind, adapter, scene);
       this.loaded.set(kind, asset);
       return asset;
     });
@@ -500,16 +493,48 @@ export class ModelAssetCache {
     return pending;
   }
 
-  loadModel(modelKey: string): Promise<LoadedModelAsset> {
+  loadPoleDevices(): Promise<readonly PoleDevice[]> {
+    this.devicesPending ??= this.scene(poleFittingsUrl).then((scene) => {
+      const devices: PoleDevice[] = [];
+      scene.traverse((node) => {
+        const { pole_space: space, pole_share: share } = node.userData;
+        if (space === undefined && share === undefined) return;
+        if (typeof space !== "string" || space === "" || typeof share !== "number" || !(share > 0 && share <= 1)) {
+          throw new Error(`${node.name} needs both pole_space and a pole_share up to 1`);
+        }
+        const modelKey = node.name.replace(/_ROOT$/, "");
+        const asset = assetFromScene(
+          modelKey, { modelKey, url: poleFittingsUrl, rootNode: node.name, mountRule: "origin" }, scene
+        );
+        this.devices.set(modelKey, asset);
+        devices.push({ asset, space, share });
+      });
+      return devices;
+    });
+    return this.devicesPending;
+  }
+
+  async loadModel(modelKey: string): Promise<LoadedModelAsset> {
     const kind = kindByModelKey.get(modelKey as ModelKey);
-    return kind === undefined
-      ? Promise.reject(new Error(`Unknown model key: ${modelKey}`))
-      : this.load(kind);
+    if (kind !== undefined) return this.load(kind);
+    await this.loadPoleDevices();
+    const device = this.devices.get(modelKey);
+    if (device === undefined) throw new Error(`Unknown model key: ${modelKey}`);
+    return device;
   }
 
   loadedModel(modelKey: string): LoadedModelAsset | null {
     const kind = kindByModelKey.get(modelKey as ModelKey);
-    return kind === undefined ? null : this.loaded.get(kind) ?? null;
+    return (kind === undefined ? this.devices.get(modelKey) : this.loaded.get(kind)) ?? null;
+  }
+
+  private scene(url: string): Promise<THREE.Group> {
+    let pending = this.scenes.get(url);
+    if (pending === undefined) {
+      pending = this.loadScene(url);
+      this.scenes.set(url, pending);
+    }
+    return pending;
   }
 
   loadCount(kind: ModelAssetKind): number {
@@ -583,6 +608,13 @@ function insertionFixture(asset: LoadedModelAsset): {
   };
 }
 
+// Saves and the per-pole draws both hold on to the id, so it follows from the
+// name: a position in the list would shift whenever another device is added.
+const POLE_DEVICE_ID_BASE = 0x10000;
+export function poleDeviceAssemblyId(modelKey: string): number {
+  return POLE_DEVICE_ID_BASE + fnv1a(modelKey) % (0xffffffff - POLE_DEVICE_ID_BASE);
+}
+
 export function buildDefaultModelBootstrap(
   assets: LoadedModelAssets
 ): ModelAssemblyBootstrapInput {
@@ -592,7 +624,6 @@ export function buildDefaultModelBootstrap(
   const insulator = assets.hvInsulator;
   const communicationClamp = assets.communicationClamp;
   const communicationClampLong = assets.communicationClampLong;
-  const transformer = assets.poleTransformerM01;
   const leadSupport = assets.leadSupportH01;
   const poleVisibleLength = pole.adapter.visibleLengthM;
   if (poleVisibleLength === undefined || !Number.isFinite(poleVisibleLength) || poleVisibleLength <= 0) {
@@ -655,7 +686,6 @@ export function buildDefaultModelBootstrap(
   const communicationEndpointAssemblyId = 9204;
   const lowVoltageEndpointAssemblyId = 9206;
   const beltRowAssemblyId = 9207;
-  const poleTransformerAssemblyId = 9208;
   const tapAssemblyId = 9209;
   const outletBindingAssemblyId = 9210;
   const supportBranchAssemblyId = 9211;
@@ -726,17 +756,12 @@ export function buildDefaultModelBootstrap(
         parts: [part(belt, 1, 2, beltTransform)],
         wireSocket: null
       },
-      {
-        id: poleTransformerAssemblyId,
-        parts: [
-          part(transformer, 1, 0, patternTransform, transformer.sockets)
-        ],
-        wireSocket: null
-      },
-      ...[assets.switchM01, assets.commBox01, assets.riserLv01].map((device, index) => ({
-        id: 9214 + index,
-        parts: [part(device, 1, 0, patternTransform, device.sockets)],
-        wireSocket: null
+      ...assets.poleDevices.map(({ asset, space, share }) => ({
+        id: poleDeviceAssemblyId(asset.modelKey),
+        parts: [part(asset, 1, 0, patternTransform, asset.sockets)],
+        wireSocket: null,
+        poleSpace: space,
+        poleShare: share
       }))
     ],
     poleAssignments: [1, 2].map(poleTypeId => ({
@@ -776,8 +801,13 @@ export async function loadModelAssets(
   cache: ModelAssetCache = modelAssetCache
 ): Promise<LoadedModelAssets> {
   const kinds = Object.keys(modelAssetAdapters) as ModelAssetKind[];
-  const loaded = await Promise.all(kinds.map((kind) => cache.load(kind)));
-  return Object.fromEntries(kinds.map((kind, index) => [kind, loaded[index]])) as LoadedModelAssets;
+  const [poleDevices, ...loaded] = await Promise.all([
+    cache.loadPoleDevices(), ...kinds.map((kind) => cache.load(kind))
+  ]);
+  return {
+    ...Object.fromEntries(kinds.map((kind, index) => [kind, loaded[index]])) as Record<ModelAssetKind, LoadedModelAsset>,
+    poleDevices
+  };
 }
 
 export async function loadDefaultModelBootstrap(): Promise<ModelAssemblyBootstrapInput> {

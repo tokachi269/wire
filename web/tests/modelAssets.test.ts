@@ -9,19 +9,18 @@ import {
   cloneSharedAsset,
   loadModelAssets,
   ModelAssetCache,
-  patternRootNodes
+  modelAssetAdapters,
+  poleDeviceAssemblyId
 } from "../src/render/modelAssets";
 
 afterEach(() => vi.unstubAllGlobals());
 
 function fixtureScene(): THREE.Group {
   const source = new THREE.Group();
-  for (const name of patternRootNodes) {
-    const root = new THREE.Group();
-    root.name = name;
-    root.add(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.2, 0.4), new THREE.MeshStandardMaterial()));
-    source.add(root);
-  }
+  const root = new THREE.Group();
+  root.name = modelAssetAdapters.leadSupportH01.rootNode;
+  root.add(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.2, 0.4), new THREE.MeshStandardMaterial()));
+  source.add(root);
   return source;
 }
 
@@ -202,11 +201,11 @@ describe("model asset cache", () => {
     expect(lowVoltage.wireSocket).toEqual({ partId: 1, socketName: "wire" });
   });
   it.each([
-    ["poleTransformerM01", "pole_fittings.glb"],
-    ["strainBead", "strain_bead.glb"]
-  ] as const)("renders authored fixed-wire edges on %s", async (kind, filename) => {
+    ["transformer_m_01", "pole_fittings.glb"],
+    ["strain_bead", "strain_bead.glb"]
+  ] as const)("renders authored fixed-wire edges on %s", async (modelKey, filename) => {
     const scene = await readFittings(filename);
-    const asset = await new ModelAssetCache(async () => scene).load(kind);
+    const asset = await new ModelAssetCache(async () => scene).loadModel(modelKey);
     const pattern = asset.adapter.rootNode ? scene.getObjectByName(asset.adapter.rootNode)! : scene;
     const authored: THREE.LineSegments[] = [];
     pattern.traverse((node) => {
@@ -244,20 +243,24 @@ describe("model asset cache", () => {
   it("connects both ground-wire sockets to the bead's authored wire edges", async () => {
     const scene = await readFittings("strain_bead.glb");
     scene.updateMatrixWorld(true);
-    const vertices: THREE.Vector3[] = [];
+    const edges: THREE.Line3[] = [];
     const sockets = new Map<string, THREE.Vector3>();
     scene.traverse((node) => {
       if (node.userData.wire_socket) sockets.set(node.userData.wire_socket, node.getWorldPosition(new THREE.Vector3()));
       if (!(node instanceof THREE.LineSegments) || !(node.userData.wire_radius_m > 0)) return;
       const positions = node.geometry.getAttribute("position");
-      for (let i = 0; i < positions.count; i++) {
-        vertices.push(node.localToWorld(new THREE.Vector3().fromBufferAttribute(positions, i)));
-      }
+      const index = node.geometry.getIndex();
+      const at = (i: number) => node.localToWorld(
+        new THREE.Vector3().fromBufferAttribute(positions, index ? index.getX(i) : i));
+      const count = index?.count ?? positions.count;
+      for (let i = 0; i < count; i += 2) edges.push(new THREE.Line3(at(i), at(i + 1)));
     });
+    const closest = new THREE.Vector3();
     for (const name of ["line_in", "line_out"]) {
       const socket = sockets.get(name);
       expect(socket, name).toBeDefined();
-      expect(vertices.some((v) => v.distanceTo(socket!) < 1e-5), name).toBe(true);
+      expect(edges.some((e) =>
+        e.closestPointToPoint(socket!, true, closest).distanceTo(socket!) < 1e-5), name).toBe(true);
     }
   });
   it("reads the transformer's wire sockets out of the shipped GLB", async () => {
@@ -265,7 +268,7 @@ describe("model asset cache", () => {
       return url.endsWith("pole_fittings.glb") ? readFittings() : fixtureScene();
     });
     const assets = await loadModelAssets(cache);
-    const transformer = assets.poleTransformerM01;
+    const transformer = (await cache.loadModel("transformer_m_01"));
 
     const connectors = transformer.sockets.filter((s) => s.name.startsWith("connect_"));
     expect(connectors.map((s) => s.name)).toEqual([
@@ -292,7 +295,7 @@ describe("model asset cache", () => {
     expect(transformer.mountAnchor.length()).toBeCloseTo(0, 12);
 
     const bootstrap = buildDefaultModelBootstrap(assets);
-    const assembly = bootstrap.assemblies.find((entry) => entry.id === 9208)!;
+    const assembly = bootstrap.assemblies.find((entry) => entry.id === poleDeviceAssemblyId("transformer_m_01"))!;
     const tank = assembly.parts.find((part) => part.modelKey === transformer.modelKey)!;
     expect(tank.sockets).toEqual(transformer.sockets);
     // curve_parts.cpp drops a socket whose part is not kRigid.
@@ -312,20 +315,32 @@ describe("model asset cache", () => {
     expect(new THREE.Box3().setFromObject(insulator).min.z).toBeCloseTo(0, 6);
   });
 
-  it.each([
-    ["switchM01", ["connect_hv_0", "connect_hv_1", "connect_hv_2"]],
-    ["riserLv01", ["connect_lv_0", "connect_lv_1", "connect_lv_2"]],
-    ["commBox01", ["connect_comm_0", "connect_comm_1", "connect_optical_0", "connect_optical_1"]]
-  ] as const)("hangs %s on the lines its sockets name", async (kind, sockets) => {
-    const cache = new ModelAssetCache(async (url) => {
-      return url.endsWith("pole_fittings.glb") ? readFittings() : fixtureScene();
-    });
-    const assets = await loadModelAssets(cache);
-    expect(assets[kind].sockets.map((socket) => socket.name)).toEqual(sockets);
-    const assembly = buildDefaultModelBootstrap(assets).assemblies
-      .find((entry) => entry.parts.some((part) => part.modelKey === assets[kind].modelKey))!;
-    expect(assembly.parts[0].fitMode).toBe(0);
-    expect(assembly.parts[0].sockets).toEqual(assets[kind].sockets);
+  it("offers every pattern that names a pole space, and leaves room for bare poles", async () => {
+    const source = await readFittings();
+    const authored: string[] = [];
+    source.traverse((node) => { if (node.userData.pole_space !== undefined) authored.push(node.name); });
+    const cache = new ModelAssetCache(async (url) => url.endsWith("pole_fittings.glb") ? source : fixtureScene());
+    const { assemblies } = buildDefaultModelBootstrap(await loadModelAssets(cache));
+    const devices = assemblies.filter((assembly) => assembly.poleSpace !== undefined);
+    expect(devices.map(({ parts }) => `${parts[0].modelKey}_ROOT`).sort()).toEqual(authored.sort());
+    expect(new Set(assemblies.map(({ id }) => id)).size).toBe(assemblies.length);
+    const shares = new Map<string, number>();
+    for (const { poleSpace, poleShare } of devices) {
+      shares.set(poleSpace!, (shares.get(poleSpace!) ?? 0) + poleShare!);
+    }
+    for (const [space, share] of shares) expect(share, space).toBeLessThan(1);
+  });
+
+  it("spends few triangles on a device, its wires included", async () => {
+    const source = await readFittings();
+    const cache = new ModelAssetCache(async (url) => url.endsWith("pole_fittings.glb") ? source : fixtureScene());
+    for (const { asset } of await cache.loadPoleDevices()) {
+      let triangles = 0;
+      asset.source.traverse((node) => {
+        if (node instanceof THREE.Mesh) triangles += node.geometry.getIndex()!.count / 3;
+      });
+      expect(triangles, asset.modelKey).toBeLessThan(6000);
+    }
   });
 
   it("carries the lead support sockets on the row pattern", async () => {
@@ -355,7 +370,7 @@ describe("model asset cache", () => {
     // The authored socket position is asserted elsewhere. This reads it back
     // so that moving a socket in Blender does not fail the edit logic too.
     const authored = await new ModelAssetCache(async () => await readFittings())
-      .load("poleTransformerM01");
+      .loadModel("transformer_m_01");
     const before = authored.sockets.find((entry) => entry.name === "connect_lv_0")!;
 
     const source = await readFittings();
@@ -366,7 +381,7 @@ describe("model asset cache", () => {
     const tank = root.getObjectByName("transformer_m_01")!;
     tank.position.x += 0.15;
     root.getObjectByName("connect_hv_0")!.name = "External HV connector";
-    const asset = await new ModelAssetCache(async () => source).load("poleTransformerM01");
+    const asset = await new ModelAssetCache(async () => source).loadModel("transformer_m_01");
     expect(asset.sockets.some((entry) => entry.name === "connect_hv_0")).toBe(true);
     // The HV sockets hang off the lead support hardware, so only the low
     // voltage ones follow a tank edit.
@@ -381,6 +396,6 @@ describe("model asset cache", () => {
 
   it("rejects a missing pattern root instead of loading the whole display", async () => {
     const cache = new ModelAssetCache(async () => new THREE.Group());
-    await expect(cache.load("poleTransformerM01")).rejects.toThrow("pattern root");
+    await expect(cache.load("leadSupportH01")).rejects.toThrow("pattern root");
   });
 });

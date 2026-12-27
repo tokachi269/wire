@@ -411,7 +411,7 @@ Result<bool> ValidateAuthoritativeGraph(const SavedRoadGraph& graph,
     Result<bool> id = add_id(section.id, &template_ids, "section_template");
     if (!id.ok) return id;
     if (section.strips.empty() ||
-        section.boundaries.size() + 1 != section.strips.size()) {
+        section.boundaries.size() != section.strips.size() + 1) {
       return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
                                 "section template chain is incomplete");
     }
@@ -882,6 +882,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     const RoadLayoutTemplate& section = *sections[i];
     const std::string prefix = "section_template." + std::to_string(i);
     writer.UInt(prefix + ".id", section.id);
+    writer.Int(prefix + ".road_class", static_cast<int>(section.road_class));
     writer.Double(prefix + ".alignment_offset_from_left_m",
                   section.alignment_offset_from_left_m);
     writer.UInt(prefix + ".strip.count", section.strips.size());
@@ -1310,6 +1311,11 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
       }
       section.boundaries.push_back(std::move(boundary));
     }
+    Result<RoadClass> road_class = enum_value<RoadClass>(
+        reader, prefix + ".road_class", static_cast<int>(RoadClass::kLocal),
+        static_cast<int>(RoadClass::kArterial));
+    if (!road_class.ok) return Result<LoadedRoad>::Fail(road_class.failure_category, road_class.error);
+    section.road_class = road_class.value;
     Result<double> offset =
         reader.RequireDouble(prefix + ".alignment_offset_from_left_m");
     if (!offset.ok) return Result<LoadedRoad>::Fail(offset.failure_category, offset.error);

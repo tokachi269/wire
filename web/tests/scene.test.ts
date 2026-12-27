@@ -193,6 +193,8 @@ describe("road rendering", () => {
         { id: 2, function: "carriageway", widthM: 7 },
         { id: 3, function: "sidewalk", widthM: 2 }
       ],
+      roadClass: "collector",
+      alignmentOffsetFromLeftM: 5,
       sidewalkWidthM: 2,
       laneWidthM: 3.5,
       medianWidthM: 0,

@@ -7,6 +7,8 @@
 // saved, and is not used to decide whether two roads can connect: that is
 // settled by the section contents Core compares.
 
+/** What a road is for. It decides stop lines, crosswalks and corner cuts. */
+export type RoadClass = "local" | "collector" | "arterial";
 export type RoadStripFunction = "sidewalk" | "shoulder" | "carriageway" | "median";
 export type RoadSurfaceStyle = "asphalt" | "sidewalk" | "curb" | "median";
 export type RoadBoundaryRole = "outer_edge" | "curb" | "lane_divider" | "median_edge";
@@ -124,9 +126,17 @@ function lGutter(side: "left" | "right"): RoadProfilePointInput[] {
     .map((point, index, all) => (index + 1 === all.length ? point : { ...point, faceStyle: "curb" as const }));
 }
 
+/** The same gutter where the road ends: its back stands on the outer end. */
+function endGutter(side: "left" | "right"): RoadProfilePointInput[] {
+  const inward = side === "left" ? lsGutter.wallTopM : -lsGutter.wallTopM;
+  return lGutter(side).map((point) => ({ ...point, lateralM: point.lateralM + inward }));
+}
+
 export interface RoadSectionInput {
+  roadClass: RoadClass;
   strips: RoadSectionStripInput[];
   laneBands: RoadSectionLaneInput[];
+  /** One per gap between strips, plus the road's two outer ends. */
   boundaries: RoadSectionBoundaryInput[];
   /**
    * Where the segment alignment runs through the section, measured from the
@@ -138,18 +148,11 @@ export interface RoadSectionInput {
   alignmentOffsetFromLeftM: number;
 }
 
-function centred(
-  section: Omit<RoadSectionInput, "alignmentOffsetFromLeftM">
-): RoadSectionInput {
-  // Only strips carry layout width; a boundary's structure reaches into them.
-  const total = section.strips.reduce((sum, strip) => sum + strip.widthM, 0);
-  return { ...section, alignmentOffsetFromLeftM: total / 2 };
-}
-
 export interface RoadTemplatePreset {
   key: string;
   label: string;
   initial: boolean;
+  parts: RoadSectionParts;
   section: RoadSectionInput;
   junctionCornerRadiusM: number;
 }
@@ -165,147 +168,288 @@ const centerLine: RoadSectionMarkingInput = {
   placement: "center"
 };
 
-const urbanTwoLane: RoadSectionInput = centred({
-  strips: [
-    { id: 10, function: "sidewalk", widthM: 2.0, crossSlope: 0.01, surfaceStyle: "sidewalk" },
-    { id: 20, function: "carriageway", widthM: 3.0, crossSlope: 0.02, surfaceStyle: "asphalt" },
-    { id: 30, function: "carriageway", widthM: 3.0, crossSlope: -0.02, surfaceStyle: "asphalt" },
-    { id: 40, function: "sidewalk", widthM: 2.0, crossSlope: -0.01, surfaceStyle: "sidewalk" }
-  ],
-  laneBands: [
-    { id: 1000, stripId: 20, lateralStartM: 0.0, lateralEndM: 3.0, direction: 1 },
-    { id: 1010, stripId: 30, lateralStartM: 0.0, lateralEndM: 3.0, direction: 0 }
-  ],
-  boundaries: [
-    { id: 100, role: "curb", profile: lGutter("left"), marking: outerLine },
-    { id: 200, role: "lane_divider", profile: paintedLine, marking: centerLine },
-    { id: 300, role: "curb", profile: lGutter("right"), marking: outerLine }
-  ]
-});
+export type RoadCarriagewayKey =
+  | "local-street"
+  | "two-lane"
+  | "three-lane"
+  | "median-two-lane"
+  | "four-lane"
+  | "six-lane";
 
-const threeLane: RoadSectionInput = centred({
-  strips: [
-    { id: 10, function: "sidewalk", widthM: 2.0, crossSlope: 0.01, surfaceStyle: "sidewalk" },
-    { id: 20, function: "carriageway", widthM: 3.0, crossSlope: 0.02, surfaceStyle: "asphalt" },
-    { id: 30, function: "carriageway", widthM: 3.0, crossSlope: 0.0, surfaceStyle: "asphalt" },
-    { id: 35, function: "carriageway", widthM: 3.0, crossSlope: -0.02, surfaceStyle: "asphalt" },
-    { id: 40, function: "sidewalk", widthM: 2.0, crossSlope: -0.01, surfaceStyle: "sidewalk" }
-  ],
-  laneBands: [
-    { id: 1000, stripId: 20, lateralStartM: 0.0, lateralEndM: 3.0, direction: 1 },
-    { id: 1010, stripId: 30, lateralStartM: 0.0, lateralEndM: 3.0, direction: 0 },
-    { id: 1020, stripId: 35, lateralStartM: 0.0, lateralEndM: 3.0, direction: 0 }
-  ],
-  boundaries: [
-    { id: 100, role: "curb", profile: lGutter("left"), marking: outerLine },
-    { id: 200, role: "lane_divider", profile: paintedLine, marking: centerLine },
-    { id: 250, role: "lane_divider", profile: paintedLine, marking: centerLine },
-    { id: 300, role: "curb", profile: lGutter("right"), marking: outerLine }
-  ]
-});
+export type RoadSideKey = "none" | "gutter" | "shoulder" | "sidewalk" | "shoulder-sidewalk";
 
-const noLeftSidewalk: RoadSectionInput = centred({
-  strips: urbanTwoLane.strips.slice(1),
-  laneBands: urbanTwoLane.laneBands,
-  boundaries: urbanTwoLane.boundaries.slice(1)
-});
+export const ROAD_SIDES: ReadonlyArray<{ key: RoadSideKey; label: string }> = [
+  { key: "none", label: "None" },
+  { key: "gutter", label: "Gutter" },
+  { key: "shoulder", label: "Shoulder" },
+  { key: "sidewalk", label: "Sidewalk" },
+  { key: "shoulder-sidewalk", label: "Shoulder + sidewalk" }
+];
 
-const medianTwoLane: RoadSectionInput = centred({
-  strips: [
-    urbanTwoLane.strips[0],
-    urbanTwoLane.strips[1],
-    { id: 25, function: "median", widthM: 2.0, crossSlope: 0.0, surfaceStyle: "median" },
-    urbanTwoLane.strips[2],
-    urbanTwoLane.strips[3]
-  ],
-  laneBands: urbanTwoLane.laneBands,
-  boundaries: [
-    { id: 100, role: "curb", profile: lGutter("left"), marking: outerLine },
-    { id: 210, role: "median_edge", profile: curb("right", 0.2, 0.12) },
-    { id: 220, role: "median_edge", profile: curb("left", 0.2, 0.12) },
-    { id: 300, role: "curb", profile: lGutter("right"), marking: outerLine }
-  ]
-});
-
-const shoulderedTwoLane: RoadSectionInput = centred({
-  strips: [
-    { id: 10, function: "sidewalk", widthM: 2.0, crossSlope: 0.01, surfaceStyle: "sidewalk" },
-    { id: 15, function: "shoulder", widthM: 0.75, crossSlope: 0.02, surfaceStyle: "asphalt" },
-    { id: 20, function: "carriageway", widthM: 3.0, crossSlope: 0.02, surfaceStyle: "asphalt" },
-    { id: 30, function: "carriageway", widthM: 3.0, crossSlope: -0.02, surfaceStyle: "asphalt" },
-    { id: 35, function: "shoulder", widthM: 0.75, crossSlope: -0.02, surfaceStyle: "asphalt" },
-    { id: 40, function: "sidewalk", widthM: 2.0, crossSlope: -0.01, surfaceStyle: "sidewalk" }
-  ],
-  laneBands: [
-    { id: 1000, stripId: 20, lateralStartM: 0.0, lateralEndM: 3.0, direction: 1 },
-    { id: 1010, stripId: 30, lateralStartM: 0.0, lateralEndM: 3.0, direction: 0 }
-  ],
-  boundaries: [
-    { id: 100, role: "curb", profile: lGutter("left") },
-    { id: 150, role: "outer_edge", profile: paintedLine, marking: outerLine },
-    { id: 200, role: "lane_divider", profile: paintedLine, marking: centerLine },
-    { id: 250, role: "outer_edge", profile: paintedLine, marking: outerLine },
-    { id: 300, role: "curb", profile: lGutter("right") }
-  ]
-});
-
-function shoulderedOpposingLanes(lanesPerDirection: 2 | 3): RoadSectionInput {
-  const strips: RoadSectionStripInput[] = [
-    { id: 10, function: "sidewalk", widthM: 2.0, crossSlope: 0.01, surfaceStyle: "sidewalk" },
-    { id: 15, function: "shoulder", widthM: 0.75, crossSlope: 0.02, surfaceStyle: "asphalt" }
-  ];
-  const laneBands: RoadSectionLaneInput[] = [];
-  const boundaries: RoadSectionBoundaryInput[] = [
-    { id: 100, role: "curb", profile: lGutter("left") },
-    { id: 150, role: "outer_edge", profile: paintedLine, marking: outerLine }
-  ];
-  let stripId = 20;
-  let boundaryId = 200;
-  for (let index = 0; index < lanesPerDirection; index += 1) {
-    strips.push({ id: stripId, function: "carriageway", widthM: 3.0, crossSlope: 0.02, surfaceStyle: "asphalt" });
-    laneBands.push({
-      id: 1000 + index * 10,
-      stripId,
-      lateralStartM: 0.0,
-      lateralEndM: 3.0,
-      direction: 1
-    });
-    if (index + 1 < lanesPerDirection) {
-      boundaries.push({ id: boundaryId, role: "lane_divider", profile: paintedLine, marking: centerLine });
-      boundaryId += 10;
-    }
-    stripId += 10;
-  }
-  boundaries.push({ id: boundaryId, role: "lane_divider", profile: paintedLine, marking: centerLine });
-  boundaryId += 10;
-  for (let index = 0; index < lanesPerDirection; index += 1) {
-    strips.push({ id: stripId, function: "carriageway", widthM: 3.0, crossSlope: -0.02, surfaceStyle: "asphalt" });
-    laneBands.push({
-      id: 1100 + index * 10,
-      stripId,
-      lateralStartM: 0.0,
-      lateralEndM: 3.0,
-      direction: 0
-    });
-    if (index + 1 < lanesPerDirection) {
-      boundaries.push({ id: boundaryId, role: "lane_divider", profile: paintedLine, marking: centerLine });
-      boundaryId += 10;
-    }
-    stripId += 10;
-  }
-  strips.push(
-    { id: stripId, function: "shoulder", widthM: 0.75, crossSlope: -0.02, surfaceStyle: "asphalt" },
-    { id: stripId + 10, function: "sidewalk", widthM: 2.0, crossSlope: -0.01, surfaceStyle: "sidewalk" }
-  );
-  boundaries.push(
-    { id: boundaryId, role: "outer_edge", profile: paintedLine, marking: outerLine },
-    { id: 300, role: "curb", profile: lGutter("right") }
-  );
-  return centred({ strips, laneBands, boundaries });
+/** A section is a carriageway with one side chosen for its left and its right. */
+export interface RoadSectionParts {
+  carriageway: RoadCarriagewayKey;
+  left: RoadSideKey;
+  right: RoadSideKey;
 }
 
-const shoulderedFourLane = shoulderedOpposingLanes(2);
-const shoulderedSixLane = shoulderedOpposingLanes(3);
+interface RoadCarriageway {
+  label: string;
+  roadClass: RoadClass;
+  junctionCornerRadiusM: number;
+  strips: RoadSectionStripInput[];
+  lanes: RoadSectionLaneInput[];
+  /** One per gap between the strips above. */
+  boundaries: RoadSectionBoundaryInput[];
+}
+
+// Strip and boundary IDs are fixed per part, so a section that comes back from
+// a saved workspace can still be read as the parts it was made from.
+const sideIds = {
+  left: { end: 1, curb: 100, edge: 150, sidewalk: 10, shoulder: 15 },
+  right: { end: 999, curb: 300, edge: 350, sidewalk: 90, shoulder: 95 }
+};
+
+function lanes(
+  label: string,
+  roadClass: RoadClass,
+  against: number[],
+  along: number[],
+  dividers: Array<RoadSectionBoundaryInput>,
+  widthM = 3.0,
+  junctionCornerRadiusM = 4
+): RoadCarriageway {
+  const strips: RoadSectionStripInput[] = [];
+  const bands: RoadSectionLaneInput[] = [];
+  const add = (ids: number[], direction: 0 | 1, firstLaneId: number): void => {
+    ids.forEach((id, index) => {
+      strips.push({
+        id,
+        function: "carriageway",
+        widthM,
+        crossSlope: direction === 1 ? 0.02 : -0.02,
+        surfaceStyle: "asphalt"
+      });
+      bands.push({
+        id: firstLaneId + index * 10,
+        stripId: id,
+        lateralStartM: 0.0,
+        lateralEndM: widthM,
+        direction
+      });
+    });
+  };
+  add(against, 1, 1000);
+  add(along, 0, 1100);
+  return { label, roadClass, junctionCornerRadiusM, strips, lanes: bands, boundaries: dividers };
+}
+
+const dividers = (...ids: number[]): RoadSectionBoundaryInput[] =>
+  ids.map((id) => ({ id, role: "lane_divider", profile: paintedLine, marking: centerLine }));
+
+const twoLane = lanes("JP 2 lane", "collector", [20], [30], dividers(200));
+
+const threeLane = lanes("JP 3 lane", "collector", [20], [30, 35], dividers(200, 250));
+// The crown sits on the middle lane.
+threeLane.strips[1].crossSlope = 0.0;
+
+const medianTwoLane: RoadCarriageway = {
+  ...twoLane,
+  label: "JP 2 lane / median",
+  strips: [
+    twoLane.strips[0],
+    { id: 25, function: "median", widthM: 2.0, crossSlope: 0.0, surfaceStyle: "median" },
+    twoLane.strips[1]
+  ],
+  boundaries: [
+    { id: 210, role: "median_edge", profile: curb("right", 0.2, 0.12) },
+    { id: 220, role: "median_edge", profile: curb("left", 0.2, 0.12) }
+  ]
+};
+
+const carriageways: Record<RoadCarriagewayKey, RoadCarriageway> = {
+  "local-street": lanes(
+    "JP local street",
+    "local",
+    [21],
+    [31],
+    [{ id: 200, role: "lane_divider", profile: paintedLine }],
+    2.0,
+    3
+  ),
+  "two-lane": twoLane,
+  "three-lane": threeLane,
+  "median-two-lane": medianTwoLane,
+  "four-lane": lanes("JP 4 lane", "arterial", [20, 30], [40, 50], dividers(200, 210, 220)),
+  "six-lane": lanes(
+    "JP 6 lane",
+    "arterial",
+    [20, 30, 40],
+    [50, 60, 70],
+    dividers(200, 210, 220, 230, 240)
+  )
+};
+
+/** What a composed section takes from one the user has already adjusted. */
+export interface RoadSectionAdjustments {
+  roadClass: RoadClass;
+  sidewalkWidthM: number;
+  laneWidthM: number;
+  medianWidthM: number;
+  hasCenterLine: boolean;
+  hasOuterLines: boolean;
+}
+
+/** One side, ordered from the road's outer end towards the carriageway. */
+function roadSide(
+  side: "left" | "right",
+  key: RoadSideKey
+): { strips: RoadSectionStripInput[]; boundaries: RoadSectionBoundaryInput[] } {
+  const ids = sideIds[side];
+  const slope = side === "left" ? 1 : -1;
+  const plainEnd: RoadSectionBoundaryInput = {
+    id: ids.end,
+    role: "outer_edge",
+    profile: paintedLine
+  };
+  const sidewalk: RoadSectionStripInput = {
+    id: ids.sidewalk,
+    function: "sidewalk",
+    widthM: 2.0,
+    crossSlope: 0.01 * slope,
+    surfaceStyle: "sidewalk"
+  };
+  const shoulder: RoadSectionStripInput = {
+    id: ids.shoulder,
+    function: "shoulder",
+    widthM: 0.75,
+    crossSlope: 0.02 * slope,
+    surfaceStyle: "asphalt"
+  };
+  const edgeLine: RoadSectionBoundaryInput = {
+    id: ids.edge,
+    role: "outer_edge",
+    profile: paintedLine,
+    marking: outerLine
+  };
+  const gutter: RoadSectionBoundaryInput = {
+    id: ids.curb,
+    role: "curb",
+    profile: lGutter(side)
+  };
+  switch (key) {
+    case "none":
+      return { strips: [], boundaries: [plainEnd] };
+    case "gutter":
+      return {
+        strips: [],
+        boundaries: [{ ...gutter, profile: endGutter(side), marking: outerLine }]
+      };
+    case "shoulder":
+      return { strips: [shoulder], boundaries: [plainEnd, edgeLine] };
+    case "sidewalk":
+      return { strips: [sidewalk], boundaries: [plainEnd, { ...gutter, marking: outerLine }] };
+    case "shoulder-sidewalk":
+      return { strips: [sidewalk, shoulder], boundaries: [plainEnd, gutter, edgeLine] };
+  }
+}
+
+export function composeRoadSection(
+  parts: RoadSectionParts,
+  adjusted?: RoadSectionAdjustments
+): RoadSectionInput {
+  const carriageway = carriageways[parts.carriageway];
+  const left = roadSide("left", parts.left);
+  const right = roadSide("right", parts.right);
+  const widthOf = (strip: RoadSectionStripInput): number => {
+    if (adjusted === undefined) return strip.widthM;
+    const width =
+      strip.function === "sidewalk"
+        ? adjusted.sidewalkWidthM
+        : strip.function === "carriageway"
+          ? adjusted.laneWidthM
+          : strip.function === "median"
+            ? adjusted.medianWidthM
+            : strip.widthM;
+    return width > 0 ? width : strip.widthM;
+  };
+  const strips = [...left.strips, ...carriageway.strips, ...[...right.strips].reverse()].map(
+    (strip) => ({ ...strip, widthM: widthOf(strip) })
+  );
+  const boundaries = [
+    ...left.boundaries,
+    ...carriageway.boundaries,
+    ...[...right.boundaries].reverse()
+  ].map((boundary) => {
+    if (adjusted === undefined) return boundary;
+    if (boundary.role === "lane_divider") {
+      return { ...boundary, marking: adjusted.hasCenterLine ? centerLine : undefined };
+    }
+    return boundary.marking === outerLine && !adjusted.hasOuterLines
+      ? { ...boundary, marking: undefined }
+      : boundary;
+  });
+  return {
+    roadClass: adjusted?.roadClass ?? carriageway.roadClass,
+    strips,
+    laneBands: carriageway.lanes.map((lane) => ({
+      ...lane,
+      lateralEndM: strips.find((strip) => strip.id === lane.stripId)!.widthM
+    })),
+    boundaries,
+    // Only strips carry layout width; a boundary's structure reaches into them.
+    alignmentOffsetFromLeftM: strips.reduce((sum, strip) => sum + strip.widthM, 0) / 2
+  };
+}
+
+const BOUNDARY_ROLE_CURB = 1;
+
+/** The parts a registered section was made from, or null when it was not. */
+export function roadSectionParts(section: {
+  strips: ReadonlyArray<{ id: number }>;
+  boundaries: ReadonlyArray<{ id: number; role: number }>;
+}): RoadSectionParts | null {
+  const stripIds = section.strips.map((strip) => strip.id);
+  const sideOf = (side: "left" | "right"): RoadSideKey => {
+    const ids = sideIds[side];
+    const sidewalk = stripIds.includes(ids.sidewalk);
+    const shoulder = stripIds.includes(ids.shoulder);
+    if (sidewalk) return shoulder ? "shoulder-sidewalk" : "sidewalk";
+    if (shoulder) return "shoulder";
+    const end = section.boundaries.at(side === "left" ? 0 : -1);
+    return end?.role === BOUNDARY_ROLE_CURB ? "gutter" : "none";
+  };
+  const left = sideOf("left");
+  const right = sideOf("right");
+  for (const carriageway of Object.keys(carriageways) as RoadCarriagewayKey[]) {
+    const parts = { carriageway, left, right };
+    const candidate = composeRoadSection(parts);
+    if (
+      candidate.strips.map((strip) => strip.id).join() === stripIds.join() &&
+      candidate.boundaries.map((boundary) => boundary.id).join() ===
+        section.boundaries.map((boundary) => boundary.id).join()
+    ) {
+      return parts;
+    }
+  }
+  return null;
+}
+
+export function roadCarriagewayCornerRadiusM(key: RoadCarriagewayKey): number {
+  return carriageways[key].junctionCornerRadiusM;
+}
+
+function sameParts(a: RoadSectionParts, b: RoadSectionParts): boolean {
+  return a.carriageway === b.carriageway && a.left === b.left && a.right === b.right;
+}
+
+export function roadSectionPartsLabel(parts: RoadSectionParts): string {
+  const preset = ROAD_TEMPLATE_PRESETS.find((candidate) => sameParts(candidate.parts, parts));
+  if (preset !== undefined) return preset.label;
+  const sideLabel = (key: RoadSideKey): string =>
+    ROAD_SIDES.find((side) => side.key === key)!.label.toLowerCase();
+  return `${carriageways[parts.carriageway].label} / ${sideLabel(parts.left)} | ${sideLabel(parts.right)}`;
+}
 
 export interface SeededRoadSections {
   labels: Record<number, string>;
@@ -342,42 +486,32 @@ export function seedRoadSections(
   };
 }
 
+function preset(
+  key: string,
+  label: string,
+  carriageway: RoadCarriagewayKey,
+  left: RoadSideKey,
+  right: RoadSideKey,
+  initial = false
+): RoadTemplatePreset {
+  const parts = { carriageway, left, right };
+  return {
+    key,
+    label,
+    initial,
+    parts,
+    section: composeRoadSection(parts),
+    junctionCornerRadiusM: roadCarriagewayCornerRadiusM(carriageway)
+  };
+}
+
 export const ROAD_TEMPLATE_PRESETS: readonly RoadTemplatePreset[] = [
-  { key: "urban-two-lane", label: "JP 2 lane", initial: true, section: urbanTwoLane, junctionCornerRadiusM: 4 },
-  { key: "three-lane", label: "JP 3 lane", initial: false, section: threeLane, junctionCornerRadiusM: 4 },
-  {
-    key: "no-left-sidewalk",
-    label: "JP 2 lane / no left sidewalk",
-    initial: false,
-    section: noLeftSidewalk,
-    junctionCornerRadiusM: 4
-  },
-  {
-    key: "median-two-lane",
-    label: "JP 2 lane / median",
-    initial: false,
-    section: medianTwoLane,
-    junctionCornerRadiusM: 4
-  },
-  {
-    key: "shouldered-two-lane",
-    label: "JP 2 lane / shoulder",
-    initial: false,
-    section: shoulderedTwoLane,
-    junctionCornerRadiusM: 4
-  },
-  {
-    key: "shouldered-four-lane",
-    label: "JP 4 lane / shoulder",
-    initial: false,
-    section: shoulderedFourLane,
-    junctionCornerRadiusM: 4
-  },
-  {
-    key: "shouldered-six-lane",
-    label: "JP 6 lane / shoulder",
-    initial: false,
-    section: shoulderedSixLane,
-    junctionCornerRadiusM: 4
-  }
+  preset("urban-two-lane", "JP 2 lane", "two-lane", "sidewalk", "sidewalk", true),
+  preset("three-lane", "JP 3 lane", "three-lane", "sidewalk", "sidewalk"),
+  preset("no-left-sidewalk", "JP 2 lane / no left sidewalk", "two-lane", "none", "sidewalk"),
+  preset("median-two-lane", "JP 2 lane / median", "median-two-lane", "sidewalk", "sidewalk"),
+  preset("shouldered-two-lane", "JP 2 lane / shoulder", "two-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
+  preset("shouldered-four-lane", "JP 4 lane / shoulder", "four-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
+  preset("shouldered-six-lane", "JP 6 lane / shoulder", "six-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
+  preset("local-street", "JP local street", "local-street", "gutter", "gutter")
 ];

@@ -2,6 +2,7 @@
 
 #include "derived_view.hpp"
 #include "fixtures/layouts.hpp"
+#include "run_tests.hpp"
 #include "../src/generation/generation.hpp"
 #include "../src/lookup.hpp"
 #include "../src/persistence/archive.hpp"
@@ -472,17 +473,17 @@ bool boundary_profile_failures_are_atomic(std::string& failure) {
   // that does not exist. None of them describes a section that can be built.
   std::vector<RoadLayoutTemplate> rejected{};
   RoadLayoutTemplate overruns = road_fixture::GutteredLayout(0);
-  overruns.boundaries.front().contour.back().lateral_m = 9.0;
+  overruns.boundaries[1].contour.back().lateral_m = 9.0;
   rejected.push_back(overruns);
   RoadLayoutTemplate backwards = road_fixture::GutteredLayout(0);
-  std::reverse(backwards.boundaries.front().contour.begin(),
-               backwards.boundaries.front().contour.end());
+  std::reverse(backwards.boundaries[1].contour.begin(),
+               backwards.boundaries[1].contour.end());
   rejected.push_back(backwards);
   RoadLayoutTemplate unfaced = road_fixture::GutteredLayout(0);
-  unfaced.boundaries.front().segment_styles.pop_back();
+  unfaced.boundaries[1].segment_styles.pop_back();
   rejected.push_back(unfaced);
   RoadLayoutTemplate unknown_face = road_fixture::GutteredLayout(0);
-  unknown_face.boundaries.front().segment_styles.front() = SurfaceStyleId{4242};
+  unknown_face.boundaries[1].segment_styles.front() = SurfaceStyleId{4242};
   rejected.push_back(unknown_face);
 
   for (RoadLayoutTemplate& candidate : rejected) {
@@ -863,15 +864,16 @@ bool approach_override_resolves_and_persists_manual_fields(std::string& failure)
 bool add_segment_build_failure_is_atomic(std::string& failure) {
   RoadState state{};
   RoadLayoutTemplate unusable{};
+  unusable.road_class = city::road::RoadClass::kCollector;
   unusable.strips = {
       RoadLayoutStrip{10, StripFunction::kSidewalk, 1.0e308, 0.0, builtin_surface_styles::kSidewalk},
       RoadLayoutStrip{20, StripFunction::kCarriageway, 1.0e308, 0.0, builtin_surface_styles::kAsphalt},
       RoadLayoutStrip{30, StripFunction::kSidewalk, 1.0e308, 0.0, builtin_surface_styles::kSidewalk},
   };
-  unusable.boundaries = {
+  unusable.boundaries = road_fixture::WithPlainEnds({
       road_fixture::CurbBoundary(11, 0.0, 0.15, {}),
       road_fixture::CurbBoundary(21, 0.0, -0.15, {}),
-  };
+  });
   // The widths overflow when they are summed, so the alignment sits at the left
   // outer end: the layout is accepted and the geometry build is what fails.
   unusable.alignment_offset_from_left_m = 0.0;
@@ -1236,14 +1238,15 @@ bool unsupported_connection_section_is_atomic(std::string& failure) {
   RoadState state{};
   const auto section = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
   RoadLayoutTemplate walkway_only{};
+  walkway_only.road_class = city::road::RoadClass::kCollector;
   walkway_only.strips = {
       RoadLayoutStrip{10, StripFunction::kSidewalk, 2.0, 0.01,
                       builtin_surface_styles::kSidewalk},
       RoadLayoutStrip{20, StripFunction::kSidewalk, 2.0, -0.01,
                       builtin_surface_styles::kSidewalk},
   };
-  walkway_only.boundaries = {
-      road_fixture::PaintedLineBoundary(160, BoundaryRole::kOuterEdge, {})};
+  walkway_only.boundaries = road_fixture::WithPlainEnds({
+      road_fixture::PaintedLineBoundary(160, BoundaryRole::kOuterEdge, {})});
   walkway_only.alignment_offset_from_left_m =
       road_fixture::CentredAlignmentOffset(walkway_only);
   const auto template_id = state.AddRoadLayoutTemplate(
@@ -1943,7 +1946,7 @@ struct Test {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
   const Test tests[] = {
       {"all_public_operation_validation_failures_are_atomic", all_public_operation_validation_failures_are_atomic},
       {"add_segment_build_failure_is_atomic", add_segment_build_failure_is_atomic},
@@ -2005,17 +2008,5 @@ int main() {
        lane_endpoint_identity_ignores_template_order},
       {"seeded_operation_sequences_preserve_contracts", seeded_operation_sequences_preserve_contracts},
   };
-  int failed = 0;
-  for (const auto& test : tests) {
-    std::string failure;
-    const bool ok = test.run(failure);
-    std::cout << (ok ? "[PASS] " : "[FAIL] ") << test.name << '\n';
-    if (!ok) {
-      std::cerr << "  reason: " << failure << '\n';
-      ++failed;
-    }
-  }
-  if (failed != 0) return 1;
-  std::cout << "road architecture contract tests passed (" << std::size(tests) << " cases)\n";
-  return 0;
+  return road_fixture::RunTests<Test>(tests, "road architecture contract tests", argc, argv);
 }

@@ -181,6 +181,8 @@ struct ResolvedJunctionCorner {
   ApproachKey first_approach{};
   ApproachKey second_approach{};
   double radius_m = 0.0;
+  // Length of the straight cut across the corner. Zero leaves it rounded.
+  double cut_m = 0.0;
 };
 
 // One connected node: what it is, the approaches after override resolution and

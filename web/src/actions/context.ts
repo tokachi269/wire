@@ -120,6 +120,10 @@ export class ViewerActionContext {
   loadFactoryCoreState(): OperationResult {
     const wire = this.bridge.loadStateBytes(this.factoryCoreState);
     if (!wire.ok) return wire;
+    return this.loadFactoryRoadState();
+  }
+
+  loadFactoryRoadState(): OperationResult {
     return this.bridge.roadLoadState(this.factoryRoadState);
   }
 
@@ -133,6 +137,10 @@ export class ViewerActionContext {
 
   async readWorkspaceCache(): Promise<Awaited<ReturnType<WorkspaceCache["read"]>> | null> {
     return this.workspaceCache?.read() ?? null;
+  }
+
+  async setAsideWorkspaceCache(): Promise<void> {
+    await this.workspaceCache?.setAside();
   }
 
   async clearWorkspaceCache(): Promise<void> {

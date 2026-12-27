@@ -39,6 +39,10 @@ struct policy {
   double curve_control_factor = 0.45;
   double parallel_sine_tolerance = 1e-3;
   std::size_t maximum_approaches = 4;
+  // Tokyo Building Safety Ordinance, article 2
+  double corner_cut_m = 2.0;
+  double corner_cut_road_width_m = 6.0;
+  double corner_cut_angle_rad = 120.0 * std::numbers::pi / 180.0;
 };
 
 constexpr policy rules{};
@@ -61,6 +65,19 @@ bool approach_key_less(const ApproachKey &a, const ApproachKey &b) {
          std::tie(b.node_id, b.segment_id, b.endpoint_role);
 }
 
+RoadLayoutTemplateId endpoint_template_id(const SavedRoadGraph &graph,
+                                            const RoadSegment &segment,
+                                            const ApproachKey &key) {
+  if (!segment.transition.has_value())
+    return segment.layout_template;
+  const RoadLayoutTransition *transition =
+      find_transition(graph, *segment.transition);
+  if (transition == nullptr)
+    return 0;
+  return key.endpoint_role == EndpointRole::kStart ? transition->from_template
+                                                   : transition->to_template;
+}
+
 struct endpoint_side_reaches {
   double left_m = 0.0;
   double right_m = 0.0;
@@ -69,22 +86,11 @@ struct endpoint_side_reaches {
 endpoint_side_reaches endpoint_reaches(const SavedRoadGraph &graph,
                                        const RoadSegment &segment,
                                        const ApproachKey &key) {
-  RoadLayoutTemplateId template_id = segment.layout_template;
-  if (segment.transition.has_value()) {
-    const RoadLayoutTransition *transition =
-        find_transition(graph, *segment.transition);
-    if (transition == nullptr)
-      return {};
-    template_id = key.endpoint_role == EndpointRole::kStart
-                      ? transition->from_template
-                      : transition->to_template;
-  }
-  const RoadLayoutTemplate *section = find_template(graph, template_id);
+  const RoadLayoutTemplate *section =
+      find_template(graph, endpoint_template_id(graph, segment, key));
   if (section == nullptr)
     return {};
-  double width = 0.0;
-  for (const RoadLayoutStrip &strip : section->strips)
-    width += strip.width_m;
+  const double width = internal::layout_width_m(*section);
   const double offset = section->alignment_offset_from_left_m;
   const endpoint_side_reaches along_segment{offset, width - offset};
   if (key.endpoint_role == EndpointRole::kStart)
@@ -100,6 +106,15 @@ double signed_endpoint_reach_toward(const SavedRoadGraph &graph,
       endpoint_reaches(graph, segment, from.key);
   return cross(from.tangent, toward.tangent) > 0.0 ? reaches.left_m
                                                    : -reaches.right_m;
+}
+
+bool takes_corner_cut(const SavedRoadGraph &graph, const RoadSegment &segment,
+                      const ApproachKey &key) {
+  const RoadLayoutTemplate *section =
+      find_template(graph, endpoint_template_id(graph, segment, key));
+  return section != nullptr && section->road_class == RoadClass::kLocal &&
+         internal::layout_width_m(*section) <
+             rules.corner_cut_road_width_m - distance_epsilon;
 }
 
 struct junction_corner_resolution {
@@ -163,7 +178,13 @@ Result<junction_corner_resolution> resolve_junction_corner(
     return Out::Fail(CommitFailureCategory::kNotImplemented,
                      "road junction corner angle is too small");
   }
-  double tangent_extension_m = resolved.corner.radius_m / half_angle_tangent;
+  const bool cut = angle < rules.corner_cut_angle_rad &&
+                   takes_corner_cut(graph, *first_segment, first.key) &&
+                   takes_corner_cut(graph, *second_segment, second.key);
+  const double half_angle_sine = std::sin(angle * 0.5);
+  double tangent_extension_m =
+      cut ? rules.corner_cut_m / (2.0 * half_angle_sine)
+          : resolved.corner.radius_m / half_angle_tangent;
   const double first_sharp_setback_m = std::max(0.0, first_sharp_m);
   const double second_sharp_setback_m = std::max(0.0, second_sharp_m);
   const double first_radius_room_m =
@@ -177,7 +198,10 @@ Result<junction_corner_resolution> resolve_junction_corner(
   }
   tangent_extension_m =
       std::min(tangent_extension_m, std::max(0.0, radius_room_m));
-  resolved.corner.radius_m = tangent_extension_m * half_angle_tangent;
+  resolved.corner.radius_m =
+      cut ? 0.0 : tangent_extension_m * half_angle_tangent;
+  resolved.corner.cut_m =
+      cut ? tangent_extension_m * 2.0 * half_angle_sine : 0.0;
   resolved.first_setback_m = first_sharp_setback_m + tangent_extension_m;
   resolved.second_setback_m = second_sharp_setback_m + tangent_extension_m;
   return Out::Ok(resolved);
@@ -247,19 +271,6 @@ Result<junction_corner_resolution> resolve_degree_two_corner(
   resolved.first_setback_m = full_section_setback;
   resolved.second_setback_m = full_section_setback;
   return Out::Ok(resolved);
-}
-
-RoadLayoutTemplateId endpoint_template_id(const SavedRoadGraph &graph,
-                                            const RoadSegment &segment,
-                                            const ApproachKey &key) {
-  if (!segment.transition.has_value())
-    return segment.layout_template;
-  const RoadLayoutTransition *transition =
-      find_transition(graph, *segment.transition);
-  if (transition == nullptr)
-    return 0;
-  return key.endpoint_role == EndpointRole::kStart ? transition->from_template
-                                                   : transition->to_template;
 }
 
 const ResolvedApproach *approach_of(const ResolvedConnection &connection,

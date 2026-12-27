@@ -124,6 +124,33 @@ using city::wire::Vec3d;
   return std::nullopt;
 }
 
+[[nodiscard]] std::optional<city::road::RoadClass> road_class_value(
+    const std::string& key) {
+  if (key == "local") return city::road::RoadClass::kLocal;
+  if (key == "collector") return city::road::RoadClass::kCollector;
+  if (key == "arterial") return city::road::RoadClass::kArterial;
+  return std::nullopt;
+}
+
+[[nodiscard]] const char* road_class_key(city::road::RoadClass value) {
+  switch (value) {
+    case city::road::RoadClass::kLocal: return "local";
+    case city::road::RoadClass::kCollector: return "collector";
+    case city::road::RoadClass::kArterial: return "arterial";
+    case city::road::RoadClass::kUnspecified: break;
+  }
+  return "";
+}
+
+[[nodiscard]] bool road_has_auto_marking(
+    const city::road::RoadLayoutTemplate& section, city::road::MarkingRole role) {
+  return std::any_of(section.boundaries.begin(), section.boundaries.end(),
+                     [role](const auto& boundary) {
+                       return boundary.marking.enabled &&
+                              boundary.marking.role == role;
+                     });
+}
+
 [[nodiscard]] std::optional<city::road::BoundaryRole> road_boundary_role(
     const std::string& key) {
   if (key == "outer_edge") return city::road::BoundaryRole::kOuterEdge;
@@ -2083,6 +2110,15 @@ public:
                                city::road::CommitFailureCategory::kInvalidInput);
     }
     section.alignment_offset_from_left_m = alignment_offset.as<double>();
+    const val class_key = input["roadClass"];
+    const auto road_class = class_key.isString()
+                                ? road_class_value(class_key.as<std::string>())
+                                : std::nullopt;
+    if (!road_class.has_value()) {
+      return road_result_value(false, "road layout class is missing or unknown",
+                               city::road::CommitFailureCategory::kInvalidInput);
+    }
+    section.road_class = *road_class;
     const val strips = input["strips"];
     const auto strip_count = strips["length"].as<unsigned>();
     for (unsigned index = 0; index < strip_count; ++index) {
@@ -2522,6 +2558,7 @@ public:
       val item = val::object();
       item.set("id", static_cast<double>(section.id));
       item.set("alignmentOffsetFromLeftM", section.alignment_offset_from_left_m);
+      item.set("roadClass", std::string(road_class_key(section.road_class)));
       double sidewalk_width = 0.0;
       double lane_width = 0.0;
       double median_width = 0.0;
@@ -2574,14 +2611,10 @@ public:
       }
       item.set("lanes", lanes);
       item.set("boundaries", boundaries);
-      item.set("hasCenterLine", std::any_of(section.boundaries.begin(), section.boundaries.end(), [](const auto& boundary) {
-        return boundary.marking.enabled &&
-               boundary.marking.role == city::road::MarkingRole::kCenterLine;
-      }));
-      item.set("hasOuterLines", std::any_of(section.boundaries.begin(), section.boundaries.end(), [](const auto& boundary) {
-        return boundary.marking.enabled &&
-               boundary.marking.role == city::road::MarkingRole::kCarriagewayEdge;
-      }));
+      item.set("hasCenterLine",
+               road_has_auto_marking(section, city::road::MarkingRole::kCenterLine));
+      item.set("hasOuterLines",
+               road_has_auto_marking(section, city::road::MarkingRole::kCarriagewayEdge));
       layout_templates.call<void>("push", item);
     }
     val editable_segments = val::array();
@@ -2859,25 +2892,50 @@ public:
         }
       }
     }
-    const bool center_line = input["hasCenterLine"].as<bool>();
-    const bool outer_lines = input["hasOuterLines"].as<bool>();
-    for (auto& boundary : section.boundaries) {
-      if (boundary.role == city::road::BoundaryRole::kLaneDivider) {
-        boundary.marking = center_line
-                               ? city::road::AutoMarkingPolicy{
-                                     true, city::road::MarkingRole::kCenterLine,
-                                     city::road::builtin_marking_styles::kCenterLine,
-                                     city::road::MarkingPlacement::kCenter}
-                               : city::road::AutoMarkingPolicy{};
+    const val class_key = input["roadClass"];
+    if (class_key.isString()) {
+      const auto road_class = road_class_value(class_key.as<std::string>());
+      if (!road_class.has_value()) {
+        return road_result_value(false, "road layout class is unknown",
+                                 city::road::CommitFailureCategory::kInvalidInput);
       }
-      if (boundary.role == city::road::BoundaryRole::kCurb) {
-        boundary.marking = outer_lines
-                               ? city::road::AutoMarkingPolicy{
-                                     true,
-                                     city::road::MarkingRole::kCarriagewayEdge,
-                                     city::road::builtin_marking_styles::kWhiteSolid,
-                                     city::road::MarkingPlacement::kInside}
-                               : city::road::AutoMarkingPolicy{};
+      section.road_class = *road_class;
+    }
+    // Only a changed switch repaints; a width edit leaves an edge that was
+    // drawn without a line as it is.
+    const bool center_line = input["hasCenterLine"].as<bool>();
+    if (center_line !=
+        road_has_auto_marking(section, city::road::MarkingRole::kCenterLine)) {
+      for (auto& boundary : section.boundaries) {
+        if (boundary.role != city::road::BoundaryRole::kLaneDivider) continue;
+        boundary.marking =
+            center_line ? city::road::AutoMarkingPolicy{
+                              true, city::road::MarkingRole::kCenterLine,
+                              city::road::builtin_marking_styles::kCenterLine,
+                              city::road::MarkingPlacement::kCenter}
+                        : city::road::AutoMarkingPolicy{};
+      }
+    }
+    const bool outer_lines = input["hasOuterLines"].as<bool>();
+    if (outer_lines !=
+        road_has_auto_marking(section, city::road::MarkingRole::kCarriagewayEdge)) {
+      const auto carriageway = [&section](std::size_t strip) {
+        return section.strips[strip].function ==
+               city::road::StripFunction::kCarriageway;
+      };
+      for (std::size_t index = 0; index < section.boundaries.size(); ++index) {
+        auto& boundary = section.boundaries[index];
+        const bool left = index > 0 && carriageway(index - 1);
+        const bool right = index < section.strips.size() && carriageway(index);
+        if (left == right ||
+            boundary.role == city::road::BoundaryRole::kMedianEdge)
+          continue;
+        boundary.marking =
+            outer_lines ? city::road::AutoMarkingPolicy{
+                              true, city::road::MarkingRole::kCarriagewayEdge,
+                              city::road::builtin_marking_styles::kWhiteSolid,
+                              city::road::MarkingPlacement::kInside}
+                        : city::road::AutoMarkingPolicy{};
       }
     }
     const auto result = state_->EditRoadLayoutTemplate(city::road::EditRoadLayoutTemplateRequest{std::move(section)});

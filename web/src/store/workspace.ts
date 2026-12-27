@@ -5,6 +5,7 @@ import type {
 import type { BundlePlacement } from "../model";
 
 export const WORKSPACE_CACHE_KEY = "wire.workspace.v1";
+export const WORKSPACE_SET_ASIDE_KEY = "wire.workspace.v1.unread-roads";
 const WORKSPACE_VERSION = 1;
 const CACHE_RECORD_MAGIC = "wire.workspace.bytes.v1\n";
 
@@ -187,6 +188,14 @@ export class WorkspaceCache {
     if (coreState.length === 0) return Promise.resolve();
     const record = encodeWorkspaceRecord(createWorkspaceDocument(coreState, snapshot, roadState));
     return this.enqueue(() => this.storage.set(WORKSPACE_CACHE_KEY, record));
+  }
+
+  /** Keeps the stored workspace out of reach of later saves. */
+  setAside(): Promise<void> {
+    return this.enqueue(async () => {
+      const record = await this.storage.get(WORKSPACE_CACHE_KEY);
+      if (record !== null) await this.storage.set(WORKSPACE_SET_ASIDE_KEY, record);
+    });
   }
 
   clear(): Promise<void> {

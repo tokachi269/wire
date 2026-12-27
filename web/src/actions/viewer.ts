@@ -21,6 +21,7 @@ import { DrawActions } from "./draw_actions";
 import { DrawSessionController, type DrawPick } from "./draw_session";
 import { SelectionActions } from "./selection_actions";
 import type { RoadSnapInfo } from "../road";
+import type { RoadSectionAdjustments, RoadSideKey } from "../road_templates";
 import { RoadActions } from "./road_actions";
 import { SettingsActions } from "./settings_actions";
 import { TemplateActions } from "./template_actions";
@@ -214,14 +215,12 @@ export class ViewerActions {
     this.road.selectRoadLayoutTemplate(templateId);
   }
 
-  updateSelectedRoadLayoutTemplate(input: {
-    sidewalkWidthM: number;
-    laneWidthM: number;
-    medianWidthM: number;
-    hasCenterLine: boolean;
-    hasOuterLines: boolean;
-  }): void {
+  updateSelectedRoadLayoutTemplate(input: RoadSectionAdjustments): void {
     this.road.updateSelectedRoadLayoutTemplate(input);
+  }
+
+  selectRoadSide(side: "left" | "right", key: RoadSideKey): void {
+    this.road.selectRoadSide(side, key);
   }
 
   previewRoadEditHandle(handleIndex: number, point: WorldPoint): void {

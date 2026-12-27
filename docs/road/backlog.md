@@ -19,16 +19,7 @@
 
 ## 端部構造
 
-L字溝・縁石・median edgeは、`BoundaryProfile`のcontourとして実装済みである。契約は`architecture.md`の「Boundary profile」に従う。edge datumはcontourのlateral 0に置き、L字溝の道路側垂直面をそこへ合わせる。残る3つの観点を示す。
-
-1. 断面の外端にprofileを置けない。 `boundaries.size() + 1 == strips.size()`のままなので、
-   境界は必ず2つのstripの間にある。歩道のない側のL字溝は宣言できず、
-   `architecture.md`の「歩道がない場合」の張り出しも表現できない。gapごとに1つ
-   (`strips.size() + 1`個)へ変えると外端も実境界になり、合成ID 1 / 999も消える。
-   `merge_boundary_policies`のindexとjunctionの外端判定が連動する。
-2. 接続が断面styleの完全一致を要求する。 `connection_geometry_from_gates`は
-   `surface_styles`が違うと`NotImplemented`。片側だけ溝がある、左右で溝が違う、
-   溝つき道路と縁石道路をつなぐ、はいずれもcornerで通らない。
+L字溝・縁石・median edgeは、`BoundaryProfile`のcontourとして実装済みである。契約は`architecture.md`の「Boundary profile」に従う。edge datumはcontourのlateral 0に置き、L字溝の道路側垂直面をそこへ合わせる。
 
 埋設部・基礎の下面を表すstructural envelope、面ごとの勾配の扱い、socket、蓋やgratingのinstanceは、まだ設計していない。下面が必要になった場合はcontourをもう1本追加する。閉曲線・hole・booleanへは範囲を広げない。
 

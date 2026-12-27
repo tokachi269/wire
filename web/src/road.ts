@@ -1,3 +1,9 @@
+import {
+  roadSectionParts,
+  roadSectionPartsLabel,
+  type RoadClass
+} from "./road_templates";
+
 export type RoadToolMode = "line" | "bezier";
 export type RoadToolPhase = "start" | "end";
 export type RoadOperation = "draw" | "edit" | "delete" | "add-lane";
@@ -158,6 +164,8 @@ export interface RoadCenterlineSegmentData {
 
 export interface RoadLayoutTemplateData {
   id: number;
+  alignmentOffsetFromLeftM: number;
+  roadClass: RoadClass;
   strips: Array<{
     id: number;
     function: "sidewalk" | "shoulder" | "carriageway" | "median";
@@ -241,6 +249,14 @@ export interface RoadToolState {
   previewRequest: RoadSegmentInput | null;
   previewIssue: string;
   lastError: string;
+}
+
+/** A section the catalogue can describe reads as its parts, wherever it came from. */
+export function roadSectionName(road: RoadToolState, id: number): string {
+  const template = road.scene.roadLayoutTemplates.find((item) => item.id === id);
+  const parts = template === undefined ? null : roadSectionParts(template);
+  if (parts !== null) return roadSectionPartsLabel(parts);
+  return road.roadLayoutTemplateLabels[id] ?? `Section ${id}`;
 }
 
 export function createRoadToolState(): RoadToolState {

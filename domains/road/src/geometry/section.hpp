@@ -7,6 +7,8 @@ namespace city::road::internal {
 // Compares the physical and semantic section definition while deliberately
 // ignoring the catalog identity. Template IDs select definitions; they do not
 // decide whether two connected endpoints carry the same section.
+[[nodiscard]] double layout_width_m(const RoadLayoutTemplate &section);
+
 [[nodiscard]] bool equivalent_section_definition(
     const RoadLayoutTemplate &a, const RoadLayoutTemplate &b);
 [[nodiscard]] Result<double> lane_template_lateral(

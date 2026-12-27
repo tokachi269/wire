@@ -1,6 +1,14 @@
 <script lang="ts">
   import type { ViewerActions } from "../actions/viewer";
   import { drawIssueText } from "../labels";
+  import { roadSectionName } from "../road";
+  import {
+    ROAD_SIDES,
+    roadSectionParts,
+    type RoadClass,
+    type RoadSectionAdjustments,
+    type RoadSideKey
+  } from "../road_templates";
   import type { ViewerSnapshot } from "../store/viewer";
 
   interface Props {
@@ -10,15 +18,16 @@
 
   let { actions, snapshot }: Props = $props();
 
-  // Sections this workspace registered carry the preset label. Anything else —
-  // a section a load brought in, or one Add Lane derived — is named by its ID.
-  const sectionLabel = (id: number): string =>
-    snapshot.road.roadLayoutTemplateLabels[id] ?? `Section ${id}`;
+  const sectionLabel = (id: number): string => roadSectionName(snapshot.road, id);
 
   const selectedTemplate = $derived(
     snapshot.road.scene.roadLayoutTemplates.find((template) => template.id === snapshot.road.selectedRoadLayoutTemplateId)
   );
   const selectedStrips = $derived(selectedTemplate?.strips ?? []);
+  // A section Add Lane derived is not made of parts, so it offers no side choice.
+  const selectedParts = $derived(
+    selectedTemplate === undefined ? null : roadSectionParts(selectedTemplate)
+  );
   const selectedLaneCorridor = $derived(
     snapshot.road.scene.corridors.find((corridor) =>
       corridor.segments.some((segment) => segment.segmentId === snapshot.road.selectedLaneSegmentId)
@@ -41,15 +50,10 @@
     return "";
   });
 
-  function updateTemplate(patch: Partial<{
-    sidewalkWidthM: number;
-    laneWidthM: number;
-    medianWidthM: number;
-    hasCenterLine: boolean;
-    hasOuterLines: boolean;
-  }>): void {
+  function updateTemplate(patch: Partial<RoadSectionAdjustments>): void {
     if (selectedTemplate === undefined) return;
     actions.updateSelectedRoadLayoutTemplate({
+      roadClass: selectedTemplate.roadClass,
       sidewalkWidthM: selectedTemplate.sidewalkWidthM,
       laneWidthM: selectedTemplate.laneWidthM,
       medianWidthM: selectedTemplate.medianWidthM,
@@ -87,10 +91,28 @@
         <span class={strip.function}>{strip.widthM.toFixed(1)}m</span>
       {/each}
     </div>
+    {#if selectedParts}
+      <div class="road-grid">
+        <label><span>Left side</span><select value={selectedParts.left}
+          onchange={(event) => actions.selectRoadSide("left", event.currentTarget.value as RoadSideKey)}>
+          {#each ROAD_SIDES as side}<option value={side.key}>{side.label}</option>{/each}
+        </select></label>
+        <label><span>Right side</span><select value={selectedParts.right}
+          onchange={(event) => actions.selectRoadSide("right", event.currentTarget.value as RoadSideKey)}>
+          {#each ROAD_SIDES as side}<option value={side.key}>{side.label}</option>{/each}
+        </select></label>
+      </div>
+    {/if}
+    <label><span>Road class</span><select value={selectedTemplate.roadClass}
+      onchange={(event) => updateTemplate({ roadClass: event.currentTarget.value as RoadClass })}>
+      <option value="local">Local</option>
+      <option value="collector">Collector</option>
+      <option value="arterial">Arterial</option>
+    </select></label>
     <label><span>Sidewalk width</span><input type="number" min="0.5" step="0.1"
       value={selectedTemplate.sidewalkWidthM}
       onchange={(event) => updateTemplate({ sidewalkWidthM: Number(event.currentTarget.value) })} /></label>
-    <label><span>Lane width</span><input type="number" min="2.5" step="0.1"
+    <label><span>Lane width</span><input type="number" min="1.5" step="0.1"
       value={selectedTemplate.laneWidthM}
       onchange={(event) => updateTemplate({ laneWidthM: Number(event.currentTarget.value) })} /></label>
     {#if selectedTemplate.medianWidthM > 0}

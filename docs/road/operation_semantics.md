@@ -35,8 +35,8 @@ Preflightはrequestの形式、ID存在、有限性、明白な値域と、plan�
 | EditSegmentShape | segment_id / shape | ID exists、全handle/knot finite | 接続後shapeのgenerate可否 |
 | MoveNode | node_id / position | ID exists、position finite | incident segment / connection再導出 |
 | DeleteSegment | segment_id | ID exists | 不要transition / marking / policy除去 |
-| AddRoadLayoutTemplate | layout_template | ID一意、strip/lane/boundary ID一意、参照整合、width正、finite、enum valid、known SurfaceStyleId、lane side markingはcarriageway stripのみ | trial section evaluation。IDはCoreが採番して返す |
-| EditRoadLayoutTemplate | layout_template | ID exists、strip/lane/boundary ID一意、参照整合、width正、finite、enum valid、known SurfaceStyleId、lane side markingはcarriageway stripのみ | 既存segment再評価。境界policyとlane side policyはこの操作だけが変える |
+| AddRoadLayoutTemplate | layout_template | ID一意、strip/lane/boundary ID一意、境界数がstrip数+1、道路の格が指定済み、参照整合、width正、finite、enum valid、known SurfaceStyleId、lane side markingはcarriageway stripのみ | trial section evaluation。IDはCoreが採番して返す |
+| EditRoadLayoutTemplate | layout_template | ID exists、strip/lane/boundary ID一意、境界数がstrip数+1、道路の格が指定済み、参照整合、width正、finite、enum valid、known SurfaceStyleId、lane side markingはcarriageway stripのみ | 既存segment再評価。境界policyとlane side policyはこの操作だけが変える |
 | AddLane | corridor/direction/side/変化開始・完成のSegmentPosition/lane width | corridorが存在、2位置がfiniteで同じcorridor内、開始と完成が別位置、幅が正 | Coreが2位置をcorridor累積距離へ解決し、開始から完成への向きで操作方向を決める。taperは1 segment内だけに作り、完成断面は操作方向のcorridor終端まで維持する |
 
 外部入力不正は`kValidation`、正しい入力だがP0-P2で対応しない構造は`kUnsupported`、正しい正本から派生表やresolved readモデルが欠ける場合は`kInternal`とする。
@@ -47,7 +47,7 @@ Preflightはrequestの形式、ID存在、有限性、明白な値域と、plan�
 
 Add Lane、DeleteSegment、marking操作はnode elevationを変更しない。
 
-新規`RoadState`は`layout_templates`が空である。道路製品として提供する断面の一覧と具体値はWebが所有し(`web/src/road_templates.ts`)、新規workspaceの作成時にだけ`AddRoadLayoutTemplate`で登録する。
+新規`RoadState`は`layout_templates`が空である。道路製品として提供する断面の一覧と具体値はWebが所有し(`web/src/road_templates.ts`)、新規workspaceの作成時と、左右の道端を選び替えて新しい組合せになったときに`AddRoadLayoutTemplate`で登録する。選び替えても、すでに引いた道路の断面は変わらない。
 
 Loadは保存済みの断面をそのまま使い、Web presetを再注入しない。テンプレートIDは互換性判定には使わず、接続可否はendpointの実断面で判定する。ADD LANEが作る変更後断面はCoreが作る。
 
@@ -136,7 +136,7 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
 - 異なるside断面の接続はcarriageway edge同士とroad outer同士を固定し、その間のface列を対応させる。片側だけにあるshoulderはcarriageway edgeで幅0へ退化させ、gutterの上面端をroad outerへ接続しない。各gateのgutter輪郭寸法は変更しない。
 - 交差点cornerとdegree 2の屈曲connectorは、gate接線を共有するBezier形状として派生する。segment側とconnector側で接線を再解釈しない。
 - MoveNodeではStraight intentを持つincident segmentだけを新node位置からlinear handleへ再導出する。Curve intentのcontrol handlesは維持する。nodeに接続しない遠方segmentは変更しない。
-- 自動停止線・ゼブラは実交差点だけに生成する。向きと高さはgate frameおよびSectionEvaluationの横断勾配から導出する。
+- 自動停止線・ゼブラは実交差点だけに、道路の格に従って生成する(`architecture.md`の「derive_markings」)。向きと高さはgate frameおよびSectionEvaluationの横断勾配から導出する。
 
 ## Simple path
 
@@ -196,7 +196,7 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
 - 自動線は`DerivedMarking`へ導出してからmesh化する。segment、junction、manualの所有元の境界はgateとmanual entity IDで決め、位置近接で再bindしない。
 - 保存するのはlocal値で、world meshだけを派生する。segment alignment編集時はlocal値を維持して再導出する。
 - 境界への線要求は`BoundaryProfile.marking`と、carriageway `RoadLayoutStrip`の`LaneSideMarkingPolicy`だけ。
-  lane side要求は要素順序で隣接する`BoundaryProfile`へ解決し、断面外端側の要求はunsupportedとする。
+  lane side要求は要素順序で隣接する`BoundaryProfile`へ解決し、断面外端側の要求は外端の境界へ解決する。
 - 同一境界への複数要求は、role / style / 幾何ruleが一致する場合だけ1本へ統合する。
   一致しない要求はunsupportedとし、暗黙の優先順位を持たない。
 - 車線増減では、境界IDが継続する線はContinue、出現する線はBegin、消滅する線はTerminateとする。

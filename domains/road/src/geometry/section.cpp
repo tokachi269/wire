@@ -140,6 +140,7 @@ Result<RoadLayoutTemplate> interpolate_section(const RoadLayoutTemplate &from,
       to.strips.size() >= from.strips.size() ? to : from;
   RoadLayoutTemplate out{};
   out.id = t < 1.0 ? from.id : to.id;
+  out.road_class = t < 1.0 ? from.road_class : to.road_class;
   out.alignment_offset_from_left_m =
       from.alignment_offset_from_left_m +
       (to.alignment_offset_from_left_m - from.alignment_offset_from_left_m) * t;
@@ -281,13 +282,6 @@ merge_boundary_policies(const RoadLayoutTemplate &section) {
   if (section.strips.empty()) {
     return Result<std::vector<AutoMarkingPolicy>>::Ok(std::move(merged));
   }
-  // The outermost sides have no adjacent boundary element to resolve to.
-  if (section.strips.front().side_marking.left.enabled ||
-      section.strips.back().side_marking.right.enabled) {
-    return Result<std::vector<AutoMarkingPolicy>>::Fail(
-        CommitFailureCategory::kNotImplemented,
-        "lane side marking has no adjacent boundary element");
-  }
   for (std::size_t index = 0; index < section.boundaries.size(); ++index) {
     const BoundaryProfile &boundary = section.boundaries[index];
     AutoMarkingPolicy resolved{};
@@ -305,9 +299,10 @@ merge_boundary_policies(const RoadLayoutTemplate &section) {
     };
     const bool compatible =
         accept(boundary.marking) &&
-        accept(section.strips[index].side_marking.right) &&
-        accept(index + 1 < section.strips.size()
-                   ? section.strips[index + 1].side_marking.left
+        accept(index > 0 ? section.strips[index - 1].side_marking.right
+                         : AutoMarkingPolicy{}) &&
+        accept(index < section.strips.size()
+                   ? section.strips[index].side_marking.left
                    : AutoMarkingPolicy{});
     if (!compatible) {
       return Result<std::vector<AutoMarkingPolicy>>::Fail(
@@ -373,47 +368,46 @@ derive_boundaries(const RoadLayoutTemplate &section,
   double lateral = datum;
   double height = 0.0;
   double carriageway_floor = std::numeric_limits<double>::infinity();
-  SectionBoundarySample left_end{1, BoundaryRole::kOuterEdge, lateral, height, {}};
-  if (section.strips.front().function == StripFunction::kCarriageway)
-    left_end.carriageway_side = 1.0;
-  samples.push_back(left_end);
-  fixed.push_back(false);
-  for (std::size_t index = 0; index < section.strips.size(); ++index) {
-    const RoadLayoutStrip &strip = section.strips[index];
+  const auto is_carriageway = [](const RoadLayoutStrip *strip) {
+    return strip != nullptr && strip->function == StripFunction::kCarriageway;
+  };
+  const auto surface_direction = [](const RoadLayoutStrip *strip) {
+    return strip == nullptr ? Vec2d{} : Vec2d{1.0, strip->cross_slope};
+  };
+  for (std::size_t index = 0; index < section.boundaries.size(); ++index) {
+    const RoadLayoutStrip *left_strip =
+        index == 0 ? nullptr : &section.strips[index - 1];
+    const RoadLayoutStrip *right_strip =
+        index < section.strips.size() ? &section.strips[index] : nullptr;
     const double strip_start_height = height;
-    datum += strip.width_m;
-    if (index >= section.boundaries.size()) {
-      height += strip.cross_slope * std::max(0.0, datum - lateral);
-      lateral = datum;
-      if (strip.function == StripFunction::kCarriageway) {
-        carriageway_floor =
-            std::min(carriageway_floor, std::min(strip_start_height, height));
-      }
-      continue;
-    }
+    if (left_strip != nullptr)
+      datum += left_strip->width_m;
     const BoundaryProfile &boundary = section.boundaries[index];
     const AutoMarkingPolicy policy =
         index < policies.size() ? policies[index] : boundary.marking;
-    const RoadLayoutStrip &right_strip = section.strips[index + 1];
     const auto with_adjacency = [&](SectionBoundarySample sample) {
-      sample.left_strip_id = strip.id;
-      sample.right_strip_id = right_strip.id;
-      sample.left_strip_width_m = strip.width_m;
-      sample.right_strip_width_m = right_strip.width_m;
+      if (left_strip != nullptr) {
+        sample.left_strip_id = left_strip->id;
+        sample.left_strip_width_m = left_strip->width_m;
+      }
+      if (right_strip != nullptr) {
+        sample.right_strip_id = right_strip->id;
+        sample.right_strip_width_m = right_strip->width_m;
+      }
       return sample;
     };
     // The cross slope runs as far as the strip's surface reaches, not as far as
     // its declared width.
     const double first_lateral = datum + boundary.contour.front().lateral_m;
-    height += strip.cross_slope * std::max(0.0, first_lateral - lateral);
+    if (left_strip != nullptr)
+      height += left_strip->cross_slope * std::max(0.0, first_lateral - lateral);
     lateral = first_lateral;
-    if (strip.function == StripFunction::kCarriageway) {
+    if (is_carriageway(left_strip)) {
       carriageway_floor =
           std::min(carriageway_floor, std::min(strip_start_height, height));
     }
-    const bool carriageway_on_left = strip.function == StripFunction::kCarriageway;
-    const bool carriageway_on_right =
-        right_strip.function == StripFunction::kCarriageway;
+    const bool carriageway_on_left = is_carriageway(left_strip);
+    const bool carriageway_on_right = is_carriageway(right_strip);
     const double carriageway_side =
         carriageway_on_left == carriageway_on_right
             ? 0.0
@@ -435,19 +429,14 @@ derive_boundaries(const RoadLayoutTemplate &section,
                                    height,
                                    point == marked ? policy : AutoMarkingPolicy{}};
       sample.hard_edge = sharper_than_smooth(
-          point == 0 ? Vec2d{1.0, strip.cross_slope} : step(point - 1, point),
-          point == last ? Vec2d{1.0, right_strip.cross_slope}
+          point == 0 ? surface_direction(left_strip) : step(point - 1, point),
+          point == last ? surface_direction(right_strip)
                         : step(point, point + 1));
       if (point == marked) sample.carriageway_side = carriageway_side;
       samples.push_back(with_adjacency(sample));
       fixed.push_back(structural_profile(boundary));
     }
   }
-  SectionBoundarySample right_end{999, BoundaryRole::kOuterEdge, lateral, height, {}};
-  if (section.strips.back().function == StripFunction::kCarriageway)
-    right_end.carriageway_side = -1.0;
-  samples.push_back(right_end);
-  fixed.push_back(false);
   settle_surface_order(samples, fixed);
   for (SectionBoundarySample &sample : samples) {
     sample.marking_lateral_m = sample.lateral_m;
@@ -481,13 +470,11 @@ derive_boundaries(const RoadLayoutTemplate &section,
 std::vector<RenderStyleRef>
 derive_surface_styles(const RoadLayoutTemplate &section) {
   std::vector<RenderStyleRef> styles{};
-  for (std::size_t index = 0; index < section.strips.size(); ++index) {
-    const RoadLayoutStrip &strip = section.strips[index];
-    styles.push_back(RenderStyleFromSurface(strip.style_id));
-    if (index >= section.boundaries.size())
-      continue;
+  for (std::size_t index = 0; index < section.boundaries.size(); ++index) {
     for (const SurfaceStyleId &style : section.boundaries[index].segment_styles)
       styles.push_back(RenderStyleFromSurface(style));
+    if (index < section.strips.size())
+      styles.push_back(RenderStyleFromSurface(section.strips[index].style_id));
   }
   return styles;
 }
@@ -496,17 +483,25 @@ derive_surface_styles(const RoadLayoutTemplate &section) {
 
 double marking_width_m(MarkingStyleId style_id) {
   if (style_id == builtin_marking_styles::kCenterLine)
-    return 0.12;
+    return 0.20;
   if (style_id == builtin_marking_styles::kStopLine)
     return 0.16;
   if (style_id == builtin_marking_styles::kCrosswalk)
     return 0.35;
-  return 0.10;
+  return 0.15;
+}
+
+double layout_width_m(const RoadLayoutTemplate &section) {
+  double width = 0.0;
+  for (const RoadLayoutStrip &strip : section.strips)
+    width += strip.width_m;
+  return width;
 }
 
 bool equivalent_section_definition(const RoadLayoutTemplate &a,
                                    const RoadLayoutTemplate &b) {
-  return a.alignment_offset_from_left_m == b.alignment_offset_from_left_m &&
+  return a.road_class == b.road_class &&
+         a.alignment_offset_from_left_m == b.alignment_offset_from_left_m &&
          a.strips.size() == b.strips.size() &&
          a.lane_bands.size() == b.lane_bands.size() &&
          a.boundaries.size() == b.boundaries.size() &&
@@ -656,19 +651,19 @@ lane_position(const RoadLayoutTemplate &section, const LaneBand &lane,
     if (left == nullptr || boundary.lateral_m > left->lateral_m)
       left = &boundary;
   }
-  if (left == nullptr && strip == section.strips.begin() &&
-      !evaluation.boundaries.empty()) {
-    left = &evaluation.boundaries.front();
-  }
   if (left == nullptr) {
     return Result<LaneSectionPosition>::Fail(
         CommitFailureCategory::kInternalError, "lane strip left boundary is missing");
   }
-  const double offset =
-      (lane.lateral_start_m + lane.lateral_end_m) * 0.5;
-  return Result<LaneSectionPosition>::Ok(
-      LaneSectionPosition{left->lateral_m + offset,
-                          left->height_m + strip->cross_slope * offset});
+  // Counted from the road's outer end: the samples beside the strip sit where a
+  // gutter stops, not where the lane's width starts.
+  double lateral = evaluation.boundaries.front().lateral_m +
+                   (lane.lateral_start_m + lane.lateral_end_m) * 0.5;
+  for (auto before = section.strips.begin(); before != strip; ++before)
+    lateral += before->width_m;
+  return Result<LaneSectionPosition>::Ok(LaneSectionPosition{
+      lateral,
+      left->height_m + strip->cross_slope * (lateral - left->lateral_m)});
 }
 
 } // namespace city::road::internal

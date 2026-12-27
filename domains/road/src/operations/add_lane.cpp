@@ -79,8 +79,6 @@ struct OrderedLaneEndpoint {
 struct OrderedBoundaryEndpoint {
   BoundaryEndpointKey key{};
   BoundaryRole role = BoundaryRole::kCurb;
-  StripFunction left_function = StripFunction::kCarriageway;
-  StripFunction right_function = StripFunction::kCarriageway;
   double lateral_order = 0.0;
 };
 
@@ -91,12 +89,8 @@ struct OrderedBoundaryEndpoint {
   const double endpoint_sign = role == EndpointRole::kStart ? 1.0 : -1.0;
   for (std::size_t index = 0; index < section.boundaries.size(); ++index) {
     const BoundaryProfile& boundary = section.boundaries[index];
-    const StripFunction first = section.strips[index].function;
-    const StripFunction second = section.strips[index + 1].function;
     result.push_back({BoundaryEndpointKey{segment_id, boundary.boundary_id, role},
                       boundary.role,
-                      endpoint_sign > 0.0 ? first : second,
-                      endpoint_sign > 0.0 ? second : first,
                       static_cast<double>(index) * endpoint_sign});
   }
   std::sort(result.begin(), result.end(),
@@ -308,12 +302,12 @@ struct LaneSectionIds {
     extended.strips.insert(
         extended.strips.begin() + selected.value.strip_index + 1, strip);
     extended.boundaries.insert(
-        extended.boundaries.begin() + selected.value.strip_index, divider);
+        extended.boundaries.begin() + selected.value.strip_index + 1, divider);
   } else {
     extended.strips.insert(
         extended.strips.begin() + selected.value.strip_index, strip);
     extended.boundaries.insert(
-        extended.boundaries.begin() + selected.value.strip_index, divider);
+        extended.boundaries.begin() + selected.value.strip_index + 1, divider);
     extended.alignment_offset_from_left_m += lane_width_m;
   }
   extended.lane_bands.push_back(
@@ -491,23 +485,11 @@ Result<LaneId> RoadState::AddLane(AddLaneRequest request) {
     return Result<LaneId>::Fail(selected.failure_category, selected.error);
   }
   const std::size_t lane_strip_index = selected.value.strip_index;
-  const std::optional<std::size_t> anchor_index =
-      local_side == RoadSide::kRight
-          ? (lane_strip_index > 0
-                 ? std::optional<std::size_t>{lane_strip_index - 1}
-                 : std::nullopt)
-          : (lane_strip_index < source->boundaries.size()
-                 ? std::optional<std::size_t>{lane_strip_index}
-                 : std::nullopt);
-  const TransitionAnchor anchor =
-      anchor_index.has_value()
-          ? TransitionAnchor::kBoundary
-          : (local_side == RoadSide::kRight ? TransitionAnchor::kLeftEdge
-                                             : TransitionAnchor::kRightEdge);
+  const TransitionAnchor anchor = TransitionAnchor::kBoundary;
   const BoundaryId anchor_boundary_id =
-      anchor_index.has_value()
-          ? source->boundaries[*anchor_index].boundary_id
-          : 0;
+      source->boundaries[local_side == RoadSide::kRight ? lane_strip_index
+                                                        : lane_strip_index + 1]
+          .boundary_id;
 
   std::uint64_t next_local_id = next_section_member_id(graph_);
   const LaneSectionIds lane_ids{next_local_id++, next_local_id++,
@@ -715,22 +697,11 @@ Result<LaneId> RoadState::AddLane(AddLaneRequest request) {
                                     lane_selection.error);
       }
       const std::size_t strip_index = lane_selection.value.strip_index;
-      const std::optional<std::size_t> fixed_index =
-          side == RoadSide::kRight
-              ? (strip_index > 0
-                     ? std::optional<std::size_t>{strip_index - 1}
-                     : std::nullopt)
-              : (strip_index < base->boundaries.size()
-                     ? std::optional<std::size_t>{strip_index}
-                     : std::nullopt);
-      const TransitionAnchor segment_anchor =
-          fixed_index.has_value()
-              ? TransitionAnchor::kBoundary
-              : (side == RoadSide::kRight ? TransitionAnchor::kLeftEdge
-                                          : TransitionAnchor::kRightEdge);
+      const TransitionAnchor segment_anchor = TransitionAnchor::kBoundary;
       const BoundaryId fixed_boundary =
-          fixed_index.has_value() ? base->boundaries[*fixed_index].boundary_id
-                                  : 0;
+          base->boundaries[side == RoadSide::kRight ? strip_index
+                                                    : strip_index + 1]
+              .boundary_id;
       const RoadLayoutTransitionId transition_id = next_id++;
       plan.add_transitions.push_back(RoadLayoutTransition{
           transition_id, from_id.value, to_id.value,

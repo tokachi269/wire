@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { roadSectionName } from "../road";
   import type { ViewerActions } from "../actions/viewer";
   import type { ViewerSnapshot } from "../store/viewer";
 
@@ -44,7 +45,7 @@
       {#if road}
         <span>length {road.lengthM.toFixed(2)} m</span>
         <span>segments {road.segments.length}</span>
-        <span>section {snapshot.road.roadLayoutTemplateLabels[road.roadLayoutTemplateId] ?? road.roadLayoutTemplateId}</span>
+        <span>section {roadSectionName(snapshot.road, road.roadLayoutTemplateId)}</span>
       {/if}
     {:else if snapshot.selection.kind === "roadSegment"}
       {@const segment = snapshot.road.scene.editableSegments.find((item) => String(item.id) === snapshot.selection?.id)}

@@ -14,7 +14,14 @@ const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
   a.length === b.length && a.every((value, index) => value === b[index]);
 import { WireBridge, type SceneData } from "../src/bridge/wire";
 import type { RoadSectionInput } from "../src/road_templates";
-import { ROAD_TEMPLATE_PRESETS, seedRoadSections } from "../src/road_templates";
+import {
+  composeRoadSection,
+  ROAD_SIDES,
+  ROAD_TEMPLATE_PRESETS,
+  roadSectionParts,
+  seedRoadSections,
+  type RoadCarriagewayKey
+} from "../src/road_templates";
 import { CommitFailureCategory, type BundlePlacement, type ModelAssemblyBootstrapInput, type ModelTransformInput } from "../src/model";
 import {
   buildDefaultModelBootstrap,
@@ -3140,6 +3147,63 @@ describe("road wasm smoke", () => {
     }
   });
 
+  it("builds every pair of road sides and reads the parts back", () => {
+    const road = createEmptyRoadState();
+    try {
+      const carriageways: RoadCarriagewayKey[] = [
+        "local-street", "two-lane", "three-lane", "median-two-lane", "four-lane", "six-lane"
+      ];
+      const parts = carriageways.flatMap((carriageway) =>
+        ROAD_SIDES.flatMap((left) =>
+          ROAD_SIDES.map((right) => ({ carriageway, left: left.key, right: right.key }))
+        )
+      );
+      for (const choice of parts) {
+        const added = road.addRoadLayoutTemplate(composeRoadSection(choice));
+        expect(added.ok, `${JSON.stringify(choice)}: ${added.error}`).toBe(true);
+      }
+      expect(road.scene().roadLayoutTemplates.map((template) => roadSectionParts(template)))
+        .toEqual(parts);
+    } finally {
+      road.delete();
+    }
+  });
+
+  it("repaints edge lines only when the switch changes", () => {
+    const road = createEmptyRoadState();
+    try {
+      const added = road.addRoadLayoutTemplate(composeRoadSection({
+        carriageway: "local-street", left: "gutter", right: "none"
+      }));
+      expect(added.ok, added.error).toBe(true);
+      const id = added.roadLayoutTemplateId!;
+      expect(road.addSegment({
+        roadLayoutTemplateId: id, kind: "line",
+        startX: 0, startY: 0, endX: 40, endY: 0,
+        handleAX: 10, handleAY: 0, handleBX: 30, handleBY: 0,
+        startNodeId: 0, startSegmentId: 0, startSegmentDistanceM: 0,
+        extensionCorridorId: 0, connectToFirstNode: false
+      }).ok).toBe(true);
+      const lines = () => road.scene().markingMeshes.length;
+      const edit = (roadClass: string, laneWidthM: number, hasOuterLines: boolean) =>
+        road.updateRoadLayoutTemplate({
+          id, roadClass, laneWidthM, sidewalkWidthM: 0, medianWidthM: 0,
+          alignmentOffsetFromLeftM: laneWidthM, hasCenterLine: false, hasOuterLines
+        });
+      expect(lines()).toBe(1);
+      expect(edit("collector", 2.5, true).ok).toBe(true);
+      expect(lines()).toBe(1);
+      expect(road.scene().roadLayoutTemplates[0].roadClass).toBe("collector");
+      expect(edit("collector", 2.5, false).ok).toBe(true);
+      expect(lines()).toBe(0);
+      expect(edit("collector", 2.5, true).ok).toBe(true);
+      expect(lines()).toBe(2);
+      expect(edit("motorway", 2.5, true).ok).toBe(false);
+    } finally {
+      road.delete();
+    }
+  });
+
   it("registers shouldered opposing four and six lane road presets", () => {
     const road = createRoadState();
     try {
@@ -3389,7 +3453,7 @@ describe("road wasm smoke", () => {
       }),
       expect.objectContaining({
         segmentId: added.segmentId,
-        laneId: 1010,
+        laneId: 1100,
         direction: 0,
         startRoadLayoutTemplateId: 1,
         endRoadLayoutTemplateId: 1

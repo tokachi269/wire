@@ -8,7 +8,14 @@ import {
   type RoadToolState
 } from "../road";
 import { CommitFailureCategory } from "../model";
-import { seedRoadSections } from "../road_templates";
+import {
+  composeRoadSection,
+  roadCarriagewayCornerRadiusM,
+  roadSectionParts,
+  seedRoadSections,
+  type RoadSectionAdjustments,
+  type RoadSideKey
+} from "../road_templates";
 import type { DrawActionResult, WorldPoint } from "../store/viewer";
 import { ViewerActionContext } from "./context";
 
@@ -151,16 +158,80 @@ export class RoadActions {
     }));
   }
 
-  updateSelectedRoadLayoutTemplate(input: {
-    sidewalkWidthM: number;
-    laneWidthM: number;
-    medianWidthM: number;
-    hasCenterLine: boolean;
-    hasOuterLines: boolean;
-  }): void {
+  updateSelectedRoadLayoutTemplate(input: RoadSectionAdjustments): void {
     const road = this.ctx.readSnapshot().road;
-    this.finish(this.ctx.bridge.roadUpdateRoadLayoutTemplate({ id: road.selectedRoadLayoutTemplateId, ...input }),
-                "road update section template");
+    const template = road.scene.roadLayoutTemplates.find(
+      (item) => item.id === road.selectedRoadLayoutTemplateId
+    );
+    if (template === undefined) return;
+    // The alignment keeps its share of the width, so a centred road stays centred.
+    const strips = template.strips;
+    const width = (of: (strip: (typeof strips)[number]) => number): number =>
+      strips.reduce((sum, strip) => sum + of(strip), 0);
+    const nextWidthM = width((strip) =>
+      strip.function === "sidewalk"
+        ? input.sidewalkWidthM
+        : strip.function === "carriageway"
+          ? input.laneWidthM
+          : strip.function === "median"
+            ? input.medianWidthM
+            : strip.widthM
+    );
+    this.finish(
+      this.ctx.bridge.roadUpdateRoadLayoutTemplate({
+        id: template.id,
+        ...input,
+        alignmentOffsetFromLeftM:
+          (template.alignmentOffsetFromLeftM * nextWidthM) / width((strip) => strip.widthM)
+      }),
+      "road update section template"
+    );
+  }
+
+  // Roads already drawn keep the section they were drawn with: the choice makes
+  // another section, or picks the one that already has these parts.
+  selectRoadSide(side: "left" | "right", key: RoadSideKey): void {
+    const road = this.ctx.readSnapshot().road;
+    const templates = road.scene.roadLayoutTemplates;
+    const selected = templates.find((item) => item.id === road.selectedRoadLayoutTemplateId);
+    const current = selected === undefined ? null : roadSectionParts(selected);
+    if (selected === undefined || current === null || current[side] === key) return;
+    const parts = { ...current, [side]: key };
+    const section = composeRoadSection(parts, selected);
+    const widths = (strips: ReadonlyArray<{ id: number; widthM: number }>): string =>
+      strips.map((strip) => `${strip.id}:${strip.widthM.toFixed(6)}`).join();
+    const existing = templates.find((item) => {
+      const itemParts = roadSectionParts(item);
+      return itemParts !== null &&
+        itemParts.carriageway === parts.carriageway &&
+        itemParts.left === parts.left &&
+        itemParts.right === parts.right &&
+        item.roadClass === selected.roadClass &&
+        item.hasCenterLine === selected.hasCenterLine &&
+        item.hasOuterLines === section.boundaries.some(
+          (boundary) => boundary.marking?.role === "carriageway_edge"
+        ) &&
+        widths(item.strips) === widths(section.strips);
+    });
+    if (existing !== undefined) {
+      this.selectRoadLayoutTemplate(existing.id);
+      return;
+    }
+    const added = this.ctx.bridge.roadAddRoadLayoutTemplate(section);
+    this.finish(added, "road add section template");
+    const id = added.roadLayoutTemplateId;
+    if (!added.ok || id === undefined) return;
+    this.ctx.store.update((snapshot) => ({
+      ...snapshot,
+      road: {
+        ...snapshot.road,
+        roadJunctionCornerRadiusDefaults: {
+          ...snapshot.road.roadJunctionCornerRadiusDefaults,
+          [id]: roadCarriagewayCornerRadiusM(parts.carriageway)
+        }
+      }
+    }));
+    this.selectRoadLayoutTemplate(id);
   }
 
   setConnectToFirstNode(value: boolean): void {

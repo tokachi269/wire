@@ -31,6 +31,11 @@ using city::road::RoadState;
 // back into the roadway. Neither declared width grows to hold it.
 [[nodiscard]] RoadLayoutTemplate GutteredLayout(RoadLayoutTemplateId id);
 
+// A local street with no walkway: two lanes sharing `width_m`, no centre line,
+// and an L-shaped gutter inside each outer end.
+[[nodiscard]] RoadLayoutTemplate LocalStreetLayout(RoadLayoutTemplateId id,
+                                                   double width_m = 4.0);
+
 // Puts the alignment on the middle of the layout's own total width. The layouts
 // above use it because they are symmetric; a test that wants the alignment
 // somewhere else sets `alignment_offset_from_left_m` itself.
@@ -45,6 +50,11 @@ using city::road::RoadState;
 [[nodiscard]] city::road::BoundaryProfile PaintedLineBoundary(
     city::road::BoundaryId id, city::road::BoundaryRole role,
     city::road::AutoMarkingPolicy marking);
+
+// Adds the two outer ends (IDs 1 and 999, no structure, no line) around the
+// boundaries that sit between strips.
+[[nodiscard]] std::vector<city::road::BoundaryProfile> WithPlainEnds(
+    std::vector<city::road::BoundaryProfile> between_strips);
 
 // Registers one layout and reports the ID Core assigned, or 0 on failure.
 [[nodiscard]] RoadLayoutTemplateId AddLayout(RoadState& state,

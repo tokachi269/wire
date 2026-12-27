@@ -313,10 +313,20 @@ struct BoundaryProfile {
   std::vector<SurfaceStyleId> segment_styles{};
   AutoMarkingPolicy marking{};
 };
+enum class RoadClass {
+  kUnspecified,
+  kLocal,
+  kCollector,
+  kArterial,
+};
 struct RoadLayoutTemplate {
   RoadLayoutTemplateId id = 0;
+  // Never inferred from width or lane count: a 4 m alley and a 4 m ramp differ.
+  RoadClass road_class = RoadClass::kUnspecified;
   std::vector<RoadLayoutStrip> strips{};
   std::vector<LaneBand> lane_bands{};
+  // One per gap between strips, the two outer ends included, so there is always
+  // one more boundary than strips.
   std::vector<BoundaryProfile> boundaries{};
   // Measured from the layout's left outer end, looking along the segment. NaN
   // so a layout that never set it is rejected rather than silently centred.

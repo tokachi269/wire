@@ -127,10 +127,9 @@ export class WorkspaceActions {
     const cached = await this.ctx.readWorkspaceCache();
     if (cached !== null) {
       const result = this.ctx.bridge.loadStateBytes(cached.coreState);
-      const roadResult = result.ok && cached.roadState !== undefined
-        ? this.ctx.bridge.roadLoadState(cached.roadState)
-        : { ok: true, error: "" };
-      if (result.ok && roadResult.ok) {
+      if (result.ok) {
+        const roadError = this.loadRoads(cached.roadState);
+        if (roadError !== "") await this.ctx.setAsideWorkspaceCache();
         this.ctx.refreshCatalogs();
         this.restoreWorkspacePreferences(cached.viewer);
         this.ctx.store.update((current) => ({
@@ -139,18 +138,29 @@ export class WorkspaceActions {
           layout: this.ctx.bridge.layoutSettings(),
           visual: this.ctx.bridge.visualSettings(),
           variation: this.ctx.bridge.variationSettings(),
-          error: ""
+          error: roadError
         }));
         this.ctx.refreshScene();
         this.refreshRoadScene();
       } else {
         this.ctx.pausePersistence();
-        this.ctx.store.setError(`Workspace restore failed: ${result.ok ? roadResult.error : result.error}`);
+        this.ctx.store.setError(`Workspace restore failed: ${result.error}`);
         return;
       }
     }
     this.ctx.resumePersistence();
     this.startWorkspacePersistence();
+  }
+
+  // Roads carry no save compatibility, so roads this build cannot read must not
+  // hold back the wires saved beside them.
+  private loadRoads(roadState: string | undefined): string {
+    if (roadState === undefined) return "";
+    const loaded = this.ctx.bridge.roadLoadState(roadState);
+    if (loaded.ok) return "";
+    const emptied = this.ctx.loadFactoryRoadState();
+    return `Saved roads could not be opened, everything else was: ${loaded.error}` +
+      (emptied.ok ? "" : ` / ${emptied.error}`);
   }
 
   exportWorkspaceRecord(): Uint8Array {
@@ -188,13 +198,7 @@ export class WorkspaceActions {
       this.ctx.store.setError(`Workspace import failed: ${result.error}`);
       return;
     }
-    if (document.roadState !== undefined) {
-      const roadResult = this.ctx.bridge.roadLoadState(document.roadState);
-      if (!roadResult.ok) {
-        this.ctx.store.setError(`Workspace import failed: ${roadResult.error}`);
-        return;
-      }
-    }
+    const roadError = this.loadRoads(document.roadState);
     this.ctx.refreshCatalogs();
     this.restoreWorkspacePreferences(document.viewer);
     this.ctx.store.update((current) => ({
@@ -203,7 +207,7 @@ export class WorkspaceActions {
       layout: this.ctx.bridge.layoutSettings(),
       visual: this.ctx.bridge.visualSettings(),
       variation: this.ctx.bridge.variationSettings(),
-      error: ""
+      error: roadError
     }));
     this.ctx.refreshScene();
     this.refreshRoadScene();

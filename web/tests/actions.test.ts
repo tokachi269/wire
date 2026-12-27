@@ -5,6 +5,7 @@ import type { SceneData, WireBridge } from "../src/bridge/wire";
 import { CommitFailureCategory, type OperationResult } from "../src/model";
 import {
   createRoadToolState,
+  roadSectionName,
   withRoadCurveEnd,
   type RoadSegmentInput
 } from "../src/road";
@@ -25,6 +26,7 @@ import {
   decodeWorkspaceRecord,
   WorkspaceCache,
   WORKSPACE_CACHE_KEY,
+  WORKSPACE_SET_ASIDE_KEY,
   type WorkspaceRecord
 } from "../src/store/workspace";
 import { missingBackboneEntryCells } from "./backbone_semantics_contract";
@@ -203,6 +205,49 @@ describe("workspace cache", () => {
     expect(current(secondStore).autoSaveWorkspace).toBe(false);
     secondActions.dispose();
     vi.useRealTimers();
+  });
+
+  it("restores the wires when only the saved roads cannot be read", async () => {
+    const values = new Map<string, Uint8Array>();
+    const cache = new WorkspaceCache({
+      get: async (key: string) => values.get(key) ?? null,
+      set: async (key: string, value: Uint8Array) => { values.set(key, value); },
+      remove: async (key: string) => { values.delete(key); }
+    });
+    const store = new ViewerStore();
+    await cache.write(new TextEncoder().encode("my-wires"), current(store), "old-roads");
+    let coreState = "factory-core";
+    let roadState = "factory-road";
+    const actions = new ViewerActions(
+      actionBridge({
+        saveStateText: () => coreState,
+        loadStateText: (text: string) => {
+          coreState = text;
+          return { ok: true, error: "" };
+        },
+        roadSaveState: () => roadState,
+        roadLoadState: (text: string) => {
+          if (text === "old-roads") return { ok: false, error: "missing key" };
+          roadState = text;
+          return { ok: true, error: "" };
+        }
+      }),
+      store,
+      cache
+    );
+
+    actions.initialize();
+    await actions.restoreWorkspace();
+    expect(coreState).toBe("my-wires");
+    expect(roadState).toBe("factory-road");
+    expect(current(store).error).toContain("missing key");
+
+    await actions.flushWorkspaceCache();
+    expect(coreText(await cache.read())).toBe("my-wires");
+    // The next save replaces the roads it could not read, so the original stays.
+    const kept = decodeWorkspaceRecord(values.get(WORKSPACE_SET_ASIDE_KEY)!);
+    expect(kept?.roadState).toBe("old-roads");
+    actions.dispose();
   });
 
   it("preserves a workspace that the current core cannot restore", async () => {
@@ -2158,7 +2203,7 @@ describe("viewport tool routing", () => {
       roadLayoutTemplates: [{
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
-        hasCenterLine: true, hasOuterLines: true,
+        hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
         lanes: [{ id: 1010, direction: 1 as const }],
         boundaries: [
           { id: 100, role: 1 },
@@ -2216,7 +2261,7 @@ describe("viewport tool routing", () => {
       roadLayoutTemplates: [{
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
-        hasCenterLine: true, hasOuterLines: true,
+        hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
         lanes: [{ id: 1010, direction: 1 as const }], boundaries: []
       }]
     };
@@ -2261,7 +2306,7 @@ describe("viewport tool routing", () => {
       roadLayoutTemplates: [{
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
-        hasCenterLine: true, hasOuterLines: true,
+        hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
         lanes: [{ id: 1010, direction: 1 as const }], boundaries: []
       }]
     };
@@ -2300,7 +2345,7 @@ describe("viewport tool routing", () => {
         roadLayoutTemplates: [{
           id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
           laneWidthM: 3, medianWidthM: 0, laneCount: 2,
-          hasCenterLine: true, hasOuterLines: true,
+          hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
           lanes: [{ id: 1010, direction: 0 as const }], boundaries: []
         }]
       };
@@ -2366,7 +2411,7 @@ describe("viewport tool routing", () => {
       roadLayoutTemplates: [{
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
-        hasCenterLine: true, hasOuterLines: true,
+        hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
         lanes: [{ id: 1010, direction: 0 as const }], boundaries: []
       }]
     };
@@ -2399,7 +2444,7 @@ describe("viewport tool routing", () => {
       roadLayoutTemplates: [{
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
-        hasCenterLine: true, hasOuterLines: true,
+        hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
         lanes: [{ id: 1010, direction: 0 as const }],
         boundaries: [
           { id: 100, role: 1 },
@@ -2447,7 +2492,7 @@ describe("viewport tool routing", () => {
       roadLayoutTemplates: [{
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
-        hasCenterLine: true, hasOuterLines: true,
+        hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
         lanes: [{ id: 1010, direction: 0 as const }],
         boundaries: []
       }]
@@ -2490,7 +2535,7 @@ describe("viewport tool routing", () => {
       roadLayoutTemplates: [{
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
-        hasCenterLine: true, hasOuterLines: true,
+        hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
         lanes: [{ id: 1010, direction: 0 as const }],
         boundaries: []
       }]
@@ -2531,7 +2576,7 @@ describe("viewport tool routing", () => {
       roadLayoutTemplates: [{
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
-        hasCenterLine: true, hasOuterLines: true,
+        hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
         lanes: [{ id: 1010, direction: 0 as const }],
         boundaries: [{ id: 200, role: 2 }]
       }]
@@ -2707,6 +2752,66 @@ describe("road section catalogue", () => {
     actions.selectRoadLayoutTemplate(72);
     expect(current(store).road.selectedRoadLayoutTemplateId).toBe(72);
     expect(current(store).road.junctionCornerRadiusM).toBe(4);
+  });
+
+  it("makes a section for a side choice once and leaves the original alone", () => {
+    const registered: RoadSectionInput[] = [];
+    const roleIndex = ["outer_edge", "curb", "lane_divider", "median_edge"];
+    const updated = vi.fn((_input: Record<string, unknown>) => ({ ok: true, error: "" }));
+    const bridge: WireBridge = actionBridge({
+      roadUpdateRoadLayoutTemplate: updated,
+      roadAddRoadLayoutTemplate: (section: RoadSectionInput) => {
+        registered.push(section);
+        return { ok: true, error: "", roadLayoutTemplateId: 70 + registered.length };
+      },
+      roadScene: () => ({
+        ...actionBridge().roadScene(),
+        roadLayoutTemplates: registered.map((section, index) => ({
+          id: 71 + index,
+          alignmentOffsetFromLeftM: section.alignmentOffsetFromLeftM,
+          roadClass: section.roadClass,
+          strips: section.strips,
+          sidewalkWidthM: section.strips.find((s) => s.function === "sidewalk")?.widthM ?? 0,
+          laneWidthM: section.laneBands[0].lateralEndM,
+          medianWidthM: 0,
+          laneCount: section.laneBands.length,
+          hasCenterLine: section.boundaries.some((b) => b.marking?.role === "center_line"),
+          hasOuterLines: section.boundaries.some((b) => b.marking?.role === "carriageway_edge"),
+          lanes: section.laneBands,
+          boundaries: section.boundaries.map((b) => ({ id: b.id, role: roleIndex.indexOf(b.role) }))
+        }))
+      })
+    });
+    const store = new ViewerStore();
+    const actions = new ViewerActions(bridge, store);
+    expect(actions.initialize()).toBe(true);
+    const street = 71 + ROAD_TEMPLATE_PRESETS.findIndex((preset) => preset.key === "local-street");
+    actions.selectRoadLayoutTemplate(street);
+
+    actions.selectRoadSide("right", "none");
+    const added = current(store).road.selectedRoadLayoutTemplateId;
+    expect(added).toBe(70 + ROAD_TEMPLATE_PRESETS.length + 1);
+    const section = registered.at(-1)!;
+    expect(section.roadClass).toBe("local");
+    expect(section.boundaries.map((boundary) => boundary.role))
+      .toEqual(["curb", "lane_divider", "outer_edge"]);
+    expect(section.boundaries.at(-1)!.marking).toBeUndefined();
+    expect(section.alignmentOffsetFromLeftM).toBeCloseTo(2.0, 9);
+    expect(roadSectionName(current(store).road, added)).toBe("JP local street / gutter | none");
+
+    actions.selectRoadSide("right", "gutter");
+    expect(current(store).road.selectedRoadLayoutTemplateId).toBe(street);
+    actions.selectRoadSide("right", "none");
+    expect(current(store).road.selectedRoadLayoutTemplateId).toBe(added);
+    expect(registered).toHaveLength(ROAD_TEMPLATE_PRESETS.length + 1);
+
+    actions.updateSelectedRoadLayoutTemplate({
+      roadClass: "collector", sidewalkWidthM: 0, laneWidthM: 2.5, medianWidthM: 0,
+      hasCenterLine: false, hasOuterLines: true
+    });
+    expect(updated).toHaveBeenCalledWith(expect.objectContaining({
+      id: added, roadClass: "collector", alignmentOffsetFromLeftM: 2.5
+    }));
   });
 
   it("leaves the workspace unset when a section is rejected part way", () => {

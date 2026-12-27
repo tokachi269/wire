@@ -66,8 +66,14 @@ using internal::subtract;
 
 
 [[nodiscard]] Result<bool> validate_layout_template(const RoadLayoutTemplate& section) {
-  if (section.strips.empty() || section.boundaries.size() + 1 != section.strips.size()) {
+  if (section.strips.empty() || section.boundaries.size() != section.strips.size() + 1) {
     return Result<bool>::Fail(CommitFailureCategory::kInvalidInput, "section template chain is incomplete");
+  }
+  if (section.road_class != RoadClass::kLocal &&
+      section.road_class != RoadClass::kCollector &&
+      section.road_class != RoadClass::kArterial) {
+    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                              "section template road class is not specified");
   }
   std::unordered_set<RoadLayoutStripId> ids{};
   for (const RoadLayoutStrip& strip : section.strips) {
@@ -132,11 +138,14 @@ using internal::subtract;
     }
     // A profile reaching past the strip beside it would fold the section back on
     // itself.
+    const double room_in = index == 0 ? 0.0 : section.strips[index - 1].width_m;
+    const double room_out =
+        index == section.strips.size() ? 0.0 : section.strips[index].width_m;
     const double reach_in = -boundary.contour.front().lateral_m;
     const double reach_out = boundary.contour.back().lateral_m;
     if (reach_in < -distance_epsilon || reach_out < -distance_epsilon ||
-        reach_in > section.strips[index].width_m + distance_epsilon ||
-        reach_out > section.strips[index + 1].width_m + distance_epsilon) {
+        reach_in > room_in + distance_epsilon ||
+        reach_out > room_out + distance_epsilon) {
       return Result<bool>::Fail(
           CommitFailureCategory::kInvalidInput,
           "section template boundary profile does not fit its neighbouring strips");

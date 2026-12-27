@@ -755,7 +755,7 @@ export class WireBridge {
     return this.roadState.addRoadLayoutTemplate(input);
   }
 
-  roadUpdateRoadLayoutTemplate(input: Record<string, number | boolean>): OperationResult {
+  roadUpdateRoadLayoutTemplate(input: Record<string, number | boolean | string>): OperationResult {
     return this.roadState.updateRoadLayoutTemplate(input);
   }
 

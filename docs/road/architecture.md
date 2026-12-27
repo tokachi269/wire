@@ -90,7 +90,7 @@ XY上で道路が交差しても、それだけではjunctionを作らない。�
 | 値 | 場所 | 分類 | Coreに残す理由 |
 |---|---|---|---|
 | `builtin_surface_styles` / `builtin_marking_styles` | `common_types.hpp` | 意味語彙 | archiveが保存するのはstyle IDであり、これが路面と線の同一性そのもの。表示上のmaterialはWebが`road_material_key`で解決する |
-| 白線幅 0.12 / 0.16 / 0.35 / 0.10 m (`marking_width_m`) | `generation/markings.cpp` | 保留 | style IDから物理幅を導いている。archiveに幅がないため、移すとスキーマ変更が必要。下記「保留」参照 |
+| 白線幅 外側線・車線境界線 0.15 / 中央線 0.20 / 停止線 0.16 / 横断歩道 0.35 m (`marking_width_m`) | `generation/markings.cpp` | 保留 | style IDから物理幅を導いている。archiveに幅がないため、移すとスキーマ変更が必要。下記「保留」参照 |
 | 停止線・横断歩道の寸法 | `generation/markings.cpp` | 保留 | 同上 |
 | `distance_epsilon` 1e-9、`kDegenerateStripWidthM` 0.05 | `geometry/geometry.hpp` / `generation/markings.cpp` | アルゴリズム定数 | 数値安定性と退化判定。workspaceごとに変える意味がない |
 | `kCurveSamples` 24、`kConnectionCurveSamples` 8、`kJunctionCurveSamples` 6 | `geometry/alignment.hpp` / `geometry/junction.cpp` | アルゴリズム定数 | 派生幾何を決めるため、変更するとlocalityテストのbit一致契約が壊れる。表示品質設定ではない |
@@ -127,7 +127,9 @@ G1なspan境界は同じ接線を持つ。明示的な非G1境界は前後接線
 
 角度を持つStraight segment同士の丸みは`RoadSegment.shape`へ混入しない。degree 2の屈曲nodeでは、各segmentをgate distanceまで直線として使い、その間のcorner curveを`ResolvedConnection.connection_geometry`として導出する。
 
-corner生成は隣接segmentの制御点を書き換えない。
+corner生成は隣接segmentの制御点を書き換えない。曲線の制御長は、両gateの接線に合う円弧の長さを下限とする。これより短いとgate際だけが急に曲がり、内側の歩道が折り返す。
+
+corner両側の断面は、道路を引いた向きではなく、nodeから見た左右で対応させる。始点どうし、終点どうしが出会うcornerでは左右を入れ替える。車道の両端は境界IDが違っても必ず互いに対応し、外側線を続ける。
 
 一回で確定したPathは、複数spanを内部に持つ一つのRoadSegmentへ正規化する。確定済みsegmentをcorridor終端から延長した場合は、既存segmentを書き換えず、新しいRoadSegmentをcorridor末尾へ追加する。自動curve previewだけが既存corridor終端の解析接線を新spanの開始handleへ反映する。
 
@@ -215,11 +217,34 @@ Junction幾何はテンプレートIDや表示styleで断面を分類しない�
 
 carriagewayとshoulderは同じAsphalt surface regionとしてcurb innerまで一度だけemitし、carriageway edgeは、shoulderを示す意味上のmarkingとして保持する。surfaceの分割には使わない。
 
+#### 隅切り
+
+生活道路どうしの角は、丸めずに直線で切る。対象は、両方の道路幅が6 m未満で、2本に挟まれた敷地側の角度が120度未満の角とする。
+
+- 道路の外端どうしの交点から、底辺2 mの二等辺三角形を道路側に空ける。切り口の両端までの長さが、その角のsetbackになる
+- 側溝、車道端、外側線は、切り口から同じ距離だけ内側を平行に折れる
+- segmentが短くて収まらない場合は、収まる長さまで切り口を小さくする
+
+交差点の路面の外周は、各道路の口で車線の境界の点を通す。道路は中央が高いので、口を直線で結ぶと隙間が空く。
+
+対象外の角とdegree 2の曲がりは、これまで通り`corner_radius_m`で丸める。`corner_radius_m`は縁石の丸みだけを指し、隅切りの寸法を兼ねない。
+
 ### derive_markings
 
 線は所有元segmentと境界IDで識別する。断面遷移では同じ境界IDが続く限り線を継続し、現れた位置で開始、消えた位置で終了する。隣接車線が退化している区間には線を出さない。配列indexや位置近接で別境界へつなぎ替えない。
 
 CenterLineとLaneSeparatorは交差点内でdefault gate終了とし、`JunctionMarkingOverride`が明示したsource / targetだけが接続線を作る。CarriagewayEdgeは隣接sideのrole/styleが一致する場合、解決済みjunction perimeter curveへ自動接続する。
+
+交差点の停止線と横断歩道は、approachの格から決める。
+
+| 交差点 | 停止線 | 横断歩道 |
+|---|---|---|
+| 生活道路だけのT字 | 突き当たる道 | なし |
+| 生活道路だけの十字 | 幅の狭い道。同じ幅ならなし | なし |
+| 生活道路と、補助または幹線が2方向以下 | 生活道路 | なし |
+| 補助または幹線が3方向以上 | すべての方向 | 補助と幹線の方向 |
+
+T字で突き当たる道は、最もまっすぐ向かい合う2方向を除いた残りとする。向かい合う2方向の折れが45度を超えるY字では決めず、停止線を出さない。`AutoMarkingOverride`の抑制は、この結果にかける。
 
 片側だけに存在する線はgate終了とし、明示`BoundaryContinuation`と同じendpoint pairへ自動線を重複生成しない。最も近い線や角度差最小の線を自動選択しない。
 
@@ -426,7 +451,15 @@ curb幅や段差の代わりには使わない。車道外側線はcarriageway�
 
 欠落フィールドやバージョンフィールドを含むarchiveは現行スキーマではないため拒否する。保存互換を保証する段階になった時点でversioningとmigrationを改めて導入する。corridor長、累積distance、connection幾何、evaluated elevation、3D frameは派生なので保存しない。
 
+## Road class
+
+`RoadLayoutTemplate.road_class`は道路の格で、`Local`(生活道路)、`Collector`(補助道路)、`Arterial`(幹線道路)の3つを持つ。幅や車線数から推測しない。未指定は拒否する。遷移中は、endpointの断面が持つ格を使う。
+
+格を読むのは、交差点の停止線と横断歩道(`derive_markings`)、生活道路の隅切り(`resolve_connections`)だけとする。
+
 ## Boundary profile
+
+境界は断面の隙間ごとに1つ置く。左右の外端も隙間に数え、`boundaries.size() == strips.size() + 1`とする。外端の境界は、内側にだけstripを持つ。
 
 `BoundaryProfile`は`ProfilePoint`(lateral, height)の順序付きcontourと、点間の面ごとの`SurfaceStyleId`を持つ。contourは断面と同じ向き(左→右)で単調非減少、`segment_styles.size() + 1 == contour.size()`。
 
@@ -434,7 +467,7 @@ curb幅や段差の代わりには使わない。車道外側線はcarriageway�
 
 layout widthを持つのはstripだけで、境界は0を消費する。 contourは両隣のstripの内側へ食い込む。歩道2.0mにL字溝の上面0.2mを置いても歩道幅は2.0mのままで、見える歩行面が1.8mになる。L字溝の寸法を変えてもlayout width、alignment offset、車線位置は動かない。
 
-contourのlateral 0がedge datumであり、端部構造ではそこへ道路側の垂直面を置く。高さはdatum相対で、contour先頭点が直前stripの走行高さを引き継ぐ。stripのcross slopeは自分の面が実際に届く範囲へかかるので、profileとの間に段差も隙間も生じない。profile自体は路面勾配で回転しない。
+stripに挟まれた境界では、contourのlateral 0がedge datumであり、端部構造ではそこへ道路側の垂直面を置く。外端の境界ではlateral 0が道路の外端であり、contourはそこから内側へだけ伸びる。高さはdatum相対で、contour先頭点が直前stripの走行高さを引き継ぐ。stripのcross slopeは自分の面が実際に届く範囲へかかるので、profileとの間に段差も隙間も生じない。profile自体は路面勾配で回転しない。
 
 左右の向きは断面座標のままで、Coreは反転しない。左右で違う端部構造を置くこともでき、どちらも同じ型で表す。埋設部・基礎の下面、法線・UV、蓋やgratingのinstanceは対象外。
 
@@ -450,11 +483,11 @@ gate上の断面外端が偶然どこにあっても、それがalignmentの定�
 
 遷移中は幅と同じ距離位置でoffsetも評価する。遷移のanchorは、その上で「どの境界を固定するか」を明示指定する既存の仕組みとして残る。
 
-alignment originはedge datumではない。alignment originはRoadSegmentのpathが断面のどこを通るか、edge datumは将来の端部構造における道路側垂直面を指す。実装があるのはalignment originだけで、edge datumと端部構造profileは未実装である。
+alignment originはedge datumではない。alignment originはRoadSegmentのpathが断面のどこを通るか、edge datumは端部構造における道路側垂直面を指す。
 
 ## Edge datum と envelope
 
-L字溝のように幅と立体断面を持つ端部構造をいつか置くために、「道路幅がどこまでを意味するか」と「meshがどこまで張り出すか」を先に決める。この契約は未実装である。 現行実装との衝突は`backlog.md`の「端部構造」に一覧がある。
+L字溝のように幅と立体断面を持つ端部構造について、「道路幅がどこまでを意味するか」と「meshがどこまで張り出すか」を決める。
 
 ### edge datum
 
@@ -476,17 +509,17 @@ L字溝のように幅と立体断面を持つ端部構造をいつか置くた�
 | visible envelope | 上面・縁石など目に見えるmeshの最外端 | 電柱・標識など地上物の離隔 |
 | structural envelope | 地中の基礎や下部張り出しを含む構造上の最外端 | 建物壁・敷地境界・埋設物との離隔 |
 
-三者は一致しなくてよい。歩道がある場合は普通layout envelopeが最も外側になり、歩道がない場合はvisible envelopeがlayout envelopeの外へ出る。
+三者は一致しなくてよい。structural envelopeは、地中の基礎の分だけlayout envelopeの外へ出ることがある。
 
 ### 歩道がない場合
 
-歩道がなくてもedge datumを内側へ自動移動させない。
+側溝の上面の外側を道路の外端とする。4 mの道路は、側溝の外側から外側までが4 mである。塀や門はその外に建つ。
 
-- 道路のlayout上の幅はedge datumまで
-- 上面はlayout幅の外へ張り出してよい
-- 張り出した範囲はvisible envelopeに含める
+- 上面、溝、路側はすべて道路幅の内側に置き、外へ張り出さない
+- layout envelopeとvisible envelopeは一致する
+- 垂直面は外端から上面の幅だけ内側にある。その位置はcontourが決め、Coreは動かさない
 
-幅制限のために外へ出せない場合、mesh生成時に内側へ寄せたり車道幅を縮めたりしない。上位が「より小さい端部構造を使う」「道路幅を変える」「端部構造を使わない」「要求をunsupportedとして拒否する」のいずれかを明示的に選ぶ。敷地制限の自動解決は行わない。
+端部構造が隣のstripに収まらない場合は拒否する。側溝を小さくする、道路幅を変えるといった選択は上位が行う。
 
 ### 交差点と接続部
 
@@ -514,7 +547,7 @@ segment、corner、junctionでedge datumの意味を変えない。segment上の
 | 案 | 却下理由 |
 |---|---|
 | 端部構造を道路幅の外へ単純加算する | 歩道 2.0mに上面 0.2mを足すと 2.2mになる。設定幅と実際の幅が一致しなくなる |
-| 歩道なしのときだけdatumを内側へ移す | datumの意味が断面構成で変わる。歩道の有無で車道幅が動く |
+| 歩道なしのとき上面を道路幅の外へ張り出させる | 4 mと指定した道路が、側溝の外側から測ると4.2 mになる。道路の幅は側溝の外側から測る |
 | meshのbboxを道路端として使う | 派生結果から意味を逆算することになる。基礎や張り出しを足すたびに「道路端」が動く |
 | 交差点でdatumを局所補正する | segmentとjunctionで幅の意味が食い違う。接続部だけずれる |
 | width / height一組でL字溝を斜面として近似する | 溝底・垂直面・上面を区別できない。hard edgeも蓋の受け部も表現できない |

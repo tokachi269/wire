@@ -97,16 +97,18 @@ namespace internal {
   if (distance_along_span_m >= total) return 1.0;
   double low = 0.0;
   double high = 1.0;
+  double parameter = distance_along_span_m / total;
   for (int iteration = 0; iteration < 40; ++iteration) {
-    const double middle = (low + high) * 0.5;
-    if (span_length_between(span, 0.0, middle) <
-        distance_along_span_m) {
-      low = middle;
-    } else {
-      high = middle;
-    }
+    const double miss_m =
+        span_length_between(span, 0.0, parameter) - distance_along_span_m;
+    if (std::abs(miss_m) <= 1e-12 * total) break;
+    (miss_m < 0.0 ? low : high) = parameter;
+    const double speed = span_speed(span, parameter);
+    const double step = speed > 0.0 ? parameter - miss_m / speed : low;
+    // Newton leaves the bracket where a handle of no length stops the curve.
+    parameter = step > low && step < high ? step : (low + high) * 0.5;
   }
-  return (low + high) * 0.5;
+  return parameter;
 }
 
 [[nodiscard]] std::pair<BezierSpan, BezierSpan> split_span(const BezierSpan& span, double t) {

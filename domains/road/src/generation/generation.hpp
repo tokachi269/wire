@@ -36,6 +36,14 @@ resolve_connections(const SavedRoadGraph &graph,
                     const std::vector<NodeIncidence> &incidence,
                     const std::vector<DerivedSegment> &segments);
 
+[[nodiscard]] Result<bool>
+resolve_approach_marks(const SavedRoadGraph &graph,
+                       const std::vector<DerivedSegment> &segments,
+                       std::vector<ResolvedConnection> &connections);
+
+// How far the crosswalk painted at an approach reaches either side of its centre.
+inline constexpr double crosswalk_half_length_m = 1.4;
+
 [[nodiscard]] Result<bool> resolve_connection_geometry(std::vector<ResolvedConnection> &connections,
                                                        const std::vector<DerivedSegment> &segments);
 

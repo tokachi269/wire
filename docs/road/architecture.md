@@ -186,6 +186,7 @@ authoritative graph
 | `derive_node_incidence` | graph nodes / segments | node別のincident endpoint | `resolve_connections` |
 | `derive_segment_shapes` | node位置 + `SegmentShape` | `CanonicalAlignment`、長さ | `derive_segment_sections`、`resolve_connections`、viewer |
 | `resolve_connections` | incidence、alignment、policy override、approach override | `ResolvedConnection`(種別・approach順・auto値・resolved値・gate) | `derive_segment_sections`、`resolve_connection_geometry`、inspection |
+| `resolve_approach_marks` | 道路の格、gate | `ResolvedApproach`の停止線と横断歩道の位置 | `derive_segment_sections`、`derive_markings` |
 | `derive_segment_sections` | alignment、テンプレート、transition、gate distance | semantic / surface distance、`SectionEvaluation` | `resolve_connection_geometry`、`derive_markings`、`emit_geometry` |
 | `derive_topology_paths` | lane connection、境界continuation | junction内のlane / 境界経路 | `derive_segment_lane_paths`、`derive_markings` |
 | `derive_segment_lane_paths` | section評価、topology経路 | segment内のlane経路 | scene payload、`derive_markings` |
@@ -244,7 +245,11 @@ CenterLineとLaneSeparatorは交差点内でdefault gate終了とし、`Junction
 | 生活道路と、補助または幹線が2方向以下 | 生活道路 | なし |
 | 補助または幹線が3方向以上 | すべての方向 | 補助と幹線の方向 |
 
-T字で突き当たる道は、最もまっすぐ向かい合う2方向を除いた残りとする。向かい合う2方向の折れが45度を超えるY字では決めず、停止線を出さない。`AutoMarkingOverride`の抑制は、この結果にかける。
+T字で突き当たる道は、最もまっすぐ向かい合う2方向を除いた残りとする。向かい合う2方向の折れが45度を超えるY字と、まっすぐさの差が5度未満で突き当たる道を選べない分かれ道では決めず、停止線を出さない。`AutoMarkingOverride`の抑制は、この結果にかける。
+
+停止線は横断歩道から2 m手前に置く。中央線か中央分離帯がある道では、交差点へ向かう車線にだけ引く。中央線と車線境界線は停止線で終わる。明示した接続でその先へ続く線は、gateまで引く。
+
+停止線と横断歩道の位置は`resolve_approach_marks`がgateの直後に決め、`ResolvedApproach`が持つ。形は区間の断面から作るので、曲がった道や坂でも路面に沿う。両端の交差点が近い道では、区間を半分ずつ分ける。横断歩道が収まらなければ省き、停止線も収まらなければ省く。
 
 片側だけに存在する線はgate終了とし、明示`BoundaryContinuation`と同じendpoint pairへ自動線を重複生成しない。最も近い線や角度差最小の線を自動選択しない。
 

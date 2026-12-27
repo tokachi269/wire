@@ -249,6 +249,7 @@ Result<bool> derive_segment_sections(const SavedRoadGraph &graph,
 
     double surface_start = 0.0;
     double surface_end = derived.length_m;
+    std::vector<double> mark_distances{};
     for (const ResolvedConnection &connection : connections) {
       for (const ResolvedApproach &approach : connection.approaches) {
         if (approach.key.segment_id != derived.id)
@@ -257,6 +258,14 @@ Result<bool> derive_segment_sections(const SavedRoadGraph &graph,
           surface_start = std::max(surface_start, approach.gate_segment_distance_m);
         } else {
           surface_end = std::min(surface_end, approach.gate_segment_distance_m);
+        }
+        if (approach.stop_line_distance_m.has_value())
+          mark_distances.push_back(*approach.stop_line_distance_m);
+        if (approach.crosswalk_distance_m.has_value()) {
+          mark_distances.push_back(*approach.crosswalk_distance_m -
+                                   crosswalk_half_length_m);
+          mark_distances.push_back(*approach.crosswalk_distance_m +
+                                   crosswalk_half_length_m);
         }
       }
     }
@@ -284,6 +293,9 @@ Result<bool> derive_segment_sections(const SavedRoadGraph &graph,
       derived.surface_segment_distances_m.push_back(
           surface_start + surface_length * static_cast<double>(i) / intervals);
     }
+    derived.surface_segment_distances_m.insert(
+        derived.surface_segment_distances_m.end(), mark_distances.begin(),
+        mark_distances.end());
     sort_unique_distances(derived.surface_segment_distances_m);
 
     std::vector<double> distances = derived.semantic_segment_distances_m;

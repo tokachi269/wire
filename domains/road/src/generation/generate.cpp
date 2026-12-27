@@ -23,6 +23,12 @@ Result<DerivedRoad> generate_road(const SavedRoadGraph &graph) {
     return Result<DerivedRoad>::Fail(connections.failure_category, connections.error);
   }
 
+  const Result<bool> marks =
+      resolve_approach_marks(graph, segments.value, connections.value);
+  if (!marks.ok) {
+    return Result<DerivedRoad>::Fail(marks.failure_category, marks.error);
+  }
+
   const Result<bool> sections =
       derive_segment_sections(graph, segments.value, connections.value);
   if (!sections.ok) {

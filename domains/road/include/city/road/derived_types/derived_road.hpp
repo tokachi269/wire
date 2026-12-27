@@ -174,6 +174,9 @@ struct ResolvedApproach {
   double auto_lateral_shift_m = 0.0;
   double resolved_lateral_shift_m = 0.0;
   double gate_segment_distance_m = 0.0;
+  // Along the segment, at the centre of the paint.
+  std::optional<double> stop_line_distance_m{};
+  std::optional<double> crosswalk_distance_m{};
   ConnectionGate gate{};
 };
 

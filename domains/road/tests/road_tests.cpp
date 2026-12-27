@@ -2086,16 +2086,13 @@ bool P1_segment_snap_splits_straight_road_for_t_junction(std::string& failure) {
       });
   ROAD_TEST_EXPECT(stop_line != state.derived().markings.end(),
                    "T junction has no stop line");
-  ROAD_TEST_EXPECT(stop_line->points.size() >= 3,
-                   "stop line does not sample the carriageway cross slope");
-  const double stop_end_height =
-      std::max(stop_line->points.front().z, stop_line->points.back().z);
+  const Vec3d& stop_from = stop_line->points.front();
+  const Vec3d& stop_to = stop_line->points.back();
   ROAD_TEST_EXPECT(
-      std::any_of(stop_line->points.begin() + 1, stop_line->points.end() - 1,
-                  [stop_end_height](const Vec3d& point) {
-                    return point.z > stop_end_height + 1e-6;
-                  }),
-      "stop line passes through the crowned road surface");
+      std::abs(std::abs(stop_to.z - stop_from.z) -
+               0.02 * std::hypot(stop_to.x - stop_from.x,
+                                 stop_to.y - stop_from.y)) <= 1e-6,
+      "stop line does not lie on the lane's cross slope");
   const auto zebra_areas = road_test_view::marking_areas(state.derived());
   for (const auto& mesh : state.derived().marking_meshes) {
     if (mesh.style ==
@@ -7607,6 +7604,8 @@ bool road_class_decides_junction_stop_lines_and_crosswalks(std::string& failure)
       {"street T", {{west, street}, {east, street}, {north, street, true}}},
       {"street Y",
        {{{-34.64, -20.0}, street}, {{34.64, -20.0}, street}, {north, street}}},
+      {"street fork",
+       {{west, street}, {{37.59, 13.68}, street}, {{37.59, -13.68}, street}}},
       {"equal street cross",
        {{west, street}, {north, street}, {east, street}, {south, street}}},
       {"narrow street across a wide one",
@@ -7663,6 +7662,59 @@ bool road_class_decides_junction_stop_lines_and_crosswalks(std::string& failure)
       ROAD_TEST_EXPECT(has(MarkingRole::kCrosswalk) == scenario.arms[index].crosswalk,
                        std::string(scenario.name) + ": wrong crosswalk on arm " +
                            std::to_string(index));
+    }
+  }
+  return true;
+}
+
+bool stop_lines_stand_back_from_the_crosswalk(std::string& failure) {
+  for (const bool away : {false, true}) {
+    for (const double length : {40.0, 14.0}) {
+      RoadState state{};
+      const auto layout =
+          road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
+      const auto base = state.AddSegment(city::road::AddSegmentRequest{
+          MakePath({MakeLine({-40.0, 0.0}, {0.0, 0.0})}), layout});
+      ROAD_TEST_EXPECT(base.ok, base.error);
+      const RoadNodeId center = state.graph().segments.front().node_b;
+      for (const Vec2d end : {Vec2d{40.0, 0.0}, Vec2d{0.0, length}}) {
+        const auto arm = state.AddSegmentConnectedTo(
+            city::road::AddSegmentConnectedToRequest{
+                MakePath({away ? MakeLine({0.0, 0.0}, end)
+                               : MakeLine(end, {0.0, 0.0})}),
+                layout, center,
+                away ? EndpointRole::kStart : EndpointRole::kEnd});
+        ROAD_TEST_EXPECT(arm.ok, arm.error);
+      }
+      double crossing_end = 0.0;
+      double stop = 0.0;
+      double center_line_start = 1e9;
+      for (const auto& marking : state.derived().markings) {
+        const auto& points =
+            marking.polygon.empty() ? marking.points : marking.polygon;
+        if (!std::all_of(points.begin(), points.end(), [](const Vec3d& point) {
+              return point.y > 3.0;
+            }))
+          continue;
+        for (const Vec3d& point : points) {
+          if (marking.role == MarkingRole::kCrosswalk)
+            crossing_end = std::max(crossing_end, point.y);
+          if (marking.role == MarkingRole::kCenterLine)
+            center_line_start = std::min(center_line_start, point.y);
+          if (marking.role == MarkingRole::kStopLine) {
+            stop = point.y;
+            // Traffic keeps left, so it comes south on the east side.
+            ROAD_TEST_EXPECT(point.x >= -1e-6,
+                             "the stop line reaches into the leaving lane");
+          }
+        }
+      }
+      ROAD_TEST_EXPECT(crossing_end > 0.0 && stop > crossing_end + 0.3,
+                       "the stop line is not behind the crosswalk: stop " +
+                           std::to_string(stop) + ", crosswalk ends " +
+                           std::to_string(crossing_end));
+      ROAD_TEST_EXPECT(std::abs(center_line_start - stop) <= 1e-6,
+                       "the centre line does not end at the stop line");
     }
   }
   return true;
@@ -8011,6 +8063,7 @@ int main(int argc, char** argv) {
       {"an_outer_end_gutter_stays_inside_the_road_width", an_outer_end_gutter_stays_inside_the_road_width},
       {"a_road_class_is_required_and_saved", a_road_class_is_required_and_saved},
       {"road_class_decides_junction_stop_lines_and_crosswalks", road_class_decides_junction_stop_lines_and_crosswalks},
+      {"stop_lines_stand_back_from_the_crosswalk", stop_lines_stand_back_from_the_crosswalk},
       {"narrow_local_streets_cut_their_corners", narrow_local_streets_cut_their_corners},
       {"a_junction_surface_meets_the_crown_of_each_road", a_junction_surface_meets_the_crown_of_each_road},
       {"unlike_layouts_join_at_a_corner", unlike_layouts_join_at_a_corner},

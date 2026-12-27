@@ -29,12 +29,14 @@ using internal::tangent_at;
 
 constexpr double kMarkingElevationM = 0.025;
 constexpr double kStopLineCenterM = 0.35;
+constexpr double kStopLineBeforeCrosswalkM = 2.0;
+constexpr double kLeastStopLineBeforeCrosswalkM = 0.3;
 constexpr double kCrosswalkCenterM = 2.0;
-constexpr double kCrosswalkHalfLengthM = 1.4;
 constexpr double kCrosswalkStripeHalfWidthM = 0.175;
 constexpr double kCrosswalkStripeStepM = 0.7;
 constexpr std::size_t kSignalledApproaches = 3;
 constexpr double kThroughRoadBendRad = std::numbers::pi / 4.0;
+constexpr double kStraighterByRad = std::numbers::pi / 36.0;
 // No boundary line is emitted where an adjacent strip is at most this wide.
 // This is the single decision value for degenerate runs.
 constexpr double kDegenerateStripWidthM = 0.05;
@@ -118,49 +120,29 @@ Vec3d gate_point(const ConnectionGate &gate, double longitudinal_m,
   };
 }
 
-std::vector<Vec3d> gate_quad(const ConnectionGate &gate,
-                             double longitudinal_center_m,
-                             double longitudinal_half_m,
-                             double lateral_center_m, double lateral_half_m) {
-  std::vector<Vec3d> points{
-      gate_point(gate, longitudinal_center_m - longitudinal_half_m,
-                 lateral_center_m - lateral_half_m),
-      gate_point(gate, longitudinal_center_m + longitudinal_half_m,
-                 lateral_center_m - lateral_half_m),
-      gate_point(gate, longitudinal_center_m + longitudinal_half_m,
-                 lateral_center_m + lateral_half_m),
-      gate_point(gate, longitudinal_center_m - longitudinal_half_m,
-                 lateral_center_m + lateral_half_m),
-  };
-  if (gate.approach.endpoint_role == EndpointRole::kEnd)
-    std::reverse(points.begin(), points.end());
-  return points;
-}
-
-std::vector<Vec3d> gate_cross_section_line(const ConnectionGate &gate,
-                                           double longitudinal_m,
-                                           double left_lateral_m,
-                                           double right_lateral_m) {
-  std::vector<double> laterals{left_lateral_m};
-  for (const SectionBoundarySample &boundary : gate.boundaries) {
-    if (boundary.lateral_m > left_lateral_m + distance_epsilon &&
-        boundary.lateral_m < right_lateral_m - distance_epsilon) {
+Result<std::vector<Vec3d>> cross_section_line(const DerivedSegment &segment,
+                                              double segment_distance_m,
+                                              const SectionEvaluation &section,
+                                              double left_lateral_m,
+                                              double right_lateral_m) {
+  using Out = Result<std::vector<Vec3d>>;
+  std::vector<double> laterals{left_lateral_m, right_lateral_m};
+  for (const SectionBoundarySample &boundary : section.boundaries) {
+    if (boundary.lateral_m > left_lateral_m &&
+        boundary.lateral_m < right_lateral_m)
       laterals.push_back(boundary.lateral_m);
-    }
   }
-  laterals.push_back(right_lateral_m);
-  std::sort(laterals.begin(), laterals.end());
-
+  internal::sort_unique_distances(laterals);
   std::vector<Vec3d> points{};
   points.reserve(laterals.size());
-  for (std::size_t index = 0; index < laterals.size(); ++index) {
-    if (index > 0 &&
-        std::abs(laterals[index] - laterals[index - 1]) <= distance_epsilon) {
-      continue;
-    }
-    points.push_back(gate_point(gate, longitudinal_m, laterals[index]));
+  for (const double lateral_m : laterals) {
+    const Result<Vec3d> point =
+        segment_point(segment, segment_distance_m, lateral_m);
+    if (!point.ok)
+      return Out::Fail(point.failure_category, point.error);
+    points.push_back(point.value);
   }
-  return points;
+  return Out::Ok(std::move(points));
 }
 
 MarkingRole role_from_boundary(BoundaryRole role,
@@ -261,13 +243,180 @@ Result<bool> validate_transition_marking_mapping(const SavedRoadGraph &graph) {
   return Result<bool>::Ok(true);
 }
 
+struct approach_marks {
+  bool stop_line = false;
+  bool crosswalk = false;
+};
+
+// The bend a vehicle takes going straight on from one approach to the other.
+double through_bend_rad(const ResolvedApproach &a, const ResolvedApproach &b) {
+  const Vec2d from = internal::normalize({a.tangent.x, a.tangent.y});
+  const Vec2d to = internal::normalize({b.tangent.x, b.tangent.y});
+  return std::acos(std::clamp(-internal::dot(from, to), -1.0, 1.0));
+}
+
+// Approaches are in angular order, as are the returned marks.
+std::vector<approach_marks>
+decide_approach_marks(const std::vector<const ResolvedApproach *> &approaches,
+                      const std::vector<const RoadLayoutTemplate *> &sections) {
+  std::vector<approach_marks> marks(approaches.size());
+  const auto local = [&sections](std::size_t index) {
+    return sections[index]->road_class == RoadClass::kLocal;
+  };
+  std::size_t local_count = 0;
+  for (std::size_t index = 0; index < approaches.size(); ++index)
+    local_count += local(index) ? 1 : 0;
+  if (local_count < approaches.size()) {
+    const bool signalled =
+        approaches.size() - local_count >= kSignalledApproaches;
+    for (std::size_t index = 0; index < approaches.size(); ++index) {
+      marks[index].stop_line = signalled || local(index);
+      marks[index].crosswalk = signalled && !local(index);
+    }
+    return marks;
+  }
+  if (approaches.size() == 3) {
+    std::size_t stem = 0;
+    double straightest = std::numeric_limits<double>::infinity();
+    double next_straightest = straightest;
+    for (std::size_t index = 0; index < 3; ++index) {
+      const double bend = through_bend_rad(*approaches[(index + 1) % 3],
+                                           *approaches[(index + 2) % 3]);
+      if (bend < straightest) {
+        next_straightest = straightest;
+        straightest = bend;
+        stem = index;
+      } else {
+        next_straightest = std::min(next_straightest, bend);
+      }
+    }
+    marks[stem].stop_line = straightest <= kThroughRoadBendRad &&
+                            next_straightest - straightest >= kStraighterByRad;
+  } else if (approaches.size() == 4) {
+    const auto road_width = [&sections](std::size_t index) {
+      return std::max(internal::layout_width_m(*sections[index]),
+                      internal::layout_width_m(*sections[index + 2]));
+    };
+    const double difference = road_width(0) - road_width(1);
+    if (std::abs(difference) > distance_epsilon) {
+      const std::size_t narrow = difference < 0.0 ? 0 : 1;
+      marks[narrow].stop_line = true;
+      marks[narrow + 2].stop_line = true;
+    }
+  }
+  return marks;
+}
+
+// Named lines run on past the stop line to meet what they were joined to.
+bool is_joined_at_gate(const SavedRoadGraph &graph, const ApproachKey &approach,
+                       std::uint64_t boundary_id, MarkingRole role) {
+  const JunctionMarkingEndpoint line{approach, boundary_id, role};
+  const BoundaryEndpointKey boundary{approach.segment_id, boundary_id,
+                                     approach.endpoint_role};
+  return std::any_of(graph.junction_marking_overrides.begin(),
+                     graph.junction_marking_overrides.end(),
+                     [&line](const JunctionMarkingOverride &value) {
+                       return value.action ==
+                                  JunctionMarkingAction::kConnectToApproach &&
+                              (value.source == line || value.target == line);
+                     }) ||
+         std::any_of(graph.boundary_continuations.begin(),
+                     graph.boundary_continuations.end(),
+                     [&boundary](const BoundaryContinuation &value) {
+                       return value.source == boundary ||
+                              value.target == boundary;
+                     });
+}
+
+struct lateral_extent {
+  double left_m = 0.0;
+  double right_m = 0.0;
+};
+
+lateral_extent carriageway_extent(const SectionEvaluation &section) {
+  lateral_extent extent{std::numeric_limits<double>::infinity(),
+                        -std::numeric_limits<double>::infinity()};
+  for (const SectionBoundarySample &boundary : section.boundaries) {
+    if (boundary.carriageway_side == 0.0)
+      continue;
+    extent.left_m = std::min(extent.left_m, boundary.lateral_m);
+    extent.right_m = std::max(extent.right_m, boundary.lateral_m);
+  }
+  return extent;
+}
+
+// Where a stop line goes: the lanes that enter the junction, or the whole
+// carriageway when nothing on the road separates the two directions.
+lateral_extent stopping_extent(const RoadLayoutTemplate &layout,
+                               const SectionEvaluation &section,
+                               EndpointRole endpoint_role) {
+  const bool separated = std::any_of(
+      section.boundaries.begin(), section.boundaries.end(),
+      [](const SectionBoundarySample &boundary) {
+        return boundary.role == BoundaryRole::kMedianEdge ||
+               (boundary.marking.enabled &&
+                boundary.marking.role == MarkingRole::kCenterLine);
+      });
+  if (!separated)
+    return carriageway_extent(section);
+  const LaneTravelDirection entering =
+      endpoint_role == EndpointRole::kEnd ? LaneTravelDirection::kAlongSegment
+                                          : LaneTravelDirection::kAgainstSegment;
+  lateral_extent extent{std::numeric_limits<double>::infinity(),
+                        -std::numeric_limits<double>::infinity()};
+  for (const LaneBand &lane : layout.lane_bands) {
+    if (lane.direction != entering)
+      continue;
+    lateral_extent strip{-std::numeric_limits<double>::infinity(),
+                         std::numeric_limits<double>::infinity()};
+    for (const SectionBoundarySample &boundary : section.boundaries) {
+      if (boundary.right_strip_id == lane.surface_strip_id)
+        strip.left_m = std::max(strip.left_m, boundary.lateral_m);
+      if (boundary.left_strip_id == lane.surface_strip_id)
+        strip.right_m = std::min(strip.right_m, boundary.lateral_m);
+    }
+    extent.left_m = std::min(extent.left_m, strip.left_m);
+    extent.right_m = std::max(extent.right_m, strip.right_m);
+  }
+  return extent;
+}
+
 // Segment lines follow the boundary of the same ID. A line begins where the
 // boundary appears and ends where it disappears; runs where the neighbouring
 // lane has collapsed carry no line at all.
 Result<bool> derive_segment_markings(const SavedRoadGraph &graph,
                                      const std::vector<DerivedSegment> &segments,
+                                     const std::vector<ResolvedConnection> &connections,
                                      std::vector<DerivedMarking> &markings) {
   for (const DerivedSegment &segment : segments) {
+    std::vector<const ResolvedApproach *> marked{};
+    for (const ResolvedConnection &connection : connections) {
+      for (const ResolvedApproach &approach : connection.approaches) {
+        if (approach.key.segment_id == segment.id &&
+            (approach.stop_line_distance_m.has_value() ||
+             approach.crosswalk_distance_m.has_value()))
+          marked.push_back(&approach);
+      }
+    }
+    const auto past_stop_line = [&](double distance_m,
+                                    std::uint64_t boundary_id,
+                                    MarkingRole role) {
+      if (role != MarkingRole::kCenterLine &&
+          role != MarkingRole::kLaneSeparator)
+        return false;
+      return std::any_of(
+          marked.begin(), marked.end(), [&](const ResolvedApproach *approach) {
+            const double from_gate =
+                std::abs(distance_m - approach->gate_segment_distance_m);
+            const double line_end =
+                approach->stop_line_distance_m.has_value()
+                    ? std::abs(*approach->stop_line_distance_m -
+                               approach->gate_segment_distance_m)
+                    : kCrosswalkCenterM + crosswalk_half_length_m;
+            return from_gate < line_end - distance_epsilon &&
+                   !is_joined_at_gate(graph, approach->key, boundary_id, role);
+          });
+    };
     std::map<std::pair<std::uint64_t, MarkingRole>, line_track> tracks{};
     for (const double distance : segment.surface_segment_distances_m) {
       const SectionEvaluation *section = FindSectionAt(segment, distance);
@@ -281,6 +430,8 @@ Result<bool> derive_segment_markings(const SavedRoadGraph &graph,
           continue;
         const MarkingRole role =
             role_from_boundary(boundary.role, boundary.marking);
+        if (past_stop_line(distance, boundary.boundary_id, role))
+          continue;
         const MarkingOwner owner{MarkingOwner::Kind::kRoadSegment, segment.id, 0,
                                  0};
         const MarkingTrackKey track_key{segment.id, boundary.boundary_id, role};
@@ -628,141 +779,80 @@ Result<bool> derive_boundary_continuation_markings(
   return Result<bool>::Ok(true);
 }
 
-struct approach_marks {
-  bool stop_line = false;
-  bool crosswalk = false;
-};
-
-// The bend a vehicle takes going straight on from one approach to the other.
-double through_bend_rad(const ResolvedApproach &a, const ResolvedApproach &b) {
-  const Vec2d from = internal::normalize({a.tangent.x, a.tangent.y});
-  const Vec2d to = internal::normalize({b.tangent.x, b.tangent.y});
-  return std::acos(std::clamp(-internal::dot(from, to), -1.0, 1.0));
-}
-
-// Approaches are in angular order, as are the returned marks.
-std::vector<approach_marks>
-decide_approach_marks(const std::vector<const ResolvedApproach *> &approaches,
-                      const std::vector<const RoadLayoutTemplate *> &sections) {
-  std::vector<approach_marks> marks(approaches.size());
-  const auto local = [&sections](std::size_t index) {
-    return sections[index]->road_class == RoadClass::kLocal;
-  };
-  std::size_t local_count = 0;
-  for (std::size_t index = 0; index < approaches.size(); ++index)
-    local_count += local(index) ? 1 : 0;
-  if (local_count < approaches.size()) {
-    const bool signalled =
-        approaches.size() - local_count >= kSignalledApproaches;
-    for (std::size_t index = 0; index < approaches.size(); ++index) {
-      marks[index].stop_line = signalled || local(index);
-      marks[index].crosswalk = signalled && !local(index);
-    }
-    return marks;
-  }
-  if (approaches.size() == 3) {
-    std::size_t stem = 0;
-    double straightest = std::numeric_limits<double>::infinity();
-    for (std::size_t index = 0; index < 3; ++index) {
-      const double bend = through_bend_rad(*approaches[(index + 1) % 3],
-                                           *approaches[(index + 2) % 3]);
-      if (bend < straightest) {
-        straightest = bend;
-        stem = index;
-      }
-    }
-    marks[stem].stop_line = straightest <= kThroughRoadBendRad;
-  } else if (approaches.size() == 4) {
-    const auto road_width = [&sections](std::size_t index) {
-      return std::max(internal::layout_width_m(*sections[index]),
-                      internal::layout_width_m(*sections[index + 2]));
-    };
-    const double difference = road_width(0) - road_width(1);
-    if (std::abs(difference) > distance_epsilon) {
-      const std::size_t narrow = difference < 0.0 ? 0 : 1;
-      marks[narrow].stop_line = true;
-      marks[narrow + 2].stop_line = true;
-    }
-  }
-  return marks;
-}
-
 Result<bool> derive_junction_markings(const SavedRoadGraph &graph,
+                                      const std::vector<DerivedSegment> &segments,
                                       const std::vector<ResolvedConnection> &connections,
                                       std::vector<DerivedMarking> &markings) {
   for (const ResolvedConnection &connection : connections) {
-    if (connection.kind != NodeConnectionKind::kJunction)
-      continue;
-    std::vector<const ResolvedApproach *> approaches{};
-    std::vector<const RoadLayoutTemplate *> layouts{};
+    const MarkingOwner owner{MarkingOwner::Kind::kJunction, 0,
+                             connection.node_id, 0};
     for (const ApproachKey &key : connection.ordered_approaches) {
       const ResolvedApproach *approach =
           find_connection_approach(connection, key);
+      if (approach == nullptr || (!approach->stop_line_distance_m.has_value() &&
+                                  !approach->crosswalk_distance_m.has_value()))
+        continue;
+      const DerivedSegment *segment = segment_of(segments, key.segment_id);
       const RoadLayoutTemplate *layout =
-          approach == nullptr
-              ? nullptr
-              : find_template(graph, approach->endpoint_template_id);
-      if (approach == nullptr || layout == nullptr) {
+          find_template(graph, approach->endpoint_template_id);
+      if (segment == nullptr || layout == nullptr) {
         return Result<bool>::Fail(CommitFailureCategory::kInternalError,
                                   "junction marking approach is missing");
       }
-      approaches.push_back(approach);
-      layouts.push_back(layout);
-    }
-    const std::vector<approach_marks> marks =
-        decide_approach_marks(approaches, layouts);
-    for (std::size_t index = 0; index < approaches.size(); ++index) {
-      if (!marks[index].stop_line && !marks[index].crosswalk)
+      if (approach->stop_line_distance_m.has_value()) {
+        const double distance_m = *approach->stop_line_distance_m;
+        const SectionEvaluation *section = FindSectionAt(*segment, distance_m);
+        if (section == nullptr) {
+          return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                                    "stop line section is missing");
+        }
+        const lateral_extent extent =
+            stopping_extent(*layout, *section, key.endpoint_role);
+        if (extent.left_m < extent.right_m) {
+          DerivedMarking stop{};
+          stop.owner = owner;
+          stop.role = MarkingRole::kStopLine;
+          stop.style_id = builtin_marking_styles::kStopLine;
+          stop.width_m = marking_width_m(stop.style_id);
+          Result<std::vector<Vec3d>> points = cross_section_line(
+              *segment, distance_m, *section, extent.left_m, extent.right_m);
+          if (!points.ok)
+            return Result<bool>::Fail(points.failure_category, points.error);
+          stop.points = std::move(points.value);
+          markings.push_back(std::move(stop));
+        }
+      }
+      if (!approach->crosswalk_distance_m.has_value())
         continue;
-      const ConnectionGate &gate = approaches[index]->gate;
-      const SectionBoundarySample *left = nullptr;
-      const SectionBoundarySample *right = nullptr;
-      for (const SectionBoundarySample &boundary : gate.boundaries) {
-        if (boundary.carriageway_side == 0.0)
-          continue;
-        if (left == nullptr || boundary.lateral_m < left->lateral_m)
-          left = &boundary;
-        if (right == nullptr || boundary.lateral_m > right->lateral_m)
-          right = &boundary;
+      const double near_m =
+          *approach->crosswalk_distance_m - crosswalk_half_length_m;
+      const double far_m =
+          *approach->crosswalk_distance_m + crosswalk_half_length_m;
+      const SectionEvaluation *section = FindSectionAt(*segment, near_m);
+      if (section == nullptr) {
+        return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                                  "crosswalk section is missing");
       }
-      if (left == nullptr || right == nullptr ||
-          right->lateral_m <= left->lateral_m) {
-        return Result<bool>::Fail(
-            CommitFailureCategory::kNotImplemented,
-            "junction marking requires carriageway edge boundaries");
-      }
-      const double center = (left->lateral_m + right->lateral_m) * 0.5;
-      const double half = (right->lateral_m - left->lateral_m) * 0.5;
-      const MarkingOwner owner{MarkingOwner::Kind::kJunction, 0,
-                               connection.node_id, 0};
-      if (marks[index].stop_line &&
-          !suppressed(graph, AutoMarkingKey{owner, MarkingRole::kStopLine,
-                                            std::nullopt, gate.approach})) {
-        DerivedMarking stop{};
-        stop.owner = owner;
-        stop.role = MarkingRole::kStopLine;
-        stop.style_id = builtin_marking_styles::kStopLine;
-        stop.width_m = marking_width_m(stop.style_id);
-        stop.points = gate_cross_section_line(
-            gate, kStopLineCenterM, center - half, center + half);
-        markings.push_back(std::move(stop));
-      }
-      if (!marks[index].crosswalk ||
-          suppressed(graph, AutoMarkingKey{owner, MarkingRole::kCrosswalk,
-                                           std::nullopt, gate.approach})) {
-        continue;
-      }
-      for (double lateral = left->lateral_m + kCrosswalkStripeHalfWidthM;
-           lateral + kCrosswalkStripeHalfWidthM <= right->lateral_m;
+      const lateral_extent extent = carriageway_extent(*section);
+      for (double lateral = extent.left_m + kCrosswalkStripeHalfWidthM;
+           lateral + kCrosswalkStripeHalfWidthM <= extent.right_m;
            lateral += kCrosswalkStripeStepM) {
         DerivedMarking stripe{};
         stripe.owner = owner;
         stripe.role = MarkingRole::kCrosswalk;
         stripe.style_id = builtin_marking_styles::kCrosswalk;
         stripe.width_m = marking_width_m(stripe.style_id);
-        stripe.polygon =
-            gate_quad(gate, kCrosswalkCenterM, kCrosswalkHalfLengthM, lateral,
-                      kCrosswalkStripeHalfWidthM);
+        const double left_m = lateral - kCrosswalkStripeHalfWidthM;
+        const double right_m = lateral + kCrosswalkStripeHalfWidthM;
+        for (const Vec2d corner :
+             {Vec2d{near_m, left_m}, Vec2d{far_m, left_m},
+              Vec2d{far_m, right_m}, Vec2d{near_m, right_m}}) {
+          const Result<Vec3d> point =
+              segment_point(*segment, corner.x, corner.y);
+          if (!point.ok)
+            return Result<bool>::Fail(point.failure_category, point.error);
+          stripe.polygon.push_back(point.value);
+        }
         markings.push_back(std::move(stripe));
       }
     }
@@ -833,6 +923,102 @@ derive_junction_override_markings(const SavedRoadGraph &graph,
 
 } // namespace
 
+Result<bool>
+resolve_approach_marks(const SavedRoadGraph &graph,
+                       const std::vector<DerivedSegment> &segments,
+                       std::vector<ResolvedConnection> &connections) {
+  struct marked_approach {
+    ResolvedApproach *approach = nullptr;
+    approach_marks marks{};
+  };
+  std::vector<marked_approach> marked{};
+  std::map<RoadSegmentId, std::pair<double, double>> surfaces{};
+  for (const DerivedSegment &segment : segments)
+    surfaces[segment.id] = {0.0, segment.length_m};
+  for (ResolvedConnection &connection : connections) {
+    std::vector<const ResolvedApproach *> approaches{};
+    std::vector<const RoadLayoutTemplate *> layouts{};
+    for (const ApproachKey &key : connection.ordered_approaches) {
+      const ResolvedApproach *approach =
+          find_connection_approach(connection, key);
+      const RoadLayoutTemplate *layout =
+          approach == nullptr
+              ? nullptr
+              : find_template(graph, approach->endpoint_template_id);
+      if (layout == nullptr) {
+        return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                                  "junction marking approach is missing");
+      }
+      auto &surface = surfaces[key.segment_id];
+      (key.endpoint_role == EndpointRole::kStart ? surface.first
+                                                 : surface.second) =
+          approach->gate_segment_distance_m;
+      approaches.push_back(approach);
+      layouts.push_back(layout);
+    }
+    if (connection.kind != NodeConnectionKind::kJunction)
+      continue;
+    const std::vector<approach_marks> decided =
+        decide_approach_marks(approaches, layouts);
+    const MarkingOwner owner{MarkingOwner::Kind::kJunction, 0,
+                             connection.node_id, 0};
+    for (std::size_t index = 0; index < approaches.size(); ++index) {
+      approach_marks marks = decided[index];
+      const ApproachKey &key = approaches[index]->key;
+      marks.stop_line =
+          marks.stop_line &&
+          !suppressed(graph, AutoMarkingKey{owner, MarkingRole::kStopLine,
+                                            std::nullopt, key});
+      marks.crosswalk =
+          marks.crosswalk &&
+          !suppressed(graph, AutoMarkingKey{owner, MarkingRole::kCrosswalk,
+                                            std::nullopt, key});
+      if (!marks.stop_line && !marks.crosswalk)
+        continue;
+      const auto found = std::find_if(
+          connection.approaches.begin(), connection.approaches.end(),
+          [&key](const ResolvedApproach &approach) {
+            return approach.key == key;
+          });
+      marked.push_back({&*found, marks});
+    }
+  }
+  const double stop_half_m =
+      0.5 * marking_width_m(builtin_marking_styles::kStopLine);
+  const double crosswalk_end_m = kCrosswalkCenterM + crosswalk_half_length_m;
+  for (const marked_approach &item : marked) {
+    ResolvedApproach &approach = *item.approach;
+    const RoadSegmentId id = approach.key.segment_id;
+    const auto sharing = std::count_if(
+        marked.begin(), marked.end(), [id](const marked_approach &other) {
+          return other.approach->key.segment_id == id;
+        });
+    const double room_m = (surfaces[id].second - surfaces[id].first) /
+                          static_cast<double>(sharing);
+    const double inward =
+        approach.key.endpoint_role == EndpointRole::kStart ? 1.0 : -1.0;
+    const double least_m =
+        item.marks.stop_line
+            ? crosswalk_end_m + kLeastStopLineBeforeCrosswalkM + 2.0 * stop_half_m
+            : crosswalk_end_m;
+    const bool crosswalk = item.marks.crosswalk && room_m >= least_m;
+    if (crosswalk) {
+      approach.crosswalk_distance_m =
+          approach.gate_segment_distance_m + inward * kCrosswalkCenterM;
+    }
+    const double stop_m =
+        crosswalk ? std::min(crosswalk_end_m + kStopLineBeforeCrosswalkM +
+                                 stop_half_m,
+                             room_m - stop_half_m)
+                  : kStopLineCenterM;
+    if (item.marks.stop_line && stop_m + stop_half_m <= room_m) {
+      approach.stop_line_distance_m =
+          approach.gate_segment_distance_m + inward * stop_m;
+    }
+  }
+  return Result<bool>::Ok(true);
+}
+
 Result<std::vector<DerivedMarking>>
 derive_markings(const SavedRoadGraph &graph,
                 const std::vector<DerivedSegment> &segments,
@@ -844,7 +1030,7 @@ derive_markings(const SavedRoadGraph &graph,
     return Out::Fail(mapping.failure_category, mapping.error);
 
   std::vector<DerivedMarking> markings{};
-  Result<bool> step = derive_segment_markings(graph, segments, markings);
+  Result<bool> step = derive_segment_markings(graph, segments, connections, markings);
   if (!step.ok)
     return Out::Fail(step.failure_category, step.error);
   step = derive_manual_markings(graph, segments, markings);
@@ -857,7 +1043,7 @@ derive_markings(const SavedRoadGraph &graph,
       graph, connections, boundary_paths, markings);
   if (!step.ok)
     return Out::Fail(step.failure_category, step.error);
-  step = derive_junction_markings(graph, connections, markings);
+  step = derive_junction_markings(graph, segments, connections, markings);
   if (!step.ok)
     return Out::Fail(step.failure_category, step.error);
   step = derive_junction_override_markings(graph, connections, markings);

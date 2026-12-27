@@ -123,7 +123,7 @@ StraightとCurvedは同じ`SegmentShape`とcubic Bezier APIを使う。Straight 
 
 `SegmentShape.intent`はStraightとして保存するが、sampling、connection、emitはBezierを共通に読む。後から直線かどうかを制御点の近接比較で判定して編集意味を決めない。Bezierの接線はcubic derivativeから求め、endpointでは隣接control handleの方向をそのまま使う。
 
-G1なspan境界は同じ接線を持つ。明示的な非G1境界は前後接線を平均して隠さず、両側のoffset lineが交わるmiter frameとしてsurface、lane、markingへ共通供給する。
+G1なspan境界は同じ接線を持つ。明示的な非G1境界は前後接線を平均して隠さず、両側のoffset lineが交わるmiter frameとしてsurface、lane、markingへ共通供給する。frameの接線もmiterに直交させ、道路を引いた向きで形が変わらないようにする。
 
 角度を持つStraight segment同士の丸みは`RoadSegment.shape`へ混入しない。degree 2の屈曲nodeでは、各segmentをgate distanceまで直線として使い、その間のcorner curveを`ResolvedConnection.connection_geometry`として導出する。
 
@@ -339,6 +339,8 @@ junctionでは各approachの断面を独立して解決し、未指定laneはgat
 新segmentをtargetにする分岐と、新segmentをsourceにする合流は同じ操作契約を使う。`resolve_connections`はLaneConnectionからapproach全体のauto lateral shiftを導出しない。laneごとに必要な横方向差は`DerivedLanePath`で処理し、approach lateral shiftはmanual overrideだけが変更できる。
 
 Junction gateのauto setbackは、角度順で両隣にあるapproachだけから決める。各pairのcornerへ向く実断面side lineを`EndpointRole`とtangentから組み立て、その交点を両approachへ射影する。反対側や非隣接approachの幅を最大値として流用せず、左右非対称断面も一方のreachだけを使う近似式へ落とさない。
+
+同じ接線で出る2本はside lineが交わらないので、alignment上をnodeから同じ距離だけ進んだ断面どうしを比べ、向かい合う外端の間隔がcorner radiusの2倍に開く距離をsetbackとする。そこまで開かなければ、最も開いた所の間隔をradiusの2倍とみなす。外端が一度も離れない2本は、重なった道として`kNotImplemented`で拒否する。
 
 corner radiusは隣接pairの保存値の小さい方を希望上限として解決し、connection全体へaverage・作成順・固定fallbackで畳み込まない。0mはgateをradius分だけ押し広げないという意味であり、road outerのsharp cornerを許す。
 

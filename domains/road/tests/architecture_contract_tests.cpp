@@ -1155,7 +1155,7 @@ bool approach_identity_survives_geometry_changes(std::string& failure) {
   return true;
 }
 
-bool same_angle_approaches_use_id_tie_break(std::string& failure) {
+bool same_angle_approaches_part_by_side(std::string& failure) {
   RoadState state{};
   const auto section = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
   const auto base = state.AddSegment(
@@ -1182,8 +1182,56 @@ bool same_angle_approaches_use_id_tie_break(std::string& failure) {
   ROAD_CONTRACT_EXPECT(upper_position != decision->ordered_approaches.end() &&
                            lower_position != decision->ordered_approaches.end(),
                        "same-angle approaches are absent from the order");
-  ROAD_CONTRACT_EXPECT((upper.value < lower.value) == (upper_position < lower_position),
-                       "same-angle approaches are not tie-broken by stable ID");
+  const auto next = upper_position + 1 == decision->ordered_approaches.end()
+                        ? decision->ordered_approaches.begin()
+                        : upper_position + 1;
+  ROAD_CONTRACT_EXPECT(next != lower_position,
+                       "the road that parts to the left is ordered as the right one");
+  for (const Mesh& mesh : state.derived().junction_meshes) {
+    for (std::size_t face = 0; face + 2 < mesh.indices.size(); face += 3) {
+      const Vec3d& a = mesh.vertices[mesh.indices[face]];
+      const Vec3d& b = mesh.vertices[mesh.indices[face + 1]];
+      const Vec3d& c = mesh.vertices[mesh.indices[face + 2]];
+      ROAD_CONTRACT_EXPECT(
+          (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) >= -1e-9,
+          "the surface where same-angle roads part is folded");
+    }
+  }
+  RoadState swapped{};
+  const auto swapped_section =
+      road_fixture::AddLayout(swapped, road_fixture::BidirectionalLayout(0));
+  const auto swapped_base = swapped.AddSegment(AddSegmentRequest{
+      MakePath({MakeLine({-20.0, 0.0}, {0.0, 0.0})}), swapped_section});
+  ROAD_CONTRACT_EXPECT(swapped_base.ok, swapped_base.error);
+  const RoadNodeId swapped_node = swapped.graph().segments.front().node_b;
+  for (const double side : {-1.0, 1.0}) {
+    const auto branch = swapped.AddSegmentConnectedTo(AddSegmentConnectedToRequest{
+        MakePath({MakeBezier({0.0, 0.0}, {5.0, 0.0}, {15.0, 10.0 * side},
+                             {20.0, 20.0 * side})}),
+        swapped_section, swapped_node});
+    ROAD_CONTRACT_EXPECT(branch.ok, branch.error);
+  }
+  const auto area = [](const RoadState& value) {
+    double total = 0.0;
+    for (const Mesh& mesh : value.derived().junction_meshes) {
+      for (std::size_t face = 0; face + 2 < mesh.indices.size(); face += 3) {
+        const Vec3d& a = mesh.vertices[mesh.indices[face]];
+        const Vec3d& b = mesh.vertices[mesh.indices[face + 1]];
+        const Vec3d& c = mesh.vertices[mesh.indices[face + 2]];
+        total += 0.5 * std::abs((b.x - a.x) * (c.y - a.y) -
+                                (b.y - a.y) * (c.x - a.x));
+      }
+    }
+    return total;
+  };
+  ROAD_CONTRACT_EXPECT(area(state) > 1.0 &&
+                           std::abs(area(state) - area(swapped)) <= 1e-6,
+                       "the drawing order changes where same-angle roads part");
+  const auto covering = state.AddSegmentConnectedTo(AddSegmentConnectedToRequest{
+      MakePath({MakeLine({0.0, 0.0}, {-15.0, 0.0})}), section, shared});
+  ROAD_CONTRACT_EXPECT(!covering.ok && covering.failure_category ==
+                                           CommitFailureCategory::kNotImplemented,
+                       "a road drawn over another one was accepted");
   const auto saved = state.Save();
   const auto loaded = saved.ok ? RoadState::Load(saved.value) : Result<RoadState>{};
   ROAD_CONTRACT_EXPECT(loaded.ok, "same-angle state did not round-trip");
@@ -1978,8 +2026,8 @@ int main(int argc, char** argv) {
        connection_section_and_gate_have_single_owners},
       {"approach_identity_survives_geometry_changes",
        approach_identity_survives_geometry_changes},
-      {"same_angle_approaches_use_id_tie_break",
-       same_angle_approaches_use_id_tie_break},
+      {"same_angle_approaches_part_by_side",
+       same_angle_approaches_part_by_side},
       {"unsupported_connection_section_is_atomic",
        unsupported_connection_section_is_atomic},
       {"derived_segment_owns_all_semantic_distances",

@@ -48,13 +48,16 @@ Result<RoadFrame> road_frame_at(const DerivedSegment& segment,
                                 double segment_distance_m) {
   const Result<Vec2d> center =
       EvaluatePath(segment.alignment, segment_distance_m);
-  const Result<Vec2d> horizontal_tangent =
-      internal::tangent_at(segment.alignment, segment_distance_m);
-  if (!center.ok || !horizontal_tangent.ok) {
+  const Result<Vec2d> lateral =
+      internal::lateral_at(segment.alignment, segment_distance_m);
+  if (!center.ok) {
     return Result<RoadFrame>::Fail(
         CommitFailureCategory::kInternalError,
         "road vertical frame alignment sample is missing");
   }
+  if (!lateral.ok)
+    return Result<RoadFrame>::Fail(lateral.failure_category, lateral.error);
+  const Vec2d across = internal::normalize(lateral.value);
   const double grade = segment.length_m > internal::distance_epsilon
                            ? (segment.end_elevation_m -
                               segment.start_elevation_m) /
@@ -65,10 +68,8 @@ Result<RoadFrame> road_frame_at(const DerivedSegment& segment,
       Vec3d{center.value.x, center.value.y,
             elevation_at(segment, segment_distance_m)};
   frame.tangent =
-      normalize3(Vec3d{horizontal_tangent.value.x, horizontal_tangent.value.y,
-                       grade});
-  frame.lateral = Vec3d{-horizontal_tangent.value.y, horizontal_tangent.value.x,
-                        0.0};
+      normalize3(Vec3d{across.y, -across.x, grade});
+  frame.lateral = Vec3d{lateral.value.x, lateral.value.y, 0.0};
   frame.normal = normalize3(cross3(frame.tangent, frame.lateral));
   if (length3(frame.tangent) <= internal::distance_epsilon ||
       length3(frame.lateral) <= internal::distance_epsilon ||

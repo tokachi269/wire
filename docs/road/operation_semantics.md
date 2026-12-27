@@ -128,7 +128,8 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
   意味を一意に解けない断面だけをunsupportedとする。
 - degree 3/4の角度検査は接線順で隣接するapproachの道路本体chord角だけを検査する。
   非隣接approachをdegree 2 cornerの45–135度制限へ通さない。同じ接線から別方向へ
-  分かれるBezier approachは、chord角が対応範囲ならstable ID順で扱う。
+  分かれるBezier approachは、接線から見てchordが向く側の順に並べる。引いた順で左右を決めると
+  路面がねじれるので、stable IDはchordの側も同じときだけ使う。
 - ユーザーが明示した場合だけ`NodeConnectionPolicyOverride`を保存する。overrideを削除するとAutoへ戻る。
 - 実交差点の各gate位置は固定距離にしない。角度順で隣接する2 approachについて、cornerへ向く実断面side line同士の交点を求め、そこへcorner radiusの接線長を加えた値から各approachのsetbackを一度だけ決定する。断面幅を`width / sin(angle)`へ単純化せず、左右非対称とalignment offsetを両方消費する。
 - Webのjunction corner radiusは新規道路の作成値であり、既存道路を再編集しない。新規segmentへ保存し、splitは元segment、corridor extensionは終端segmentから継承する。Add Laneは変更しない。junctionでは隣接approach pairごとに小さい保存値を丸みの上限として採用し、作成順・平均・connection全体のfallback値を使わない。0m pairはgateへradius由来の追加setbackを加えず、road outerのsharp cornerを許す。gate内の各断面境界は個別の端点接線交点からG1 controlを導出し、接線余地のあるcarriageway/sidewalk境界まで直線化しない。

@@ -143,7 +143,3 @@ E. Docs stale only: `docs/viewer/operations.md`に残っていたbackbone span /
 ### Future architecture evaluation
 
 具体的なmodifiabilityシナリオが必要になった時点でSAAM等のscenario-based evaluationを検討する。今回はframework、スキーマ、placeholder systemを先回りして実装しない。
-
-## 未確認のまま残っている実行結果
-
-2026-08-25時点でRoad architecture契約テストの2件(`reverse_input_has_equivalent_geometry`、`same_angle_approaches_use_id_tie_break`)がFAILだった。その後の再実行を記録していないため、現在の状態は未確認である。Road側を触る作業で実行して結果を更新する。

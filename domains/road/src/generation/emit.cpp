@@ -647,7 +647,9 @@ Result<bool> emit_geometry(DerivedRoad &derived) {
     for (const double distance : segment.surface_segment_distances_m) {
       const Result<RoadFrame> frame = road_frame_at(segment, distance);
       const SectionEvaluation *section = FindSectionAt(segment, distance);
-      if (!frame.ok || section == nullptr) {
+      if (!frame.ok)
+        return Result<bool>::Fail(frame.failure_category, frame.error);
+      if (section == nullptr) {
         return Result<bool>::Fail(CommitFailureCategory::kInternalError,
                                   "road surface sample is missing");
       }

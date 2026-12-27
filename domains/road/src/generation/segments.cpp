@@ -399,8 +399,7 @@ derive_segment_lane_paths(const SavedRoadGraph &graph,
       const Result<RoadFrame> frame =
           road_frame_at(segment, evaluation.segment_distance_m);
       if (!frame.ok) {
-        return Out::Fail(CommitFailureCategory::kInternalError,
-                         "lane inspection alignment sample is missing");
+        return Out::Fail(frame.failure_category, frame.error);
       }
       for (const LaneBand &lane : section.value.lane_bands) {
         const Result<internal::LaneSectionPosition> position =

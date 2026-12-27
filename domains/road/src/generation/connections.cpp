@@ -117,6 +117,104 @@ bool takes_corner_cut(const SavedRoadGraph &graph, const RoadSegment &segment,
              rules.corner_cut_road_width_m - distance_epsilon;
 }
 
+bool leaves_the_same_way(const ordered_approach &a, const ordered_approach &b) {
+  return std::abs(cross(a.tangent, b.tangent)) <=
+             rules.parallel_sine_tolerance &&
+         dot(a.tangent, b.tangent) > 0.0;
+}
+
+// Tangents cannot order roads that leave together, so their chords do. The
+// pass wraps around because the angle order breaks at its own zero.
+void order_shared_tangents(std::vector<ordered_approach> &ordered) {
+  const auto side_of = [](const ordered_approach &approach) {
+    return std::atan2(cross(approach.tangent, approach.chord),
+                      dot(approach.tangent, approach.chord));
+  };
+  for (std::size_t pass = 1; pass < ordered.size(); ++pass) {
+    for (std::size_t index = 0; index < ordered.size(); ++index) {
+      ordered_approach &right = ordered[index];
+      ordered_approach &left = ordered[(index + 1) % ordered.size()];
+      if (leaves_the_same_way(right, left) &&
+          side_of(left) < side_of(right) - distance_epsilon)
+        std::swap(right, left);
+    }
+  }
+}
+
+struct parting {
+  double distance_m = 0.0;
+  double gap_m = 0.0;
+};
+
+// Where the facing outer edges of two roads that leave together stand
+// `wanted_gap_m` apart, or as far apart as they ever get.
+Result<parting> find_parting(const DerivedSegment &right,
+                             const ApproachKey &right_key, double right_reach_m,
+                             const DerivedSegment &left,
+                             const ApproachKey &left_key, double left_reach_m,
+                             double wanted_gap_m) {
+  using Out = Result<parting>;
+  constexpr double step_m = 0.5;
+  const auto gap_at = [&](double distance_m) -> Result<double> {
+    const auto away_frame = [distance_m](const DerivedSegment &segment,
+                                         const ApproachKey &key) {
+      const bool starts = key.endpoint_role == EndpointRole::kStart;
+      Result<RoadFrame> frame = road_frame_at(
+          segment, starts ? distance_m : segment.length_m - distance_m);
+      if (frame.ok && !starts) {
+        frame.value.lateral.x = -frame.value.lateral.x;
+        frame.value.lateral.y = -frame.value.lateral.y;
+      }
+      return frame;
+    };
+    const Result<RoadFrame> a = away_frame(right, right_key);
+    const Result<RoadFrame> b = away_frame(left, left_key);
+    if (!a.ok || !b.ok) {
+      const auto &failed = a.ok ? b : a;
+      return Result<double>::Fail(failed.failure_category, failed.error);
+    }
+    const Vec2d a_left{a.value.lateral.x, a.value.lateral.y};
+    const Vec2d b_left{b.value.lateral.x, b.value.lateral.y};
+    const Vec2d between{
+        b.value.position.x - b_left.x * left_reach_m -
+            (a.value.position.x + a_left.x * right_reach_m),
+        b.value.position.y - b_left.y * left_reach_m -
+            (a.value.position.y + a_left.y * right_reach_m)};
+    return Result<double>::Ok(
+        dot(between, normalize(internal::add(a_left, b_left))));
+  };
+  const double length_m = std::min(right.length_m, left.length_m);
+  const int steps = std::max(1, static_cast<int>(std::ceil(length_m / step_m)));
+  parting widest{0.0, -std::numeric_limits<double>::infinity()};
+  double previous_m = 0.0;
+  for (int step = 1; step <= steps; ++step) {
+    const double distance_m = length_m * step / steps;
+    const Result<double> gap = gap_at(distance_m);
+    if (!gap.ok)
+      return Out::Fail(gap.failure_category, gap.error);
+    if (gap.value > widest.gap_m)
+      widest = {distance_m, gap.value};
+    if (gap.value >= wanted_gap_m) {
+      double near_m = previous_m;
+      double far_m = distance_m;
+      for (int halving = 0; halving < 40; ++halving) {
+        const double middle_m = 0.5 * (near_m + far_m);
+        const Result<double> middle = gap_at(middle_m);
+        if (!middle.ok)
+          return Out::Fail(middle.failure_category, middle.error);
+        (middle.value >= wanted_gap_m ? far_m : near_m) = middle_m;
+      }
+      return Out::Ok({far_m, wanted_gap_m});
+    }
+    previous_m = distance_m;
+  }
+  if (widest.gap_m <= distance_epsilon) {
+    return Out::Fail(CommitFailureCategory::kNotImplemented,
+                     "roads that leave a junction the same way never part");
+  }
+  return Out::Ok(widest);
+}
+
 struct junction_corner_resolution {
   ResolvedJunctionCorner corner{};
   double first_setback_m = 0.0;
@@ -150,6 +248,20 @@ Result<junction_corner_resolution> resolve_junction_corner(
   resolved.corner.radius_m =
       std::min(first_segment->corner_radius_m, second_segment->corner_radius_m);
 
+  if (leaves_the_same_way(first, second)) {
+    const Result<parting> parted = find_parting(
+        *first_derived, first.key,
+        endpoint_reaches(graph, *first_segment, first.key).left_m,
+        *second_derived, second.key,
+        endpoint_reaches(graph, *second_segment, second.key).right_m,
+        2.0 * resolved.corner.radius_m);
+    if (!parted.ok)
+      return Out::Fail(parted.failure_category, parted.error);
+    resolved.corner.radius_m = 0.5 * parted.value.gap_m;
+    resolved.first_setback_m = parted.value.distance_m;
+    resolved.second_setback_m = parted.value.distance_m;
+    return Out::Ok(resolved);
+  }
   const double sine = cross(first.tangent, second.tangent);
   if (std::abs(sine) <= rules.parallel_sine_tolerance) {
     return Out::Ok(resolved);
@@ -503,8 +615,7 @@ Result<ResolvedApproach> resolve_approach(const SavedRoadGraph &graph,
                              : segment.length_m - setback;
   const Result<RoadFrame> frame = road_frame_at(segment, distance);
   if (!frame.ok) {
-    return Result<ResolvedApproach>::Fail(
-        CommitFailureCategory::kInternalError, "road approach frame could not be evaluated");
+    return Result<ResolvedApproach>::Fail(frame.failure_category, frame.error);
   }
   const Vec3d tangent = key.endpoint_role == EndpointRole::kStart
                             ? frame.value.tangent
@@ -734,6 +845,7 @@ resolve_connections(const SavedRoadGraph &graph,
                   return a.angle_key < b.angle_key;
                 return approach_key_less(a.key, b.key);
               });
+    order_shared_tangents(ordered);
     for (const ordered_approach &approach : ordered) {
       connection.ordered_approaches.push_back(approach.key);
     }

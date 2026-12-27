@@ -42,6 +42,10 @@ target_link_options(
   "SHELL:-sEXPORT_NAME=createWireModule"
   "SHELL:-sENVIRONMENT=web,node"
   "SHELL:-sALLOW_MEMORY_GROWTH=1"
+  "SHELL:-sMAXIMUM_MEMORY=4GB"
+  # An edit copies many small pages, and the default allocator slows down as the
+  # world it sits in grows.
+  "SHELL:-sMALLOC=mimalloc"
   "SHELL:-sFILESYSTEM=0"
 )
 
@@ -49,6 +53,6 @@ set_target_properties(
   wire_web_core
   PROPERTIES
   OUTPUT_NAME "wire_web_core"
-  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../src/wasm-generated"
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/linked"
   SUFFIX ".js"
 )

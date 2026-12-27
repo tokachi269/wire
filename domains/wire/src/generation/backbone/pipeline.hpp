@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
+#include <string>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -227,11 +228,7 @@ public:
     std::vector<std::size_t> active_bundle_indices{};
     std::vector<std::size_t> local_by_input{};
     GenerationTiming* timing = nullptr;
-    // A load draws the whole world once at the end, so the parts a route would
-    // draw here are thrown away.
-    bool with_visual_curves = true;
     bool retire_untouched = true;
-    bool write_row_continuity = true;
     std::optional<std::vector<row_continuity_constraint>>
         row_continuity_constraints{};
     ObjectId retired_bundle_id = kInvalidObjectId;
@@ -243,12 +240,14 @@ public:
   [[nodiscard]] build_input build_input_from_spec() const;
   [[nodiscard]] build_input build_input_from_saved_scope(
       graph made, std::vector<std::size_t> active_bundle_indices, bool retire_untouched = true,
-      bool write_row_continuity = true,
       std::optional<std::vector<row_continuity_constraint>>
           row_continuity_constraints = std::nullopt) const;
   [[nodiscard]] build_input build_input_for_bundle_retirement(
       ObjectId bundle_id, std::vector<ObjectId> edge_bundle_ids) const;
   [[nodiscard]] EditResult<GenerateBundleFromPathResult> build(build_input input);
+  // Draws every saved line from the ends it was put up at. Nothing is decided
+  // again, so a rule for new lines never stands between a save and its world.
+  [[nodiscard]] EditResult<bool> draw_saved();
 
 private:
   struct PromotionPlanEntry {
@@ -262,6 +261,16 @@ private:
     ObjectId port_id = kInvalidObjectId;
     Vec3d resolved_world_position{};
     bool frame_resolved = false;
+  };
+
+  struct endpoint_facts {
+    ObjectId endpoint_node = kInvalidObjectId;
+    ObjectId pole = kInvalidObjectId;
+    ObjectId port = kInvalidObjectId;
+    SourceEdgeProjectionRef projection{};
+    int support_group_id = -1;
+    double endpoint_offset_m = 0.0;
+    Vec3d row_axis{};
   };
 
   struct route {
@@ -293,6 +302,8 @@ private:
   [[nodiscard]] EditResult<bool> emit_ports(topo* made, const pairs& ps,
                                             const groups& placement, ChangeSet* changes);
   [[nodiscard]] EditResult<bool> emit_spans(topo* made, const pairs& ps, ChangeSet* changes);
+  [[nodiscard]] SpanLayoutRule layout_rule(ObjectId span_id, const endpoint_facts& start,
+                                           const endpoint_facts& end) const;
   [[nodiscard]] rules make(const topo& made, const pairs& ps, const groups& placement) const;
   [[nodiscard]] EditResult<layout> make(const rules& made,
                                        const std::unordered_set<ObjectId>& pole_scope) const;
@@ -306,6 +317,11 @@ private:
                                             const groups& placement,
                                             ChangeSet* changes);
   [[nodiscard]] std::size_t local(std::size_t input_point) const;
+  // Whether this build draws the line over the link.
+  [[nodiscard]] bool draws(const link& edge, const BackboneBundleSpec& spec) const;
+  [[nodiscard]] bool runs(const link& edge, const BackboneBundleSpec& spec) const;
+  [[nodiscard]] bool outnumbers_source(const link& edge, const node& at, const BackboneBundleSpec& spec) const;
+  [[nodiscard]] std::string blocked(const link& edge, const BackboneBundleSpec& spec) const;
 
   CoreState& state_;
   const BackboneSpec& spec_;
@@ -314,7 +330,6 @@ private:
   std::vector<std::size_t> local_by_input_{};
   std::vector<ObjectId> saved_node_by_input_{};
   std::vector<PromotionPlanEntry> promotion_plan_{};
-  bool write_row_continuity_ = true;
   bool with_visual_curves_ = true;
   std::optional<std::vector<row_continuity_constraint>>
       row_continuity_input_{};

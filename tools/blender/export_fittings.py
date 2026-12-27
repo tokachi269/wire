@@ -25,13 +25,12 @@ except ImportError:
 WIRING = "配線案"
 EDITING_SCENE = "配線編集例"
 FITTING_KEY = "wire_fitting_asset"
+PATTERN_KEY = "wire_pattern_asset"
 EDGE_ONLY = "辺だけ出力"
 PARTS_ONLY = "部品だけ出力"
 RADIUS = "線の半径 (m)"
-# A bend this much smaller than the wire is thick does not show, but every
-# point kept for it becomes six triangles once the reader gives the wire a body.
-SAG_PER_RADIUS = 0.5
-AUTHORED_EXTRAS = frozenset({"wire_socket", "wire_radius_m", "wire_fitting_asset", "pole_space", "pole_share"})
+SIDES = "断面の角数"
+AUTHORED_EXTRAS = frozenset({"wire_socket", "wire_radius_m", "wire_sides", "wire_fitting_asset", "pole_space", "pole_share"})
 # Blender is Z-up and the export runs with export_yup, which converts every
 # node transform. Appended geometry has to be converted the same way.
 TO_YUP = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)))
@@ -49,7 +48,7 @@ def export_fittings(output):
     export_fixed_model(output, objects, roots[0], roots=roots, drafts=wiring.all_objects if wiring else ())
 
 
-def export_selection(output, objects, active):
+def export_selection(output, objects, active, *, edges=False):
     # bpy.ops.object.select_all has no valid context in background mode. Every
     # view layer has to be cleared: a flag left set in another scene still
     # reaches use_selection and lands in the GLB as a node outside the ROOT.
@@ -71,6 +70,7 @@ def export_selection(output, objects, active):
         # Evaluate solid modifiers on the export copy. Fixed wiring is
         # excluded from the selection and evaluated as edges in append_wiring.
         export_apply=True,
+        use_mesh_edges=edges,
         export_cameras=False,
         export_lights=False,
     )
@@ -155,6 +155,7 @@ def append_wiring(output, guides):
     for obj, parent in sorted(guides.items(), key=lambda pair: pair[0].name):
         modifier = wiring_modifier(obj)
         radius = socket_value(modifier, RADIUS) if modifier else obj.get("wire_radius_m")
+        sides = socket_value(modifier, SIDES) if modifier else None
         matrix = obj.matrix_world
         if parent is not None:
             matrix = parent.matrix_world.inverted() @ matrix
@@ -165,15 +166,12 @@ def append_wiring(output, guides):
             if mesh.edges:
                 if not isinstance(radius, (float, int)) or not isfinite(radius) or radius <= 0:
                     raise ValueError(f"{obj.name}: fixed wiring requires a positive wire_radius_m")
-                points, edges = glb_lines.straighten(
-                    [matrix @ v.co for v in mesh.vertices], [tuple(e.vertices) for e in mesh.edges],
-                    radius * SAG_PER_RADIUS)
                 lines.append({
                     "name": obj.name,
                     "parent": parent.name if parent else None,
-                    "points": points,
-                    "edges": edges,
-                    "extras": {"wire_radius_m": radius},
+                    "points": [tuple(matrix @ v.co) for v in mesh.vertices],
+                    "edges": [tuple(e.vertices) for e in mesh.edges],
+                    "extras": {"wire_radius_m": radius} | ({} if sides is None else {"wire_sides": sides}),
                 })
         if modifier and socket_value(modifier, PARTS_ONLY) is not None:
             with wiring_output(obj, modifier, parts=True) as mesh:
@@ -255,6 +253,24 @@ def export_line_fitting(collection, output):
             bpy.data.objects.remove(obj, do_unlink=True)
 
 
+def export_wire_patterns(collection, output):
+    """The chains lie apart in the scene to be told from each other, but each
+    one is written along its own X axis."""
+    objects = set(collection.all_objects)
+    if any(obj.type != "MESH" or obj.data.polygons for obj in objects):
+        raise ValueError(f"{collection.name}: draw every pattern as one chain of edges")
+    before = {obj: obj.location.copy() for obj in objects}
+    bpy.context.window.scene = fitting_scene(collection)
+    try:
+        for obj in objects:
+            obj.location = (0, 0, 0)
+        export_selection(output, objects, next(iter(objects)), edges=True)
+        glb_lines.keep_extras(output, AUTHORED_EXTRAS)
+    finally:
+        for obj, location in before.items():
+            obj.location = location
+
+
 @contextmanager
 def editing_view():
     """The export switches scenes and rewrites the selection of every view
@@ -292,6 +308,9 @@ def export_products(repo):
                 key = collection.get(FITTING_KEY)
                 if key:
                     export_line_fitting(collection, pending / (key + ".glb"))
+                patterns = collection.get(PATTERN_KEY)
+                if patterns:
+                    export_wire_patterns(collection, pending / (patterns + ".glb"))
             (repo / "assets/wiring/pole_wiring.glb").write_bytes((pending / product.name).read_bytes())
             for glb in pending.glob("*.glb"):
                 glb.replace(destination / glb.name)

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { DEFAULT_BUNDLE_RULES } from "../src/profile/defaultBundlePreset";
 import { mount, tick, unmount } from "svelte";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -183,7 +184,9 @@ describe("viewer numeric inputs", () => {
     const lowVoltage = persisted.rules?.find(
       (rule) => rule.bundleTemplateId === 102
     );
-    expect(lowVoltage!.heightMax - lowVoltage!.heightMin).toBeCloseTo(0.35, 12);
+    const authored = DEFAULT_BUNDLE_RULES[1];
+    expect(lowVoltage!.heightMax - lowVoltage!.heightMin)
+      .toBeCloseTo((authored.heightMax - authored.heightMin) * 0.5, 12);
   });
 
   it("keeps the route density evaluation range at five times", async () => {

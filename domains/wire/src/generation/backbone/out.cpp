@@ -44,6 +44,7 @@ struct curve_input_data {
   double bend_stiffness_hint = 1.0;
   double min_bend_radius_hint_m = 0.0;
   double chord_length = 0.0;
+  double sag_lean = 0.0;
 };
 
 curve_input_data make_curve_input_data(const CoreState& state, ObjectId span_id, const Vec3d& start,
@@ -74,6 +75,7 @@ curve_input_data make_curve_input_data(const CoreState& state, ObjectId span_id,
       const ResolvedSpanCurveInputs resolved = resolve_span_curve_inputs(
           state, *span, *port_a, *port_b, pole_a, pole_b, start, end, Length(end - start));
       sag_ratio = resolved.effective_sag_ratio;
+      data.sag_lean = resolved.sag_lean;
       data.continuity_policy = resolved.continuity_preference;
       data.bend_stiffness_hint = resolved.bend_stiffness_hint;
       data.min_bend_radius_hint_m = resolved.min_bend_radius_hint_m;
@@ -92,6 +94,10 @@ curve_input_data make_curve_input_data(const CoreState& state, ObjectId span_id,
   input.has_start_tangent_hint = start_tangent_hint != nullptr;
   input.has_end_tangent_hint = end_tangent_hint != nullptr;
   input.gravity_dir = {0.0, 0.0, -1.0};
+  // Turning the span around must not swing the cable to the other side.
+  const bool reversed = chord.x < 0.0 || (chord.x == 0.0 && chord.y < 0.0);
+  Vec3d across = Cross(WorldUp(), reversed ? ScaleVec(chord, -1.0) : chord);
+  if (Normalize(&across)) input.gravity_dir = input.gravity_dir + ScaleVec(across, data.sag_lean);
   input.canonical_dir = tangent;
   const BackboneFrontier frontier = state.view().span_frontier(span_id);
   if (const SavedBackboneEdge* edge = state.view().backbone_edge(frontier.edge_id);
@@ -123,6 +129,29 @@ CurveConstraint detail_curve_constraint(const Vec3d& point, const Vec3d& tangent
 }
 
 } // namespace
+
+std::vector<ObjectId> spans_leaving_edge_of(const CoreState& state, ObjectId carrier_span_id) {
+  std::vector<ObjectId> out{};
+  const BackboneIndex& index = state.view().backbone_index();
+  const auto row = index.span_edge_bundle.find(carrier_span_id);
+  const SavedBackboneEdgeBundle* carrier =
+      row == index.span_edge_bundle.end() ? nullptr : state.view().backbone_edge_bundle(row->second);
+  const SavedBackboneEdge* edge = carrier == nullptr ? nullptr : state.view().backbone_edge(carrier->edge_id);
+  if (edge == nullptr) return out;
+  for (const SavedBackboneNode* node : state.view().backbone_nodes_on_source_edge(edge->node_a, edge->node_b)) {
+    const auto edges = index.node_edges.find(node->node_id);
+    if (edges == index.node_edges.end()) continue;
+    for (ObjectId edge_id : edges->second) {
+      const auto bundles = index.edge_bundles.find(edge_id);
+      if (bundles == index.edge_bundles.end()) continue;
+      for (ObjectId edge_bundle_id : bundles->second) {
+        const auto spans = index.edge_bundle_spans.find(edge_bundle_id);
+        if (spans != index.edge_bundle_spans.end()) out.insert(out.end(), spans->second.begin(), spans->second.end());
+      }
+    }
+  }
+  return out;
+}
 
 const SavedBackboneSpanBinding* source_span_binding_for(const CoreState& state,
                                                         const SourceEdgeProjectionRef& ref) {

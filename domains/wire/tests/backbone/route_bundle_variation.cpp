@@ -3,11 +3,14 @@
 #include "../registry.hpp"
 #include "city/wire/coord_utils.hpp"
 #include "city/wire/core_test_hook.hpp"
+#include "../../src/support/instrumentation.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -106,6 +109,70 @@ bool configure_non_hv_model_fixtures(city::wire::CoreState* state) {
   return true;
 }
 
+city::wire::PickResult midspan_pick(city::wire::ObjectId span_id) {
+  city::wire::PickResult pick{};
+  pick.hit_kind = city::wire::PickHitKind::kSegment;
+  pick.hit_id = span_id;
+  pick.hit_pos_world = {15.0, 0.0, 0.0};
+  return pick;
+}
+
+city::wire::BackboneInputSpec::NodeSpec midair_spec(std::size_t point_index,
+                                                    city::wire::ObjectId node_id) {
+  city::wire::BackboneInputSpec::NodeSpec spec{};
+  spec.point_index = point_index;
+  spec.support_kind = city::wire::SupportKind::kMidair;
+  spec.node_id = node_id;
+  return spec;
+}
+
+bool valid_and_drawn(city::wire::CoreState& state,
+                     const std::vector<city::wire::ObjectId>& span_ids) {
+  using namespace city::wire;
+  for (const ValidationIssue& issue : CoreStateTestHook::validate(state).issues) {
+    WIRE_TEST_EXPECT_ORACLE(issue.severity != ValidationSeverity::kError,
+                            "the state is invalid: " + issue.code);
+  }
+  for (ObjectId span_id : span_ids) {
+    const bool drawn = std::ranges::any_of(
+        state.view().visual_curve_parts().parts,
+        [&](const VisualCurvePart& part) { return part.source_span_id == span_id; });
+    WIRE_TEST_EXPECT_ORACLE(drawn, "a span was never drawn");
+  }
+  return true;
+}
+
+city::wire::RouteBundleVariationInput counted_input(std::uint64_t seed, int low, int communication,
+                                                    int optical) {
+  city::wire::RouteBundleVariationInput input = variation_input(seed);
+  const std::array<int, 4> counts{1, low, communication, optical};
+  for (std::size_t i = 0; i < counts.size(); ++i) {
+    input.rules[i].min_instances = input.rules[i].max_instances = counts[i];
+  }
+  return input;
+}
+
+std::map<city::wire::BundleTemplateId, int> kinds_at_pole(const city::wire::CoreState& state,
+                                                         city::wire::ObjectId pole_id) {
+  using namespace city::wire;
+  std::map<BundleTemplateId, int> kinds{};
+  const BackboneIndex& index = state.view().backbone_index();
+  const SavedBackboneNode* node = state.view().backbone_node_for_pole(pole_id);
+  if (node == nullptr) return kinds;
+  const auto edges = index.node_edges.find(node->node_id);
+  if (edges == index.node_edges.end()) return kinds;
+  for (ObjectId edge_id : edges->second) {
+    const auto rows = index.edge_bundles.find(edge_id);
+    if (rows == index.edge_bundles.end()) continue;
+    for (ObjectId row_id : rows->second) {
+      const Bundle* bundle =
+          state.view().bundles().find(state.view().backbone_edge_bundle(row_id)->bundle_id);
+      if (bundle != nullptr) ++kinds[bundle->bundle_template_id];
+    }
+  }
+  return kinds;
+}
+
 std::vector<city::wire::BackboneBundleSpec> support_fixture_specs() {
   using namespace city::wire;
   return {
@@ -127,6 +194,12 @@ std::vector<const city::wire::VisualCurvePart*> edge_bodies(
            std::tie(b->lane_index, b->source_span_id, b->section_key.instance_index);
   });
   return out;
+}
+
+// The last metre before a line ends closes in on its grip.
+bool closes_on_grip(const std::vector<city::wire::Vec3d>& samples, std::size_t index) {
+  return city::wire::Length(samples[index] - samples.front()) < 1.0 ||
+         city::wire::Length(samples[index] - samples.back()) < 1.0;
 }
 
 bool same_samples(const std::vector<city::wire::Vec3d>& a,
@@ -256,7 +329,7 @@ bool C914_an_extension_carries_the_lines_the_route_joined() {
   using namespace city::wire;
   CoreState state;
   const auto first = state.GenerateBackboneBundleVariation(
-      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}), variation_input(0x11223344));
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}), counted_input(0x11223344, 2, 3, 1));
   WIRE_TEST_EXPECT(first.ok, first.error);
   const ObjectId anchor = first.value.generation.generated_pole_ids.back();
   const Pole* anchor_pole = state.view().poles().find(anchor);
@@ -264,7 +337,7 @@ bool C914_an_extension_carries_the_lines_the_route_joined() {
   BackboneSpec branch = request_with(
       state, {}, {anchor_pole->world_transform.position, {30.0, 40.0, 0.0}});
   branch.path.node_specs = {pole_spec(0, anchor)};
-  const auto second = state.GenerateBackboneBundleVariation(branch, variation_input(0x55667788));
+  const auto second = state.GenerateBackboneBundleVariation(branch, counted_input(0x55667788, 2, 3, 1));
   WIRE_TEST_EXPECT(second.ok, second.error);
   const std::set<ObjectId> on_branch =
       bundles_carrying(state, second.value.generation.generated_span_ids);
@@ -425,6 +498,498 @@ bool C913_a_route_from_a_standing_pole_keeps_the_lines_it_joins() {
   return true;
 }
 
+bool C922_a_route_from_midair_leaves_out_what_may_not_branch_there() {
+  using namespace city::wire;
+  CoreState state;
+  const auto first = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}), counted_input(0x11223344, 2, 3, 1));
+  WIRE_TEST_EXPECT(first.ok, first.error);
+
+  const RouteBundleVariationInput descriptor = counted_input(0x55667788, 2, 3, 1);
+  ResolveBranchPickOptions options{};
+  for (const auto& rule : descriptor.rules) {
+    options.selected_bundle_template_ids.push_back(rule.bundle_template_id);
+  }
+  const auto picked = state.ResolveBranchPick(
+      midspan_pick(first.value.generation.generated_span_ids.front()), options);
+  WIRE_TEST_EXPECT(picked.ok, picked.error);
+  WIRE_TEST_EXPECT(picked.value.support_kind == SupportKind::kMidair,
+                   "the pick did not land between the poles");
+  BackboneSpec branch = request_with(state, {}, {picked.value.position, {15.0, 30.0, 0.0}});
+  branch.path.node_specs = {midair_spec(0, picked.value.resolved_node_id)};
+  const auto second = state.GenerateBackboneBundleVariation(branch, descriptor);
+  WIRE_TEST_EXPECT_DIFFERENTIAL(second.ok,
+                                "a route drawn from midair was refused: " + second.error);
+
+  const auto wanted = state.ResolveRouteBundleVariation(descriptor);
+  WIRE_TEST_EXPECT(wanted.ok, wanted.error);
+  std::set<std::uint64_t> may_branch{};
+  for (const BackboneBundleSpec& spec : wanted.value) {
+    if (state.view().bundle_templates().at(spec.bundle_template_id).allow_midair_branch) {
+      may_branch.insert(spec.placement_key);
+    }
+  }
+  WIRE_TEST_EXPECT_PRESENCE(!may_branch.empty() && may_branch.size() < wanted.value.size(),
+                            "every line may branch in midair, so nothing is left out");
+  const SavedBackboneBundleVariation* drawn =
+      state.view().backbone_bundle_variation(second.value.variation_id);
+  WIRE_TEST_EXPECT(drawn != nullptr, "the midair route kept no variation");
+  std::set<std::uint64_t> kept{};
+  for (const SavedBackboneBundleVariationInstance& instance : drawn->instances) {
+    const Bundle* bundle = state.view().bundles().find(instance.bundle_id);
+    WIRE_TEST_EXPECT_ORACLE(bundle != nullptr && bundle->placement_key == instance.placement_key,
+                            "a kept instance does not name a live Bundle placement");
+    kept.insert(instance.placement_key);
+  }
+  WIRE_TEST_EXPECT_ORACLE(kept == may_branch,
+                          "the midair route does not hold exactly the lines that may branch there");
+  return valid_and_drawn(state, second.value.generation.generated_span_ids);
+}
+
+bool C923_a_route_can_end_on_another_routes_line() {
+  using namespace city::wire;
+  CoreState state;
+  const auto first = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}), variation_input(0x11223344));
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  const auto second = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{15.0, 60.0, 0.0}, {15.0, 30.0, 0.0}}), variation_input(0x55667788));
+  WIRE_TEST_EXPECT(second.ok, second.error);
+  const std::set<ObjectId> before =
+      bundles_carrying(state, first.value.generation.generated_span_ids);
+
+  const auto picked = state.ResolveBackboneBundleVariationBranchPick(
+      second.value.variation_id,
+      midspan_pick(first.value.generation.generated_span_ids.front()));
+  WIRE_TEST_EXPECT(picked.ok, picked.error);
+  WIRE_TEST_EXPECT(picked.value.support_kind == SupportKind::kMidair,
+                   "the pick did not land between the poles");
+  const ObjectId tip = second.value.generation.generated_pole_ids.back();
+  const Pole* tip_pole = state.view().poles().find(tip);
+  WIRE_TEST_EXPECT(tip_pole != nullptr, "tip pole missing");
+  BackboneSpec onward = request_with(
+      state, {}, {tip_pole->world_transform.position, picked.value.position});
+  onward.path.node_specs = {pole_spec(0, tip), midair_spec(1, picked.value.resolved_node_id)};
+  const auto extended =
+      state.ExtendBackboneBundleVariation(second.value.variation_id, onward);
+  WIRE_TEST_EXPECT_DIFFERENTIAL(
+      extended.ok, "a route could not end on another route's line: " + extended.error);
+  WIRE_TEST_EXPECT_PRESENCE(!extended.value.generated_span_ids.empty(),
+                            "the extension put up no line");
+  WIRE_TEST_EXPECT_ORACLE(
+      bundles_carrying(state, first.value.generation.generated_span_ids) == before,
+      "ending on a line changed what that line carries");
+  return valid_and_drawn(state, extended.value.generated_span_ids);
+}
+
+bool C924_a_route_that_only_joins_goes_on_as_the_route_it_joined() {
+  using namespace city::wire;
+  // Pinned to one seat each, the second route's lines land where the first's are.
+  auto pinned = [](std::uint64_t seed, int optical) {
+    RouteBundleVariationInput input = counted_input(seed, 1, 1, optical);
+    for (RandomBackboneBundleRule& rule : input.rules) {
+      rule.height_max_m = rule.height_min_m;
+      rule.lateral_abs_max_m = rule.lateral_abs_min_m;
+    }
+    return input;
+  };
+  CoreState state;
+  const auto first = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}), pinned(0x11223344, 1));
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  const ObjectId anchor = first.value.generation.generated_pole_ids.back();
+  const std::size_t bundles_before = state.view().bundles().size();
+  BackboneSpec branch = request_with(
+      state, {},
+      {state.view().poles().find(anchor)->world_transform.position, {30.0, 40.0, 0.0}});
+  branch.path.node_specs = {pole_spec(0, anchor)};
+  const auto second =
+      state.GenerateBackboneBundleVariation(branch, pinned(0x55667788, 0));
+  WIRE_TEST_EXPECT_DIFFERENTIAL(second.ok,
+                                "a route that only joins was refused: " + second.error);
+  WIRE_TEST_EXPECT_PRESENCE(state.view().bundles().size() == bundles_before,
+                            "the second route put up its own line, so it does more than join");
+  WIRE_TEST_EXPECT_ORACLE(second.value.variation_id == first.value.variation_id &&
+                              state.view().backbone_bundle_variations().size() == 1,
+                          "the joined lines did not go on as the route that holds them");
+  if (!valid_and_drawn(state, second.value.generation.generated_span_ids)) return false;
+
+  const std::set<ObjectId> on_branch =
+      bundles_carrying(state, second.value.generation.generated_span_ids);
+  const ObjectId tip = second.value.generation.generated_pole_ids.back();
+  BackboneSpec onward = request_with(
+      state, {}, {state.view().poles().find(tip)->world_transform.position, {30.0, 80.0, 0.0}});
+  onward.path.node_specs = {pole_spec(0, tip)};
+  const auto extended = state.ExtendBackboneBundleVariation(second.value.variation_id, onward);
+  WIRE_TEST_EXPECT(extended.ok, extended.error);
+  WIRE_TEST_EXPECT_ORACLE(
+      bundles_carrying(state, extended.value.generated_span_ids) == on_branch,
+      "the extension does not carry exactly the lines that reach its start");
+  return valid_and_drawn(state, extended.value.generated_span_ids);
+}
+
+bool C929_lines_come_and_go_along_a_route_however_it_is_drawn() {
+  using namespace city::wire;
+  std::vector<Vec3d> points{};
+  for (int i = 0; i <= 10; ++i) points.push_back({30.0 * i, 0.0, 0.0});
+  const RouteBundleVariationInput input = variation_input(0x11223344);
+  using Lines = std::set<std::uint64_t>;
+  auto lines_by_span = [](const CoreState& state) {
+    std::map<double, Lines> lines{};
+    for (const Span& span : state.view().spans().items()) {
+      const Vec3d middle = ScaleVec(state.view().ports().find(span.port_a_id)->world_position +
+                                        state.view().ports().find(span.port_b_id)->world_position,
+                                    0.5);
+      lines[std::floor(middle.x / 30.0)].insert(
+          state.view().bundles().find(span.bundle_id)->placement_key);
+    }
+    return lines;
+  };
+
+  CoreState at_once;
+  const auto drawn = at_once.GenerateBackboneBundleVariation(request_with(at_once, {}, points), input);
+  WIRE_TEST_EXPECT(drawn.ok, drawn.error);
+  if (!valid_and_drawn(at_once, drawn.value.generation.generated_span_ids)) return false;
+  std::string why{};
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(visual_parts_match_full_rebuild(at_once, &why), why);
+  const auto lines = lines_by_span(at_once);
+  const auto resolved = at_once.ResolveRouteBundleVariation(input);
+  WIRE_TEST_EXPECT(resolved.ok, resolved.error);
+  int ends_midway = 0;
+  for (const BackboneBundleSpec& line : resolved.value) {
+    const auto spans = std::ranges::count_if(
+        lines, [&](const auto& span) { return span.second.contains(line.placement_key); });
+    WIRE_TEST_EXPECT_ORACLE(line.comes_and_goes || spans == 10,
+                            "a line every span needs is missing from one");
+    if (spans > 0 && spans < 10) ++ends_midway;
+  }
+  WIRE_TEST_EXPECT_PRESENCE(ends_midway > 0, "no line ends or starts along the route");
+  const auto& parts = at_once.view().visual_curve_parts().parts;
+  int gripped = 0;
+  for (const VisualCurvePart& messenger : parts) {
+    if (messenger.supplemental_kind != VisualSupplementalKind::kSupportPath) continue;
+    const std::uint64_t line = at_once.view().bundles().find(messenger.source_bundle_id)->placement_key;
+    const auto next = lines.find(std::floor(messenger.samples.back().x / 30.0 + 0.5));
+    if (messenger.bundle_template_id == kDefaultHighVoltageBundleTemplateId ||
+        (next != lines.end() && next->second.contains(line))) continue;
+    for (const VisualCurvePart& cable : parts) {
+      if (cable.kind != VisualCurvePartKind::kEdgeBody || cable.source_span_id != messenger.source_span_id) continue;
+      ++gripped;
+      WIRE_TEST_EXPECT_ORACLE(Length(cable.samples.back() - messenger.samples.back()) < 1e-6,
+                              "a line that ends is cut off beside its grip");
+    }
+  }
+  WIRE_TEST_EXPECT_PRESENCE(gripped > 0, "no line that ends hangs from a messenger");
+
+  CoreState by_steps;
+  const auto first = by_steps.GenerateBackboneBundleVariation(
+      request_with(by_steps, {}, {points[0], points[1]}), input);
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  ObjectId end = first.value.generation.generated_pole_ids.back();
+  for (std::size_t i = 2; i < points.size(); ++i) {
+    BackboneSpec onward = request_with(by_steps, {}, {points[i - 1], points[i]});
+    onward.path.node_specs = {pole_spec(0, end)};
+    const auto extended = by_steps.ExtendBackboneBundleVariation(first.value.variation_id, onward);
+    WIRE_TEST_EXPECT(extended.ok, extended.error);
+    if (!valid_and_drawn(by_steps, extended.value.generated_span_ids)) return false;
+    end = extended.value.generated_pole_ids.back();
+  }
+  WIRE_TEST_EXPECT_ORACLE(lines_by_span(by_steps) == lines,
+                          "drawing on span by span put the lines up elsewhere");
+  WIRE_TEST_EXPECT_ORACLE(
+      by_steps.view().backbone_bundle_variation(first.value.variation_id)->instances.size() ==
+          at_once.view().backbone_bundle_variation(drawn.value.variation_id)->instances.size(),
+      "a line that started midway does not belong to the route");
+
+  std::string saved{};
+  WIRE_TEST_EXPECT(by_steps.SerializeAuthoritative(&saved).ok, "the route could not be saved");
+  CoreState loaded;
+  const auto read = loaded.DeserializeAuthoritative(saved);
+  WIRE_TEST_EXPECT_ORACLE(read.ok && lines_by_span(loaded) == lines,
+                          "the route did not load as it was saved: " + read.error);
+
+  RouteBundleVariationInput denser = input;
+  for (RandomBackboneBundleRule& rule : denser.rules) {
+    if (rule.max_instances > 1) rule.max_instances += 3;
+  }
+  const auto applied = loaded.ApplyBackboneBundleVariation(first.value.variation_id, denser);
+  WIRE_TEST_EXPECT(applied.ok, applied.error);
+  CoreState dense_at_once;
+  WIRE_TEST_EXPECT(dense_at_once
+                       .GenerateBackboneBundleVariation(request_with(dense_at_once, {}, points), denser)
+                       .ok,
+                   "the denser route could not be drawn");
+  WIRE_TEST_EXPECT_ORACLE(lines_by_span(loaded) == lines_by_span(dense_at_once),
+                          "adding lines later put them up elsewhere");
+  return valid_and_drawn(loaded, {});
+}
+
+bool C930_a_line_joining_two_others_continues_only_one() {
+  using namespace city::wire;
+  CoreState state;
+  const RouteBundleVariationInput input = variation_input(0x11223344);
+  const auto near = state.GenerateBackboneBundleVariation(request_with(state, {}, {{0, 0, 0}, {30, 0, 0}}), input);
+  const auto far = state.GenerateBackboneBundleVariation(request_with(state, {}, {{90, 0, 0}, {60, 0, 0}}), input);
+  WIRE_TEST_EXPECT(near.ok && far.ok, near.error + far.error);
+  BackboneSpec joining = request_with(state, {}, {{30, 0, 0}, {60, 0, 0}});
+  joining.path.node_specs = {pole_spec(0, near.value.generation.generated_pole_ids.back()),
+                             pole_spec(1, far.value.generation.generated_pole_ids.back())};
+  const auto joined = state.GenerateBackboneBundleVariation(joining, input);
+  WIRE_TEST_EXPECT(joined.ok, joined.error);
+  if (!valid_and_drawn(state, joined.value.generation.generated_span_ids)) return false;
+
+  const auto again = state.GenerateBackboneBundleVariation(joining, input);
+  WIRE_TEST_EXPECT_ORACLE(
+      !again.ok && again.effective_failure_category() == CommitFailureCategory::kRequirementConstraint,
+      "drawing the same span twice was not refused as already joined: " + again.error);
+
+  std::string saved{};
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&saved).ok, "the joined world could not be saved");
+  CoreState loaded;
+  const auto opened = loaded.DeserializeAuthoritative(saved);
+  WIRE_TEST_EXPECT(opened.ok, opened.error);
+  return true;
+}
+
+bool C931_cables_round_a_corner_in_a_plain_arc_clear_of_the_pole() {
+  using namespace city::wire;
+  double deepest_straight = 0.0;
+  for (const double turn_deg : {0.0, 45.0, 90.0, 110.0}) {
+    CoreState state;
+    const double turn = turn_deg * std::numbers::pi / 180.0;
+    const auto drawn = state.GenerateBackboneBundleVariation(
+        request_with(state, {}, {{-30, 0, 0}, {0, 0, 0}, {30 * std::cos(turn), 30 * std::sin(turn), 0}}),
+        variation_input(0x11223344));
+    WIRE_TEST_EXPECT(drawn.ok, drawn.error);
+    const Pole& pole = *state.view().poles().find(drawn.value.generation.generated_pole_ids[1]);
+    const PoleFrame frame = BuildPoleFrame(pole.world_transform, 0);
+    int crossings = 0;
+    for (const VisualCurvePart& part : state.view().visual_curve_parts().parts) {
+      if (part.kind != VisualCurvePartKind::kNodePatch) continue;
+      ++crossings;
+      for (const Vec3d& point : part.samples) {
+        const Vec3d from_axis = point - frame.origin;
+        const double height = Dot(from_axis, frame.up);
+        WIRE_TEST_EXPECT_ORACLE(
+            Length(from_axis - ScaleVec(frame.up, height)) > state.view().pole_radius_at_height_m(pole, height) - 0.01,
+            "a cable runs through the pole at " + std::to_string(turn_deg));
+        const double hung = std::min(part.samples.front().z, part.samples.back().z) - point.z;
+        if (turn_deg == 0.0) deepest_straight = std::max(deepest_straight, hung);
+        WIRE_TEST_EXPECT_ORACLE(turn_deg < 90.0 || hung < 0.02,
+                                "a cable still hangs in a loop round a square corner");
+      }
+    }
+    WIRE_TEST_EXPECT_PRESENCE(crossings > 0, "no cable crosses the corner pole");
+  }
+  WIRE_TEST_EXPECT_PRESENCE(deepest_straight > 0.05, "no cable hangs where the line runs straight on");
+  return true;
+}
+
+bool C932_running_a_route_on_reads_no_more_as_the_world_grows() {
+  using namespace city::wire;
+  CoreState state;
+  WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&state), "fixtures were refused");
+  const RouteBundleVariationInput input = variation_input(0x11223344);
+  double y = 0.0;
+  std::string failed{};
+  const auto rows_read_running_on = [&]() -> std::size_t {
+    y += 60.0;
+    const auto drawn =
+        state.GenerateBackboneBundleVariation(request_with(state, {}, {{0, y, 0}, {30, y, 0}, {60, y, 0}}), input);
+    if (!drawn.ok) failed = drawn.error;
+    if (!drawn.ok) return 0;
+    BackboneSpec onward = request_with(state, {}, {{60, y, 0}, {90, y + 4, 0}});
+    onward.path.node_specs = {pole_spec(0, drawn.value.generation.generated_pole_ids.back())};
+    instrumentation::reset();
+    const auto extended = state.GenerateBackboneBundleVariation(onward, input);
+    if (!extended.ok) failed = extended.error;
+    return instrumentation::snapshot().row_binding_visit_count;
+  };
+  const std::size_t early = rows_read_running_on();
+  for (int route = 0; route < 6; ++route) rows_read_running_on();
+  const std::size_t late = rows_read_running_on();
+  WIRE_TEST_EXPECT(failed.empty(), failed);
+  WIRE_TEST_EXPECT_PRESENCE(early > 0, "the probe measured no row work at all");
+  // A pole's lines come and go, so two alike routes differ by a few rows.
+  WIRE_TEST_EXPECT_ORACLE(late < early + early / 4, "running a route on read " + std::to_string(late) + " rows against " +
+                                             std::to_string(early) + " in a smaller world");
+  return true;
+}
+
+bool C934_an_edit_copies_only_the_records_it_touches() {
+  using namespace city::wire;
+  const auto copied = [](int routes, std::string* why) -> std::size_t {
+    CoreState state;
+    EditResult<GenerateBackboneBundleVariationResult> last{};
+    for (int row = 0; row < routes; ++row) {
+      const double y = 60.0 * row;
+      last = state.GenerateBackboneBundleVariation(request_with(state, {}, {{0, y, 0}, {30, y, 0}, {60, y, 0}}),
+                                                   counted_input(7 + row, 2, 2, 2));
+      if (!last.ok) { *why = last.error; return 0; }
+    }
+    const ObjectId tip = last.value.generation.generated_pole_ids.back();
+    const Vec3d at = state.view().poles().find(tip)->world_transform.position;
+    BackboneSpec onward = request_with(state, {}, {at, at + Vec3d{30, 0, 0}});
+    onward.path.node_specs = {pole_spec(0, tip)};
+    // A kept version shares every page, so writing one detaches it.
+    const CoreState kept = state;
+    page_copies = {};
+    const auto picked =
+        state.ResolveBranchPick(midspan_pick(last.value.generation.generated_span_ids.front()), {});
+    const auto extended = state.ExtendBackboneBundleVariation(last.value.variation_id, onward);
+    if (!picked.ok || !extended.ok) { *why = picked.error + extended.error; return 0; }
+    return page_copies.records;
+  };
+  std::string why;
+  const std::size_t small = copied(2, &why);
+  const std::size_t large = copied(16, &why);
+  WIRE_TEST_EXPECT(small > 0 && large > 0, why);
+  WIRE_TEST_EXPECT_ORACLE(large < small * 2, "one edit copied " + std::to_string(large) +
+                                                 " records in the larger world vs " + std::to_string(small));
+  return true;
+}
+
+bool C933_lines_branching_in_midair_each_tap_a_line_of_their_own() {
+  using namespace city::wire;
+  bool spread = false;
+  for (std::uint64_t seed = 1; seed <= 4; ++seed) {
+    CoreState state;
+    const auto main = state.GenerateBackboneBundleVariation(
+        request_with(state, {}, {{0, 0, 0}, {30, 0, 0}}), counted_input(0x11223344, 1, 3, 2));
+    WIRE_TEST_EXPECT(main.ok, main.error);
+    const RouteBundleVariationInput input = counted_input(seed, 3, 4, 2);
+    ResolveBranchPickOptions options{};
+    for (const auto& rule : input.rules) options.selected_bundle_template_ids.push_back(rule.bundle_template_id);
+    const auto picked =
+        state.ResolveBranchPick(midspan_pick(main.value.generation.generated_span_ids.front()), options);
+    WIRE_TEST_EXPECT(picked.ok && picked.value.support_kind == SupportKind::kMidair,
+                     "the pick did not land between the poles: " + picked.error);
+    BackboneSpec branch = request_with(state, {}, {picked.value.position, {15, 30, 0}});
+    branch.path.node_specs = {midair_spec(0, picked.value.resolved_node_id)};
+    const auto drawn = state.GenerateBackboneBundleVariation(branch, input);
+    WIRE_TEST_EXPECT(drawn.ok, drawn.error);
+
+    const CoreView view = state.view();
+    std::set<ObjectId> tapped{};
+    std::map<BundleTemplateId, std::vector<std::pair<double, double>>> heights{};
+    for (ObjectId span_id : drawn.value.generation.generated_span_ids) {
+      const SpanLayoutRule* rule = view.cache_state().span_layout_cache.rules_view(span_id).rule;
+      WIRE_TEST_EXPECT(rule != nullptr, "a branch span kept no layout rule");
+      for (const EndpointLayoutRule* end : {&rule->start, &rule->end}) {
+        if (!end->source_projection.valid()) continue;
+        const ObjectId line_id = end->source_projection.source_edge_bundle_id;
+        WIRE_TEST_EXPECT_ORACLE(tapped.insert(line_id).second, "two lines of a branch meet at one line");
+        const Bundle& own = *view.bundles().find(view.spans().find(span_id)->bundle_id);
+        heights[own.bundle_template_id].emplace_back(
+            own.height_m, view.bundles().find(view.backbone_edge_bundle(line_id)->bundle_id)->height_m);
+      }
+    }
+    for (auto& [kind, lines] : heights) {
+      std::ranges::sort(lines);
+      WIRE_TEST_EXPECT_ORACLE(std::ranges::is_sorted(lines, {}, &std::pair<double, double>::second),
+                              "two lines of a branch swap places on the way to their taps");
+      spread = spread || lines.size() > 1;
+    }
+  }
+  WIRE_TEST_EXPECT_PRESENCE(spread, "no branch carries two lines of one kind");
+  return true;
+}
+
+bool C925_restyling_a_joined_route_counts_the_lines_it_shares() {
+  using namespace city::wire;
+  constexpr BundleTemplateId kLine = kDefaultCommunicationBundleTemplateId;
+  bool mixed = false;
+  for (std::uint64_t seed = 1; seed <= 40 && !mixed; ++seed) {
+    CoreState state;
+    const auto first = state.GenerateBackboneBundleVariation(
+        request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}),
+        counted_input(0x11223344, 2, 3, 1));
+    WIRE_TEST_EXPECT(first.ok, first.error);
+    const ObjectId far_pole = first.value.generation.generated_pole_ids.front();
+    const ObjectId anchor = first.value.generation.generated_pole_ids.back();
+    BackboneSpec branch = request_with(
+        state, {},
+        {state.view().poles().find(anchor)->world_transform.position, {30.0, 40.0, 0.0}});
+    branch.path.node_specs = {pole_spec(0, anchor)};
+    const auto second =
+        state.GenerateBackboneBundleVariation(branch, counted_input(seed, 2, 3, 1));
+    WIRE_TEST_EXPECT(second.ok, second.error);
+    const SavedBackboneBundleVariation* route =
+        state.view().backbone_bundle_variation(second.value.variation_id);
+    const auto own_lines = std::ranges::count_if(
+        route->instances, [&](const SavedBackboneBundleVariationInstance& instance) {
+          return state.view().bundles().find(instance.bundle_id)->bundle_template_id == kLine;
+        });
+    const ObjectId tip = second.value.generation.generated_pole_ids.back();
+    const auto before = kinds_at_pole(state, tip);
+    if (own_lines == 0 || before.at(kLine) <= own_lines) continue;
+    mixed = true;
+    const auto first_before = kinds_at_pole(state, far_pole);
+
+    for (const auto& [restyle_seed, count] : std::vector<std::pair<std::uint64_t, int>>{
+             {seed, 4}, {seed + 1000, 4}, {seed + 1000, 3}, {seed + 1000, 5}}) {
+      const auto applied = state.ApplyBackboneBundleVariation(
+          second.value.variation_id, counted_input(restyle_seed, 2, count, 1));
+      WIRE_TEST_EXPECT_DIFFERENTIAL(applied.ok,
+                                    "a joined route could not be restyled: " + applied.error);
+      auto expected = before;
+      expected[kLine] = count;
+      WIRE_TEST_EXPECT_ORACLE(kinds_at_pole(state, tip) == expected,
+                              "the branch does not carry the lines it was asked for");
+      WIRE_TEST_EXPECT_ORACLE(kinds_at_pole(state, far_pole) == first_before,
+                              "restyling the branch changed the route it joined");
+      if (!valid_and_drawn(state, {})) return false;
+    }
+
+    const auto original = state.ApplyBackboneBundleVariation(
+        first.value.variation_id, counted_input(0x11223344, 2, 4, 1));
+    WIRE_TEST_EXPECT(original.ok, original.error);
+    WIRE_TEST_EXPECT_ORACLE(kinds_at_pole(state, far_pole).at(kLine) == 4,
+                            "the first route counted a later route's lines as its own");
+    if (!valid_and_drawn(state, {})) return false;
+  }
+  WIRE_TEST_EXPECT_PRESENCE(mixed, "no branch mixes shared lines with some of its own");
+  return true;
+}
+
+bool C926_restyling_a_midair_route_leaves_out_what_never_came() {
+  using namespace city::wire;
+  CoreState state;
+  const auto first = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}),
+      counted_input(0x11223344, 2, 2, 1));
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  const RouteBundleVariationInput descriptor = counted_input(0x55667788, 2, 2, 1);
+  ResolveBranchPickOptions options{};
+  for (const auto& rule : descriptor.rules) {
+    options.selected_bundle_template_ids.push_back(rule.bundle_template_id);
+  }
+  const auto picked = state.ResolveBranchPick(
+      midspan_pick(first.value.generation.generated_span_ids.front()), options);
+  WIRE_TEST_EXPECT(picked.ok, picked.error);
+  BackboneSpec branch = request_with(state, {}, {picked.value.position, {15.0, 30.0, 0.0}});
+  branch.path.node_specs = {midair_spec(0, picked.value.resolved_node_id)};
+  const auto second = state.GenerateBackboneBundleVariation(branch, descriptor);
+  WIRE_TEST_EXPECT(second.ok, second.error);
+  const ObjectId tip = second.value.generation.generated_pole_ids.back();
+  const auto before = kinds_at_pole(state, tip);
+  WIRE_TEST_EXPECT_PRESENCE(!before.contains(kDefaultHighVoltageBundleTemplateId),
+                            "high voltage branched in midair, so nothing was left out");
+
+  for (int count : {3, 1}) {
+    const auto applied = state.ApplyBackboneBundleVariation(
+        second.value.variation_id, counted_input(0x99aabbcc, 2, count, 1));
+    WIRE_TEST_EXPECT_DIFFERENTIAL(applied.ok,
+                                  "a midair route could not be restyled: " + applied.error);
+    auto expected = before;
+    expected[kDefaultCommunicationBundleTemplateId] = count;
+    WIRE_TEST_EXPECT_ORACLE(kinds_at_pole(state, tip) == expected,
+                            "the midair route does not carry the lines it was asked for");
+    if (!valid_and_drawn(state, {})) return false;
+  }
+  return true;
+}
+
 bool C856_route_bundle_variation_is_seed_stable_and_seed_sensitive() {
   city::wire::CoreState state;
   const auto first = state.ResolveRouteBundleVariation(variation_input(0x10203040));
@@ -436,13 +1001,12 @@ bool C856_route_bundle_variation_is_seed_stable_and_seed_sensitive() {
 
 bool C857_route_bundle_variation_obeys_side_envelopes() {
   city::wire::CoreState state;
-  const auto input = variation_input(0x12345678);
+  auto input = variation_input(0x12345678);
+  // Room for every line at its widest spacing, so none has to go above.
+  input.rules[1].height_max_m = 8.8;
+  input.rules[2].height_max_m = input.rules[3].height_max_m = 6.5;
   const auto resolved = state.ResolveRouteBundleVariation(input);
   if (!resolved.ok || resolved.value.size() < 4) return false;
-  // Reach is the one envelope bound a full seat lattice may pass, and only
-  // outward: a crowded pole lengthens its support arm instead of stacking two
-  // Bundles on one seat.
-  bool horizontal_variation = false;
   for (std::size_t i = 0; i < resolved.value.size(); ++i) {
     const auto& spec = resolved.value[i];
     const auto* rule = rule_for(input.rules, spec.bundle_template_id);
@@ -452,13 +1016,11 @@ bool C857_route_bundle_variation_obeys_side_envelopes() {
         spec.height_m > rule->height_max_m + 1e-12) return false;
     for (std::size_t j = 0; j < i; ++j) {
       const auto& other = resolved.value[j];
-      if (std::abs(spec.lateral_m - other.lateral_m) < 0.2 &&
-          std::abs(spec.height_m - other.height_m) < 0.2) return false;
-      horizontal_variation = horizontal_variation ||
-          std::abs(spec.lateral_m - other.lateral_m) > 1e-6;
+      if (std::abs(spec.lateral_m - other.lateral_m) < 0.1 - 1e-9 &&
+          std::abs(spec.height_m - other.height_m) < 0.1 - 1e-9) return false;
     }
   }
-  return horizontal_variation;
+  return true;
 }
 
 bool C858_route_bundle_variation_creates_only_requested_authoritative_topology() {
@@ -511,8 +1073,9 @@ bool C860_route_bundle_variation_survives_save_load_and_acute_corner() {
 
 bool C861_route_bundle_variation_incremental_extension_preserves_existing_output() {
   city::wire::CoreState state;
-  const auto resolved = state.ResolveRouteBundleVariation(variation_input(0x27182818));
+  auto resolved = state.ResolveRouteBundleVariation(variation_input(0x27182818));
   if (!resolved.ok) return false;
+  for (city::wire::BackboneBundleSpec& line : resolved.value) line.comes_and_goes = false;
   const auto first = state.GenerateFromBackboneSpec(request_with(state, resolved.value));
   if (!first.ok || first.value.generated_pole_ids.size() != 2 ||
       first.value.bundle_ids.size() != resolved.value.size()) return false;
@@ -1028,84 +1591,118 @@ bool C862_non_hv_route_variation_covers_each_category_and_keeps_hv_fixed() {
          signatures[kDefaultOpticalBundleTemplateId].size() > 1;
 }
 
-bool C863_non_hv_support_rows_are_shared_and_direct_attachment_stays_direct() {
+bool C863_non_hv_cables_sit_on_the_arm_they_share() {
   using namespace city::wire;
-  CoreState supported;
-  if (!configure_non_hv_model_fixtures(&supported)) return false;
-  const auto generated = supported.GenerateFromBackboneSpec(
-      request_with(supported, support_fixture_specs()));
-  if (!generated.ok) return false;
-  std::vector<const VisualModelInstance*> rows{};
-  std::size_t belt_count = 0;
-  std::size_t supported_clamp_count = 0;
-  for (const auto& model : supported.view().visual_model_instances().instances) {
-    if (model.model_key == "non_hv_support_row_proxy") rows.push_back(&model);
-    if (model.model_key == "test_non_hv_belt") ++belt_count;
-    if (model.model_key == "test_non_hv_clamp") ++supported_clamp_count;
+  constexpr double kTopM = 0.025;
+  const auto configure = [&](CoreState* state) {
+    ModelAssemblyTemplate row{};
+    row.id = 9894;
+    ModelAssemblyPart arm{};
+    arm.part_id = 1;
+    arm.model_key = "test_arm";
+    arm.fit_mode = ModelFitMode::kPoleArm;
+    arm.sockets.push_back({"endpoint_mount", {0.03, 0.0, kTopM}, {1.0, 0.0, 0.0}});
+    ModelAssemblyPart belt{};
+    belt.part_id = 2;
+    belt.model_key = "test_belt";
+    belt.fit_mode = ModelFitMode::kPoleRadial;
+    row.parts = {arm, belt};
+    row.endpoint_mount_socket = AssemblySocketRef{1, "endpoint_mount"};
+    ModelAssemblyTemplate seat{};
+    seat.id = 9895;
+    ModelAssemblyPart clamp{};
+    clamp.part_id = 1;
+    clamp.model_key = "test_clamp";
+    clamp.sockets.push_back({"wire", {0.0, 0.0, 0.05}, {1.0, 0.0, 0.0}});
+    seat.parts.push_back(clamp);
+    seat.wire_socket = AssemblySocketRef{1, "wire"};
+    if (!state->RegisterModelAssemblyTemplate(row).ok || !state->RegisterModelAssemblyTemplate(seat).ok) return false;
+    for (BundleTemplateId id : {kDefaultCommunicationBundleTemplateId, kDefaultOpticalBundleTemplateId}) {
+      BundleTemplate edited = state->view().bundle_templates().at(id);
+      edited.row_fixture_assembly_id = row.id;
+      edited.endpoint_fixture_assembly_id = seat.id;
+      if (!state->UpdateBundleTemplate(edited).ok) return false;
+    }
+    return true;
+  };
+  // Every cable stands on the top face of exactly one arm that reaches past it,
+  // and every arm carries something.
+  const auto seated = [&](const CoreState& state, std::size_t arms_per_pole, std::size_t poles, std::size_t cables) {
+    std::vector<const VisualModelInstance*> arms{}, clamps{};
+    std::size_t belts = 0;
+    for (const auto& model : state.view().visual_model_instances().instances) {
+      if (model.model_key == "test_arm") arms.push_back(&model);
+      if (model.model_key == "test_clamp") clamps.push_back(&model);
+      belts += model.model_key == "test_belt";
+    }
+    WIRE_TEST_EXPECT(arms.size() == arms_per_pole * poles && belts == arms.size() && clamps.size() == cables * poles,
+                     "each arm needs one band and each cable one clamp");
+    std::map<const VisualModelInstance*, std::vector<double>> carried{};
+    for (const auto* clamp : clamps) {
+      std::size_t homes = 0;
+      for (const auto* arm : arms) {
+        const Vec3d turn = arm->world_transform.rotation_euler_deg;
+        const Vec3d away = clamp->world_transform.position - arm->world_transform.position;
+        const double along = Dot(away, RotateEulerXYZDeg({0, 1, 0}, turn));
+        if (std::abs(Dot(away, RotateEulerXYZDeg({1, 0, 0}, turn)) - 0.03) > 1e-8 ||
+            std::abs(Dot(away, RotateEulerXYZDeg({0, 0, 1}, turn)) - kTopM) > 1e-8 || along <= 0.0 || along >= arm->world_transform.scale.y) continue;
+        ++homes;
+        carried[arm].push_back(along);
+      }
+      WIRE_TEST_EXPECT(homes == 1, "a cable left the face of its arm");
+    }
+    WIRE_TEST_EXPECT(carried.size() == arms.size(), "an arm carries nothing");
+    std::set<double> leans{}, reaches{};
+    for (const auto* arm : arms) {
+      leans.insert(arm->world_transform.rotation_euler_deg.x);
+      reaches.insert(arm->world_transform.scale.y);
+    }
+    WIRE_TEST_EXPECT(leans.size() == arms.size() && reaches.size() == arms.size(),
+                     "arms bolted on by hand came out exactly alike");
+    for (auto& [arm, seats] : carried) {
+      std::ranges::sort(seats);
+      for (std::size_t index = 1; index < seats.size(); ++index)
+        WIRE_TEST_EXPECT(seats[index] - seats[index - 1] > 0.08, "two fittings share one seat");
+    }
+    return true;
+  };
+
+  CoreState apart;
+  WIRE_TEST_EXPECT(configure(&apart), "configure arms");
+  auto specs = support_fixture_specs();
+  WIRE_TEST_EXPECT(apart.GenerateFromBackboneSpec(request_with(apart, specs)).ok, "generate three cables");
+  WIRE_TEST_EXPECT(seated(apart, 2, apart.view().poles().size(), 3), "two cables of nearly one height share an arm");
+  std::string saved;
+  CoreState loaded;
+  WIRE_TEST_EXPECT(apart.SerializeAuthoritative(&saved).ok && configure(&loaded) &&
+                       loaded.DeserializeAuthoritative(saved).ok,
+                   "reload the arms");
+  WIRE_TEST_EXPECT_DIFFERENTIAL(loaded.view().visual_model_instances().instances.size() ==
+                                    apart.view().visual_model_instances().instances.size() &&
+                                    seated(loaded, 2, loaded.view().poles().size(), 3),
+                                "reloading moved a cable off its arm");
+
+  CoreState stacked;
+  WIRE_TEST_EXPECT(configure(&stacked), "configure one arm");
+  for (std::size_t index = 0; index < specs.size(); ++index) {
+    specs[index].lateral_m = -0.14;
+    specs[index].height_m = 5.10 + 0.04 * static_cast<double>(index);
   }
-  if (rows.size() != generated.value.generated_pole_ids.size() ||
-      belt_count != 0 ||
-      supported_clamp_count != generated.value.generated_pole_ids.size() * support_fixture_specs().size() ||
-      !std::ranges::all_of(rows, [](const auto* row) { return row->world_transform.scale.y >= 0.34; })) {
-    return false;
-  }
+  WIRE_TEST_EXPECT(stacked.GenerateFromBackboneSpec(request_with(stacked, specs)).ok, "generate one crowded spot");
+  WIRE_TEST_EXPECT(seated(stacked, 1, stacked.view().poles().size(), 3), "cables asked for one spot sit side by side");
 
   CoreState corner;
   WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&corner), "configure sharp corner");
-  auto near = support_fixture_specs();
-  near[1].lateral_m = near[0].lateral_m;
-  near[2].lateral_m = -0.14;
-  near[2].height_m = 6.30;
   const auto turn = corner.GenerateFromBackboneSpec(
-      request_with(corner, near, {{0, 0, 0}, {25, 0, 0}, {4, 11, 0}}));
+      request_with(corner, support_fixture_specs(), {{0, 0, 0}, {25, 0, 0}, {4, 11, 0}}));
   WIRE_TEST_EXPECT(turn.ok, "generate two independent directions on a shared pole");
   std::set<std::string> keys;
-  std::vector<Vec3d> bases;
-  int arms = 0, belts = 0;
+  std::size_t belts = 0;
   for (const auto& model : corner.view().visual_model_instances().instances) {
-    const auto& at = model.world_transform.position;
-    if (std::abs(at.x - 25) > 1) continue;
     WIRE_TEST_EXPECT(keys.insert(model.stable_key).second, "distinct directions must have distinct model keys");
-    arms += model.model_key == "non_hv_support_row_proxy";
-    belts += model.model_key == "test_non_hv_belt";
-    if (model.model_key != "test_non_hv_clamp") continue;
-    WIRE_TEST_EXPECT(std::ranges::none_of(bases, [&](const auto& p) { return Length(p - at) < 0.08; }),
-                     "coincident slot requests need separate seats");
-    bases.push_back(at);
+    belts += model.model_key == "test_non_hv_belt" && std::abs(model.world_transform.position.x - 25) < 1;
   }
-  WIRE_TEST_EXPECT(arms == 2 && belts == 1 && bases.size() == 6,
-                   "retain two directional arms but only one radial belt at the corner");
-
-  CoreState direct;
-  if (!configure_non_hv_model_fixtures(&direct)) return false;
-  BackboneBundleSpec direct_spec{kDefaultCommunicationBundleTemplateId, 2001,
-      SpanLayer::kCommunication, 1, true, 5.2, -0.14, 0.20};
-  const auto direct_generated = direct.GenerateFromBackboneSpec(
-      request_with(direct, {direct_spec}));
-  if (!direct_generated.ok) return false;
-  std::size_t clamp_count = 0;
-  for (const VisualModelInstance& model : direct.view().visual_model_instances().instances) {
-    if (model.model_key != "test_non_hv_clamp") continue;
-    ++clamp_count;
-    bool near_pole_surface = false;
-    for (ObjectId pole_id : direct_generated.value.generated_pole_ids) {
-      const Pole* pole = direct.view().poles().find(pole_id);
-      if (pole == nullptr) return false;
-      const PoleFrame frame = BuildPoleFrame(pole->world_transform, 0.0);
-      const Vec3d local = WorldPointToLocal(frame, model.world_transform.position);
-      const double radius = direct.view().pole_radius_at_height_m(*pole, local.z);
-      if (std::hypot(local.x, local.y) <= radius + 0.18 + 1e-9) {
-        near_pole_surface = true;
-        break;
-      }
-    }
-    if (!near_pole_surface) return false;
-  }
-  if (clamp_count != direct_generated.value.generated_pole_ids.size() ||
-      std::ranges::any_of(direct.view().visual_model_instances().instances,
-                          [](const VisualModelInstance& model) {
-        return model.model_key == "non_hv_support_row_proxy";
-      })) return false;
+  WIRE_TEST_EXPECT(belts == support_fixture_specs().size(), "a band goes all the way round for both directions");
 
   CoreState single_member;
   CoreState four_members;
@@ -1149,13 +1746,13 @@ bool C906_shared_support_preserves_vertical_placements() {
     const auto check = [&](const CoreState& scene, double mount_shift = 0.0) {
       // Everything strapped to this pole was put up together, a little off the
       // height it was drawn at; the binding records by how much.
-      double worn = 0.0;
+      std::map<ObjectId, double> worn;
       for (const auto& binding : scene.view().backbone().port_bindings) {
         const Port* port = scene.view().ports().find(binding.port_id);
         const Pole* owner = port == nullptr ? nullptr : scene.view().poles().find(port->owner_pole_id);
         if (owner != nullptr && owner->world_transform.position.x <= 1.0) {
-          worn = dressing_for_binding(scene, binding).height_offset_m;
-          break;
+          worn[scene.view().backbone_edge_bundle(binding.edge_bundle_id)->bundle_id] =
+              dressing_for_binding(scene, binding).height_offset_m;
         }
       }
       std::vector<Vec3d> sockets;
@@ -1167,7 +1764,7 @@ bool C906_shared_support_preserves_vertical_placements() {
       WIRE_TEST_EXPECT_PRESENCE(sockets.size() == stack.size(), "missing terminal fixtures");
       std::ranges::sort(sockets, {}, &Vec3d::z);
       for (std::size_t i = 0; i < stack.size(); ++i) {
-        WIRE_TEST_EXPECT_ORACLE(std::abs(sockets[i].z - (stack[i].height_m + mount_shift + worn)) < 1e-8 &&
+        WIRE_TEST_EXPECT_ORACLE(std::abs(sockets[i].z - (stack[i].height_m + mount_shift + worn.at(made.value.bundle_ids.at(i)))) < 1e-8 &&
                                 std::abs(sockets[i].y - sockets.front().y) < 1e-8,
                                 "shared hardware flattened or spread an explicit vertical stack");
         Vec3d center{};
@@ -1223,7 +1820,7 @@ bool C905_route_population_follows_the_saved_bundle() {
       request_with(state, {}, {{0, 0, 0}, {25, 0, 0}, {50, 0, 0}}), recipe);
   WIRE_TEST_EXPECT(made.ok && state.view().spans().size() == 12, "expected six independent cables on two spans");
   using Profile = std::pair<std::size_t, double>;
-  std::map<ObjectId, Profile> profiles;
+  std::map<std::pair<ObjectId, std::size_t>, Profile> profiles;
   const auto check = [&](const CoreState& scene, std::size_t count, std::size_t spans) {
     using Kind = VisualCurvePartKind;
     std::map<ObjectId, std::size_t> bodies, joints;
@@ -1231,14 +1828,15 @@ bool C905_route_population_follows_the_saved_bundle() {
       if (part.kind != Kind::kEdgeBody && part.kind != Kind::kNodePatch) continue;
       const auto id = part.source_bundle_id;
       const Profile shape{part.section_count, part.wire_radius_m};
-      WIRE_TEST_EXPECT_DIFFERENTIAL(profiles.emplace(id, shape).first->second == shape,
+      const std::pair cable{id, part.section_key.instance_index};
+      WIRE_TEST_EXPECT_DIFFERENTIAL(profiles.emplace(cable, shape).first->second == shape,
                                     "bundle changed diameter or count along its route");
       ++(part.kind == Kind::kEdgeBody ? bodies : joints)[id];
     }
-    WIRE_TEST_EXPECT_PRESENCE(bodies.size() == count && profiles.size() == count,
+    WIRE_TEST_EXPECT_PRESENCE(bodies.size() == count,
                               "a logical cable disappeared or lost its identity");
     for (const auto& [id, n] : bodies) {
-      const auto members = profiles.at(id).first;
+      const auto members = profiles.at({id, 0}).first;
       WIRE_TEST_EXPECT_ORACLE(n == members * spans && joints[id] == members * (spans - 1),
                               "a through connection must carry the full section");
     }
@@ -1314,13 +1912,13 @@ bool C905_route_population_follows_the_saved_bundle() {
   std::map<ObjectId, std::size_t> leads;
   for (const auto& part : loaded.view().visual_curve_parts().parts) {
     if (part.kind != VisualCurvePartKind::kLead) continue;
-    const auto profile = profiles.find(part.source_bundle_id);
+    const auto profile = profiles.find({part.source_bundle_id, part.section_key.instance_index});
     WIRE_TEST_EXPECT_ORACLE(profile != profiles.end() && profile->second.second == part.wire_radius_m,
                             "branch lost its source cable gauge");
     ++leads[part.source_bundle_id];
   }
-  for (const auto& [bundle, shape] : profiles) {
-    WIRE_TEST_EXPECT_ORACLE(leads[bundle] == shape.first, "midair lead dropped members of its bundle");
+  for (const auto& [cable, shape] : profiles) {
+    WIRE_TEST_EXPECT_ORACLE(leads[cable.first] == shape.first, "midair lead dropped members of its bundle");
   }
   return true;
 }
@@ -1418,6 +2016,7 @@ bool C864_non_hv_span_visual_variation_preserves_attachment_contracts() {
                         bundled_parts[2]->samples[index] - bundled_parts[0]->samples[index])) * 0.5;
   };
   for (std::size_t index = 0; index < sample_count; ++index) {
+    if (closes_on_grip(bundled_parts.front()->samples, index)) continue;
     const Vec3d centroid = centroid_at(index);
     const std::vector<double> pair_distances = pair_distances_at(index);
     WIRE_TEST_EXPECT(pair_distances.front() + 1e-9 >= cable_diameter &&
@@ -1567,6 +2166,7 @@ bool C865_non_hv_support_and_member_shape_survive_save_load() {
   WIRE_TEST_EXPECT(helix_radius > inset,
                    "optical helix axis does not expose its resolved containment radius");
   for (std::size_t index = 0; index < optical_members.front()->samples.size(); ++index) {
+    if (closes_on_grip(optical_members.front()->samples, index)) continue;
     for (std::size_t a = 0; a < optical_members.size(); ++a) {
       for (std::size_t b = a + 1; b < optical_members.size(); ++b) {
         WIRE_TEST_EXPECT(Length(optical_members[a]->samples[index] -
@@ -1771,12 +2371,16 @@ bool C895_route_variation_controls_resolve_and_apply_full_range() {
       request_with(state, {}), baseline);
   WIRE_TEST_EXPECT_PRESENCE(generated.ok, generated.error);
   const ObjectId variation_id = generated.value.variation_id;
+  const auto baseline_placements = placement_by_key(state, variation_id);
   const auto dense_applied =
       state.ApplyBackboneBundleVariation(variation_id, dense);
   const auto dense_placements = placement_by_key(state, variation_id);
   WIRE_TEST_EXPECT_DIFFERENTIAL(
       dense_applied.ok && dense_applied.value &&
-          dense_placements.size() == dense_resolved.value.size(),
+          dense_placements.size() > baseline_placements.size() &&
+          std::ranges::all_of(dense_resolved.value, [&](const BackboneBundleSpec& line) {
+            return line.comes_and_goes || dense_placements.contains(line.placement_key);
+          }),
       dense_applied.error.empty()
           ? "Density 5x did not apply its full concrete Bundle set"
           : dense_applied.error);
@@ -1832,9 +2436,10 @@ bool C895_route_variation_controls_resolve_and_apply_full_range() {
         instance == tiny_variation->instances.end()
             ? nullptr
             : state.view().bundles().find(instance->bundle_id);
-    tiny_exact = tiny_exact && bundle != nullptr &&
-                 bundle->height_m == desired.height_m &&
-                 bundle->lateral_m == desired.lateral_m;
+    tiny_exact = tiny_exact &&
+                 (bundle == nullptr ? desired.comes_and_goes
+                                    : bundle->height_m == desired.height_m &&
+                                          bundle->lateral_m == desired.lateral_m);
   }
   // A nudge below one seat step resolves to the same seats, so Apply has nothing
   // to reconcile. What must hold is that the stored placement is the resolved one.

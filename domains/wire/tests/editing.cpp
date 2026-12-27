@@ -425,6 +425,9 @@ bool test_default_templates_do_not_register_optical_with_support_bundle() {
 
 bool test_update_pole_type_definition_refreshes_existing_communication_ports() {
   CoreState state;
+  city::wire::VariationSettings variation = state.view().variation_settings();
+  variation.enabled = false;
+  if (!state.UpdateVariationSettings(variation).ok) return false;
   const auto communication_pole_type = find_pole_type_by_name(state, "CommunicationPole");
   if (!communication_pole_type.has_value()) {
     return false;

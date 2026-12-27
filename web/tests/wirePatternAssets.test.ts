@@ -7,26 +7,31 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
 import type { VisualPartInfo } from "../src/model";
 import {
-  deformWirePattern,
   extractLooseEdgeChain,
   materializeWirePattern,
   planWirePatternPieces,
-  resolveWirePatternVariation,
+  wirePatternFamilies,
   wirePatternFamily,
-  type WirePatternAsset,
-  WirePatternAssetCache,
-  type WirePatternCatalog,
-  type WirePatternFamily,
-  type WirePatternSection,
-  type WirePatternVariant
+  WirePatternAssetCache
 } from "../src/render/wirePatternAssets";
 
-async function loadAsset(relativePath: string): Promise<WirePatternAsset> {
-  const path = fileURLToPath(new URL(`../src/assets/wire-patterns/${relativePath}.glb`, import.meta.url));
-  const bytes = await fs.readFile(path);
+async function shippedPatterns(): Promise<WirePatternAssetCache> {
+  const bytes = await fs.readFile(fileURLToPath(new URL("../src/assets/wire_patterns.glb", import.meta.url)));
   const data = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  const gltf = await new GLTFLoader().parseAsync(data, "");
-  return extractLooseEdgeChain(gltf.scene);
+  const cache = new WirePatternAssetCache("", async () => (await new GLTFLoader().parseAsync(data, "")).scene);
+  expect(await cache.loadAll()).toEqual([]);
+  return cache;
+}
+
+function chain(points: number[][], indices: number[]): THREE.LineSegments {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(points.flat(), 3));
+  geometry.setIndex(indices);
+  return new THREE.LineSegments(geometry);
+}
+
+function toPoints(samples: Float64Array): THREE.Vector3[] {
+  return Array.from({ length: samples.length / 3 }, (_, index) => new THREE.Vector3().fromArray(samples, index * 3));
 }
 
 function part(overrides: Partial<VisualPartInfo> = {}): VisualPartInfo {
@@ -49,181 +54,103 @@ function part(overrides: Partial<VisualPartInfo> = {}): VisualPartInfo {
     sampleCount: 3,
     resolvedHelixRadius: 0,
     fittingCount: 0,
+    tiedToMessenger: true,
     ...overrides
   };
 }
 
+const helixPart = { supplementalKind: 2, resolvedHelixRadius: 0.2 };
+
 describe("wire pattern assets", () => {
   it("reports invalid assets without rejecting application startup", async () => {
-    const cache = new WirePatternAssetCache(
-      { "main/helix_1": "invalid.glb" },
-      async () => new THREE.Group()
-    );
-
-    await expect(cache.loadAll()).resolves.toEqual([
-      "main/helix_1: wire pattern contains no glTF LINES primitive"
-    ]);
+    await expect(new WirePatternAssetCache("invalid.glb", async () => new THREE.Group()).loadAll())
+      .resolves.toEqual(["no cable pattern"]);
   });
 
-  it("extracts only one non-branching LINES chain and ignores triangle face edges", () => {
-    const root = new THREE.Group();
-    const lineGeometry = new THREE.BufferGeometry();
-    lineGeometry.setAttribute("position", new THREE.Float32BufferAttribute([
-      0, 0, 0, 1, 0, 0, 2, 0, 0
-    ], 3));
-    lineGeometry.setIndex([0, 1, 1, 2]);
-    root.add(new THREE.LineSegments(lineGeometry));
-    root.add(new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20)));
-
-    const asset = extractLooseEdgeChain(root);
-    expect(asset.points.map((point) => point.toArray())).toEqual([
-      [0, 0, 0], [1, 0, 0], [2, 0, 0]
-    ]);
-    expect(asset.sourceLength).toBe(2);
+  it("reads one chain along X with Blender's up as up", () => {
+    const asset = extractLooseEdgeChain(chain([[2, 0, 0], [0, 0, 0], [1, 0.3, -0.2]], [1, 2, 2, 0]));
+    expect(asset.points.map((point) => point.toArray())).toEqual([[0, -0, 0], [1, 0.2, 0.3], [2, -0, 0]]
+      .map((point) => point.map((value) => expect.closeTo(value, 6))));
+    expect(asset.length).toBe(2);
   });
 
-  it("ships seam-compatible assets for every family and serial variant", async () => {
-    for (const [section, expectedLength] of [["main", 4], ["connection", 1]] as const) {
-      for (const family of ["straight", "jitter", "helix"] as const) {
-        const variants = await Promise.all([1, 2].map((variant) =>
-          loadAsset(`${section}/${family}_${variant}`)));
-        for (const asset of variants) {
-          expect(asset.sourceLength).toBeGreaterThan(0);
-          expect(asset.points.length).toBeGreaterThanOrEqual(5);
-          expect(Math.abs(asset.points[0].y - (asset.points.at(-1)?.y ?? Number.NaN))).toBeLessThan(1e-6);
-          expect(Math.abs(asset.points[0].z - (asset.points.at(-1)?.z ?? Number.NaN))).toBeLessThan(1e-6);
-          if (family !== "helix") {
-            expect(asset.minX).toBeCloseTo(0, 6);
-            expect(asset.maxX).toBeCloseTo(expectedLength, 6);
-            expect(asset.sourceLength).toBeCloseTo(expectedLength, 6);
-          }
+  it("refuses branches, separate chains and a wire that turns back", () => {
+    expect(() => extractLooseEdgeChain(chain([[0, 0, 0], [1, 0, 0], [2, 0, 0], [2, 1, 0]], [0, 1, 1, 2, 1, 3]))).toThrow();
+    expect(() => extractLooseEdgeChain(chain([[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]], [0, 1, 2, 3]))).toThrow();
+    expect(() => extractLooseEdgeChain(chain([[0, 0, 0], [2, 0, 0], [1, 1, 0], [3, 0, 0]], [0, 1, 1, 2, 2, 3]))).toThrow();
+  });
+
+  it("ships several patterns per family whose ends meet in any order", async () => {
+    const cache = await shippedPatterns();
+    for (const family of wirePatternFamilies) {
+      const variants = cache.variants(family);
+      expect(variants.length, family).toBeGreaterThan(2);
+      for (const { points } of variants) {
+        for (const end of [points[0], points[points.length - 1]]) {
+          // A mirrored piece has to start where the one before it ended.
+          expect(end.y).toBeCloseTo(0, 6);
+          expect(end.z).toBeCloseTo(variants[0].points[0].z, 6);
         }
-        expect(variants[0].sourceLength).toBeCloseTo(variants[1].sourceLength, 7);
       }
     }
   });
 
-  it("keeps shape family separate from serial variant selection", () => {
-    expect(wirePatternFamily(part())).toBe("straight");
-    expect(wirePatternFamily(part({ supplementalKind: 2, resolvedHelixRadius: 0.2 }))).toBe("helix");
-    const straight = resolveWirePatternVariation("part", "straight", 0);
-    const jitter = resolveWirePatternVariation("part", "jitter", 0);
-    expect(straight.variant === 1 || straight.variant === 2).toBe(true);
-    expect(jitter.variant === 1 || jitter.variant === 2).toBe(true);
+  it("leaves connections and every wire under tension as the core drew them", () => {
+    expect(wirePatternFamily(part())).toBe("cable");
+    expect(wirePatternFamily(part({ tiedToMessenger: false }))).toBeNull();
+    expect(wirePatternFamily(part({ kind: 1 }))).toBeNull();
+    expect(wirePatternFamily(part({ kind: 3, supplementalKind: 1 }))).toBeNull();
+    expect(wirePatternFamily(part({ kind: 3, ...helixPart }))).toBe("helix");
+    expect(wirePatternFamily(part({ kind: 3, supplementalKind: 6, tiedToMessenger: false }))).toBeNull();
+    const curve = new Float64Array([0, 0, 0, 10, 0, 0]);
+    expect(materializeWirePattern(part({ tiedToMessenger: false }), curve)).toBe(curve);
   });
 
-  it("plans from measured source extent without gaps, overlap, or stretch", () => {
-    const pieces = planWirePatternPieces(9, 3.7, "part", "straight");
-    expect(pieces).toHaveLength(3);
-    expect(pieces[0].curveStart).toBe(0);
-    expect(pieces.at(-1)?.curveEnd).toBe(9);
-    pieces.forEach((piece, index) => {
-      expect(piece.curveEnd - piece.curveStart).toBeLessThanOrEqual(3.7);
-      if (index > 0) expect(piece.curveStart).toBe(pieces[index - 1].curveEnd);
-    });
-    expect(planWirePatternPieces(0.4, 3.7, "part", "straight")).toHaveLength(1);
+  it("covers the run and draws the same pieces for the same part", () => {
+    const pieces = planWirePatternPieces(30, 8, 4, "part");
+    expect(pieces.map((piece) => piece.start)).toEqual([0, 8, 16, 24]);
+    expect(planWirePatternPieces(30, 8, 4, "part")).toEqual(pieces);
+    expect(planWirePatternPieces(0.4, 8, 4, "part")).toHaveLength(1);
+    const many = Array.from({ length: 80 }, (_, index) => planWirePatternPieces(8, 8, 4, `part:${index}`)[0]);
+    expect(new Set(many.map((piece) => `${piece.pattern}:${piece.mirrored}`)).size).toBe(8);
   });
 
-  it("winds a short run at the authored pitch and cuts what does not fit", async () => {
-    const asset = await loadAsset("main/helix_1");
-    const short = asset.sourceLength / 4;
-    const [piece] = planWirePatternPieces(short, asset.sourceLength, "part", "helix");
-    expect(piece.sourceFraction).toBeCloseTo(0.25, 9);
-    const line = new Float64Array([0, 0, 0, short, 0, 0]);
-    const deformed = deformWirePattern(asset, line, { ...piece, variant: 1 });
-    expect(deformed.length).toBeLessThan(asset.points.length);
-    expect(deformed.at(-1)?.x).toBeCloseTo(short, 6);
-    const whole = deformWirePattern(asset, new Float64Array([0, 0, 0, asset.sourceLength, 0, 0]),
-      { curveStart: 0, curveEnd: asset.sourceLength, sourceFraction: 1, variant: 1, flipAroundLongitudinalAxis: false });
-    // The same stretch of pattern lands at the same distance along either run;
-    // the last point of the short one is where the pattern was cut.
-    for (let index = 0; index + 1 < deformed.length; index += 1) {
-      expect(deformed[index].x).toBeCloseTo(whole[index].x, 6);
-    }
+  it("strays a little from the core curve and still meets both ends", async () => {
+    const cache = await shippedPatterns();
+    const curve = new Float64Array(Array.from({ length: 41 }, (_, index) => {
+      const t = index / 40;
+      return [26 * t, 0, -2 * t * (1 - t)];
+    }).flat());
+    const wire = toPoints(materializeWirePattern(part(), curve, cache));
+    expect(wire[0].distanceTo(new THREE.Vector3(0, 0, 0))).toBeLessThan(1e-9);
+    expect(wire.at(-1)!.distanceTo(new THREE.Vector3(26, 0, 0))).toBeLessThan(1e-9);
+    const strayed = Math.max(...wire.map((point) => Math.abs(point.y)));
+    expect(strayed).toBeGreaterThan(0.005);
+    expect(strayed).toBeLessThan(0.05);
   });
 
-  it("selects presentation variation deterministically without sourceVersion", () => {
-    const first = resolveWirePatternVariation("stable-part", "jitter", 7);
-    const repeated = resolveWirePatternVariation("stable-part", "jitter", 7);
-    expect(repeated).toEqual(first);
-    expect(resolveWirePatternVariation("stable-part", "jitter", 8)).not.toEqual(first);
+  it("winds irregularly around the cable at an authored distance", async () => {
+    const cache = await shippedPatterns();
+    const wire = toPoints(materializeWirePattern(part(helixPart), new Float64Array([0, 0, 0, 32, 0, 0]), cache));
+    const reach = wire.map((point) => Math.hypot(point.y, point.z));
+    expect(Math.max(...reach)).toBeGreaterThan(2 * reach.reduce((sum, value) => sum + value, 0) / reach.length);
+    expect(Math.max(...reach)).toBeLessThan(0.2);
   });
 
-  it("maps intermediate straight stations onto the Core sag curve", async () => {
-    const asset = await loadAsset("main/straight_1");
-    const sag = new Float64Array([0, 0, 0, 1.5, 0, -0.5, 3, 0, 0]);
-    const sagLength = 2 * Math.sqrt(2.5);
-    const deformed = deformWirePattern(asset, sag, {
-      curveStart: 0,
-      curveEnd: sagLength,
-      sourceFraction: 1,
-      variant: 1,
-      flipAroundLongitudinalAxis: false
-    });
-    const middle = deformed.reduce((best, point) => Math.abs(point.x - 1.5) < Math.abs(best.x - 1.5) ? point : best);
-    expect(middle.x).toBeCloseTo(1.5, 6);
-    expect(middle.z).toBeCloseTo(-0.5, 6);
+  it("bends only where the pattern was drawn", async () => {
+    const cache = await shippedPatterns();
+    const drawn = new Set(cache.variants("cable").flatMap(({ points }) => points.map(({ x }) => x.toFixed(4))));
+    const straight = new Float64Array(Array.from({ length: 33 }, (_, index) => [index / 4, 0, 0]).flat());
+    const wire = toPoints(materializeWirePattern(part(), straight, cache));
+    expect(wire.filter((point) => !drawn.has(point.x.toFixed(4)))).toEqual([]);
   });
 
-  it("rotates around local X without exchanging piece endpoints", () => {
-    const asset: WirePatternAsset = {
-      points: [new THREE.Vector3(0, 0, 0), new THREE.Vector3(1, 0.2, 0.3), new THREE.Vector3(2, 0, 0)],
-      minX: 0,
-      maxX: 2,
-      sourceLength: 2
-    };
-    const curve = new Float64Array([0, 0, 0, 2, 0, 0]);
-    const normal = deformWirePattern(asset, curve, {
-      curveStart: 0, curveEnd: 2, sourceFraction: 1, variant: 1, flipAroundLongitudinalAxis: false
-    });
-    const flipped = deformWirePattern(asset, curve, {
-      curveStart: 0, curveEnd: 2, sourceFraction: 1, variant: 1, flipAroundLongitudinalAxis: true
-    });
-    expect(flipped[0].toArray()).toEqual(normal[0].toArray());
-    expect(flipped.at(-1)?.toArray()).toEqual(normal.at(-1)?.toArray());
-    expect(flipped[1].x).toBeCloseTo(normal[1].x, 7);
-    expect(flipped[1].y).toBeCloseTo(-normal[1].y, 7);
-    expect(flipped[1].z).toBeCloseTo(-normal[1].z, 7);
-  });
-
-  it("joins adjacent pieces and preserves authored helix offsets", async () => {
-    const assets = new Map<string, WirePatternAsset>();
-    for (const family of ["straight", "helix"] as const) {
-      for (const variant of [1, 2] as const) {
-        assets.set(`main/${family}_${variant}`, await loadAsset(`main/${family}_${variant}`));
-      }
-    }
-    const catalog: WirePatternCatalog = {
-      asset(section: WirePatternSection, family: WirePatternFamily, variant: WirePatternVariant) {
-        const asset = assets.get(`${section}/${family}_${variant}`);
-        if (asset === undefined) throw new Error("missing synthetic catalog asset");
-        return asset;
-      }
-    };
-    const curve = new Float64Array([0, 0, 0, 0.23, 0.17, 0.04, 4, 0, -1, 8, 0, 0]);
-    const straight = materializeWirePattern(part(), curve, "straight", catalog);
-    expect(Array.from(straight)).toEqual(Array.from(curve));
-
-    const authoredRadius = 0.025;
-    const authoredHelix: WirePatternAsset = {
-      points: [
-        new THREE.Vector3(0, authoredRadius, 0),
-        new THREE.Vector3(1, 0, authoredRadius),
-        new THREE.Vector3(2, authoredRadius, 0)
-      ],
-      minX: 0,
-      maxX: 2,
-      sourceLength: 2
-    };
-    assets.set("main/helix_1", authoredHelix);
-    assets.set("main/helix_2", authoredHelix);
-    const straightAxis = new Float64Array([0, 0, 0, 8, 0, 0]);
-    const helix = materializeWirePattern(
-      part({ supplementalKind: 2, resolvedHelixRadius: 0.18 }), straightAxis, "helix", catalog);
-    let maxOffset = 0;
-    for (let index = 0; index + 2 < helix.length; index += 3) {
-      maxOffset = Math.max(maxOffset, Math.hypot(helix[index + 1], helix[index + 2]));
-    }
-    expect(maxOffset).toBeCloseTo(authoredRadius, 6);
+  it("draws the same wire with fewer points for a larger tolerance", async () => {
+    const cache = await shippedPatterns();
+    const curve = new Float64Array([0, 0, 0, 13, 0, -0.5, 26, 0, 0]);
+    const counts = [0.003, 0.01, 0.03, 1].map((tolerance) =>
+      materializeWirePattern(part(helixPart), curve, cache, tolerance).length / 3);
+    for (let index = 1; index < counts.length; index += 1) expect(counts[index]).toBeLessThan(counts[index - 1]);
+    expect(counts.at(-1)).toBeLessThanOrEqual(3);
   });
 });

@@ -60,6 +60,11 @@ export interface PackedList {
   text: string;
 }
 
+// What changed in a list since it was last read, with the keys that are gone.
+export interface PackedChanges extends PackedList {
+  removed: string;
+}
+
 export interface WireStateHandle {
   generate(
     points: Float64Array,
@@ -149,14 +154,13 @@ export interface WireStateHandle {
   ): ResolvedPathPointInfo;
   clearPendingSupportNodes(): OperationResult;
   lastGenerationTiming(): GenerationTiming;
-  poles(): PackedList;
   ports(): PackedList;
   portsOfPole(poleId: string): PackedList;
   unownedPorts(): PackedList;
   spans(): PackedList;
   spansOfPole(poleId: string): PackedList;
   spanById(spanId: string): SpanInfo | null;
-  backboneLists(): { nodes: PackedList; edges: PackedList };
+  sceneListChanges(): { poles: PackedChanges; nodes: PackedChanges; edges: PackedChanges };
   supportNodes(): PackedList;
   backboneEdges(): PackedList;
   visualScene(): PackedVisualScene;

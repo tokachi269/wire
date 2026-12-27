@@ -32,6 +32,9 @@ constexpr AttachmentTemplateId kCoiledAuxiliaryAttachmentTemplate = 5;
 
 } // namespace
 void CoreState::register_default_pole_types() {
+  // Power lines are held apart by rule. Telecom lines may be lashed together, so
+  // all they need is room for one another's cable.
+  constexpr double kCableClearanceM = 0.10;
   auto make_band = [](int band_id, ConnectionCategory category, double lateral_center_m, double height_center_m,
                       int layer, SlotSide side, SlotRole role, int priority, double min_spacing_m, bool allow_multiple,
                       double lateral_half_range, double height_half_range, BandOverflowPolicy overflow_policy) {
@@ -74,9 +77,9 @@ void CoreState::register_default_pole_types() {
       make_band(202, ConnectionCategory::kLowVoltage, 0.45, 8.87, 1, SlotSide::kCenter, SlotRole::kBranchPreferred, 18,
                 0.25, true, 0.07, 0.06, BandOverflowPolicy::kConstrainedFallback),
       make_band(300, ConnectionCategory::kCommunication, -0.55, 6.10, 1, SlotSide::kLeft, SlotRole::kTrunkPreferred, 15,
-                0.25, true, 0.0, 0.5, BandOverflowPolicy::kConstrainedFallback),
-      make_band(301, ConnectionCategory::kOptical, -0.35, 5.80, 1, SlotSide::kRight, SlotRole::kTrunkPreferred, 14, 0.25,
-                true, 0.20, 0.5, BandOverflowPolicy::kConstrainedFallback),
+                kCableClearanceM, true, 0.0, 0.5, BandOverflowPolicy::kConstrainedFallback),
+      make_band(301, ConnectionCategory::kOptical, -0.35, 5.80, 1, SlotSide::kRight, SlotRole::kTrunkPreferred, 14,
+                kCableClearanceM, true, 0.20, 0.5, BandOverflowPolicy::kConstrainedFallback),
       make_band(400, ConnectionCategory::kDrop, 0.0, 6.75, 0, SlotSide::kCenter, SlotRole::kDropPreferred, 10, 0.18, true,
                 0.15, 1.0, BandOverflowPolicy::kConstrainedFallback),
   };
@@ -98,7 +101,7 @@ void CoreState::register_default_pole_types() {
   comm.default_height_m = dist.default_height_m;
   comm.port_bands = {
       make_band(600, ConnectionCategory::kCommunication, -0.55, 6.10, 2, SlotSide::kCenter, SlotRole::kTrunkPreferred, 34,
-                0.26, false, 0.0, 0.5, BandOverflowPolicy::kConstrainedFallback),
+                kCableClearanceM, false, 0.0, 0.5, BandOverflowPolicy::kConstrainedFallback),
       make_band(610, ConnectionCategory::kHighVoltage, -0.75, 11.15, 2, SlotSide::kLeft, SlotRole::kTrunkPreferred, 33,
                 0.40, false, 0.08, 0.06, BandOverflowPolicy::kTrySiblingBand),
       make_band(611, ConnectionCategory::kHighVoltage, 0.0, 11.15, 2, SlotSide::kCenter, SlotRole::kTrunkPreferred, 32,
@@ -112,13 +115,13 @@ void CoreState::register_default_pole_types() {
       make_band(803, ConnectionCategory::kLowVoltage, 0.45, 8.87, 1, SlotSide::kRight, SlotRole::kTrunkPreferred, 28,
                 0.24, true, 0.07, 0.06, BandOverflowPolicy::kConstrainedFallback),
       make_band(700, ConnectionCategory::kOptical, -0.35, 5.80, 1, SlotSide::kCenter, SlotRole::kTrunkPreferred, 27,
-                0.24, true, 0.20, 0.5, BandOverflowPolicy::kConstrainedFallback),
+                kCableClearanceM, true, 0.20, 0.5, BandOverflowPolicy::kConstrainedFallback),
       make_band(701, ConnectionCategory::kOptical, 0.35, 5.80, 1, SlotSide::kCenter, SlotRole::kTrunkPreferred, 26,
-                0.24, true, 0.20, 0.5, BandOverflowPolicy::kConstrainedFallback),
+                kCableClearanceM, true, 0.20, 0.5, BandOverflowPolicy::kConstrainedFallback),
       make_band(620, ConnectionCategory::kCommunication, -0.18, 6.10, 1, SlotSide::kCenter, SlotRole::kTrunkPreferred, 25,
-                0.24, true, 0.0, 0.5, BandOverflowPolicy::kConstrainedFallback),
+                kCableClearanceM, true, 0.0, 0.5, BandOverflowPolicy::kConstrainedFallback),
       make_band(621, ConnectionCategory::kCommunication, 0.18, 6.10, 1, SlotSide::kCenter, SlotRole::kTrunkPreferred, 24,
-                0.24, true, 0.0, 0.5, BandOverflowPolicy::kConstrainedFallback),
+                kCableClearanceM, true, 0.0, 0.5, BandOverflowPolicy::kConstrainedFallback),
       make_band(801, ConnectionCategory::kDrop, 0.0, 6.75, 0, SlotSide::kCenter, SlotRole::kDropPreferred, 9, 0.18, true,
                 0.15, 1.0, BandOverflowPolicy::kConstrainedFallback),
   };
@@ -256,6 +259,7 @@ void CoreState::register_default_bundle_templates() {
   comm.enable_branch_down_offset = false;
   comm.branch_endpoint_offset_m = 0.0;
   comm.order_decision_policy = OrderDecisionPolicyKind::kFixedOrder;
+  comm.span_visual_assembly.support_path_enabled = true;
   comm.span_visual_assembly.endpoint_trim_m = 1.2;
   comm.span_visual_assembly.visual_member_count = 3;
   comm.span_visual_assembly.visual_member_spacing_m = 0.018;
@@ -329,7 +333,8 @@ void CoreState::register_default_cable_templates() {
   lv.min_bend_radius_m = 0.25;
   lv.material_style = CableMaterialStyleKind::kInsulated;
   lv.color_rgba = 0x2E2E2EFFu;
-  lv.sag_factor = 0.03;
+  lv.sag_factor = 0.018;
+  lv.connection_slack_m = 0.05;
   lv.continuity_policy = CableContinuityPolicyHint::kAuto;
   lv.attachment_style = CableAttachmentStyleHint::kDirectThrough;
   authoritative_.cable_templates[lv.id] = lv;
@@ -357,7 +362,8 @@ void CoreState::register_default_cable_templates() {
   comm.min_bend_radius_m = 0.18;
   comm.material_style = CableMaterialStyleKind::kGeneric;
   comm.color_rgba = 0x5D5D5DFFu;
-  comm.sag_factor = 0.03;
+  comm.sag_factor = 0.015;
+  comm.connection_slack_m = 0.08;
   comm.continuity_policy = CableContinuityPolicyHint::kPreferG2;
   comm.attachment_style = CableAttachmentStyleHint::kAuto;
   authoritative_.cable_templates[comm.id] = comm;
@@ -371,7 +377,8 @@ void CoreState::register_default_cable_templates() {
   optical.min_bend_radius_m = 0.20;
   optical.material_style = CableMaterialStyleKind::kOptical;
   optical.color_rgba = 0x6EC9D8FFu;
-  optical.sag_factor = 0.034999999999999996;  // Preserve the pre-v4 effective sag ratio exactly.
+  optical.connection_slack_m = 0.08;
+  optical.sag_factor = 0.015;
   optical.continuity_policy = CableContinuityPolicyHint::kPreferG2;
   optical.attachment_style = CableAttachmentStyleHint::kDirectThrough;
   optical.default_endpoint_attachment_template_id = kInvalidAttachmentTemplateId;
@@ -386,7 +393,7 @@ void CoreState::register_default_cable_templates() {
   support.min_bend_radius_m = 0.18;
   support.material_style = CableMaterialStyleKind::kGeneric;
   support.color_rgba = 0x1E1E1EFFu;
-  support.sag_factor = 0.03;
+  support.sag_factor = 0.015;
   support.continuity_policy = CableContinuityPolicyHint::kPreferG2;
   support.attachment_style = CableAttachmentStyleHint::kDirectThrough;
   authoritative_.cable_templates[support.id] = support;

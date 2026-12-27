@@ -20,13 +20,13 @@ const mountTarget = target;
 async function main(): Promise<void> {
   const store = new ViewerStore();
   const stopConsoleLogging = startConsoleLogging(store);
-  const [modelBootstrap, wirePatternFailures] = await Promise.all([
+  const [modelBootstrap, wirePatternFailures, bridge, runtimeBuildInfo] = await Promise.all([
     loadDefaultModelBootstrap(),
-    wirePatternAssetCache.loadAll()
+    wirePatternAssetCache.loadAll(),
+    WireBridge.create(),
+    loadRuntimeBuildInfo()
   ]);
-  const bridge = await WireBridge.create();
   const wasmBuild = bridge.buildIdentity();
-  const runtimeBuildInfo = await loadRuntimeBuildInfo();
   // The baked build id is from when the dev server started, so it says nothing
   // about the code on the page.
   Object.assign(buildInfo, runtimeBuildInfo);

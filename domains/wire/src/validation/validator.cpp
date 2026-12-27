@@ -597,7 +597,9 @@ ValidationResult CoreState::Validate() const {
                                   part.fit_mode == ModelFitMode::kPoleHeight ||
                                   part.fit_mode == ModelFitMode::kPoleRadial ||
                                   part.fit_mode == ModelFitMode::kPoleSurface ||
-                                  part.fit_mode == ModelFitMode::kUnitPoleHeight;
+                                  part.fit_mode == ModelFitMode::kUnitPoleHeight ||
+                                  part.fit_mode == ModelFitMode::kPoleArm ||
+                                  part.fit_mode == ModelFitMode::kPoleShaft;
       if (part.model_key.empty() || part.descriptor_version == 0 || !finite_vec3(transform.position) ||
           !finite_vec3(transform.rotation_euler_deg) || !finite_vec3(transform.scale) ||
           transform.scale.x <= 0.0 || transform.scale.y <= 0.0 || transform.scale.z <= 0.0 ||

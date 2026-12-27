@@ -1,6 +1,7 @@
 #include "connection_bend.hpp"
 
 #include <algorithm>
+#include <ranges>
 #include <cmath>
 
 namespace city::wire {
@@ -46,27 +47,28 @@ void clear_pole_shaft(std::vector<Vec3d>& samples, const PoleFrame& frame, doubl
     const Vec3d d = p - frame.origin;
     return d - ScaleVec(frame.up, Dot(d, frame.up));
   };
-  const auto closest = std::min_element(samples.begin(), samples.end(), [&](const Vec3d& a, const Vec3d& b) {
-    return Length(radial(a)) < Length(radial(b));
-  });
+  const double nearest = std::ranges::min(samples | std::views::transform([&](const Vec3d& p) { return Length(radial(p)); }));
   const double radius = std::min({clearance, Length(radial(samples.front())), Length(radial(samples.back()))});
-  if (Length(radial(*closest)) >= radius) return;
-  Vec3d side = radial(*closest);
-  if (!Normalize(&side)) {
-    side = Cross(frame.up, samples.back() - samples.front());
-    if (!Normalize(&side)) side = frame.lateral;
-  }
+  if (nearest >= radius) return;
+  Vec3d side = Cross(frame.up, samples.back() - samples.front());
+  if (!Normalize(&side)) side = frame.lateral;
   // Displace the whole bend smoothly, preserving its grips and their tangents.
-  double shift = 0.0;
   const double last = static_cast<double>(samples.size() - 1);
-  for (std::size_t i = 1; i + 1 < samples.size(); ++i) {
-    const Vec3d r = radial(samples[i]);
-    if (Length(r) >= radius) continue;
-    const double along = Dot(r, side);
-    const double needed = std::sqrt(std::max(0.0, radius*radius - Dot(r, r) + along*along)) - along;
-    shift = std::max(shift, needed / middle_weight(i / last));
-  }
-  shift = std::min(shift, radius * 2.0);
+  const auto shift_toward = [&](const Vec3d& way) {
+    double shift = 0.0;
+    for (std::size_t i = 1; i + 1 < samples.size(); ++i) {
+      const Vec3d r = radial(samples[i]);
+      const double along = Dot(r, way);
+      const double beside = Dot(r, r) - along * along;
+      if (beside >= radius * radius) continue;
+      shift = std::max(shift, (std::sqrt(radius * radius - beside) - along) / middle_weight(i / last));
+    }
+    return shift;
+  };
+  // Round whichever side of the shaft is less out of its way.
+  const double left = shift_toward(side);
+  const double right = shift_toward(ScaleVec(side, -1.0));
+  const double shift = left <= right ? left : -right;
   for (std::size_t i = 1; i + 1 < samples.size(); ++i)
     samples[i] = samples[i] + ScaleVec(side, shift * middle_weight(i / last));
 }

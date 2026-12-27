@@ -66,23 +66,45 @@ Port生成はpole bandまたはexplicit placementの論理anchorだけを使い�
 
 段変更後の最終wire socketを`support_world`と`endpoint_world`の両方に使い、port位置は論理anchorとして保持する。LV/HVなどのcategory名自体はlowering条件にしない。
 
-### Derived non-HV support
+### 途中で終わる線・途中から始まる線
 
-非HV endpointの支持表現はauthoritative Bundle placementからgeneration時に導出する。pole surface近傍はDirect attachment、明確に離れたplacementはSupported rowとし、新しいSupportRow entityや保存フィールドは作らない。
+ルートの密度設定にある最小本数は、端から端まで続く線の数である。最小を超えて最大までの線は、径間ごとに来たり来なかったりする。最小と最大が同じ種類（既定の高圧）は途切れない。
 
-同じpole、同じrow方向、同じside、互換fixture意味論で高さが近いBundleはdeterministicに1 rowへまとめる。LVはLV内、CommunicationとOpticalは相互にだけ共有候補とする。rowのreachは最外memberとmarginから求め、短すぎる支持物は生成しない。
+ある線がその径間に来るかは、`LineRunsAt`が径間の中央の位置と線の`placement_key`だけから決める。近い径間は同じ結果になりやすく、線は数径間続いてから終わる。線ごとの値に全線共通の値を足すので、多くの線が来る区間とほとんど来ない区間ができる。引いた順序に依存しないので、一度に引いても1径間ずつ延ばしても結果は同じである。
 
-supportの有無、grouping、高さ、reachはCore derived placementが所有し、viewerのasset adapterは形状だけを提供する。support groupingはrow fixture materializationより先に確定し、Supported rowはshared supportを1つだけ生成してper-Bundle row fixtureを生成しない。
+判定は径間を新しく作るときだけ行い、来ない径間にはPortもSpanも作らない。来た径間の正本は`SavedBackboneEdgeBundle`なので、柱の移動や再構築では変わらない。途中で切れて再び始まる線は同じBundleのままである。1径間にも来なかった線はBundleを作らず、延長で初めて来たときに作る。
 
-endpoint fixtureはlogical cableごとに必要な数だけ生成し、visual member数では増やさない。
+密度を変えたとき、残る線の区間は変えず、増える線だけをこの規則で足す。個別のBundleを指定して引いたルートには適用しない。
 
-支持物の共有は金具や線の配置を変えない。同じ横位置で高さの異なる低圧・通信の並びは、指定どおり縦に保つ。共有腕の代表高さを各線の高さに逆適用しない。同じ柱・同じ高さの同一の環状バンドだけを重複排除し、別方向の支持腕は別のrowとして識別する。
+### 高圧以外の腕金
+
+高圧以外の線は、腕金の上面に載せるか、柱の側面の受け金具に留める。腕金はauthoritative Bundle placementからgeneration時に導出し、新しいentityや保存フィールドは作らない。
+
+同じ高さに線が1本だけで、柱の軸から`kShaftReachM`以内にあれば、`ModelFitMode::kPoleShaft`のpartで柱に直付けする。腕金を使うか直付けにするかは、線の種類ごとに柱の位置から決める。それ以外と、このpartを持たないrow fixtureでは腕金を使う。
+
+同じ柱、同じrow方向、同じ側で、同じrow fixtureを使う線は、高さの差が小さければ1本の腕金を共有する。共有する線の高さは腕金の上面へ揃え、横の間隔が足りない線は柱から離れる側へ並べる。高さの差が大きい線は、それぞれ自分の腕金を持つので、指定した縦の並びは残る。保存されるPortの位置は変えない。
+
+腕金は柱に差し込み、線のある側へだけ出す。向き、わずかな傾き、先の余り、金具の間隔と向きは、柱の位置と線の`placement_key`から少しずつずらす。人が手で付けた物に見せるためで、全部がまっすぐ等間隔だと生成物に見える。ずらすときは腕金と金具と線の端を一体で動かし、線を金具から外さない。高圧の腕金は動かさない。
+
+高さの順と通信線の間隔は、東電タウンプランニングの[電線施設共架技術基準](https://www.ttplan.co.jp/common/pdf/service/kyouga/keiyaku/keiyaku_gijutsu1-1.pdf)に合わせる。上から高圧、低圧、変圧器、通信の順で、通信の腕金は0.3 m間隔を基準にする。
+
+線を付ける高さは、柱ごとに段全体の高さと段の開きを変える。値は柱の位置から決まるので、編集や読み込みの順序に依存しない。高圧は動かさない。
+
+腕金の本数、高さ、長さはCoreが決め、形は`ModelFitMode::kPoleArm`のpartとして外から渡す。row fixtureにこのpartがなければ、線は指定した位置のまま動かない。
+
+endpoint fixtureはlogical cableごとに必要な数だけ生成し、visual member数では増やさない。環状バンドは柱を一周するので、同じ柱・同じ高さのものは向きが違っても1個にする。
+
+## 引けない線の扱い
+
+同じ種類・同じ取付位置の線がすでに通っている径間と、分岐元が持たない種類の径間には、その線だけを引かない。引ける線が1本も残らないときだけ、状態変更前に`requirement constraint`として拒否する。
+
+両端が別々の既存の線に届く線は、同じ取付位置の線を優先して1本だけを引き継ぎ、もう一方の端は隣に並んで終わる。同じ2点間をすでに通る線は引き継がない。すでに続きを持つ端は、その続きを保つ。
 
 ## Identity mapping
 
-`preserve_conductor_identity=false`かつ`order_decision_policy=kPermutableHomogeneous`のmulti-lane rowは、XY上で横一列に並ぶ配置だけをsupportedとする。両端の`last lane - first lane`のXY方向を比較し、dotが負の場合だけ片端のlane対応を全体反転する。
+`preserve_conductor_identity=false`かつ`order_decision_policy=kPermutableHomogeneous`のmulti-lane rowは、両端の`last lane - first lane`のXY方向を比較し、dotが負の場合だけ片端のlane対応を全体反転する。
 
-これは1 bitのmirror決定であり、任意permutationを探索しない。first/lastのXY方向が得られない縦積み、または両row方向が直交して1 bitで決められない配置はfallbackせずunsupportedとする。
+これは1 bitのmirror決定であり、任意permutationを探索しない。first/lastのXY方向が得られない縦積みと、両row方向が直交する配置には交差する順がないので、反転しない。
 
 promotionで既存Portのrow frameが変わる場合は、全Port frameの確定後に`emit_ports`が`is_new=false`のcontext edgeだけを対象とし、既存edgeの反対側rowに対するmirrorを最終位置から1回だけ決める。
 
@@ -93,8 +115,6 @@ Port entityは維持し、対象edge bundleのPortBindingとSpan endpointを識�
 異なるedge bundleを`SavedBackboneRowContinuity`で接続する場合も、permutable laneの対応は両rowの最終Port列`last lane - first lane`のXY方向から1 bitだけ決める。方向のdotが負ならB側laneを全体反転し、非負なら維持する。
 
 peer edgeの選択は既存のcontinuity候補規則が所有し、この幾何判定はpeer edgeを選ばない。鋭角判定やJumper materializationはlane対応を再決定せず、保存済みcontinuityの異なるA/B lane indexを消費する。
-
-横方向が得られない、または両row方向が直交して1 bitで決められない配置はfallbackせずunsupportedとする。
 
 Span endpoint対応とcross-edge continuity対応は異なる正本関係である。前者は最終`trow`、後者はSpan endpoint反映後の`SavedBackbonePortBinding`を各1回だけ読む。生成中の物理slotである`trow` laneを保存済みbinding laneの代用にせず、両経路は上記の1 bitベクトル判定だけを共有する。
 
@@ -108,13 +128,13 @@ attachment pointはsource curve projectionのまま維持し、branch側は確�
 
 接続相手は`SavedBackboneRowContinuity`だけが保持し、row表現は共通のendpoint row導出が現在幾何から決める。生成中routeの隣接も同じcontinuityへ記録する。route/orderは永続化しない導出補助であり、接続相手やpair/open表現の判定入力にしない。
 
-saved load / regenerateのroute復元は、最初に`edge_bundle_id`単位のrow continuity componentを確定し、そのcomponent内だけをphysical edge routeへ投影する。同じphysical edgeが複数の独立bundle componentへ属する場合、physical edgeは各componentの派生routeへそれぞれ現れてよい。
+regenerateのroute復元は、最初に`edge_bundle_id`単位のrow continuity componentを確定し、そのcomponent内だけをphysical edge routeへ投影する。同じphysical edgeが複数の独立bundle componentへ属する場合、physical edgeは各componentの派生routeへそれぞれ現れてよい。
 
 scope/component確定前に`edge_id`だけのglobal adjacencyへcollapseせず、bundleテンプレートIDや同じテンプレートを使う別Bundle placementをcomponent識別情報の代用にしない。
 
 ownerlessなmidair branchのsource識別情報はsaved edge、edge bundle、lane、port bindingから特定する。world接続点はそのsource識別情報からcurrent curve projectionとして導出する派生値である。
 
-別bundleのportやviewer hit worldから接続点を推測せず、source識別情報を解決できなければ状態変更前に`unsupported`とする。`allow_midair_branch=false`のテンプレートはmidair branchの生成対象にしない。
+別bundleのportやviewer hit worldから接続点を推測せず、source識別情報を解決できない線はその径間に引かない。`allow_midair_branch=false`のテンプレートはmidair branchの生成対象にしない。
 
 pipeline前半(pairs/intent/groups/topo/emit/save_graph)はsource cableのcurve座標を要求しない。source-edge由来のownerless portをmaterializeする場合も、その`world_position`はpreview/cacheであり正本ではない。
 

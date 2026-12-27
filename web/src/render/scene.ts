@@ -90,6 +90,15 @@ export function backboneNodeHitId(node: SupportNodeInfo): string {
   return node.id;
 }
 
+interface PickTargets {
+  nodes: SupportNodeInfo[];
+  poles: PoleInfo[];
+  nodeById: Map<string, SupportNodeInfo>;
+  axisByPoleId: Map<string, [THREE.Vector3, THREE.Vector3]>;
+}
+
+const poleAxes = new WeakMap<PoleInfo, [THREE.Vector3, THREE.Vector3]>();
+
 export function poleAxisEndpoints(pole: PoleInfo): [THREE.Vector3, THREE.Vector3] {
   const root = new THREE.Object3D();
   setPoleRotation(root, pole.rotationX, pole.rotationY, pole.rotationZ);
@@ -416,8 +425,9 @@ export class WireScene {
   private detachInput: (() => void) | null = null;
   private snapshot: ViewerSnapshot | null = null;
   private lastFrameTime: number | null = null;
-  private readonly backboneLines = new Map<string, { line: THREE.Line; placement: string }>();
-  private readonly backboneMarkers = new Map<string, { marker: THREE.Mesh; placement: string }>();
+  private heldPickTargets: PickTargets | null = null;
+  private readonly backboneLines = new Map<string, { line: THREE.Line; nodeA: SupportNodeInfo; nodeB: SupportNodeInfo }>();
+  private readonly backboneMarkers = new Map<string, { marker: THREE.Mesh; node: SupportNodeInfo }>();
   private backboneLineMaterial: THREE.LineBasicMaterial | null = null;
   private backboneNodeMaterial: THREE.MeshBasicMaterial | null = null;
   private backboneNodeGeometry: THREE.SphereGeometry | null = null;
@@ -770,6 +780,19 @@ export class WireScene {
     return null;
   }
 
+  // The pointer asks on every move, so what it looks through is built once per edit.
+  private pickTargets(nodes: SupportNodeInfo[], poles: PoleInfo[]): PickTargets {
+    if (this.heldPickTargets?.nodes === nodes && this.heldPickTargets.poles === poles) return this.heldPickTargets;
+    const axisByPoleId = new Map<string, [THREE.Vector3, THREE.Vector3]>();
+    for (const pole of poles) {
+      let axis = poleAxes.get(pole);
+      if (axis === undefined) poleAxes.set(pole, (axis = poleAxisEndpoints(pole)));
+      axisByPoleId.set(pole.id, axis);
+    }
+    this.heldPickTargets = { nodes, poles, axisByPoleId, nodeById: new Map(nodes.map((node) => [node.id, node])) };
+    return this.heldPickTargets;
+  }
+
   private pickBackbonePoint(
     clientX: number,
     clientY: number
@@ -777,15 +800,15 @@ export class WireScene {
     if (this.snapshot?.showBackboneOverlay !== true) return null;
     const bounds = this.renderer.domElement.getBoundingClientRect();
     const pointerPx = new THREE.Vector2(clientX - bounds.left, clientY - bounds.top);
-    const poleById = new Map(this.snapshot.poles.map((pole) => [pole.id, pole]));
+    const { nodeById, axisByPoleId } = this.pickTargets(this.snapshot.supportNodes, this.snapshot.poles);
     let bestNode: { distance: number; point: WorldPoint; pick: PathPickInfo } | null = null;
     for (const node of this.snapshot.supportNodes) {
       const displayPoint = new THREE.Vector3(node.x, node.y, BACKBONE_DISPLAY_PLANE_Z);
       const screenPoint = this.projectToCanvas(displayPoint, bounds);
       let distance = screenPoint === null ? Number.POSITIVE_INFINITY : screenPoint.distanceTo(pointerPx);
-      const pole = node.poleId === "0" ? undefined : poleById.get(node.poleId);
-      if (pole !== undefined) {
-        const [base, top] = poleAxisEndpoints(pole);
+      const axis = axisByPoleId.get(node.poleId);
+      if (axis !== undefined) {
+        const [base, top] = axis;
         const screenBase = this.projectToCanvas(base, bounds);
         const screenTop = this.projectToCanvas(top, bounds);
         if (screenBase !== null && screenTop !== null) {
@@ -805,7 +828,6 @@ export class WireScene {
       return { point: bestNode.point, pick: bestNode.pick };
     }
 
-    const nodeById = new Map(this.snapshot.supportNodes.map((node) => [node.id, node]));
     let bestEdge: { distance: number; point: WorldPoint; pick: PathPickInfo } | null = null;
     for (const edge of this.snapshot.backboneEdges) {
       const nodeA = nodeById.get(edge.nodeAId);
@@ -1465,7 +1487,7 @@ export class WireScene {
         continue;
       }
 
-      const radius = THREE.MathUtils.clamp(part.info.wireRadius, 0.006, 0.08);
+      const radius = THREE.MathUtils.clamp(part.info.wireRadius, 0.003, 0.08);
       let renderedSamples: Float64Array;
       try {
         renderedSamples = materializeWirePattern(part.info, part.samples);
@@ -2010,9 +2032,8 @@ export class WireScene {
       liveEdges.add(key);
       const endpointA: WorldPoint = [nodeA.x, nodeA.y, nodeA.z];
       const endpointB: WorldPoint = [nodeB.x, nodeB.y, nodeB.z];
-      const placement = `${nodeA.x},${nodeA.y},${nodeA.z},${nodeB.x},${nodeB.y},${nodeB.z}`;
       const held = this.backboneLines.get(key);
-      if (held !== undefined && held.placement === placement) continue;
+      if (held !== undefined && held.nodeA === nodeA && held.nodeB === nodeB) continue;
       const points = [
         new THREE.Vector3(nodeA.x, nodeA.y, BACKBONE_DISPLAY_PLANE_Z),
         new THREE.Vector3(nodeB.x, nodeB.y, BACKBONE_DISPLAY_PLANE_Z)
@@ -2029,7 +2050,8 @@ export class WireScene {
         held.line.geometry.dispose();
         held.line.geometry = new THREE.BufferGeometry().setFromPoints(points);
         held.line.userData = pickData;
-        held.placement = placement;
+        held.nodeA = nodeA;
+        held.nodeB = nodeB;
         continue;
       }
       const line = new THREE.Line(
@@ -2039,7 +2061,7 @@ export class WireScene {
       line.renderOrder = 20;
       line.userData = pickData;
       this.backbone.add(line);
-      this.backboneLines.set(key, { line, placement });
+      this.backboneLines.set(key, { line, nodeA, nodeB });
     }
     for (const [key, held] of [...this.backboneLines]) {
       if (liveEdges.has(key)) continue;
@@ -2051,8 +2073,8 @@ export class WireScene {
     const liveNodes = new Set<string>();
     for (const node of snapshot.supportNodes) {
       liveNodes.add(node.id);
-      const placement = `${node.x},${node.y},${node.z}`;
       const held = this.backboneMarkers.get(node.id);
+      if (held?.node === node) continue;
       const userData = {
         pickableBackbone: true,
         pickKind: "node",
@@ -2060,10 +2082,9 @@ export class WireScene {
         worldPoint: [node.x, node.y, node.z]
       };
       if (held !== undefined) {
-        if (held.placement === placement) continue;
         held.marker.position.set(node.x, node.y, BACKBONE_DISPLAY_PLANE_Z);
         held.marker.userData = userData;
-        held.placement = placement;
+        held.node = node;
         continue;
       }
       const marker = new THREE.Mesh(
@@ -2074,7 +2095,7 @@ export class WireScene {
       marker.renderOrder = 21;
       marker.userData = userData;
       this.backbone.add(marker);
-      this.backboneMarkers.set(node.id, { marker, placement });
+      this.backboneMarkers.set(node.id, { marker, node });
     }
     for (const [key, held] of [...this.backboneMarkers]) {
       if (liveNodes.has(key)) continue;

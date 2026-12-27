@@ -574,7 +574,8 @@ export class DrawActions {
           : result.endpointSpec.nodeId
       };
     const variationId = result.variationId || this.ctx.readSnapshot().wireVariationId;
-    const variation = variationId === null || variationId === undefined || variationId.length === 0
+    const followsVariation = variationId !== null && variationId !== undefined && variationId.length > 0;
+    const variation = !followsVariation
       ? null
       : this.ctx.bridge.backboneBundleVariation(variationId);
     const bundleIdByPlacementKey = new Map(
@@ -587,7 +588,8 @@ export class DrawActions {
       ...current,
       pathPoints: endSession ? [] : [endpoint],
       pathPointSpecs: endSession ? [] : [endpointSpec],
-      wireRouteSeed: endSession ? null : current.wireRouteSeed,
+      // A route that only ran on along another's lines goes on as that route.
+      wireRouteSeed: endSession ? null : variation?.routeSeed ?? current.wireRouteSeed,
       wireVariationId: endSession ? null : variationId ?? null,
       selectedRouteVariation: endSession && variation?.ok && variation.found
         ? variation
@@ -598,8 +600,10 @@ export class DrawActions {
       wirePreview: { state: "none", request: null },
       drawBundlePlacements: current.drawBundlePlacements.map((placement, index) => ({
         ...placement,
-        generatedBundleId: bundleIdByPlacementKey.get(placement.id) ??
-          generatedBundleIds[index] ?? placement.generatedBundleId
+        // A variation may put up fewer lines than it lists, so position says nothing.
+        generatedBundleId: followsVariation
+          ? bundleIdByPlacementKey.get(placement.id)
+          : generatedBundleIds[index] ?? placement.generatedBundleId
       })),
       error: "",
       lastCommitFailure: null,
@@ -684,8 +688,9 @@ export class DrawActions {
     );
     const placementsWithGeneratedIds = placements.map((placement, index) => ({
       ...placement,
-      generatedBundleId: generatedBundleByPlacementKey.get(placement.id) ??
-        result.generatedBundleIds?.[index] ?? placement.generatedBundleId
+      generatedBundleId: generatedVariation !== null
+        ? generatedBundleByPlacementKey.get(placement.id)
+        : result.generatedBundleIds?.[index] ?? placement.generatedBundleId
     }));
     this.ctx.store.update((current) => ({
       ...current,

@@ -4053,7 +4053,7 @@ bool C874_backbone_add_instance_clones_branch_cross_and_sharp() {
   return true;
 }
 
-bool C875_backbone_add_instance_rejects_invalid_identity_and_source_edge() {
+bool C875_backbone_add_instance_rejects_duplicate_identity_and_follows_source_edge() {
   city::wire::CoreState duplicate{};
   ExactBundleRetirementFixture duplicate_fixture{};
   WIRE_TEST_EXPECT_PRESENCE(
@@ -4109,16 +4109,23 @@ bool C875_backbone_add_instance_rejects_invalid_identity_and_source_edge() {
   WIRE_TEST_EXPECT_PRESENCE(
       generate_source_edge_retirement_fixture(&source, &source_fixture),
       "source-edge clone fixture is incomplete");
-  std::string source_before{};
-  WIRE_TEST_EXPECT_PRESENCE(source.SerializeAuthoritative(&source_before).ok,
-                            "failed to serialize source-edge clone fixture");
   const auto source_clone = source.AddBackboneBundleInstance(
       source_fixture.branch_bundle, 87501, 6.8, -0.3, 0.2);
-  std::string source_after{};
   WIRE_TEST_EXPECT_DIFFERENTIAL(
-      !source_clone.ok && source.SerializeAuthoritative(&source_after).ok &&
-          source_before == source_after,
-      "source-edge dependent anchor was not rejected atomically");
+      source_clone.ok &&
+          clone_matches_anchor(source, source_fixture.branch_bundle,
+                               source_clone.value),
+      source_clone.error.empty()
+          ? "a line added beside a midair branch does not follow it"
+          : source_clone.error);
+  std::string saved{};
+  std::string reopened{};
+  city::wire::CoreState loaded{};
+  WIRE_TEST_EXPECT_DIFFERENTIAL(
+      source.SerializeAuthoritative(&saved).ok &&
+          loaded.DeserializeAuthoritative(saved).ok &&
+          loaded.SerializeAuthoritative(&reopened).ok && saved == reopened,
+      "a line added beside a midair branch does not reload as it was saved");
   return true;
 }
 
@@ -4564,26 +4571,6 @@ bool C880_backbone_reconcile_failures_are_outer_transaction_atomic() {
   WIRE_TEST_EXPECT_DIFFERENTIAL(
       rejected_without_authoritative_mutation(&late_retire, late_input),
       "late retire failure leaked survivor placement or added Bundle");
-
-  city::wire::CoreState source{};
-  SourceEdgeRetirementFixture source_fixture{};
-  WIRE_TEST_EXPECT_PRESENCE(
-      generate_source_edge_retirement_fixture(&source, &source_fixture,
-                                              88011, 88012),
-      "source-edge reconcile fixture is incomplete");
-  auto source_keep = reconcile_entry_for(source, source_fixture.source_bundle);
-  source_keep.desired.height_m += 0.2;
-  const auto branch_keep =
-      reconcile_entry_for(source, source_fixture.branch_bundle);
-  auto source_add = branch_keep;
-  source_add.desired.placement_key = 88013;
-  source_add.anchor_bundle_id = source_fixture.branch_bundle;
-  const city::wire::BackboneBundleReconcileInput source_input{
-      {source_fixture.source_bundle, source_fixture.branch_bundle},
-      {source_add, branch_keep, source_keep}};
-  WIRE_TEST_EXPECT_DIFFERENTIAL(
-      rejected_without_authoritative_mutation(&source, source_input),
-      "source-edge add failure leaked earlier reconcile operations");
   return true;
 }
 

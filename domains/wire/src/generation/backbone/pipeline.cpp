@@ -12,9 +12,11 @@
 #include "emit_shared.hpp"
 #include "model_assembly.hpp"
 #include "out.hpp"
+#include "route_support.hpp"
 #include "row_representation.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -122,8 +124,83 @@ std::string bundle_label(const CoreState& state, BundleTemplateId template_id) {
   return "that line type";
 }
 
-ObjectId source_edge_bundle_for(const CoreState& state, ObjectId edge_id,
-                                const BackboneBundleSpec& bundle_spec);
+// A line on a branch, as far as finding what it taps goes.
+struct branch_line {
+  ObjectId bundle = kInvalidObjectId;
+  BundleTemplateId kind = kInvalidBundleTemplateId;
+  double height_m = 0.0;
+};
+
+struct branch_lines {
+  std::vector<branch_line> all{};
+  std::size_t which = 0;
+};
+
+branch_line drawn_line(const BackboneBundleSpec& spec) {
+  return {spec.existing_bundle_id != kInvalidObjectId ? spec.existing_bundle_id : spec.source_bundle_id,
+          spec.bundle_template_id, spec.placement_explicit ? spec.height_m : 0.0};
+}
+
+branch_lines saved_branch_lines(const CoreView& view, ObjectId edge_id, ObjectId line_id) {
+  branch_lines out{};
+  const auto held = view.backbone_index().edge_bundles.find(edge_id);
+  if (held == view.backbone_index().edge_bundles.end()) return out;
+  for (const ObjectId id : held->second) {
+    const SavedBackboneEdgeBundle* line = view.backbone_edge_bundle(id);
+    const Bundle* bundle = line == nullptr ? nullptr : view.bundles().find(line->bundle_id);
+    if (id == line_id) out.which = out.all.size();
+    out.all.push_back(bundle == nullptr ? branch_line{}
+                                        : branch_line{bundle->id, bundle->bundle_template_id,
+                                                      bundle->placement_explicit ? bundle->height_m : 0.0});
+  }
+  return out;
+}
+
+// Lines of one kind on the source edge that no line of the branch runs on from.
+std::vector<std::pair<double, ObjectId>> free_source_lines(const CoreView& view, ObjectId source_edge_id,
+                                                           BundleTemplateId kind,
+                                                           const std::vector<branch_line>& branch) {
+  std::vector<std::pair<double, ObjectId>> out{};
+  const auto held = view.backbone_index().edge_bundles.find(source_edge_id);
+  if (held == view.backbone_index().edge_bundles.end()) return out;
+  for (const ObjectId id : held->second) {
+    const SavedBackboneEdgeBundle* line = view.backbone_edge_bundle(id);
+    const Bundle* bundle = line == nullptr ? nullptr : view.bundles().find(line->bundle_id);
+    if (bundle == nullptr || bundle->bundle_template_id != kind ||
+        std::ranges::find(branch, bundle->id, &branch_line::bundle) != branch.end()) {
+      continue;
+    }
+    out.emplace_back(bundle->placement_explicit ? bundle->height_m : 0.0, id);
+  }
+  std::ranges::sort(out);
+  return out;
+}
+
+ObjectId own_line_on(const CoreView& view, ObjectId source_edge_id, ObjectId bundle_id) {
+  const auto& own = view.backbone_index().edge_bundle_by_edge_and_bundle;
+  const auto found = own.find(BackboneEdgeBundleKey{source_edge_id, bundle_id});
+  return bundle_id == kInvalidObjectId || found == own.end() ? kInvalidObjectId : found->second;
+}
+
+// Both stacks are taken from the bottom up, so the branch spreads over the lines
+// it taps and no two of its lines swap places on the way there.
+ObjectId tapped_line(const CoreView& view, ObjectId source_edge_id, const branch_lines& branch) {
+  if (branch.which >= branch.all.size()) return kInvalidObjectId;
+  const branch_line& line = branch.all[branch.which];
+  if (const ObjectId own = own_line_on(view, source_edge_id, line.bundle); own != kInvalidObjectId) return own;
+  auto lines = free_source_lines(view, source_edge_id, line.kind, branch.all);
+  if (lines.empty()) lines = free_source_lines(view, source_edge_id, line.kind, {});
+  if (lines.empty()) return kInvalidObjectId;
+  std::size_t below = 0;
+  std::size_t count = 0;
+  for (std::size_t other = 0; other < branch.all.size(); ++other) {
+    const branch_line& beside = branch.all[other];
+    if (beside.kind != line.kind || own_line_on(view, source_edge_id, beside.bundle) != kInvalidObjectId) continue;
+    ++count;
+    if (std::pair(beside.height_m, other) < std::pair(line.height_m, branch.which)) ++below;
+  }
+  return lines[(2 * below + 1) * lines.size() / (2 * count)].second;
+}
 
 } // namespace
 
@@ -134,8 +211,6 @@ EditResult<GenerateBundleFromPathResult> pipeline::build(build_input input) {
   active_bundle_indices_ = std::move(input.active_bundle_indices);
   local_by_input_ = std::move(input.local_by_input);
   saved_node_by_input_.clear();
-  write_row_continuity_ = input.write_row_continuity;
-  with_visual_curves_ = input.with_visual_curves;
   row_continuity_input_ =
       std::move(input.row_continuity_constraints);
 
@@ -243,14 +318,12 @@ pipeline::build_input pipeline::build_input_from_spec() const {
 
 pipeline::build_input pipeline::build_input_from_saved_scope(
     graph made_graph, std::vector<std::size_t> active_bundle_indices, bool retire_untouched,
-    bool write_row_continuity,
     std::optional<std::vector<row_continuity_constraint>>
         row_continuity_constraints) const {
   build_input input{};
   input.made = std::move(made_graph);
   input.active_bundle_indices = std::move(active_bundle_indices);
   input.retire_untouched = retire_untouched;
-  input.write_row_continuity = write_row_continuity;
   input.row_continuity_constraints =
       std::move(row_continuity_constraints);
   return input;
@@ -270,79 +343,37 @@ EditResult<bool> pipeline::check_bundle_retirement(const route& retired) const {
     out.error = "backbone unsupported: " + std::move(reason);
     return out;
   };
-  const SavedBackboneGraph& graph = state_.view().backbone();
-  const Bundle* retired_bundle =
-      state_.view().bundles().find(retired.retired_bundle_id);
-  if (retired_bundle == nullptr) {
+  if (state_.view().bundles().find(retired.retired_bundle_id) == nullptr) {
     return reject("exact Bundle retirement target is missing");
   }
 
   std::unordered_set<ObjectId> retired_edge_bundle_ids(
       retired.retired_edge_bundle_ids.begin(),
       retired.retired_edge_bundle_ids.end());
-  std::unordered_set<ObjectId> retired_span_ids{};
-  for (const SavedBackboneSpanBinding& binding : graph.span_bindings) {
-    instrumentation::count_graph_scan_visit();
-    if (retired_edge_bundle_ids.contains(binding.edge_bundle_id)) {
-      retired_span_ids.insert(binding.span_id);
-    }
-  }
-
-  for (const Span& span : state_.view().spans().items()) {
-    instrumentation::count_graph_scan_visit();
-    if (retired_span_ids.contains(span.id)) continue;
-    for (ObjectId endpoint_node_id :
-         {span.endpoint_node_a_id, span.endpoint_node_b_id}) {
-      const SavedBackboneNode* source_node =
-          state_.view().backbone_node(endpoint_node_id);
-      if (source_node == nullptr || !source_node->has_source_edge) continue;
-
-      const ObjectId source_lo =
-          std::min(source_node->source_edge_node_a,
-                   source_node->source_edge_node_b);
-      const ObjectId source_hi =
-          std::max(source_node->source_edge_node_a,
-                   source_node->source_edge_node_b);
-      ObjectId retired_source_edge_id = kInvalidObjectId;
-      for (ObjectId edge_bundle_id : retired.retired_edge_bundle_ids) {
-        const SavedBackboneEdgeBundle* edge_bundle =
-            state_.view().backbone_edge_bundle(edge_bundle_id);
-        const SavedBackboneEdge* edge = edge_bundle == nullptr
+  const BackboneIndex& index = state_.view().backbone_index();
+  for (ObjectId retired_id : retired.retired_edge_bundle_ids) {
+    const SavedBackboneEdgeBundle* retired_line = state_.view().backbone_edge_bundle(retired_id);
+    const SavedBackboneEdge* source =
+        retired_line == nullptr ? nullptr : state_.view().backbone_edge(retired_line->edge_id);
+    if (source == nullptr) continue;
+    for (const SavedBackboneNode* tapped :
+         state_.view().backbone_nodes_on_source_edge(source->node_a, source->node_b)) {
+      const auto branches = index.node_edges.find(tapped->node_id);
+      if (branches == index.node_edges.end()) continue;
+      for (ObjectId branch_edge : branches->second) {
+        const auto lines = index.edge_bundles.find(branch_edge);
+        if (lines == index.edge_bundles.end()) continue;
+        for (ObjectId line_id : lines->second) {
+          const SavedBackboneEdgeBundle* line = state_.view().backbone_edge_bundle(line_id);
+          const Bundle* branch_bundle = line == nullptr || retired_edge_bundle_ids.contains(line_id)
                                             ? nullptr
-                                            : state_.view().backbone_edge(
-                                                  edge_bundle->edge_id);
-        if (edge != nullptr && std::min(edge->node_a, edge->node_b) == source_lo &&
-            std::max(edge->node_a, edge->node_b) == source_hi) {
-          retired_source_edge_id = edge->edge_id;
-          break;
+                                            : state_.view().bundles().find(line->bundle_id);
+          if (branch_bundle == nullptr) continue;
+          if (tapped_line(state_.view(), source->edge_id, saved_branch_lines(state_.view(), branch_edge, line_id)) ==
+              retired_id) {
+            return reject("exact Bundle retirement cannot discard a surviving source-edge dependency");
+          }
         }
-      }
-      if (retired_source_edge_id == kInvalidObjectId) continue;
-
-      const Bundle* branch_bundle =
-          state_.view().bundles().find(span.bundle_id);
-      if (branch_bundle == nullptr) {
-        return reject("surviving source-edge Bundle is missing");
-      }
-      BackboneBundleSpec branch_spec{};
-      branch_spec.bundle_template_id = branch_bundle->bundle_template_id;
-      branch_spec.placement_key = branch_bundle->placement_key;
-
-      const ObjectId resolved_source_edge_bundle =
-          source_edge_bundle_for(state_, retired_source_edge_id, branch_spec);
-      if (retired_edge_bundle_ids.contains(resolved_source_edge_bundle)) {
-        return reject(
-            "exact Bundle retirement cannot discard a surviving source-edge dependency");
-      }
-      const bool retired_bundle_is_candidate =
-          retired_bundle->bundle_template_id == branch_bundle->bundle_template_id &&
-          (retired_bundle->placement_key == 0 ||
-           branch_bundle->placement_key == 0 ||
-           retired_bundle->placement_key == branch_bundle->placement_key);
-      if (resolved_source_edge_bundle == kInvalidObjectId &&
-          retired_bundle_is_candidate) {
-        return reject(
-            "exact Bundle retirement cannot resolve a surviving source-edge dependency");
       }
     }
   }
@@ -380,16 +411,14 @@ EditResult<pipeline::route> pipeline::emit_route(GenerationTiming* timing) {
   }
   // open rowをpair rowへ昇格する場合に再利用するPort identityを、emit前に固定する。
   promotion_plan_.clear();
-  if (write_row_continuity_) {
-    EditResult<std::vector<PromotionPlanEntry>> promotions =
-        timed(timing, &GenerationTiming::preflight_ms,
-              [&] { return plan_promotions(ps.value); });
-    if (!promotions.ok) {
-      out.error = promotions.error;
-      return out;
-    }
-    promotion_plan_ = std::move(promotions.value);
+  EditResult<std::vector<PromotionPlanEntry>> promotions =
+      timed(timing, &GenerationTiming::preflight_ms,
+            [&] { return plan_promotions(ps.value); });
+  if (!promotions.ok) {
+    out.error = promotions.error;
+    return out;
   }
+  promotion_plan_ = std::move(promotions.value);
 
   // row intentを実際のsupport group配置へ変換する。
   EditResult<groups> placement =
@@ -621,12 +650,19 @@ struct port_scope {
   int placement_band_id = 0;
 };
 
+// How far a bundle already up sits from where the spec asks for one.
+double anchor_gap_m(const Bundle& bundle, const BackboneBundleSpec& spec) {
+  return spec.placement_explicit
+             ? std::max(std::abs(bundle.height_m - spec.height_m), std::abs(bundle.lateral_m - spec.lateral_m))
+             : 0.0;
+}
+
 // 同じnodeで共有rowへ合流できるのは、同じテンプレートの同じ名目取付位置とlane構成だけとする。
+// 1本の腕金に収まる近さは同じ取付位置とみなす。
 bool bundle_shares_physical_anchor(const Bundle& bundle, const BackboneBundleSpec& spec) {
   return bundle.bundle_template_id == spec.bundle_template_id &&
          bundle.placement_explicit == spec.placement_explicit &&
-         (!spec.placement_explicit ||
-          (bundle.height_m == spec.height_m && bundle.lateral_m == spec.lateral_m));
+         anchor_gap_m(bundle, spec) <= route_support::kRowMergeDistanceM;
 }
 
 bool bundle_merges_into_spec_row(const Bundle& bundle, const BackboneBundleSpec& spec, int count,
@@ -947,7 +983,8 @@ EditResult<bool> mirror_permutable_row_endpoints(
     out.error = "backbone internal: permutable multi-lane row ports are missing";
     return out;
   }
-  return PermutableLaneMirror(direction_a, direction_b);
+  out.value = PermutableLaneMirror(direction_a, direction_b);
+  return out;
 }
 
 EditResult<bool> mirror_permutable_continuity_lanes(
@@ -1009,17 +1046,9 @@ EditResult<bool> mirror_permutable_continuity_lanes(
 
   Vec3d direction_a{};
   Vec3d direction_b{};
-  if (!row_direction(edge_bundle_a_id, &direction_a) ||
-      !row_direction(edge_bundle_b_id, &direction_b)) {
-    out.error = "backbone unsupported: permutable continuity row has no horizontal direction";
-    return out;
-  }
-  const double alignment = Dot(direction_a, direction_b);
-  if (std::abs(alignment) <= kUnitlessTolerance) {
-    out.error = "backbone unsupported: permutable continuity rows are orthogonal";
-    return out;
-  }
-  out.value = alignment < 0.0;
+  out.value = row_direction(edge_bundle_a_id, &direction_a) &&
+              row_direction(edge_bundle_b_id, &direction_b) &&
+              PermutableLaneMirror(direction_a, direction_b);
   out.ok = true;
   return out;
 }
@@ -1040,47 +1069,8 @@ SavedBackboneEdgeRef ref_for_existing_edge(const CoreState& state, const graph& 
   return out;
 }
 
-ObjectId source_edge_bundle_for(const CoreState& state, ObjectId edge_id,
-                                const BackboneBundleSpec& bundle_spec) {
-  if (bundle_spec.source_bundle_id != kInvalidObjectId) {
-    const BackboneEdgeBundleKey key{edge_id, bundle_spec.source_bundle_id};
-    const auto it = state.view().backbone_index().edge_bundle_by_edge_and_bundle.find(key);
-    return it == state.view().backbone_index().edge_bundle_by_edge_and_bundle.end()
-               ? kInvalidObjectId
-               : it->second;
-  }
-  const auto edge_bundles_it = state.view().backbone_index().edge_bundles.find(edge_id);
-  if (edge_bundles_it == state.view().backbone_index().edge_bundles.end()) {
-    return kInvalidObjectId;
-  }
-  ObjectId keyed = kInvalidObjectId;
-  ObjectId of_kind = kInvalidObjectId;
-  for (ObjectId edge_bundle_id : edge_bundles_it->second) {
-    const SavedBackboneEdgeBundle* edge_bundle = state.view().backbone_edge_bundle(edge_bundle_id);
-    const Bundle* bundle = edge_bundle == nullptr ? nullptr : state.view().bundles().find(edge_bundle->bundle_id);
-    if (bundle == nullptr || bundle->bundle_template_id != bundle_spec.bundle_template_id) {
-      continue;
-    }
-    if (of_kind == kInvalidObjectId || edge_bundle_id < of_kind) {
-      of_kind = edge_bundle_id;
-    }
-    if (bundle_spec.placement_key != 0 && bundle->placement_key != 0 &&
-        bundle->placement_key != bundle_spec.placement_key) {
-      continue;
-    }
-    if (keyed == kInvalidObjectId || edge_bundle_id < keyed) {
-      keyed = edge_bundle_id;
-    }
-  }
-  // The placement key only says which of several lines of one kind to prefer.
-  // A wire drawn fresh carries a key the source line has never seen, and a line
-  // holding two cables of one kind is ordinary, so the branch takes the first
-  // line of that kind instead of refusing to attach at all.
-  return keyed != kInvalidObjectId ? keyed : of_kind;
-}
-
 SourceEdgeProjectionRef source_projection_for(const CoreState& state, const node& source,
-                                              const BackboneBundleSpec& bundle_spec, std::size_t lane) {
+                                              const branch_lines& branch, std::size_t lane) {
   SourceEdgeProjectionRef out{};
   const ObjectId source_a = saved_node_id_for(state, source.source_edge_node_a);
   const ObjectId source_b = saved_node_id_for(state, source.source_edge_node_b);
@@ -1095,9 +1085,9 @@ SourceEdgeProjectionRef source_projection_for(const CoreState& state, const node
     return out;
   }
   out.source_edge_id = edge_it->second;
-  out.source_edge_bundle_id = source_edge_bundle_for(state, out.source_edge_id, bundle_spec);
+  out.source_edge_bundle_id = tapped_line(state.view(), out.source_edge_id, branch);
   out.from_node_id = source_a;
-  out.bundle_template_id = bundle_spec.bundle_template_id;
+  if (branch.which < branch.all.size()) out.bundle_template_id = branch.all[branch.which].kind;
   out.lane_index = lane;
   out.t = source.source_edge_t;
   return out;
@@ -2332,6 +2322,10 @@ EditResult<bool> pipeline::prepare() {
     add_source_context(n.id, b, 1);
   }
   // route上の全nodeで許可されているBundleだけを今回の生成対象に残す。
+  // A line that cannot run on a span is left out of it; the route is refused only
+  // when that leaves it with no line at all.
+  std::string reason{};
+  bool any_line = false;
   active_bundle_indices_.reserve(spec_.bundles.size());
   for (std::size_t bundle_index = 0; bundle_index < spec_.bundles.size(); ++bundle_index) {
     bool allowed = true;
@@ -2353,13 +2347,86 @@ EditResult<bool> pipeline::prepare() {
         break;
       }
     }
-    if (allowed) {
-      active_bundle_indices_.push_back(bundle_index);
+    if (!allowed) continue;
+    const BackboneBundleSpec& spec = spec_.bundles[bundle_index];
+    const bool ahead_of_source = spec.existing_bundle_id == kInvalidObjectId &&
+                                 std::ranges::any_of(g_.links, [&](const link& edge) {
+                                   return edge.is_new && std::ranges::any_of(std::array{edge.a, edge.b}, [&](std::size_t end) {
+                                            const node& at = g_.nodes[end];
+                                            return at.has_source_edge && ownerless_support(at.support) &&
+                                                   outnumbers_source(edge, at, spec);
+                                          });
+                                 });
+    const bool drawn = !ahead_of_source &&
+                       std::ranges::any_of(g_.links, [&](const link& edge) { return draws(edge, spec); });
+    any_line = any_line || drawn;
+    for (const link& edge : g_.links) {
+      if (reason.empty() && edge.is_new) reason = blocked(edge, spec);
     }
+    // A line already up stays in even where it ends here: its last pole still turns with the row.
+    if (drawn || spec.existing_bundle_id != kInvalidObjectId) active_bundle_indices_.push_back(bundle_index);
+  }
+  if (!any_line && !reason.empty()) {
+    out.error = "backbone requirement constraint: " + reason;
+    return out;
   }
   out.value = true;
   out.ok = true;
   return out;
+}
+
+bool pipeline::runs(const link& edge, const BackboneBundleSpec& spec) const {
+  return !spec.comes_and_goes ||
+         LineRunsAt(state_.view().variation_settings(),
+                    ScaleVec(g_.nodes[edge.a].pos + g_.nodes[edge.b].pos, 0.5), spec.placement_key);
+}
+
+bool pipeline::draws(const link& edge, const BackboneBundleSpec& spec) const {
+  return edge.is_new && runs(edge, spec) && blocked(edge, spec).empty();
+}
+
+// A line feeds one branch at a place, or the branch's lines would meet there in
+// a single point.
+bool pipeline::outnumbers_source(const link& edge, const node& at, const BackboneBundleSpec& spec) const {
+  const CoreView view = state_.view();
+  const ObjectId source_a = saved_node_id_for(state_, at.source_edge_node_a);
+  const ObjectId source_b = saved_node_id_for(state_, at.source_edge_node_b);
+  const auto source = view.backbone_index().edge_by_nodes.find({std::min(source_a, source_b), std::max(source_a, source_b)});
+  if (source == view.backbone_index().edge_by_nodes.end() ||
+      own_line_on(view, source->second, drawn_line(spec).bundle) != kInvalidObjectId) return false;
+  std::vector<branch_line> beside{};
+  std::size_t ahead = 0;
+  for (const BackboneBundleSpec& other : spec_.bundles) {
+    if (other.bundle_template_id != spec.bundle_template_id || !runs(edge, other)) continue;
+    if (&other < &spec && own_line_on(view, source->second, drawn_line(other).bundle) == kInvalidObjectId) ++ahead;
+    beside.push_back(drawn_line(other));
+  }
+  return ahead >= free_source_lines(view, source->second, spec.bundle_template_id, beside).size();
+}
+
+std::string pipeline::blocked(const link& edge, const BackboneBundleSpec& spec) const {
+  for (std::size_t end : {edge.a, edge.b}) {
+    const node& at = g_.nodes[end];
+    if (at.has_source_edge && ownerless_support(at.support) &&
+        source_span_binding_for(state_, source_projection_for(state_, at, {{drawn_line(spec)}, 0}, 0)) == nullptr) {
+      return "the line branched from does not carry " + bundle_label(state_, spec.bundle_template_id);
+    }
+    if (outnumbers_source(edge, at, spec)) {
+      return "the line branched from has no more of " + bundle_label(state_, spec.bundle_template_id) + " to branch";
+    }
+  }
+  const auto& held = state_.view().backbone_index().edge_bundles;
+  const auto lines = held.find(saved_edge_for(state_, g_, edge));
+  if (edge.saved != kInvalidObjectId || lines == held.end()) return {};
+  for (ObjectId line_id : lines->second) {
+    const SavedBackboneEdgeBundle* line = state_.view().backbone_edge_bundle(line_id);
+    const Bundle* bundle = line == nullptr ? nullptr : state_.view().bundles().find(line->bundle_id);
+    if (bundle != nullptr && bundle->bundle_template_id == spec.bundle_template_id &&
+        (spec.placement_key == 0 || bundle->placement_key == spec.placement_key)) {
+      return "these supports are already joined by " + bundle_label(state_, spec.bundle_template_id);
+    }
+  }
+  return {};
 }
 
 EditResult<bool> pipeline::check() const {
@@ -2741,32 +2808,6 @@ EditResult<pairs> pipeline::make(const graph& made) const {
 }
 
 EditResult<bool> pipeline::check(const pairs& ps) const {
-  // ownerless supportが参照するsource Span identityを、Bundle/lane単位で検証する。
-  for (const node& source : g_.nodes) {
-    if (!source.has_source_edge || !ownerless_support(source.support)) {
-      continue;
-    }
-    for (std::size_t spec_index : active_bundle_indices_) {
-      if (spec_index >= spec_.bundles.size()) {
-        return unsupported("active bundle index is invalid");
-      }
-      const BackboneBundleSpec& bundle_spec = spec_.bundles[spec_index];
-      EditResult<spec_view> v = view_for(state_, bundle_spec);
-      if (!v.ok) {
-        EditResult<bool> failed{};
-        failed.error = v.error;
-        return failed;
-      }
-      for (int lane = 0; lane < v.value.count; ++lane) {
-        const SourceEdgeProjectionRef ref =
-            source_projection_for(state_, source, spec_.bundles[spec_index], static_cast<std::size_t>(lane));
-        if (source_span_binding_for(state_, ref) == nullptr) {
-          return unsupported("the line branched from does not carry " +
-                             bundle_label(state_, bundle_spec.bundle_template_id));
-        }
-      }
-    }
-  }
   // pairingが参照する既存node/edge identityを解決し、欠落をstate変更前に止める。
   std::vector<ObjectId> node_id_by_local(g_.nodes.size(), kInvalidObjectId);
   for (std::size_t i = 0; i < g_.nodes.size(); ++i) {
@@ -2834,6 +2875,9 @@ EditResult<bool> pipeline::check(const pairs& ps) const {
         return unsupported("active bundle index is invalid");
       }
       const BackboneBundleSpec& bundle_spec = spec_.bundles[spec_index];
+      if (std::ranges::none_of(ps.links, [&](const link& edge) {
+            return (edge.arow == r.id || edge.brow == r.id) && draws(edge, bundle_spec);
+          })) continue;
       EditResult<spec_view> v = view_for(state_, bundle_spec);
       if (!v.ok) {
         EditResult<bool> failed{};
@@ -2852,68 +2896,6 @@ EditResult<bool> pipeline::check(const pairs& ps) const {
           return failed;
         }
         bands = std::move(resolved_bands.value);
-      }
-      for (int lane = 0; lane < v.value.count; ++lane) {
-        if (ownerless && g_.nodes[r.node].has_source_edge) {
-          const SourceEdgeProjectionRef ref = source_projection_for(
-              state_, g_.nodes[r.node], bundle_spec, static_cast<std::size_t>(lane));
-          if (source_span_binding_for(state_, ref) == nullptr) {
-            return unsupported("the line branched from does not carry " +
-                               bundle_label(state_, bundle_spec.bundle_template_id));
-          }
-        }
-      }
-    }
-  }
-  // 同じsaved edgeとBundle templateに重複生成しないことを確認する。
-  for (const link& edge : ps.links) {
-    if (!edge.is_new) {
-      continue;
-    }
-    if (edge.saved != kInvalidObjectId) {
-      continue;
-    }
-    const ObjectId edge_id = saved_edge_for(state_, g_, edge);
-    if (edge_id == kInvalidObjectId) {
-      continue;
-    }
-    const auto bundles_it = state_.view().backbone_index().edge_bundles.find(edge_id);
-    if (bundles_it == state_.view().backbone_index().edge_bundles.end()) {
-      continue;
-    }
-    for (std::size_t spec_index : active_bundle_indices_) {
-      const BackboneBundleSpec& spec = spec_.bundles[spec_index];
-      for (ObjectId edge_bundle_id : bundles_it->second) {
-        const SavedBackboneEdgeBundle* edge_bundle = state_.view().backbone_edge_bundle(edge_bundle_id);
-        if (edge_bundle == nullptr) {
-          continue;
-        }
-        const Bundle* bundle = state_.view().bundles().find(edge_bundle->bundle_id);
-        if (bundle != nullptr &&
-            bundle->bundle_template_id == spec.bundle_template_id &&
-            (spec.placement_key == 0 ||
-             bundle->placement_key == spec.placement_key)) {
-          const auto spans_it = state_.view().backbone_index().edge_bundle_span_bindings.find(edge_bundle_id);
-          if (spans_it != state_.view().backbone_index().edge_bundle_span_bindings.end()) {
-            const SavedBackboneGraph& graph = state_.view().backbone();
-            EditResult<spec_view> v = view_for(state_, spec);
-            if (!v.ok) {
-              EditResult<bool> error{};
-              error.error = v.error;
-              return error;
-            }
-            for (std::size_t index : spans_it->second) {
-              if (index >= graph.span_bindings.size()) {
-                continue;
-              }
-              const SavedBackboneSpanBinding& binding = graph.span_bindings[index];
-              if (binding.lane_index < static_cast<std::size_t>(v.value.count)) {
-                return unsupported("duplicate saved span binding");
-              }
-            }
-          }
-          return unsupported("duplicate saved edge bundle");
-        }
       }
     }
   }
@@ -2946,7 +2928,7 @@ EditResult<std::vector<pipeline::PromotionPlanEntry>> pipeline::plan_promotions(
     }
     ObjectId merged_edge_bundle = kInvalidObjectId;
     ObjectId merged_bundle = kInvalidObjectId;
-    std::size_t merged_count = 0;
+    double merged_gap_m = std::numeric_limits<double>::infinity();
     for (ObjectId edge_bundle_id : bundles_it->second) {
       const SavedBackboneEdgeBundle* edge_bundle = state_.view().backbone_edge_bundle(edge_bundle_id);
       const Bundle* bundle = edge_bundle == nullptr ? nullptr : state_.view().bundles().find(edge_bundle->bundle_id);
@@ -2958,8 +2940,9 @@ EditResult<std::vector<pipeline::PromotionPlanEntry>> pipeline::plan_promotions(
       }
       if (spec.placement_key != 0 && bundle->placement_key != spec.placement_key) {
         // 同じ名目取付位置の別ルートは共有rowへ合流できるが、同じkeyの相手を優先する。
-        if (bundle_merges_into_spec_row(*bundle, spec, merge_count, merge_spacing_m)) {
-          ++merged_count;
+        if (bundle_merges_into_spec_row(*bundle, spec, merge_count, merge_spacing_m) &&
+            anchor_gap_m(*bundle, spec) < merged_gap_m) {
+          merged_gap_m = anchor_gap_m(*bundle, spec);
           merged_edge_bundle = edge_bundle_id;
           merged_bundle = bundle->id;
         }
@@ -2975,7 +2958,7 @@ EditResult<std::vector<pipeline::PromotionPlanEntry>> pipeline::plan_promotions(
         *bundle_id = bundle->id;
       }
     }
-    if (found.value == kInvalidObjectId && merged_count == 1) {
+    if (found.value == kInvalidObjectId) {
       found.value = merged_edge_bundle;
       if (bundle_id != nullptr) {
         *bundle_id = merged_bundle;
@@ -3050,7 +3033,12 @@ EditResult<std::vector<pipeline::PromotionPlanEntry>> pipeline::plan_promotions(
           out.error = binding.error;
           return false;
         }
-        if (binding.value == nullptr) {
+        if (binding.value == nullptr ||
+            std::ranges::any_of(
+                state_.view().backbone_row_continuities_for_node(open_key.node_id),
+                [&](const SavedBackboneRowContinuity* held) {
+                  return continuity_contains(*held, edge_bundle.value, static_cast<std::size_t>(lane));
+                })) {
           continue;
         }
         PromotionPlanEntry entry{};
@@ -3120,6 +3108,34 @@ EditResult<std::vector<pipeline::PromotionPlanEntry>> pipeline::plan_promotions(
                                       : ps.links[link_b])) {
       return out;
     }
+  }
+
+  // A line runs on as one line. Where its two ends meet two different ones it
+  // continues the first and stops beside the other, and it never continues one that
+  // already runs between the same two supports.
+  std::unordered_set<ObjectId> continued{};
+  for (std::size_t spec_index : active_bundle_indices_) {
+    continued.insert(spec_.bundles[spec_index].existing_bundle_id);
+  }
+  for (std::size_t spec_index : active_bundle_indices_) {
+    const BackboneBundleSpec& spec = spec_.bundles[spec_index];
+    ObjectId runs_on_as = spec.existing_bundle_id;
+    for (const PromotionPlanEntry& entry : out.value) {
+      if (entry.spec_index != spec_index || spec.existing_bundle_id != kInvalidObjectId ||
+          continued.contains(entry.existing_bundle_id) ||
+          std::ranges::any_of(ps.links, [&](const link& edge) {
+            return edge.is_new && draws(edge, spec) &&
+                   edge_bundle_for(state_, g_, edge, entry.existing_bundle_id) != kInvalidObjectId;
+          })) continue;
+      const Bundle* bundle = state_.view().bundles().find(entry.existing_bundle_id);
+      const bool same_line = bundle != nullptr && bundle->placement_key == spec.placement_key;
+      if (runs_on_as == kInvalidObjectId || same_line) runs_on_as = entry.existing_bundle_id;
+      if (same_line) break;
+    }
+    continued.insert(runs_on_as);
+    std::erase_if(out.value, [&](const PromotionPlanEntry& entry) {
+      return entry.spec_index == spec_index && entry.existing_bundle_id != runs_on_as;
+    });
   }
 
   out.ok = true;
@@ -3331,10 +3347,7 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
           existing->support_level = binding.support_level;
           existing->support_group_id = binding.support_group_id;
           existing->merged_anchor = false;
-          continue;
         }
-        out.error = "backbone unsupported: saved row support assignment is inconsistent";
-        return out;
       }
     }
     out.ok = true;
@@ -3457,22 +3470,6 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
         }
         used_levels.insert(static_cast<std::size_t>(binding.support_level));
       }
-      // A route may start above level zero when another route owns the lower
-      // levels. Its own rows must still be distinct and all lower slots occupied.
-      std::unordered_set<std::size_t> own_levels{};
-      for (const saved_row_support& saved : existing_rows.value) {
-        const std::size_t level = static_cast<std::size_t>(saved.support_level);
-        if (!own_levels.insert(level).second) {
-          out.error = "backbone unsupported: saved row support assignment is not contiguous";
-          return out;
-        }
-        for (std::size_t lower = 0; lower < level; ++lower) {
-          if (!used_levels.contains(lower)) {
-            out.error = "backbone unsupported: saved row support assignment is not contiguous";
-            return out;
-          }
-        }
-      }
       auto row_matches_saved = [&](std::size_t row_id,
                                    const saved_row_support& saved) {
         for (std::size_t link_id : row_links(ps.rows[row_id])) {
@@ -3502,11 +3499,6 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
               if (!selected_is_merged) {
                 continue;
               }
-            } else if (selected_existing_level != saved.support_level ||
-                       selected_existing_group_id != saved.support_group_id) {
-              out.error =
-                  "backbone unsupported: selected row support assignment is ambiguous";
-              return out;
             } else {
               continue;
             }
@@ -3519,6 +3511,10 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
         if (selected_existing_level >= 0) {
           support_level =
               static_cast<std::size_t>(selected_existing_level);
+        } else if (std::ranges::none_of(row_links(ps.rows[row_id]), [&](std::size_t link_id) {
+                     return link_id < ps.links.size() && draws(ps.links[link_id], bundle_spec);
+                   })) {
+          continue;
         } else {
           while (used_levels.contains(support_level)) {
             ++support_level;
@@ -3697,10 +3693,6 @@ EditResult<bool> pipeline::emit_bundles(topo* made, ChangeSet* changes) {
       if (entry.spec_index != spec_index) {
         continue;
       }
-      if (promoted_bundle != kInvalidObjectId && promoted_bundle != entry.existing_bundle_id) {
-        out.error = "backbone unsupported: promoted placement maps to multiple bundles";
-        return out;
-      }
       promoted_bundle = entry.existing_bundle_id;
     }
     if (promoted_bundle != kInvalidObjectId) {
@@ -3856,7 +3848,7 @@ EditResult<bool> pipeline::emit_ports(topo* made, const pairs& ps,
         if (ownerless) {
           if (g_.nodes[r.node].has_source_edge) {
             const SourceEdgeProjectionRef ref = source_projection_for(
-                state_, g_.nodes[r.node], bundle_spec, static_cast<std::size_t>(lane));
+                state_, g_.nodes[r.node], {{drawn_line(bundle_spec)}, 0}, static_cast<std::size_t>(lane));
             if (source_span_binding_for(state_, ref) == nullptr) {
               out.error = "backbone unsupported: the line branched from does not carry " +
                           bundle_label(state_, bundle_spec.bundle_template_id);
@@ -3931,7 +3923,7 @@ EditResult<bool> pipeline::emit_ports(topo* made, const pairs& ps,
               return out;
             }
             const SavedBackbonePortBinding* exact_binding = nullptr;
-            if (write_row_continuity_ && !promoted_endpoint) {
+            if (!promoted_endpoint) {
               for (const SavedBackbonePortBinding* candidate :
                    state_.view().backbone_port_bindings_for_row(
                        row_key, static_cast<std::size_t>(lane))) {
@@ -3995,14 +3987,14 @@ EditResult<bool> pipeline::emit_ports(topo* made, const pairs& ps,
                   std::abs(WorldPointToLocal(frame, existing_port->world_position).z -
                            WorldPointToLocal(frame, p).z) > kLengthToleranceM;
             }
-            if (write_row_continuity_ && !promoted_endpoint && moved &&
+            if (!promoted_endpoint && moved &&
                 (existing_port->position_mode == PortPositionMode::kManual ||
                  existing_port->user_edited_position) &&
                 height_reflow_required) {
               out.error = "backbone unsupported: canonical row reflow requires moving manual ports";
               return out;
             }
-            if (write_row_continuity_ && !promoted_endpoint &&
+            if (!promoted_endpoint &&
                 existing_port->position_mode != PortPositionMode::kManual &&
                 !existing_port->user_edited_position) {
               const int support_level = exact_binding->support_level;
@@ -4027,7 +4019,7 @@ EditResult<bool> pipeline::emit_ports(topo* made, const pairs& ps,
             endpoint.ports[bundle_index].push_back(resolved.value);
             continue;
           }
-          if (!row_active) {
+          if (!row_active || endpoint_link == nullptr || !draws(*endpoint_link, bundle_spec)) {
             continue;
           }
           EditResult<ObjectId> port =
@@ -4172,21 +4164,13 @@ EditResult<bool> pipeline::emit_ports(topo* made, const pairs& ps,
         state_.view().ports().find((*row_ports)[bundle_index].front());
     const Port* promoted_last =
         state_.view().ports().find((*row_ports)[bundle_index].back());
-    if (!far_direction.ok || promoted_first == nullptr ||
-        promoted_last == nullptr) {
-      out.error = far_direction.ok
-                      ? "backbone internal: promoted row direction is missing"
-                      : far_direction.error;
+    if (promoted_first == nullptr || promoted_last == nullptr) {
+      out.error = "backbone internal: promoted row direction is missing";
       return out;
     }
-    const EditResult<bool> mirror = PermutableLaneMirror(
-        far_direction.value,
-        promoted_last->world_position - promoted_first->world_position);
-    if (!mirror.ok) {
-      out.error = mirror.error;
-      return out;
-    }
-    if (mirror.value) {
+    if (far_direction.ok &&
+        PermutableLaneMirror(far_direction.value,
+                             promoted_last->world_position - promoted_first->world_position)) {
       EditResult<bool> reversed = state_.reverse_backbone_row_lanes(
           entry.existing_edge_bundle_id, entry.row_key);
       if (!reversed.ok) {
@@ -4223,6 +4207,7 @@ EditResult<bool> pipeline::emit_spans(topo* made, const pairs& ps, ChangeSet* ch
         return out;
       }
       const BackboneBundleSpec& bundle_spec = spec_.bundles[made->bundle_specs[bundle_index]];
+      if (!draws(edge, bundle_spec)) continue;
       EditResult<spec_view> v = view_for(state_, bundle_spec);
       if (!v.ok) {
         out.error = v.error;
@@ -4265,29 +4250,6 @@ EditResult<bool> pipeline::emit_spans(topo* made, const pairs& ps, ChangeSet* ch
           if (existing_span == nullptr) {
             out.error = "backbone internal: backbone topology: existing span is missing";
             return out;
-          }
-          if (!write_row_continuity_) {
-            std::size_t span_arow = edge.arow;
-            std::size_t span_brow = edge.brow;
-            std::size_t span_a_lane = lane_a;
-            std::size_t span_b_lane = lane_b;
-            if (existing_span->port_a_id == port_b &&
-                existing_span->port_b_id == port_a) {
-              std::swap(span_arow, span_brow);
-              std::swap(span_a_lane, span_b_lane);
-            } else if (existing_span->port_a_id != port_a ||
-                       existing_span->port_b_id != port_b) {
-              out.error =
-                  "backbone internal: authoritative deserialization: saved "
-                  "span endpoints do not match either route direction";
-              return out;
-            }
-            made->spans.push_back(
-                tspan{existing_span_id, edge.id, bundle_index,
-                      static_cast<std::size_t>(lane), span_a_lane, span_b_lane,
-                      span_arow, span_brow,
-                      false});
-            continue;
           }
           if (existing_span->port_a_id != port_a || existing_span->port_b_id != port_b) {
             const Span before = *existing_span;
@@ -4641,6 +4603,15 @@ EditResult<bool> pipeline::save_graph(const topo& made, const pairs& ps,
               "backbone internal: row continuity lane relation is incomplete";
           return false;
         }
+        // An end that already runs on keeps the line it runs on with.
+        if (std::ranges::any_of(
+                state_.view().backbone_row_continuities_for_node(node_id),
+                [&](const SavedBackboneRowContinuity* held) {
+                  return continuity_contains(*held, edge_bundle_a, lane_a) ||
+                         continuity_contains(*held, edge_bundle_b, lane_b);
+                })) {
+          return true;
+        }
         EditResult<bool> continuity = state_.bind_backbone_row_continuity(
             node_id, edge_bundle_a, lane_a, edge_bundle_b, lane_b);
         if (!continuity.ok) {
@@ -4703,134 +4674,132 @@ EditResult<bool> pipeline::save_graph(const topo& made, const pairs& ps,
   };
 
   // cross-edge continuityはSpan endpoint対応とは別の正本relationとして保存する。
-  if (write_row_continuity_) {
-    for (std::size_t row_index = 0; row_index < made.rows.size(); ++row_index) {
-      const trow& row = made.rows[row_index];
-      if (row.source.is_open || row.source.id >= ps.joins.size() || row.node >= node_id_by_local.size()) {
+  for (std::size_t row_index = 0; row_index < made.rows.size(); ++row_index) {
+    const trow& row = made.rows[row_index];
+    if (row.source.is_open || row.source.id >= ps.joins.size() || row.node >= node_id_by_local.size()) {
+      continue;
+    }
+    const pair& joined = ps.joins[row.source.id];
+    if (joined.left >= ps.links.size() || joined.right >= ps.links.size()) {
+      continue;
+    }
+    const ObjectId node_id = node_id_by_local[row.node];
+    if (node_id == kInvalidObjectId) {
+      continue;
+    }
+    for (std::size_t bundle_index = 0; bundle_index < made.bundles.size();
+         ++bundle_index) {
+      const ObjectId left_edge_bundle_id = refresh_edge_bundle_by_link_bundle(joined.left, bundle_index);
+      const ObjectId right_edge_bundle_id = refresh_edge_bundle_by_link_bundle(joined.right, bundle_index);
+      if (left_edge_bundle_id == kInvalidObjectId || right_edge_bundle_id == kInvalidObjectId ||
+          left_edge_bundle_id == right_edge_bundle_id) {
         continue;
       }
-      const pair& joined = ps.joins[row.source.id];
-      if (joined.left >= ps.links.size() || joined.right >= ps.links.size()) {
-        continue;
+      const auto* row_ports =
+          row.endpoints.empty() ? nullptr : &row.endpoints.front().ports;
+      if (row_ports == nullptr || bundle_index >= row_ports->size()) {
+        out.error =
+            "backbone internal: row continuity lane input is missing";
+        return out;
       }
-      const ObjectId node_id = node_id_by_local[row.node];
-      if (node_id == kInvalidObjectId) {
-        continue;
-      }
-      for (std::size_t bundle_index = 0; bundle_index < made.bundles.size();
-           ++bundle_index) {
-        const ObjectId left_edge_bundle_id = refresh_edge_bundle_by_link_bundle(joined.left, bundle_index);
-        const ObjectId right_edge_bundle_id = refresh_edge_bundle_by_link_bundle(joined.right, bundle_index);
-        if (left_edge_bundle_id == kInvalidObjectId || right_edge_bundle_id == kInvalidObjectId ||
-            left_edge_bundle_id == right_edge_bundle_id) {
-          continue;
-        }
-        const auto* row_ports =
-            row.endpoints.empty() ? nullptr : &row.endpoints.front().ports;
-        if (row_ports == nullptr || bundle_index >= row_ports->size()) {
-          out.error =
-              "backbone internal: row continuity lane input is missing";
+      const std::size_t lane_count = (*row_ports)[bundle_index].size();
+      if (row_continuity_input_.has_value()) {
+        const auto constrained = constrained_lane_pairs(
+            node_id, joined.left, joined.right, lane_count);
+        if (!constrained.ok) {
+          out.error = constrained.error;
           return out;
         }
-        const std::size_t lane_count = (*row_ports)[bundle_index].size();
-        if (row_continuity_input_.has_value()) {
-          const auto constrained = constrained_lane_pairs(
-              node_id, joined.left, joined.right, lane_count);
-          if (!constrained.ok) {
-            out.error = constrained.error;
+        for (const auto& [left_lane, right_lane] : constrained.value) {
+          if (!bind_continuity_lane(node_id, joined.left, joined.right,
+                                    bundle_index, left_lane, right_lane)) {
             return out;
           }
-          for (const auto& [left_lane, right_lane] : constrained.value) {
-            if (!bind_continuity_lane(node_id, joined.left, joined.right,
-                                      bundle_index, left_lane, right_lane)) {
-              return out;
-            }
-          }
-        } else {
-          const EditResult<bool> mirror = mirror_permutable_continuity_lanes(
-              state_, node_id, left_edge_bundle_id, right_edge_bundle_id);
-          if (!mirror.ok) {
-            out.error = mirror.error;
+        }
+      } else {
+        const EditResult<bool> mirror = mirror_permutable_continuity_lanes(
+            state_, node_id, left_edge_bundle_id, right_edge_bundle_id);
+        if (!mirror.ok) {
+          out.error = mirror.error;
+          return out;
+        }
+        for (std::size_t lane = 0; lane < lane_count; ++lane) {
+          const std::size_t right_lane =
+              mirror.value ? lane_count - 1 - lane : lane;
+          if (!bind_continuity_lane(node_id, joined.left, joined.right,
+                                    bundle_index, lane, right_lane)) {
             return out;
-          }
-          for (std::size_t lane = 0; lane < lane_count; ++lane) {
-            const std::size_t right_lane =
-                mirror.value ? lane_count - 1 - lane : lane;
-            if (!bind_continuity_lane(node_id, joined.left, joined.right,
-                                      bundle_index, lane, right_lane)) {
-              return out;
-            }
           }
         }
       }
     }
-    for (const jumper& connected : ps.jumpers) {
-      if (connected.node >= node_id_by_local.size() ||
-          connected.row_a >= made.rows.size() ||
-          connected.row_b >= made.rows.size()) {
+  }
+  for (const jumper& connected : ps.jumpers) {
+    if (connected.node >= node_id_by_local.size() ||
+        connected.row_a >= made.rows.size() ||
+        connected.row_b >= made.rows.size()) {
+      continue;
+    }
+    const trow& row_a = made.rows[connected.row_a];
+    const trow& row_b = made.rows[connected.row_b];
+    if (!row_a.source.is_open || !row_b.source.is_open ||
+        row_a.source.id >= ps.opens.size() ||
+        row_b.source.id >= ps.opens.size()) {
+      continue;
+    }
+    const std::size_t link_a = ps.opens[row_a.source.id].link;
+    const std::size_t link_b = ps.opens[row_b.source.id].link;
+    if (link_a >= ps.links.size() || link_b >= ps.links.size()) {
+      continue;
+    }
+    const ObjectId node_id = node_id_by_local[connected.node];
+    if (node_id == kInvalidObjectId) {
+      continue;
+    }
+    for (std::size_t bundle_index = 0;
+         bundle_index < made.bundles.size(); ++bundle_index) {
+      const Bundle* bundle =
+          state_.view().bundles().find(made.bundles[bundle_index]);
+      if (bundle == nullptr) {
         continue;
       }
-      const trow& row_a = made.rows[connected.row_a];
-      const trow& row_b = made.rows[connected.row_b];
-      if (!row_a.source.is_open || !row_b.source.is_open ||
-          row_a.source.id >= ps.opens.size() ||
-          row_b.source.id >= ps.opens.size()) {
+      const ObjectId edge_bundle_a =
+          refresh_edge_bundle_by_link_bundle(link_a, bundle_index);
+      const ObjectId edge_bundle_b =
+          refresh_edge_bundle_by_link_bundle(link_b, bundle_index);
+      if (edge_bundle_a == kInvalidObjectId ||
+          edge_bundle_b == kInvalidObjectId ||
+          edge_bundle_a == edge_bundle_b) {
         continue;
       }
-      const std::size_t link_a = ps.opens[row_a.source.id].link;
-      const std::size_t link_b = ps.opens[row_b.source.id].link;
-      if (link_a >= ps.links.size() || link_b >= ps.links.size()) {
-        continue;
-      }
-      const ObjectId node_id = node_id_by_local[connected.node];
-      if (node_id == kInvalidObjectId) {
-        continue;
-      }
-      for (std::size_t bundle_index = 0;
-           bundle_index < made.bundles.size(); ++bundle_index) {
-        const Bundle* bundle =
-            state_.view().bundles().find(made.bundles[bundle_index]);
-        if (bundle == nullptr) {
-          continue;
+      const std::size_t lane_count =
+          static_cast<std::size_t>(bundle->conductor_count);
+      if (row_continuity_input_.has_value()) {
+        const auto constrained = constrained_lane_pairs(
+            node_id, link_a, link_b, lane_count);
+        if (!constrained.ok) {
+          out.error = constrained.error;
+          return out;
         }
-        const ObjectId edge_bundle_a =
-            refresh_edge_bundle_by_link_bundle(link_a, bundle_index);
-        const ObjectId edge_bundle_b =
-            refresh_edge_bundle_by_link_bundle(link_b, bundle_index);
-        if (edge_bundle_a == kInvalidObjectId ||
-            edge_bundle_b == kInvalidObjectId ||
-            edge_bundle_a == edge_bundle_b) {
-          continue;
-        }
-        const std::size_t lane_count =
-            static_cast<std::size_t>(bundle->conductor_count);
-        if (row_continuity_input_.has_value()) {
-          const auto constrained = constrained_lane_pairs(
-              node_id, link_a, link_b, lane_count);
-          if (!constrained.ok) {
-            out.error = constrained.error;
+        for (const auto& [lane_a, lane_b] : constrained.value) {
+          if (!bind_continuity_lane(node_id, link_a, link_b, bundle_index,
+                                    lane_a, lane_b)) {
             return out;
           }
-          for (const auto& [lane_a, lane_b] : constrained.value) {
-            if (!bind_continuity_lane(node_id, link_a, link_b, bundle_index,
-                                      lane_a, lane_b)) {
-              return out;
-            }
-          }
-        } else {
-          const EditResult<bool> mirror = mirror_permutable_continuity_lanes(
-              state_, node_id, edge_bundle_a, edge_bundle_b);
-          if (!mirror.ok) {
-            out.error = mirror.error;
+        }
+      } else {
+        const EditResult<bool> mirror = mirror_permutable_continuity_lanes(
+            state_, node_id, edge_bundle_a, edge_bundle_b);
+        if (!mirror.ok) {
+          out.error = mirror.error;
+          return out;
+        }
+        for (std::size_t lane = 0; lane < lane_count; ++lane) {
+          const std::size_t right_lane =
+              mirror.value ? lane_count - 1 - lane : lane;
+          if (!bind_continuity_lane(node_id, link_a, link_b, bundle_index,
+                                    lane, right_lane)) {
             return out;
-          }
-          for (std::size_t lane = 0; lane < lane_count; ++lane) {
-            const std::size_t right_lane =
-                mirror.value ? lane_count - 1 - lane : lane;
-            if (!bind_continuity_lane(node_id, link_a, link_b, bundle_index,
-                                      lane, right_lane)) {
-              return out;
-            }
           }
         }
       }
@@ -4842,136 +4811,243 @@ EditResult<bool> pipeline::save_graph(const topo& made, const pairs& ps,
   return out;
 }
 
-rules pipeline::make(const topo& made, const pairs& ps, const groups& placement) const {
-  rules out{};
-  // authoritative topologyと配置groupから、各Span endpointのlayout契約を作る。
-  auto group_for = [&](std::size_t row, std::size_t bundle) -> const group* {
-    for (const group& item : placement.items) {
-      for (const group_member& member : item.row_members) {
-        if (member.row == row && member.bundle == bundle) {
-          return &item;
-        }
+// What a span's layout is decided by comes from its two ends alone, so a drawn
+// line and one read back from a save go through the same rule.
+SpanLayoutRule pipeline::layout_rule(ObjectId span_id, const endpoint_facts& start,
+                                     const endpoint_facts& end) const {
+  const Span* span = state_.view().spans().find(span_id);
+  SpanLayoutRule rule{};
+  rule.span_id = span_id;
+  rule.flow_kind = BackboneFlowKind::kMain;
+  rule.pass_mode = CurvePassMode::kPassThrough;
+  auto endpoint_rule = [&](const endpoint_facts& facts, bool is_start) {
+    EndpointLayoutRule e{};
+    e.endpoint_node_id = facts.endpoint_node;
+    e.port_id = facts.port;
+    e.semantic.owner_pole_id = facts.pole;
+    e.flow_kind = BackboneFlowKind::kMain;
+    e.origin = LayoutOriginKind::kMainSupport;
+    e.endpoint_source = LayoutEndpointSourceKind::kPlainSupport;
+    e.port_source = PortPlacementSourceKind::kGenerated;
+    e.side = SlotSide::kCenter;
+    e.endpoint_mode = CurveEndpointMode::kDirectThrough;
+    e.same_level_feasible = true;
+    e.source_projection = facts.projection;
+    if (facts.support_group_id >= 0) {
+      const double automatic_down = std::max(0.0, -facts.endpoint_offset_m);
+      const double resolved_down =
+          span == nullptr ? automatic_down
+                          : state_.resolve_span_branch_down_offset_m(*span, automatic_down);
+      e.origin = LayoutOriginKind::kPlacementConstraint;
+      e.default_lower_required = automatic_down > 0.0;
+      e.same_level_feasible = false;
+      e.same_level_reason = SameLevelFeasibilityReason::kBundleRule;
+      e.semantic.lower_required = automatic_down > 0.0;
+      e.semantic.lowering_blocked_by_policy = false;
+      e.semantic.support_group_id = facts.support_group_id;
+      e.semantic.side_assignment_rule = SideAssignmentRuleKind::kChord;
+      e.semantic.support_orientation_rule = SupportOrientationRuleKind::kChord;
+      e.semantic.support_orientation_basis = SupportOrientationBasisKind::kChordForward;
+      e.semantic.has_side_axis = true;
+      // R5 fallback: deferred support-group axis classification. Tightening this needs a focused support-group invariant.
+      e.semantic.side_axis = HorizontalNormalizedOr(facts.row_axis);
+      e.semantic.chosen_side_sign = 1.0;
+      e.endpoint_offset_z_m = -resolved_down;
+      e.automatic_endpoint_offset_z_m = facts.endpoint_offset_m;
+      e.branch_down_offset_m = resolved_down;
+      e.automatic_branch_down_offset_m = automatic_down;
+    }
+    if (span != nullptr && state_.has_span_branch_down_offset_override(span_id)) {
+      const double automatic_down = e.automatic_branch_down_offset_m;
+      const double resolved_down = state_.resolve_span_branch_down_offset_m(*span, automatic_down);
+      if (resolved_down > 0.0) {
+        e.default_lower_required = true;
+        e.semantic.lower_required = true;
+        e.semantic.lowering_blocked_by_policy = false;
+        e.same_level_feasible = false;
+        e.same_level_reason = SameLevelFeasibilityReason::kBundleRule;
+        e.endpoint_offset_z_m = -resolved_down;
+        e.branch_down_offset_m = resolved_down;
+        e.automatic_branch_down_offset_m = automatic_down;
       }
     }
-    return nullptr;
+    if (const int socket_id = span == nullptr ? -1 : state_.resolve_span_endpoint_socket_id(*span, is_start);
+        socket_id >= 0) {
+      e.endpoint_source = LayoutEndpointSourceKind::kAttachmentSocketOverride;
+      e.attachment_request.kind = EndpointAttachmentRequestKind::kAttachmentSocket;
+      e.attachment_request.requested_socket_id = socket_id;
+      e.resolved_socket_id = socket_id;
+    }
+    return e;
   };
-  for (const tspan& span : made.spans) {
-    const trow& arow = made.rows[span.arow];
-    const trow& brow = made.rows[span.brow];
-    const group* start_group = group_for(span.arow, span.bundle);
-    const group* end_group = group_for(span.brow, span.bundle);
-    SpanLayoutRule rule{};
-    rule.span_id = span.id;
-    rule.flow_kind = BackboneFlowKind::kMain;
-    rule.pass_mode = CurvePassMode::kPassThrough;
-    auto endpoint = [&](const trow& row, ObjectId port_id) {
-      EndpointLayoutRule e{};
-      const bool ownerless =
-          row.node < g_.nodes.size() && ownerless_support(g_.nodes[row.node].support);
-      e.endpoint_node_id = ownerless ? g_.nodes[row.node].saved : row.pole;
-      e.port_id = port_id;
-      e.semantic.owner_pole_id = row.pole;
-      e.flow_kind = BackboneFlowKind::kMain;
-      e.origin = LayoutOriginKind::kMainSupport;
-      e.endpoint_source = LayoutEndpointSourceKind::kPlainSupport;
-      e.port_source = PortPlacementSourceKind::kGenerated;
-      e.side = SlotSide::kCenter;
-      e.endpoint_mode = CurveEndpointMode::kDirectThrough;
-      e.same_level_feasible = true;
-      if (row.node < g_.nodes.size() && g_.nodes[row.node].has_source_edge) {
-        e.source_projection = source_projection_for(
-            state_, g_.nodes[row.node], spec_.bundles[made.bundle_specs[span.bundle]], span.lane);
-      }
-      return e;
-    };
-    rule.start = endpoint(
-        arow, port_for_link(arow, span.link, span.bundle, span.a_lane));
-    rule.end = endpoint(
-        brow, port_for_link(brow, span.link, span.bundle, span.b_lane));
-    const Span* state_span = state_.view().spans().find(span.id);
-    auto apply_group = [&](const group* source, EndpointLayoutRule* endpoint) {
-      if (source == nullptr || endpoint == nullptr) {
-        return;
-      }
-      const double automatic_down_offset = std::max(0.0, -source->endpoint_offset_m);
-      const double resolved_down_offset =
-          state_span == nullptr ? automatic_down_offset
-                                : state_.resolve_span_branch_down_offset_m(*state_span, automatic_down_offset);
-      endpoint->origin = LayoutOriginKind::kPlacementConstraint;
-      endpoint->default_lower_required = automatic_down_offset > 0.0;
-      endpoint->same_level_feasible = false;
-      endpoint->same_level_reason = SameLevelFeasibilityReason::kBundleRule;
-      endpoint->semantic.lower_required = automatic_down_offset > 0.0;
-      endpoint->semantic.lowering_blocked_by_policy = false;
-      endpoint->semantic.support_group_id = static_cast<int>(source->id);
-      endpoint->semantic.side_assignment_rule = SideAssignmentRuleKind::kChord;
-      endpoint->semantic.support_orientation_rule = SupportOrientationRuleKind::kChord;
-      endpoint->semantic.support_orientation_basis = SupportOrientationBasisKind::kChordForward;
-      endpoint->semantic.has_side_axis = true;
-      // R5 fallback: deferred support-group axis classification. Tightening this needs a focused support-group invariant.
-      endpoint->semantic.side_axis = HorizontalNormalizedOr(source->group_axis);
-      endpoint->semantic.chosen_side_sign = 1.0;
-      endpoint->endpoint_offset_z_m = -resolved_down_offset;
-      endpoint->automatic_endpoint_offset_z_m = source->endpoint_offset_m;
-      endpoint->branch_down_offset_m = resolved_down_offset;
-      endpoint->automatic_branch_down_offset_m = automatic_down_offset;
-    };
-    apply_group(start_group, &rule.start);
-    apply_group(end_group, &rule.end);
-    auto apply_branch_down_override = [&](EndpointLayoutRule* endpoint) {
-      if (state_span == nullptr || endpoint == nullptr || !state_.has_span_branch_down_offset_override(span.id)) {
-        return;
-      }
-      const double automatic_down = endpoint->automatic_branch_down_offset_m;
-      const double resolved_down = state_.resolve_span_branch_down_offset_m(*state_span, automatic_down);
-      if (resolved_down <= 0.0) {
-        return;
-      }
-      endpoint->default_lower_required = true;
-      endpoint->semantic.lower_required = true;
-      endpoint->semantic.lowering_blocked_by_policy = false;
-      endpoint->same_level_feasible = false;
-      endpoint->same_level_reason = SameLevelFeasibilityReason::kBundleRule;
-      endpoint->endpoint_offset_z_m = -resolved_down;
-      endpoint->branch_down_offset_m = resolved_down;
-      endpoint->automatic_branch_down_offset_m = automatic_down;
-    };
-    apply_branch_down_override(&rule.start);
-    apply_branch_down_override(&rule.end);
-    auto apply_socket_override = [&](bool is_start_endpoint, EndpointLayoutRule* endpoint) {
-      if (state_span == nullptr || endpoint == nullptr) {
-        return;
-      }
-      const int socket_id = state_.resolve_span_endpoint_socket_id(*state_span, is_start_endpoint);
-      if (socket_id < 0) {
-        return;
-      }
-      endpoint->endpoint_source = LayoutEndpointSourceKind::kAttachmentSocketOverride;
-      endpoint->attachment_request.kind = EndpointAttachmentRequestKind::kAttachmentSocket;
-      endpoint->attachment_request.requested_socket_id = socket_id;
-      endpoint->resolved_socket_id = socket_id;
-    };
-    apply_socket_override(true, &rule.start);
-    apply_socket_override(false, &rule.end);
-    auto append_group_rule = [&](const EndpointLayoutRule& endpoint) {
-      if (!UsesAuthoritativeGroupedLoweredSupport(endpoint.semantic)) {
-        return;
-      }
-      const LoweredSupportGroupKey key = LoweredSupportGroupKeyFromDecision(endpoint.semantic);
-      SupportGroupDecision& group = rule.support_group_rules[key];
-      CopyLayoutSemantic(group, endpoint.semantic);
-      group.side = endpoint.side;
-      group.origin = endpoint.origin;
-      group.order_decision_policy = endpoint.order_decision_policy;
-      group.order_decision_choice = endpoint.order_decision_choice;
-      group.order_decision_choice_reason = endpoint.order_decision_choice_reason;
-      group.chosen_side = endpoint.chosen_side;
-      group.used_junction_pair_side_assignment = endpoint.used_junction_pair_side_assignment;
-    };
-    append_group_rule(rule.start);
-    append_group_rule(rule.end);
-    out.data.spans.push_back(std::move(rule));
+  rule.start = endpoint_rule(start, true);
+  rule.end = endpoint_rule(end, false);
+  for (const EndpointLayoutRule* endpoint : {&rule.start, &rule.end}) {
+    if (!UsesAuthoritativeGroupedLoweredSupport(endpoint->semantic)) {
+      continue;
+    }
+    SupportGroupDecision& group =
+        rule.support_group_rules[LoweredSupportGroupKeyFromDecision(endpoint->semantic)];
+    CopyLayoutSemantic(group, endpoint->semantic);
+    group.side = endpoint->side;
+    group.origin = endpoint->origin;
+    group.order_decision_policy = endpoint->order_decision_policy;
+    group.order_decision_choice = endpoint->order_decision_choice;
+    group.order_decision_choice_reason = endpoint->order_decision_choice_reason;
+    group.chosen_side = endpoint->chosen_side;
+    group.used_junction_pair_side_assignment = endpoint->used_junction_pair_side_assignment;
   }
+  return rule;
+}
+
+rules pipeline::make(const topo& made, const pairs& ps, const groups& placement) const {
+  rules out{};
+  for (const tspan& span : made.spans) {
+    auto facts_at = [&](std::size_t row_id, std::size_t lane) {
+      const trow& row = made.rows[row_id];
+      endpoint_facts facts{};
+      const node* at = row.node < g_.nodes.size() ? &g_.nodes[row.node] : nullptr;
+      facts.pole = row.pole;
+      facts.endpoint_node = at != nullptr && ownerless_support(at->support) ? at->saved : row.pole;
+      facts.port = port_for_link(row, span.link, span.bundle, lane);
+      if (at != nullptr && at->has_source_edge) {
+        facts.projection = source_projection_for(
+            state_, *at,
+            saved_branch_lines(state_.view(), saved_edge_for(state_, g_, g_.links[span.link]),
+                               edge_bundle_for(state_, g_, g_.links[span.link], made.bundles[span.bundle])),
+            span.lane);
+      }
+      const auto group_for = std::ranges::find_if(placement.items, [&](const group& item) {
+        return std::ranges::any_of(item.row_members, [&](const group_member& member) {
+          return member.row == row_id && member.bundle == span.bundle;
+        });
+      });
+      if (group_for != placement.items.end()) {
+        facts.support_group_id = static_cast<int>(group_for->id);
+        facts.endpoint_offset_m = group_for->endpoint_offset_m;
+        facts.row_axis = group_for->group_axis;
+      }
+      return facts;
+    };
+    out.data.spans.push_back(
+        layout_rule(span.id, facts_at(span.arow, span.a_lane), facts_at(span.brow, span.b_lane)));
+  }
+  return out;
+}
+
+EditResult<bool> pipeline::draw_saved() {
+  EditResult<bool> out{};
+  const CoreView view = state_.view();
+  const BackboneIndex& index = view.backbone_index();
+  rules all{};
+  for (const SavedBackboneSpanBinding& binding : view.backbone().span_bindings) {
+    const Span* span = view.spans().find(binding.span_id);
+    const SavedBackboneEdgeBundle* edge_bundle = view.backbone_edge_bundle(binding.edge_bundle_id);
+    const Bundle* bundle = edge_bundle == nullptr ? nullptr : view.bundles().find(edge_bundle->bundle_id);
+    if (span == nullptr || bundle == nullptr) {
+      out.error = "authoritative invalid input: saved span " + std::to_string(binding.span_id) +
+                  " has lost its line";
+      return out;
+    }
+    const auto template_it = view.bundle_templates().find(bundle->bundle_template_id);
+    auto facts_at = [&](ObjectId port_id) {
+      endpoint_facts facts{};
+      facts.port = port_id;
+      const auto held = index.port_bindings_by_port.find(port_id);
+      if (held == index.port_bindings_by_port.end()) return facts;
+      for (const std::size_t position : held->second) {
+        const SavedBackbonePortBinding& at = view.backbone().port_bindings[position];
+        if (at.edge_bundle_id != binding.edge_bundle_id) continue;
+        const SavedBackboneNode* saved = view.backbone_node(at.row_key.node_id);
+        if (saved == nullptr) continue;
+        facts.pole = saved->pole_id;
+        facts.endpoint_node = ownerless_support(saved->support_kind) ? saved->node_id : saved->pole_id;
+        if (saved->has_source_edge) {
+          node tapped{};
+          tapped.has_source_edge = true;
+          tapped.source_edge_node_a = saved->source_edge_node_a;
+          tapped.source_edge_node_b = saved->source_edge_node_b;
+          tapped.source_edge_t = saved->source_edge_t;
+          facts.projection = source_projection_for(
+              state_, tapped, saved_branch_lines(view, edge_bundle->edge_id, binding.edge_bundle_id), binding.lane_index);
+        }
+        if (at.support_group_id >= 0 && template_it != view.bundle_templates().end() &&
+            template_it->second.enable_branch_down_offset) {
+          facts.support_group_id = at.support_group_id;
+          facts.endpoint_offset_m = template_it->second.branch_endpoint_offset_m * at.support_level;
+          const double yaw = at.layout_yaw_deg / kRadiansToDegrees;
+          facts.row_axis = ComputeLateralAxis({std::cos(yaw), std::sin(yaw), 0.0});
+        }
+        return facts;
+      }
+      return facts;
+    };
+    all.data.spans.push_back(layout_rule(span->id, facts_at(span->port_a_id), facts_at(span->port_b_id)));
+  }
+  save(all);
+  EditResult<FixturePlacementPlanByPort> fixtures =
+      fixture_placement_plan_from_cache_with_rules(state_, all.data.spans, nullptr);
+  if (!fixtures.ok) {
+    out.error = fixtures.error;
+    return out;
+  }
+  const auto endpoint_at = [&](const EndpointLayoutRule& endpoint) {
+    return resolve_span_layout_endpoint(state_, view.edit_state(), endpoint, &fixtures.value);
+  };
+  // A line tapping another in mid air hangs from that one's curve, so each pass
+  // draws what no longer waits for a line still to come.
+  with_visual_curves_ = false;
+  std::unordered_set<ObjectId> waiting{};
+  for (const SavedBackboneSpanBinding& binding : view.backbone().span_bindings) {
+    waiting.insert(binding.edge_bundle_id);
+  }
+  const auto waits = [&](const EndpointLayoutRule& endpoint) {
+    return endpoint.source_projection.valid() &&
+           waiting.contains(endpoint.source_projection.source_edge_bundle_id);
+  };
+  layout whole{};
+  std::vector<SpanLayoutRule> pending = std::move(all.data.spans);
+  while (!pending.empty()) {
+    auto rest = std::partition(pending.begin(), pending.end(), [&](const SpanLayoutRule& rule) {
+      return !waits(rule.start) && !waits(rule.end);
+    });
+    // Lines that hang from each other have no first one; the points they were
+    // put up at still stand.
+    if (rest == pending.begin()) {
+      for (SpanLayoutRule& rule : pending) rule.start.source_projection = rule.end.source_projection = {};
+      rest = pending.end();
+    }
+    layout placed{};
+    for (auto rule = pending.begin(); rule != rest; ++rule) {
+      for (EndpointLayoutRule* endpoint : {&rule->start, &rule->end}) {
+        if (endpoint->source_projection.valid() &&
+            !source_edge_projection_world(state_, endpoint->source_projection).has_value()) {
+          endpoint->source_projection = {};
+        }
+      }
+      EditResult<SpanLayoutEntry> entry = derive_span_layout(*rule, endpoint_at, 0);
+      if (!entry.ok) {
+        out.error = entry.error;
+        return out;
+      }
+      placed.entries.push_back(std::move(entry.value));
+    }
+    EditResult<geom> shaped = make(placed);
+    if (!shaped.ok) {
+      out.error = shaped.error;
+      return out;
+    }
+    save(make(placed, shaped.value));
+    save(std::move(shaped.value));
+    for (auto rule = pending.begin(); rule != rest; ++rule) {
+      const auto drawn = index.span_edge_bundle.find(rule->span_id);
+      if (drawn != index.span_edge_bundle.end()) waiting.erase(drawn->second);
+    }
+    std::ranges::move(placed.entries, std::back_inserter(whole.entries));
+    pending.erase(pending.begin(), rest);
+  }
+  save(std::move(whole));
+  out.ok = out.value = true;
   return out;
 }
 

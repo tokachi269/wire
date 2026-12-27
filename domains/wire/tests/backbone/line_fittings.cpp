@@ -111,6 +111,11 @@ Vec3d socket_world(const VisualModelInstance& fitting, Vec3d socket) {
   return pose.position + RotateEulerXYZDeg(socket, pose.rotation_euler_deg);
 }
 
+bool sets_out_inside(const VisualCurvePart& lead, const VisualModelInstance& tap) {
+  return lead.samples.size() > 2 && almost_equal(lead.samples.front(), socket_world(tap, inlet)) &&
+         almost_equal(lead.samples[1], socket_world(tap, drop));
+}
+
 bool on_line(const Vec3d& p, const VisualCurvePart& line) {
   for (std::size_t i = 1; i < line.samples.size(); ++i) {
     if (DistanceSquaredToSegment(p, line.samples[i - 1], line.samples[i]) < 1e-12) return true;
@@ -369,14 +374,18 @@ bool C899_backbone_optical_splice_yields_only_to_a_bound_takeoff() {
           std::ranges::all_of(host, [](const auto& p) { return p.fittings.empty(); }),
           "near takeoff must release the host's enclosure and both occupied intervals immediately");
     } else {
-      WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(bodies, host), "distant takeoff displaced the enclosure");
+      const auto kept = std::ranges::find_if(host, [](const auto& p) { return !p.fittings.empty(); });
+      WIRE_TEST_EXPECT_DIFFERENTIAL(host.size() == bodies.size() && kept != host.end() &&
+          Length(kept->fittings.front().world_transform.position - center) < 1.0,
+          "distant takeoff removed the enclosure instead of hauling it along with its line");
     }
     const auto branch_id = made.value.generated_span_ids.front();
     const auto support = select(live, Kind::kSupplemental, Detail::kSupportPath, branch_id);
     WIRE_TEST_EXPECT_PRESENCE(support.size() == 1 && support.front().fittings.size() == 1 &&
                               !support.front().samples.empty(), "branch must own a single messenger clamp");
     const auto& clamp = support.front().fittings.front();
-    WIRE_TEST_EXPECT_ORACLE(clamp.model_key == "clamp" && on_line(clamp.world_transform.position, messenger.front()) &&
+    WIRE_TEST_EXPECT_ORACLE(clamp.model_key == "clamp" && on_line(clamp.world_transform.position,
+                                select(live, Kind::kSupplemental, Detail::kSupportPath, host_id).front()) &&
                             almost_equal(support.front().samples.front(), socket_world(clamp, drop)),
                             "clamp belongs on the host messenger; branch messenger starts at drop socket");
     const auto leads = select(live, Kind::kLead, Detail::kNone, branch_id);
@@ -465,8 +474,8 @@ bool C900_backbone_device_leads_follow_bound_members_and_authored_outlets() {
           WIRE_TEST_EXPECT_PRESENCE(body.size() == 1 && lead.fittings.size() == 1, "HV outlet lacks a tap on its span");
           const auto& tap = lead.fittings.front();
           const Vec3d center = tap.world_transform.position;
-          WIRE_TEST_EXPECT_ORACLE(on_line(center, body.front()) && almost_equal(lead.samples.front(), socket_world(tap, drop)),
-                                  "device tap and lead must meet on the bound phase at the authored drop socket");
+          WIRE_TEST_EXPECT_ORACLE(on_line(center, body.front()) && sets_out_inside(lead, tap),
+                                  "a device lead must set out inside the bound phase and pass the authored drop socket");
           WIRE_TEST_EXPECT_ORACLE(std::ranges::any_of(grips, [&](const auto& grip) {
             return grip.source_node_id == lead.source_node_id && grip.samples.size() >= 2 &&
               Dot(center - grip.samples.back(), grip.samples.back() - grip.samples.front()) > 0;
@@ -1047,6 +1056,88 @@ bool C919_an_edit_reads_no_more_of_the_world_as_it_grows() {
   return true;
 }
 
+bool C927_poles_wear_only_the_hardware_their_lines_need() {
+  const auto worn = [](double lateral_m, bool with_hv, std::map<std::string, int>* out) {
+    CoreState state;
+    auto spec = line_req(state);
+    spec.path.polyline = {{0, 0, 0}, {25, 0, 0}};
+    WIRE_TEST_EXPECT(install_full_fittings(state, spec.pole_type_id), "install fittings");
+    auto settings = state.view().variation_settings();
+    settings.enabled = false;
+    WIRE_TEST_EXPECT(state.UpdateVariationSettings(settings).ok, "keep every line where it was asked for");
+    auto row = rigid_part(9120, "arm", {{"endpoint_mount", {0, 0, 0.05}}});
+    row.parts.front().fit_mode = ModelFitMode::kPoleArm;
+    row.parts.push_back({2, "bracket", 1, {}, ModelFitMode::kPoleShaft, {{"endpoint_mount", {0, 0.05, 0}}}});
+    row.endpoint_mount_socket = AssemblySocketRef{1, "endpoint_mount"};
+    WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(row).ok, "register the row");
+    auto lv = state.view().bundle_templates().at(kDefaultLowVoltageBundleTemplateId);
+    lv.row_fixture_assembly_id = row.id;
+    WIRE_TEST_EXPECT(state.UpdateBundleTemplate(lv).ok, "assign the row");
+    spec.bundles = {{lv.id, 1, lv.default_layer, 1, true, 8.6, lateral_m, 0.2}};
+    if (with_hv) add_backbone_bundle(spec, BundleKind::kHighVoltage);
+    const auto made = state.GenerateFromBackboneSpec(spec);
+    WIRE_TEST_EXPECT(made.ok, made.error);
+    WIRE_TEST_EXPECT_BACKBONE_INVARIANTS(state);
+    for (const auto& instance : state.view().visual_model_instances().instances) ++(*out)[instance.model_key];
+    return true;
+  };
+  std::map<std::string, int> near_shaft;
+  std::map<std::string, int> far_out;
+  WIRE_TEST_EXPECT(worn(0.12, false, &near_shaft), "a line close to the pole");
+  WIRE_TEST_EXPECT(worn(0.50, true, &far_out), "a line out on an arm");
+  WIRE_TEST_EXPECT_PRESENCE(near_shaft["lv_eye"] == 2 && far_out["lv_eye"] == 2, "a line lost its holder");
+  WIRE_TEST_EXPECT_ORACLE(near_shaft["bracket"] == 2 && near_shaft["arm"] == 0,
+                          "a line the shaft can hold was given an arm");
+  WIRE_TEST_EXPECT_ORACLE(far_out["bracket"] == 0 && far_out["arm"] == 2, "a line out of reach was given a bracket");
+  WIRE_TEST_EXPECT_ORACLE(near_shaft["peak"] == 0 && far_out["peak"] == 2,
+                          "the peak fitting does not follow the ground wire");
+  return true;
+}
+
+bool C928_midair_branches_are_joined_to_their_line_not_to_each_other() {
+  CoreState state;
+  auto joint = branch_clamp();
+  WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(joint).ok, "register the joint");
+  auto lv = state.view().bundle_templates().at(kDefaultLowVoltageBundleTemplateId);
+  lv.tap_assembly_id = joint.id;
+  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(lv).ok, "assign the joint");
+  auto spec = line_req(state);
+  spec.path.polyline = {{0, 0, 0}, {30, 0, 0}};
+  WIRE_TEST_EXPECT(state.GenerateFromBackboneSpec(spec).ok, "draw the carrying line");
+  PickResult pick{};
+  pick.hit_kind = PickHitKind::kSegment;
+  pick.hit_id = state.view().spans().items().front().id;
+  pick.hit_pos_world = {15, 0, 0};
+  ResolveBranchPickOptions options{};
+  options.selected_bundle_template_ids = {lv.id};
+  std::set<ObjectId> branches;
+  for (const double side : {18.0, -18.0}) {
+    const auto picked = state.ResolveBranchPick(pick, options);
+    WIRE_TEST_EXPECT(picked.ok, picked.error);
+    auto branch = spec;
+    branch.path.polyline = {picked.value.position, {15, side, 0}};
+    BackboneInputSpec::NodeSpec source{};
+    source.point_index = 0;
+    source.support_kind = picked.value.support_kind;
+    source.node_id = picked.value.resolved_node_id;
+    branch.path.node_specs = {source};
+    const auto made = state.GenerateFromBackboneSpec(branch);
+    WIRE_TEST_EXPECT(made.ok, made.error);
+    branches.insert(made.value.generated_span_ids.begin(), made.value.generated_span_ids.end());
+  }
+  const auto& live = state.view().visual_curve_parts().parts;
+  WIRE_TEST_EXPECT_ORACLE(select(live, Kind::kNodePatch).empty(), "two branches were joined to each other in midair");
+  std::size_t joined = 0;
+  for (const auto& lead : select(live, Kind::kLead)) {
+    if (!branches.contains(lead.source_span_id)) continue;
+    WIRE_TEST_EXPECT_ORACLE(lead.fittings.size() == 1 && sets_out_inside(lead, lead.fittings.front()),
+                            "a branch meets its line without a joint");
+    ++joined;
+  }
+  WIRE_TEST_EXPECT_PRESENCE(branches.size() >= 2 && joined == branches.size(), "a branch has no takeoff");
+  return true;
+}
+
 bool C921_poles_draw_one_device_for_each_space() {
   CoreState state;
   auto spec = line_req(state);
@@ -1065,7 +1156,8 @@ bool C921_poles_draw_one_device_for_each_space() {
       pole_device("shaft", 0.2, rigid_part(8102, "rare_shaft", {{"connect_lv_0", {0.4, 0.0, 5.0}}})),
       pole_device("shaft", 0.5, rigid_part(8103, "common_shaft", {{"connect_lv_0", {0.4, 0.0, 5.0}}})),
       pole_device("skin", 0.4, rigid_part(8104, "plate", {})),
-      pole_device("eaves", 1.0, rigid_part(8105, "optical_only", {{"connect_optical_0", {0.4, 0.0, 4.0}}})),
+      pole_device("eaves", 1.0, rigid_part(8105, "half_served", {{"connect_lv_0", {0.4, 0.0, 4.0}},
+                                                                 {"connect_optical_0", {0.4, 0.0, 4.0}}})),
   };
   WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(row).ok, "register the row");
   for (const auto& device : devices) {

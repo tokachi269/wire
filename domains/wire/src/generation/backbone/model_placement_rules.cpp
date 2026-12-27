@@ -34,14 +34,16 @@ std::vector<ModelPlacementRule> placement_rules_from_bundle_template(const Bundl
   return out;
 }
 
-std::optional<double> inline_placement(const BundleTemplate& bundle, double length_m, double draw) {
+std::optional<double> inline_placement(const BundleTemplate& bundle, double length_m, double draw,
+                                       bool starts_at_pole, bool ends_at_pole) {
   if (bundle.inline_min_span_m <= 0.0 || length_m < bundle.inline_min_span_m) return std::nullopt;
   const double clamped = std::clamp(draw, -1.0, 1.0);
   if (bundle.inline_distance_m > 0.0) {
     // Tied to the pole it serves, so the draw only lengthens or shortens its
-    // own reach, and its sign decides which of the two poles it sits by.
+    // own reach, and its sign decides between two poles.
+    if (!starts_at_pole && !ends_at_pole) return std::nullopt;
     const double reach = std::min(bundle.inline_distance_m * (1.0 + 1.5 * std::abs(clamped)), length_m * 0.4);
-    return clamped > 0.0 ? length_m - reach : reach;
+    return ends_at_pole && (clamped > 0.0 || !starts_at_pole) ? length_m - reach : reach;
   }
   const double t = std::clamp(bundle.inline_fraction, 0.0, 1.0);
   // The draw only moves it within the room it has to the nearer end, so it can

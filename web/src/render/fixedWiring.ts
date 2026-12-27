@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { makeSampledTubeGeometry } from "./sampledTube";
+import { makeSampledTubeGeometry, WIRE_RADIAL_SEGMENTS } from "./sampledTube";
 
 function wireRuns(geometry: THREE.BufferGeometry): Float64Array[] {
   const points = geometry.getAttribute("position");
@@ -50,10 +50,12 @@ export function materializeFixedWiring(root: THREE.Object3D): void {
     if (typeof radius !== "number" || !Number.isFinite(radius) || radius <= 0) {
       throw new Error(`Invalid fixed wiring radius on ${line.name}`);
     }
+    const sides = line.userData.wire_sides ?? WIRE_RADIAL_SEGMENTS;
+    if (!Number.isInteger(sides) || sides < 3) throw new Error(`Invalid fixed wiring sides on ${line.name}`);
     const wire = new THREE.Group();
     wire.copy(line, false);
     for (const samples of wireRuns(line.geometry)) {
-      wire.add(new THREE.Mesh(makeSampledTubeGeometry(samples, radius), material));
+      wire.add(new THREE.Mesh(makeSampledTubeGeometry(samples, radius, sides), material));
     }
     for (const child of [...line.children]) wire.add(child);
     line.parent?.add(wire);

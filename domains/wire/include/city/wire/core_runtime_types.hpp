@@ -112,7 +112,6 @@ enum class VisualSupplementalKind : std::uint8_t {
   kLocalDecoration = 3,
   kGroundWire,
   kGripWire,
-  kLooseLine,
 };
 
 enum class NodePatchClassification : std::uint8_t {
@@ -226,6 +225,8 @@ struct VisualCurvePart {
   std::uint32_t color_rgba = 0xFFFFFFFFu;
   CableMaterialStyleKind material_style = CableMaterialStyleKind::kGeneric;
   double resolved_helix_radius_m = 0.0;
+  // Tied along a messenger that takes the tension, so the cable itself is slack.
+  bool tied_to_messenger = false;
   std::vector<Vec3d> bezier_control_points{};
   std::vector<Vec3d> samples{};
   AABBd bounds{};

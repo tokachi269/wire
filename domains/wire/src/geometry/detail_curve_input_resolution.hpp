@@ -18,6 +18,8 @@ struct ResolvedSpanCurveInputs {
   std::uint64_t variation_flow_key = 0;
   HierarchicalVariationSample sag_variation{};
   double effective_sag_ratio = 0.0;
+  // How far aside the span hangs for each metre it drops.
+  double sag_lean = 0.0;
   CurvePassMode pass_mode = CurvePassMode::kPassThrough;
   CurveEndpointMode endpoint_mode = CurveEndpointMode::kDirectThrough;
   CableContinuityPolicyHint continuity_preference = CableContinuityPolicyHint::kAuto;

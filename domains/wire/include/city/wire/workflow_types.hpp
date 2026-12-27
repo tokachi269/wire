@@ -90,6 +90,12 @@ enum class ModelFitMode : std::uint8_t {
   kPoleSurface = 3,
   // Local Z is authored for one metre of visible pole height.
   kUnitPoleHeight = 4,
+  // Bolted beside the shaft and reaching out to the cables it carries. Local X
+  // starts at the pole surface, and one metre of local Y is that reach.
+  kPoleArm = 5,
+  // Strapped to the shaft at the side the cable runs on, and used instead of
+  // the arm where the cable is within its reach. Local Y points off the pole.
+  kPoleShaft = 6,
 };
 
 struct ModelAssemblySocket {
@@ -357,6 +363,8 @@ struct BackboneBundleSpec {
   ObjectId source_bundle_id = kInvalidObjectId;
   // Existing Bundle identity used only by saved-scope regeneration.
   ObjectId existing_bundle_id = kInvalidObjectId;
+  // Put up only over the spans LineRunsAt says, instead of along the whole route.
+  bool comes_and_goes = false;
 };
 
 struct BackboneBundleReconcileEntry {

@@ -1,195 +1,91 @@
 import * as THREE from "three";
 import type { VisualPartInfo } from "../model";
-import connectionHelix1Url from "../assets/wire-patterns/connection/helix_1.glb?url";
-import connectionHelix2Url from "../assets/wire-patterns/connection/helix_2.glb?url";
-import connectionJitter1Url from "../assets/wire-patterns/connection/jitter_1.glb?url";
-import connectionJitter2Url from "../assets/wire-patterns/connection/jitter_2.glb?url";
-import connectionStraight1Url from "../assets/wire-patterns/connection/straight_1.glb?url";
-import connectionStraight2Url from "../assets/wire-patterns/connection/straight_2.glb?url";
-import mainHelix1Url from "../assets/wire-patterns/main/helix_1.glb?url";
-import mainHelix2Url from "../assets/wire-patterns/main/helix_2.glb?url";
-import mainJitter1Url from "../assets/wire-patterns/main/jitter_1.glb?url";
-import mainJitter2Url from "../assets/wire-patterns/main/jitter_2.glb?url";
-import mainStraight1Url from "../assets/wire-patterns/main/straight_1.glb?url";
-import mainStraight2Url from "../assets/wire-patterns/main/straight_2.glb?url";
+import wirePatternsUrl from "../assets/wire_patterns.glb?url";
 import { loadGltfScene } from "./modelAssets";
 
-export type WirePatternSection = "main" | "connection";
-export type WirePatternFamily = "straight" | "jitter" | "helix";
-export type WirePatternVariant = 1 | 2;
+export const wirePatternFamilies = ["cable", "helix"] as const;
+export type WirePatternFamily = (typeof wirePatternFamilies)[number];
 
+// One chain drawn along X in Blender. Y and Z are how far the wire strays from
+// the curve the core gave it.
 export interface WirePatternAsset {
   points: THREE.Vector3[];
-  minX: number;
-  maxX: number;
-  sourceLength: number;
+  length: number;
 }
 
 export interface WirePatternPiece {
-  curveStart: number;
-  curveEnd: number;
-  // How much of the authored pattern this piece shows. A run rarely ends on a
-  // whole turn, and the leftover is cut rather than wound tighter.
-  sourceFraction: number;
-  variant: WirePatternVariant;
-  flipAroundLongitudinalAxis: boolean;
+  start: number;
+  pattern: number;
+  // Mirroring keeps both ends in place and winds the other way.
+  mirrored: boolean;
 }
 
-export interface WirePatternCatalog {
-  asset(section: WirePatternSection, family: WirePatternFamily, variant: WirePatternVariant): WirePatternAsset;
-}
+export type WirePatternCatalog = Pick<WirePatternAssetCache, "variants">;
 
-type WirePatternSceneLoader = (url: string) => Promise<THREE.Object3D>;
-
-const wirePatternUrls: Readonly<Record<string, string>> = {
-  "connection/helix_1": connectionHelix1Url,
-  "connection/helix_2": connectionHelix2Url,
-  "connection/jitter_1": connectionJitter1Url,
-  "connection/jitter_2": connectionJitter2Url,
-  "connection/straight_1": connectionStraight1Url,
-  "connection/straight_2": connectionStraight2Url,
-  "main/helix_1": mainHelix1Url,
-  "main/helix_2": mainHelix2Url,
-  "main/jitter_1": mainJitter1Url,
-  "main/jitter_2": mainJitter2Url,
-  "main/straight_1": mainStraight1Url,
-  "main/straight_2": mainStraight2Url
-};
-
-function assetKey(section: WirePatternSection, family: WirePatternFamily, variant: WirePatternVariant): string {
-  return `${section}/${family}_${variant}`;
-}
-
-export function extractLooseEdgeChain(root: THREE.Object3D): WirePatternAsset {
-  root.updateMatrixWorld(true);
-  const points: THREE.Vector3[] = [];
-  const edges: Array<[number, number]> = [];
-  root.traverse((object) => {
-    if (!(object instanceof THREE.LineSegments)) return;
-    const positions = object.geometry.getAttribute("position");
-    if (!(positions instanceof THREE.BufferAttribute)) {
-      throw new Error("wire pattern LINES primitive has no position attribute");
-    }
-    const offset = points.length;
-    for (let index = 0; index < positions.count; index += 1) {
-      points.push(new THREE.Vector3(
-        positions.getX(index), positions.getY(index), positions.getZ(index)
-      ).applyMatrix4(object.matrixWorld));
-    }
-    const indices = object.geometry.getIndex();
-    const count = indices?.count ?? positions.count;
-    if (count % 2 !== 0) throw new Error("wire pattern LINES primitive has an odd index count");
-    for (let index = 0; index < count; index += 2) {
-      edges.push([offset + (indices?.getX(index) ?? index), offset + (indices?.getX(index + 1) ?? index + 1)]);
-    }
-  });
-  if (edges.length === 0) throw new Error("wire pattern contains no glTF LINES primitive");
-
-  const adjacency = Array.from({ length: points.length }, () => [] as number[]);
-  for (const [a, b] of edges) {
+export function extractLooseEdgeChain(line: THREE.LineSegments): WirePatternAsset {
+  const positions = line.geometry.getAttribute("position");
+  const indices = line.geometry.getIndex();
+  const count = indices?.count ?? positions.count;
+  const adjacency = Array.from({ length: positions.count }, () => [] as number[]);
+  for (let index = 0; index + 1 < count; index += 2) {
+    const a = indices?.getX(index) ?? index;
+    const b = indices?.getX(index + 1) ?? index + 1;
     adjacency[a].push(b);
     adjacency[b].push(a);
   }
-  const endpoints = adjacency
-    .map((neighbors, index) => ({ neighbors, index }))
-    .filter(({ neighbors }) => neighbors.length === 1);
-  if (endpoints.length !== 2 || adjacency.some((neighbors) => neighbors.length < 1 || neighbors.length > 2)) {
-    throw new Error("wire pattern must be one non-branching loose-edge chain");
-  }
+  const ends = adjacency.flatMap((near, index) => near.length === 1 ? [index] : []);
+  if (ends.length !== 2) throw new Error("a wire pattern is one chain without branches");
 
-  const ordered: THREE.Vector3[] = [];
-  let previous = -1;
-  let current = endpoints[0].index;
-  while (current >= 0) {
-    ordered.push(points[current]);
+  // glTF is Y-up, and the pattern is read with Z as up.
+  const points: THREE.Vector3[] = [];
+  for (let previous = -1, current = ends[0]; current >= 0;) {
+    points.push(new THREE.Vector3(positions.getX(current), -positions.getZ(current), positions.getY(current)));
     const next = adjacency[current].find((candidate) => candidate !== previous) ?? -1;
     previous = current;
     current = next;
   }
-  if (ordered.length !== edges.length + 1) {
-    throw new Error("wire pattern LINES primitive contains multiple chains or a cycle");
+  if (points.length !== positions.count) throw new Error("a wire pattern is one chain without branches");
+  if (points[0].x > points[points.length - 1].x) points.reverse();
+  if (points[0].x !== 0 || points.some((point, index) => index > 0 && point.x <= points[index - 1].x)) {
+    throw new Error("a wire pattern starts at its origin and always moves along X");
   }
-  if (ordered[0].x > ordered[ordered.length - 1].x) ordered.reverse();
-  const minX = Math.min(...ordered.map((point) => point.x));
-  const maxX = Math.max(...ordered.map((point) => point.x));
-  const sourceLength = maxX - minX;
-  if (!(sourceLength > 0)) throw new Error("wire pattern has no positive local X extent");
-  return { points: ordered, minX, maxX, sourceLength };
+  return { points, length: points[points.length - 1].x };
 }
 
-export class WirePatternAssetCache implements WirePatternCatalog {
-  private readonly loaded = new Map<string, WirePatternAsset>();
+export class WirePatternAssetCache {
+  private readonly loaded = new Map<WirePatternFamily, WirePatternAsset[]>();
 
   constructor(
-    private readonly urls: Readonly<Record<string, string>> = wirePatternUrls,
-    private readonly loadScene: WirePatternSceneLoader = loadGltfScene
+    private readonly url: string = wirePatternsUrl,
+    private readonly loadScene: (url: string) => Promise<THREE.Object3D> = loadGltfScene
   ) {}
 
   async loadAll(): Promise<string[]> {
     this.loaded.clear();
-    const failures = (await Promise.all(Object.entries(this.urls).map(async ([key, url]) => {
-      try {
-        this.loaded.set(key, extractLooseEdgeChain(await this.loadScene(url)));
-        return null;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return `${key}: ${message}`;
-      }
-    }))).filter((failure): failure is string => failure !== null);
-    for (const section of ["main", "connection"] as const) {
-      for (const family of ["straight", "jitter", "helix"] as const) {
-        const firstKey = assetKey(section, family, 1);
-        const secondKey = assetKey(section, family, 2);
-        const first = this.loaded.get(firstKey);
-        const second = this.loaded.get(secondKey);
-        if (first === undefined || second === undefined) continue;
-        if (Math.abs(first.sourceLength - second.sourceLength) > 1e-6) {
-          failures.push(`${section}/${family}: wire pattern variants have different source extents`);
-          this.loaded.delete(firstKey);
-          this.loaded.delete(secondKey);
+    try {
+      const root = await this.loadScene(this.url);
+      const lines: THREE.LineSegments[] = [];
+      root.traverse((node) => { if (node instanceof THREE.LineSegments) lines.push(node); });
+      lines.sort((a, b) => a.name.localeCompare(b.name));
+      for (const family of wirePatternFamilies) {
+        const chains = lines.filter((line) => line.name.startsWith(`${family}_`)).map(extractLooseEdgeChain);
+        if (chains.length === 0) throw new Error(`no ${family} pattern`);
+        if (chains.some((chain) => Math.abs(chain.length - chains[0].length) > 1e-6)) {
+          throw new Error(`${family} patterns differ in length`);
         }
+        this.loaded.set(family, chains);
       }
+      return [];
+    } catch (error) {
+      return [error instanceof Error ? error.message : String(error)];
     }
-    return failures;
   }
 
-  asset(section: WirePatternSection, family: WirePatternFamily, variant: WirePatternVariant): WirePatternAsset {
-    const key = assetKey(section, family, variant);
-    const asset = this.loaded.get(key);
-    if (asset === undefined) throw new Error(`wire pattern asset is not loaded: ${key}`);
-    return asset;
+  variants(family: WirePatternFamily): readonly WirePatternAsset[] {
+    const variants = this.loaded.get(family);
+    if (variants === undefined) throw new Error(`wire pattern is not loaded: ${family}`);
+    return variants;
   }
-}
-
-interface CurveTable {
-  points: THREE.Vector3[];
-  distances: number[];
-  total: number;
-}
-
-function curveTable(samples: Float64Array): CurveTable {
-  const points: THREE.Vector3[] = [];
-  const distances: number[] = [];
-  let total = 0;
-  for (let index = 0; index + 2 < samples.length; index += 3) {
-    const point = new THREE.Vector3(samples[index], samples[index + 1], samples[index + 2]);
-    if (points.length > 0) total += point.distanceTo(points[points.length - 1]);
-    points.push(point);
-    distances.push(total);
-  }
-  if (points.length < 2 || !(total > 0)) throw new Error("wire curve requires two distinct Core samples");
-  return { points, distances, total };
-}
-
-function sampleCurve(table: CurveTable, requestedDistance: number): { point: THREE.Vector3; tangent: THREE.Vector3 } {
-  const distance = THREE.MathUtils.clamp(requestedDistance, 0, table.total);
-  let high = 1;
-  while (high + 1 < table.distances.length && table.distances[high] < distance) high += 1;
-  const low = high - 1;
-  const segmentLength = table.distances[high] - table.distances[low];
-  const u = segmentLength > 0 ? (distance - table.distances[low]) / segmentLength : 0;
-  const tangent = table.points[high].clone().sub(table.points[low]).normalize();
-  return { point: table.points[low].clone().lerp(table.points[high], u), tangent };
 }
 
 function stableHash(value: string): number {
@@ -198,140 +94,140 @@ function stableHash(value: string): number {
     hash ^= value.charCodeAt(index);
     hash = Math.imul(hash, 0x01000193);
   }
-  return hash >>> 0;
-}
-
-export function resolveWirePatternVariation(
-  partKey: string,
-  family: WirePatternFamily,
-  pieceIndex: number
-): Pick<WirePatternPiece, "variant" | "flipAroundLongitudinalAxis"> {
-  const hash = stableHash(`${partKey}:${family}:${pieceIndex}`);
-  return {
-    variant: ((hash & 1) + 1) as WirePatternVariant,
-    flipAroundLongitudinalAxis: ((hash >>> 1) & 1) !== 0
-  };
+  // The last characters are the piece number, and FNV leaves them in the low bits.
+  hash ^= hash >>> 15;
+  return Math.imul(hash, 0x2c1b3c6d) >>> 0;
 }
 
 export function planWirePatternPieces(
   curveLength: number,
-  sourceLength: number,
-  partKey: string,
-  family: WirePatternFamily
+  patternLength: number,
+  patternCount: number,
+  partKey: string
 ): WirePatternPiece[] {
-  if (!(curveLength > 0) || !(sourceLength > 0)) throw new Error("wire pattern lengths must be positive");
-  const whole = Math.floor(curveLength / sourceLength + 1e-9);
   const pieces: WirePatternPiece[] = [];
-  for (let index = 0; index < whole; index += 1) {
+  for (let index = 0; index === 0 || index * patternLength < curveLength - 1e-9; index += 1) {
+    const hash = stableHash(`${partKey}:${index}`) >>> 8;
     pieces.push({
-      curveStart: sourceLength * index,
-      curveEnd: Math.min(sourceLength * (index + 1), curveLength),
-      sourceFraction: 1,
-      ...resolveWirePatternVariation(partKey, family, index)
-    });
-  }
-  const leftover = curveLength - sourceLength * whole;
-  if (leftover > 1e-9 || pieces.length === 0) {
-    pieces.push({
-      curveStart: curveLength - leftover,
-      curveEnd: curveLength,
-      sourceFraction: Math.min(1, leftover / sourceLength),
-      ...resolveWirePatternVariation(partKey, family, pieces.length)
+      start: index * patternLength,
+      pattern: (hash >>> 1) % patternCount,
+      mirrored: (hash & 1) !== 0
     });
   }
   return pieces;
 }
 
-export function wirePatternSection(kind: number): WirePatternSection {
-  return kind === 1 || kind === 2 || kind === 3 ? "connection" : "main";
+const EDGE_BODY = 0;
+const HELIX = 2;
+
+export function wirePatternFamily(part: VisualPartInfo): WirePatternFamily | null {
+  if (part.supplementalKind === HELIX) return "helix";
+  // A wire that carries its own weight is pulled smooth.
+  return part.kind === EDGE_BODY && part.tiedToMessenger ? "cable" : null;
 }
 
-export function wirePatternFamily(part: VisualPartInfo): WirePatternFamily {
-  return part.supplementalKind === 2 ? "helix" : "straight";
-}
+// Kept where fittings hold the wire, so it reaches them exactly.
+const HELD_LENGTH_M = 0.6;
 
-export function deformWirePattern(
-  asset: WirePatternAsset,
-  coreSamples: Float64Array,
-  piece: WirePatternPiece
-): THREE.Vector3[] {
-  const table = curveTable(coreSamples);
-  if (piece.curveEnd - piece.curveStart > asset.sourceLength + 1e-9) {
-    throw new Error("wire pattern piece would stretch its source asset");
-  }
-  const limit = Math.min(1, Math.max(0, piece.sourceFraction));
-  const authoredU = (point: THREE.Vector3) =>
-    THREE.MathUtils.clamp((point.x - asset.minX) / asset.sourceLength, 0, 1);
-  const shown: THREE.Vector3[] = [];
-  for (let index = 0; index < asset.points.length; index += 1) {
-    const point = asset.points[index];
-    if (authoredU(point) <= limit + 1e-12) {
-      shown.push(point);
-      continue;
-    }
-    const previous = asset.points[index - 1];
-    if (previous !== undefined) {
-      const span = authoredU(point) - authoredU(previous);
-      if (span > 1e-12) {
-        shown.push(previous.clone().lerp(point, (limit - authoredU(previous)) / span));
+function simplify(points: THREE.Vector3[], tolerance: number): THREE.Vector3[] {
+  const keep = new Uint8Array(points.length);
+  keep[0] = keep[points.length - 1] = 1;
+  const spans: Array<[number, number]> = [[0, points.length - 1]];
+  const line = new THREE.Line3();
+  const nearest = new THREE.Vector3();
+  for (let span = spans.pop(); span !== undefined; span = spans.pop()) {
+    const [first, last] = span;
+    line.set(points[first], points[last]);
+    let far = -1;
+    let reach = tolerance;
+    for (let index = first + 1; index < last; index += 1) {
+      const distance = line.closestPointToPoint(points[index], true, nearest).distanceTo(points[index]);
+      if (distance > reach) {
+        far = index;
+        reach = distance;
       }
     }
-    break;
+    if (far < 0) continue;
+    keep[far] = 1;
+    spans.push([first, far], [far, last]);
   }
-  let previousLateral: THREE.Vector3 | null = null;
-  return shown.map((authored) => {
-    const u = authoredU(authored);
-    const sampled = sampleCurve(table, piece.curveStart + (piece.curveEnd - piece.curveStart) * (u / limit));
-    let lateral = new THREE.Vector3(0, 0, 1).cross(sampled.tangent);
-    if (lateral.lengthSq() <= 1e-12) {
-      lateral = previousLateral?.clone() ?? new THREE.Vector3(1, 0, 0).cross(sampled.tangent);
-    }
-    if (lateral.lengthSq() <= 1e-12) lateral = new THREE.Vector3(0, 1, 0);
-    lateral.normalize();
-    previousLateral = lateral.clone();
-    const up = sampled.tangent.clone().cross(lateral).normalize();
-    const sign = piece.flipAroundLongitudinalAxis ? -1 : 1;
-    return sampled.point
-      .addScaledVector(lateral, authored.y * sign)
-      .addScaledVector(up, authored.z * sign);
-  });
+  return points.filter((_, index) => keep[index] === 1);
 }
 
+/**
+ * Lays the hand-drawn irregularity over the core's curve, bending only where
+ * the drawing does. A farther view passes a larger `toleranceM` and gets fewer
+ * points of the same wire.
+ */
 export function materializeWirePattern(
   part: VisualPartInfo,
   coreSamples: Float64Array,
-  family: WirePatternFamily = wirePatternFamily(part),
-  cache: WirePatternCatalog = wirePatternAssetCache
+  catalog: WirePatternCatalog = wirePatternAssetCache,
+  toleranceM = 0
 ): Float64Array {
-  const table = curveTable(coreSamples);
-  const section = wirePatternSection(part.kind);
-  const sourceLength = cache.asset(section, family, 1).sourceLength;
-  const pieces = planWirePatternPieces(table.total, sourceLength, part.partKey, family);
-  // A straight pattern has no displacement. Resampling it at asset stations
-  // would cut across bends and skip the exact lead support or tap.
-  const followsAxis = (asset: WirePatternAsset) => asset.points.every((p, i, points) =>
-    p.y === 0 && p.z === 0 && (i === 0 || p.x >= points[i - 1].x));
-  if (family === "straight") {
-    const variants = new Set(pieces.map((piece) => piece.variant));
-    if (Array.from(variants).every((variant) => followsAxis(cache.asset(section, family, variant)))) {
-      return coreSamples;
-    }
+  const family = wirePatternFamily(part);
+  if (family === null) return coreSamples;
+  const core: THREE.Vector3[] = [];
+  const distances: number[] = [];
+  let total = 0;
+  for (let index = 0; index + 2 < coreSamples.length; index += 3) {
+    const point = new THREE.Vector3().fromArray(coreSamples, index);
+    if (core.length > 0) total += point.distanceTo(core[core.length - 1]);
+    core.push(point);
+    distances.push(total);
   }
-  const result: number[] = [];
+  if (core.length < 2 || !(total > 0)) throw new Error("wire curve requires two distinct Core samples");
+
+  const patterns = catalog.variants(family);
+  const pieces = planWirePatternPieces(total, patterns[0].length, patterns.length, part.partKey);
+  const stations = [0, total];
   for (const piece of pieces) {
-    const deformed = deformWirePattern(cache.asset(section, family, piece.variant), coreSamples, piece);
-    for (let index = 0; index < deformed.length; index += 1) {
-      const point = deformed[index];
-      const previousOffset = result.length - 3;
-      if (index === 0 && previousOffset >= 0 &&
-          Math.hypot(result[previousOffset] - point.x, result[previousOffset + 1] - point.y,
-            result[previousOffset + 2] - point.z) <= 1e-9) {
-        continue;
-      }
-      result.push(point.x, point.y, point.z);
+    for (const point of patterns[piece.pattern].points) {
+      if (piece.start + point.x < total) stations.push(piece.start + point.x);
     }
   }
-  return new Float64Array(result);
+  stations.sort((a, b) => a - b);
+
+  const out: THREE.Vector3[] = [];
+  const tangent = new THREE.Vector3();
+  const lateral = new THREE.Vector3(1, 0, 0);
+  const up = new THREE.Vector3();
+  let segment = 1;
+  let pieceIndex = 0;
+  let link = 1;
+  let previous = -1;
+  for (const station of stations) {
+    if (station - previous < 1e-9) continue;
+    previous = station;
+    while (segment + 1 < core.length && distances[segment] < station) segment += 1;
+    while (pieceIndex + 1 < pieces.length && pieces[pieceIndex + 1].start <= station) {
+      pieceIndex += 1;
+      link = 1;
+    }
+    const piece = pieces[pieceIndex];
+    const { points } = patterns[piece.pattern];
+    const along = station - piece.start;
+    while (link + 1 < points.length && points[link].x < along) link += 1;
+    const from = points[link - 1];
+    const to = points[link];
+    const u = THREE.MathUtils.clamp((along - from.x) / (to.x - from.x), 0, 1);
+    const held = THREE.MathUtils.smoothstep(Math.min(station, total - station), 0, HELD_LENGTH_M);
+
+    tangent.subVectors(core[segment], core[segment - 1]);
+    const length = tangent.length();
+    const point = core[segment - 1].clone()
+      .addScaledVector(tangent, length > 0 ? (station - distances[segment - 1]) / length : 0);
+    tangent.normalize();
+    // A wire that runs straight up keeps the side it had.
+    up.set(-tangent.y, tangent.x, 0);
+    if (up.lengthSq() > 1e-12) lateral.copy(up).normalize();
+    up.crossVectors(tangent, lateral).normalize();
+    out.push(point
+      .addScaledVector(lateral, THREE.MathUtils.lerp(from.y, to.y, u) * held * (piece.mirrored ? -1 : 1))
+      .addScaledVector(up, THREE.MathUtils.lerp(from.z, to.z, u) * held));
+  }
+  const drawn = toleranceM > 0 ? simplify(out, toleranceM) : out;
+  return new Float64Array(drawn.flatMap((point) => point.toArray()));
 }
 
 export const wirePatternAssetCache = new WirePatternAssetCache();

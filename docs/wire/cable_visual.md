@@ -24,6 +24,14 @@ branch追加後もmulti-incident全体を丸めず、continuityが明示するth
 
 node / bundleテンプレート / lane / 保存済みplacement band単位でpatchを分離し、位置近似やband再探索で接続を推測しない。main cable patchはattachmentを通過せず、incoming/outgoing境界間をturn内側で単調に結ぶ1区間filletとする。
 
+支持線を持つ線は、柱の前後で支持線から離れ、たるんで回り込む。離れる位置は柱の左右で別に、深さと最下点の位置は柱と線ごとに決める。最小の深さは`CableTemplate.connection_slack_m`で、腕金と金具を避ける量である。渡りが短いときは、線が曲がれる半径に収まる深さまで浅くする。支持線のない線と高圧はたるませない。
+
+曲がる柱では、離れる位置を支持線からの切れ込みが余長以内になるところまで近づける。両側の張力が線を引き切るので、曲がりが大きいほどたるみは減り、直角以上では円弧だけが残る。どの線も柱の表面より内側は通さない。
+
+径間では束の線が支持線に結束されて一緒に動く。柱を回る区間は結束されていないので、束の中の線ごとに別の深さで垂れる。端の柱で終わる線は金具で終わらせ、先を描き足さない。
+
+機材の引き下げ線が柱の反対側へ回るときは、柱のすぐ外を通り、出口と接続部の向きを保って曲がる。
+
 境界では`EdgeBodyCurve`のparabolic sag実接線とG1接続する。attachmentは参照として保持し、insulator/clampへの接続は別`LeadCurve`が所有する。
 
 高圧の引留柱でジャンパ線が続く場合は、引留位置における被覆本線の接線を両端で引き継ぐ。行先のない終端は引留位置で止める。変圧器の取り出し口は引留位置より径間側の本線上に置く。
@@ -33,6 +41,8 @@ node / bundleテンプレート / lane / 保存済みplacement band単位でpatc
 `EdgeBodyCurve`は正式`CableCurve`とadaptive tessellationを共有する。attachmentは動かさず、境界はmain spanの外向き実接線を所定の水平距離まで延長した位置へ置く。短いspanでは水平距離をspan長の25%以下に制限する。
 
 branch自体やfixture境界は、明示的なfixture/lead/jumper仕様が入るまでpatchを推測しない。source-edge途中分岐のsource projectionは`SavedBackboneSpanBinding`から解決した派生curveを評価し、port間chordで補間しない。
+
+空中の分岐は、取り付いた本線を自分の側へ引く。本線は引かれた点で折れ、両端の支持点へ直線的に戻る量だけ動く。分岐の分岐は、上流の線が動いた後の位置から決める。引く量は分岐の長さに比例し、取付位置も本線に沿って少しずれる。両方とも派生表示だけに働き、保存された分岐点は動かさない。空中の点どうしをNodePatchでつながない。
 
 `NodePatchCurve`と`EdgeBodyCurve`はtopology正本ではない。source node / edge / span / bundle / lane、境界point、境界tangentをdebug/captureで見えるようにするための派生出力である。
 
@@ -74,11 +84,11 @@ visual memberの断面はcenter curveに直交するlateral/up 2次元平面へc
 
 初期テンプレートでは線径に小さなclearanceを加えた密な配置とする。
 
-基準断面offsetはendpointでも維持し、全memberをlogical endpointの1点へ収束させない。authoritative Port / logical endpointはvisual member endpoint群の重心であり、member数に応じてPort、Span、Bundle、attachment、fixtureを増やさない。
+基準断面offsetは線が続くendpointでは維持し、全memberをlogical endpointの1点へ収束させない。線がその柱で終わる側だけは、memberを支持線の留め具へすぼめて切り口を収める。authoritative Port / logical endpointはvisual member endpoint群の重心であり、member数に応じてPort、Span、Bundle、attachment、fixtureを増やさない。
 
 Communication、Optical、support path、helixは同じlogical-span assembly pipelineの設定差で表現する。別のedge-bundle groupingやcategory専用の幾何生成処理を持たず、幾何的な近さからmemberを探索しない。
 
-main spanのsagは`ResolvedSpanCurveInputs.effective_sag_ratio`を最終curveまで一貫して使う。非HVは既存のhierarchical variationから小さな差を導出し、HVはvariation multiplierを適用せず従来値を維持する。
+main spanのsagは`ResolvedSpanCurveInputs.effective_sag_ratio`を最終curveまで一貫して使う。高圧の各相は1つの倍率を共有する。それ以外の線は1本ずつ別の倍率を持つが、散らす幅は高圧と同じで、どの線もきっちり張って見える範囲に収める。垂れる向きは真下からわずかに横へ傾ける。景観の雑然さはたるみでは出さず、線の本数の増減、取付位置、機材の違いで出す。
 
 `BundleTemplate.span_visual_assembly`は固定visual member数・間隔、support、helixを含むassemblyの正本設定である。visual member数は正本のconductor数と区別する。表示用memberを増やしても、Span、Port、Bundle、fixtureは増やさない。
 
@@ -108,9 +118,11 @@ Core visual generationはWire curve意味論を所有する。sagを適用した
 
 Coreは具体GLB、asset family、authoring length、piece、variant、visual flipを知らない。
 
-GLBのparseとglTF `LINES` primitiveの抽出、asset catalog/family mapping、実asset extentの計測、piece tiling、`partKey`由来のpresentation-only variantと長手軸180度flipはWeb asset adapter / render materializationが所有する。
+GLBのparseとglTF `LINES` primitiveの抽出、asset catalog/family mapping、実asset extentの計測、piece tiling、`partKey`由来のpresentation-only variantと左右反転はWeb asset adapter / render materializationが所有する。
 
 adapterはCoreの`VisualCurvePart.samples`をarc lengthで評価し、world-up基準frameへlocal X/Y/Zを機械的に写像する。sag、connection幾何、material、wire radiusを再判断せず、triangle faceのedgeをwire centerlineとして解釈しない。
+
+模様は支持線に結束された束の線(`tied_to_messenger`)と巻き付けだけに付ける。低圧のように1本で張る線には付けない。それ以外は張力でなめらかに張るので、Coreのsampleをそのまま描く。結束された線は両端で模様のずれを0に絞り、金具の位置を外さない。点の間引きの許容誤差がLODの唯一の調整値になる。模様の描き方は[`pole_fittings.md`](pole_fittings.md#線の模様)が決める。
 
 helixの局所巻き形状、半径を含むasset local offset、tessellationはGLBのauthored寸法をそのまま使い、Coreは配置axisとcontainmentのresolved radiusを決定する。`VisualModelInstance`はrigidモデル用のままとし、deformable cableをその経路へ押し込まない。
 

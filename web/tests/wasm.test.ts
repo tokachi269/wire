@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { loadWireModule, type RoadStateHandle, type WireStateHandle } from "../src/bridge/wasm";
 
@@ -182,8 +182,13 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
 
 async function productionLikeModelBootstrap(): Promise<ModelAssemblyBootstrapInput> {
   const load = async (url: string) => {
-    const fitting = ["branch_connector.glb", "outlet_binding.glb", "messenger_branch.glb", "strain_bead.glb", "optical_splice.glb", "ground_peak.glb"].find((name) => url.endsWith(name));
-    if (fitting) {
+    // Fittings bring their own sockets, so these have to be the real ones.
+    const fitting = /[^/]+$/.exec(url)![0];
+    const placeholder = ["pole_fittings.glb", "crossarm_hv_1p7m.glb", "hv_phase_1_disc_3.glb", "belt.glb"].includes(fitting) ||
+      fitting.startsWith("pole_body_");
+    if (!placeholder) {
+      vi.stubGlobal("self", globalThis);
+      vi.stubGlobal("createImageBitmap", async () => ({ width: 1, height: 1, close() {} }));
       const bytes = await fs.readFile(fileURLToPath(new URL("../src/assets/" + fitting, import.meta.url)));
       return (await new GLTFLoader().parseAsync(
         bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), ""
@@ -866,6 +871,7 @@ describe("wire wasm smoke", () => {
 
   it("keeps non-Auto final viewer samples on the resolved sag parabola", () => {
     const runState = createState();
+    expect(runState.updateVariationSettings({ ...runState.variationSettings(), enabled: false }).ok).toBe(true);
     const bundleTemplate = Array.from({ length: runState.bundleTemplateCount() }, (_, index) =>
       runState.bundleTemplate(index)
     ).find((template) => template.id === 102);
@@ -904,10 +910,7 @@ describe("wire wasm smoke", () => {
     const anchorChordZ = start[2] + (end[2] - start[2]) * anchorU;
     const resolvedSag = (anchorChordZ - body.samples[5]) /
       (4 * anchorU * (1 - anchorU));
-    // Sag varies per cable and per span; the band is whatever the settings allow.
-    const sagBand = runState.variationSettings().sagVariationScale;
-    expect(resolvedSag).toBeGreaterThanOrEqual(0.5 * (1 - sagBand));
-    expect(resolvedSag).toBeLessThanOrEqual(0.5 * (1 + sagBand));
+    expect(resolvedSag).toBeCloseTo(0.5, 9);
     for (let index = 0; index < pointCount; index += 1) {
       const u = index / (pointCount - 1);
       const chordZ = start[2] + (end[2] - start[2]) * u;
@@ -1188,6 +1191,37 @@ describe("wire wasm smoke", () => {
       expect(wire.undoDepth()).toBe(0);
     } finally {
       wire.delete();
+    }
+  });
+
+  it("keeps the scene lists in step with the world across edits, undo and redo", async () => {
+    const bridge = await WireBridge.create();
+    const reader = await WireBridge.create();
+    try {
+      const lists = (from: WireBridge) => {
+        const { poles, supportNodes, backboneEdges } = from.scene();
+        const sorted = (items: unknown[]) => items.map((item) => JSON.stringify(item)).sort();
+        return { poles: sorted(poles), nodes: sorted(supportNodes), edges: sorted(backboneEdges) };
+      };
+      const expectSame = () => {
+        expect(reader.loadStateBytes(savedBytes(bridge)).ok).toBe(true);
+        const kept = lists(bridge);
+        expect(kept).toEqual(lists(reader));
+        return kept.poles.length;
+      };
+      const place = (y: number) => bridge.generate(new Float64Array([0, y, 0, 30, y, 0, 60, y, 0]),
+        defaultBundlePlacements().slice(0, 1));
+      expect(place(0).ok).toBe(true);
+      expect(expectSame()).toBe(3);
+      expect(place(50).ok).toBe(true);
+      expect(expectSame()).toBe(6);
+      expect(bridge.undoLastEdit().ok).toBe(true);
+      expect(expectSame()).toBe(3);
+      expect(bridge.redoLastEdit().ok).toBe(true);
+      expect(expectSame()).toBe(6);
+    } finally {
+      bridge.dispose();
+      reader.dispose();
     }
   });
 
@@ -1600,7 +1634,7 @@ describe("wire wasm smoke", () => {
     )).toBe(false);
   });
 
-  it("does not create LV decoration curves without an existing LV carrier", async () => {
+  it("leaves off a device while one of the lines it ties to is missing", async () => {
     const bridge = await WireBridge.create();
     expect(bridge.configureModelAssemblies(modelBootstrap()).ok).toBe(true);
     const generated = bridge.generate(
@@ -1611,10 +1645,9 @@ describe("wire wasm smoke", () => {
     expect(generated.ok, generated.error).toBe(true);
 
     const scene = bridge.scene();
-    expect(scene.models.some((model) => model.modelKey === SUPPORT_DETAIL_SCENE_EXPECTED_MODEL_KEYS[0])).toBe(true);
+    expect(scene.models.some((model) => model.modelKey === SUPPORT_DETAIL_SCENE_EXPECTED_MODEL_KEYS[0])).toBe(false);
     expect(scene.parts.some((part) =>
-      part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable &&
-      part.info.bundleTemplateId === 102
+      part.info.supplementalKind === SUPPORT_DETAIL_SCENE_EXPECTED_SUPPLEMENTAL_KINDS.localCable
     )).toBe(false);
   });
 
@@ -1650,7 +1683,8 @@ describe("wire wasm smoke", () => {
           const rot = new THREE.Euler(rad(m.rotationX), rad(m.rotationY), rad(m.rotationZ), "ZYX");
           const center = new THREE.Vector3(m.positionX, m.positionY, m.positionZ);
           const end = new THREE.Vector3(drop.positionX, drop.positionY, drop.positionZ).applyEuler(rot).add(center);
-          const lead = leads.find((p) => end.distanceTo(new THREE.Vector3(...samplePoint(p.samples, 0))) < 1e-7)!;
+          // The branch sets out inside the conductor and leaves through the fitting.
+          const lead = leads.find((p) => end.distanceTo(new THREE.Vector3(...samplePoint(p.samples, 1))) < 1e-7)!;
           expect(lead).toBeDefined();
           const body = scene.parts.find((p) => p.info.kind === 0 && p.info.sourceSpanId === lead.info.sourceSpanId)!;
           const gap = Math.min(...Array.from({ length: body.info.sampleCount - 1 }, (_, i) =>
@@ -2334,19 +2368,19 @@ describe("wire wasm smoke", () => {
         const parts = visualParts(state);
         const models = visualSceneOf(state).models;
         expect(new Set(parts.map(p => p.info.partKey)).size).toBe(parts.length);
-        for (const key of ["strain_bead", "optical_splice"]) {
-          const modelsOnLine = models.filter(m => m.modelKey === key);
+        for (const kind of ["bead", "closure"]) {
+          const fittings = config.assemblies.find(a => a.id === (kind === "bead" ? 9212 : 9213))!.parts;
+          const modelsOnLine = models.filter(m => fittings.some(f => f.modelKey === m.modelKey));
           expect(modelsOnLine).toHaveLength(2);
-          const assembly = config.assemblies.find(a => a.parts[0].modelKey === key)!;
           for (const m of modelsOnLine) {
             const center = new THREE.Vector3(m.positionX, m.positionY, m.positionZ);
             const rad = THREE.MathUtils.degToRad;
             const rotation = new THREE.Euler(rad(m.rotationX), rad(m.rotationY), rad(m.rotationZ), "ZYX");
-            const line = parts.filter(p => key === "strain_bead" ? p.info.supplementalKind === 4 :
+            const line = parts.filter(p => kind === "bead" ? p.info.supplementalKind === 4 :
               p.info.bundleTemplateId === 105 && p.info.kind === 0);
-            const sockets = assembly.parts[0].sockets.filter(s => ["line_in", "line_out"].includes(s.name));
+            const sockets = fittings.find(f => f.modelKey === m.modelKey)!.sockets.filter(s => ["line_in", "line_out"].includes(s.name));
             expect(sockets).toHaveLength(2);
-            const members = key === "strain_bead" ? 1 :
+            const members = kind === "bead" ? 1 :
               Array.from({ length: state.bundleTemplateCount() }, (_, i) => state.bundleTemplate(i))
                 .find(t => t.id === 105)!.spanVisualAssembly.visualMemberCount;
             const connected = sockets.flatMap(socket => {
@@ -2357,7 +2391,7 @@ describe("wire wasm smoke", () => {
               return match;
             });
             expect(new Set(connected.map(part => part.info.sourceSpanId)).size).toBe(1);
-            if (key === "optical_splice") {
+            if (kind === "closure") {
               // The messenger (1) stays continuous. The winding (2) stops at the enclosure.
               const support = parts.filter(p => p.info.supplementalKind === 1 &&
                 p.info.sourceSpanId === connected[0].info.sourceSpanId);
@@ -2482,10 +2516,13 @@ describe("wire wasm smoke", () => {
     const state = createState();
     try {
       const config = await productionLikeModelBootstrap();
+      // A tap is scattered along the line, so leave room for wherever it lands.
+      config.bundleAssignments.find(b => b.bundleTemplateId === 105)!.inlineClearanceM = 2.5;
       expect(state.configureModelAssemblies(config).ok).toBe(true);
       const rows = [{ id: 1, bundleTemplateId: 105, count: 1, explicit: true, height: 7.4, offset: -0.22, spacing: 0.2 }];
       expect(state.generatePlacements(new Float64Array([0, 0, 0, 21, 0, 0]), rows, 0, 1, 0, 0, []).ok).toBe(true);
-      const onHost = () => visualSceneOf(state).models.filter(m => m.modelKey === "optical_splice" && Math.abs(m.positionY) < 1);
+      const closures = config.assemblies.find(a => a.id === 9213)!.parts.map(part => part.modelKey);
+      const onHost = () => visualSceneOf(state).models.filter(m => closures.includes(m.modelKey) && Math.abs(m.positionY) < 1);
       expect(onHost()).toHaveLength(1);
       const spliceX = onHost()[0].positionX;
       const original = savedBytes(state);

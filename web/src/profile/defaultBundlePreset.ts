@@ -9,19 +9,19 @@ export const DEFAULT_BUNDLE_RULES: ReadonlyArray<RandomBundleRule> = [
     heightMin: 11.15, heightMax: 11.15, lateralAbsMin: 0.2, lateralAbsMax: 0.2
   },
   {
-    bundleTemplateId: 102, minInstances: 2, maxInstances: 4,
+    bundleTemplateId: 102, minInstances: 1, maxInstances: 2,
     conductorCount: 1,
-    heightMin: 8.52, heightMax: 9.22, lateralAbsMin: 0.12, lateralAbsMax: 0.52
+    heightMin: 8.10, heightMax: 9.40, lateralAbsMin: 0.12, lateralAbsMax: 0.52
   },
   {
-    bundleTemplateId: 104, minInstances: 1, maxInstances: 4,
+    bundleTemplateId: 104, minInstances: 1, maxInstances: 5,
     conductorCount: 1,
-    heightMin: 5.70, heightMax: 6.50, lateralAbsMin: 0.12, lateralAbsMax: 0.50
+    heightMin: 5.40, heightMax: 6.90, lateralAbsMin: 0.12, lateralAbsMax: 0.50
   },
   {
     bundleTemplateId: 105, minInstances: 1, maxInstances: 2,
     conductorCount: 1,
-    heightMin: 5.40, heightMax: 6.20, lateralAbsMin: 0.12, lateralAbsMax: 0.50
+    heightMin: 5.60, heightMax: 7.10, lateralAbsMin: 0.12, lateralAbsMax: 0.50
   }
 ];
 

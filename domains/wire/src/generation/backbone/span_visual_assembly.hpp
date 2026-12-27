@@ -27,7 +27,7 @@ using SpanVisualAssemblyEndpointMap =
 // cable keeps the same gauge and section on every span it crosses.
 struct RouteSection {
   int member_count = 1;
-  double gauge_scale = 1.0;
+  double gauge_spread = 0.0;
   double spread_scale = 0.0;
   double twist_rad = 0.0;
   std::uint64_t key = 0;
@@ -35,6 +35,25 @@ struct RouteSection {
 using RouteMemberCounts = std::unordered_map<ObjectId, RouteSection>;
 // Only returns an override when a generated bundle differs from its template.
 [[nodiscard]] std::optional<RouteSection> route_member_count(const CoreView& view, ObjectId bundle_id);
+
+// Names a cable by its place in the route, so a rebuild draws it the same.
+[[nodiscard]] std::uint64_t cable_key(const CoreState& state, ObjectId bundle_id, std::size_t lane_index);
+
+// What a cable is left long by where it crosses a pole. Zero for a cable that
+// is under tension itself, which then has no slack anywhere along its span.
+[[nodiscard]] double template_connection_slack(const CoreState& state, BundleTemplateId template_id);
+struct CrossingSlack {
+  double drop_m = 0.0;
+  // Where the drop goes, as long as it is deep. A loop is pushed off the pole
+  // it crosses, so it does not hang straight down.
+  Vec3d fall{};
+  // Moves the lowest point off the middle, -1..1.
+  double lean = 0.0;
+  // How much the loop turns in all, for choosing how finely to draw it.
+  double turn_rad = 0.0;
+};
+[[nodiscard]] CrossingSlack crossing_slack(const CoreState& state, const VisualCurvePart& crossing);
+void hang_crossing(const CrossingSlack& slack, std::vector<Vec3d>* samples);
 
 void apply_support_wire_appearance(const CoreState& state, VisualCurvePart* part);
 void append_connection_members(const RouteMemberCounts& counts, const SpanVisualAssemblyTemplate& settings,

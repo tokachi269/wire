@@ -1,8 +1,10 @@
+#include "city/wire/coord_utils.hpp"
 #include "city/wire/core_state.hpp"
 #include "city/wire/core_view.hpp"
 
 #include "../generation/backbone/curve_parts.hpp"
 #include "../generation/backbone/emit_shared.hpp"
+#include "../generation/backbone/route_support.hpp"
 #include "../generation/backbone/span_visual_assembly.hpp"
 #include "../support/hash_mix.hpp"
 #include "route_bundle_variation_validation.hpp"
@@ -32,59 +34,175 @@ std::uint64_t rule_seed(std::uint64_t route_seed, std::size_t rule_ordinal,
   return support::hash_combine(seed, static_cast<std::uint64_t>(instance_ordinal));
 }
 
-int sample_count(std::uint64_t seed, int minimum, int maximum) {
-  const int range = maximum - minimum + 1;
-  return minimum + static_cast<int>(support::splitmix64(seed) % static_cast<std::uint64_t>(range));
-}
-
-// Every randomly placed Bundle takes one cell of a lattice shared by the whole
-// route, so two of them can never land closer than the cell step and overlap is
-// impossible without a separate clearance pass.
-struct SeatLattice {
-  double step_m = 0.0;
-  std::set<std::pair<int, int>> taken{};
-
-  [[nodiscard]] int cell_of(double value) const {
-    return static_cast<int>(std::lround(value / step_m));
-  }
-  [[nodiscard]] double position_of(int cell) const {
-    return static_cast<double>(cell) * step_m;
-  }
-  // Cells whose position falls inside the authored span, or the single nearest
-  // cell when the span is narrower than one step.
-  [[nodiscard]] std::vector<int> cells_in(double minimum, double maximum) const {
-    std::vector<int> cells{};
-    for (int cell = cell_of(minimum); position_of(cell) <= maximum + kLengthToleranceM; ++cell) {
-      if (position_of(cell) + kLengthToleranceM >= minimum) cells.push_back(cell);
-    }
-    if (cells.empty()) cells.push_back(cell_of((minimum + maximum) * 0.5));
-    return cells;
-  }
+struct Range {
+  double low = 0.0;
+  double high = 0.0;
 };
 
-// Cables bunch against the pole and fill one height at a time before the row
-// reaches any further out, and never further than the pole's own bands put a
-// support arm. Past that the row gains another height instead, so a crowded
-// pole grows a taller bundle rather than a longer arm.
-std::pair<int, int> take_seat(SeatLattice* lattice, std::uint64_t seed, std::vector<int> rows,
-                              std::vector<int> columns, int reach_cell) {
-  std::vector<std::pair<int, int>> free{};
-  std::size_t index = 0;
-  while (free.empty()) {
-    if (index == columns.size()) {
-      if (columns.back() < reach_cell) columns.push_back(columns.back() + 1);
-      else rows.push_back(rows.back() + 1);
-      index = 0;
+// A cable already seated on this route: how far out, how high, and how near it
+// lets another come.
+struct Seat {
+  double out_m = 0.0;
+  double height_m = 0.0;
+  double clear_m = 0.0;
+};
+
+double draw_share(std::uint64_t seed, std::uint64_t work) {
+  constexpr double kInv = 1.0 / static_cast<double>(std::uint64_t{1} << 53);
+  return static_cast<double>(support::splitmix64(support::hash_combine(seed, work)) >> 11) * kInv;
+}
+
+// Each route keeps to its own part of what the rule allows. Filling the whole of
+// it every time makes any two streets drawn by one rule look alike.
+Range own_part(std::uint64_t seed, const Range& allowed) {
+  constexpr double kLeastPart = 0.3;
+  const double whole = allowed.high - allowed.low;
+  const double width = whole * std::lerp(kLeastPart, 1.0, draw_share(seed, 1));
+  const double low = allowed.low + (whole - width) * draw_share(seed, 2);
+  return {low, low + width};
+}
+
+// The heights nothing seated this far out stands in the way of.
+std::vector<Range> open_heights(const std::vector<Seat>& taken, double out_m, const Range& heights,
+                                double clear_m) {
+  std::vector<Range> open{heights};
+  for (const Seat& seat : taken) {
+    const double apart = std::max(clear_m, seat.clear_m);
+    if (std::abs(seat.out_m - out_m) > apart - kLengthToleranceM) continue;
+    std::vector<Range> left{};
+    for (const Range& part : open) {
+      const double below = std::min(part.high, seat.height_m - apart);
+      const double above = std::max(part.low, seat.height_m + apart);
+      if (part.low <= below) left.push_back({part.low, below});
+      if (above <= part.high) left.push_back({above, part.high});
     }
-    for (const int row : rows) {
-      if (!lattice->taken.contains({columns[index], row})) free.emplace_back(columns[index], row);
-    }
-    ++index;
+    open = std::move(left);
   }
-  const auto seat = free[support::splitmix64(support::hash_combine(seed, 0x534541545ull)) %
-                         free.size()];
-  lattice->taken.insert(seat);
-  return seat;
+  return open;
+}
+
+// Cables bunch against the pole and use up the heights there before any reaches
+// further out, and never further than the pole's own bands put a support arm.
+// Past that the stack grows taller rather than the arm longer: first over all
+// the heights allowed, then above them.
+Seat take_seat(std::vector<Seat>* taken, std::uint64_t seed, Range heights, const Range& allowed, const Range& reach,
+               double clear_m) {
+  const bool height_free = heights.high - heights.low > kLengthToleranceM;
+  double out_m = reach.low;
+  std::vector<Range> open = open_heights(*taken, out_m, heights, clear_m);
+  while (open.empty()) {
+    if (out_m + clear_m <= reach.high + kLengthToleranceM) {
+      out_m += clear_m;
+    } else if (height_free) {
+      out_m = reach.low;
+      heights = heights.low > allowed.low || heights.high < allowed.high
+                    ? allowed
+                    : Range{allowed.low, heights.high + clear_m};
+    } else {
+      open.push_back(heights);
+      break;
+    }
+    open = open_heights(*taken, out_m, heights, clear_m);
+  }
+  double room = 0.0;
+  for (const Range& part : open) room += part.high - part.low;
+  double at = room * draw_share(seed, 3);
+  double height_m = open.back().high;
+  for (const Range& part : open) {
+    if (at <= part.high - part.low) {
+      height_m = part.low + at;
+      break;
+    }
+    at -= part.high - part.low;
+  }
+  taken->push_back({out_m, height_m, clear_m});
+  return taken->back();
+}
+
+// A route drawn off another runs on along lines that were already up, and leaves
+// out a kind that could not come along. Those count toward the lines it was asked
+// for, so it puts up only the rest itself.
+void leave_out_shared_lines(const CoreView& view, const SavedBackboneBundleVariation& route,
+                            const std::vector<BackboneBundleSpec>& drawn_with,
+                            std::vector<BackboneBundleSpec>* wanted) {
+  std::unordered_set<ObjectId> own{};
+  std::unordered_set<std::uint64_t> own_keys{};
+  std::set<BundleTemplateId> own_kinds{};
+  std::set<ObjectId> edges{};
+  const BackboneIndex& index = view.backbone_index();
+  for (const SavedBackboneBundleVariationInstance& instance : route.instances) {
+    own.insert(instance.bundle_id);
+    own_keys.insert(instance.placement_key);
+    own_kinds.insert(view.bundles().find(instance.bundle_id)->bundle_template_id);
+    const auto on = index.bundle_edge.find(instance.bundle_id);
+    if (on != index.bundle_edge.end()) edges.insert(on->second.begin(), on->second.end());
+  }
+
+  // Only a line that was up first and stays alongside the whole way was shared;
+  // one that joins or leaves midway stands in for nothing.
+  std::map<BundleTemplateId, int> shared{};
+  bool first_edge = true;
+  std::unordered_set<ObjectId> alongside{};
+  for (ObjectId edge_id : edges) {
+    const auto on_edge = index.edge_bundles.find(edge_id);
+    if (on_edge == index.edge_bundles.end()) continue;
+    std::unordered_set<ObjectId> here{};
+    for (ObjectId edge_bundle_id : on_edge->second) {
+      const SavedBackboneEdgeBundle* row = view.backbone_edge_bundle(edge_bundle_id);
+      if (row == nullptr || own.contains(row->bundle_id)) continue;
+      if (first_edge || alongside.contains(row->bundle_id)) here.insert(row->bundle_id);
+    }
+    alongside = std::move(here);
+    first_edge = false;
+  }
+  for (ObjectId bundle_id : alongside) {
+    const auto* owner = view.backbone_bundle_variation_for_bundle(bundle_id);
+    if (owner != nullptr && owner->variation_id > route.variation_id) continue;
+    ++shared[view.bundles().find(bundle_id)->bundle_template_id];
+  }
+
+  std::map<BundleTemplateId, int> asked{};
+  for (const BackboneBundleSpec& spec : *wanted) ++asked[spec.bundle_template_id];
+  std::map<BundleTemplateId, int> spare{};
+  for (const auto& [kind, count] : asked) {
+    if (own_kinds.contains(kind)) {
+      spare[kind] = std::min(shared[kind], count - 1);
+    } else if (std::ranges::any_of(drawn_with, [kind](const BackboneBundleSpec& spec) {
+                 return spec.bundle_template_id == kind;
+               })) {
+      spare[kind] = count;
+    }
+  }
+  for (const bool give_up_own : {false, true}) {
+    std::erase_if(*wanted, [&](const BackboneBundleSpec& spec) {
+      int& left = spare[spec.bundle_template_id];
+      if (left == 0 || (!give_up_own && own_keys.contains(spec.placement_key))) return false;
+      --left;
+      return true;
+    });
+  }
+}
+
+// The lines of a route that come and go, as its own recipe names them.
+std::map<std::uint64_t, BackboneBundleSpec> lines_that_come_and_go(
+    const CoreState& state, const RouteBundleVariationInput& descriptor) {
+  std::map<std::uint64_t, BackboneBundleSpec> lines{};
+  for (const BackboneBundleSpec& spec : state.ResolveRouteBundleVariation(descriptor).value) {
+    if (spec.comes_and_goes) lines.emplace(spec.placement_key, spec);
+  }
+  return lines;
+}
+
+bool runs_beside(const CoreView& view, ObjectId bundle_id, std::uint64_t line) {
+  const BackboneIndex& index = view.backbone_index();
+  const auto on = index.bundle_edge.find(bundle_id);
+  return on != index.bundle_edge.end() && std::ranges::any_of(on->second, [&](ObjectId edge_id) {
+    const SavedBackboneEdge* edge = view.backbone_edge(edge_id);
+    const SavedBackboneNode* a = edge == nullptr ? nullptr : view.backbone_node(edge->node_a);
+    const SavedBackboneNode* b = edge == nullptr ? nullptr : view.backbone_node(edge->node_b);
+    return a != nullptr && b != nullptr &&
+           LineRunsAt(view.variation_settings(), ScaleVec(a->position + b->position, 0.5), line);
+  });
 }
 
 } // namespace
@@ -244,30 +362,7 @@ CoreState::ResolveRouteBundleVariation(const RouteBundleVariationInput& input) c
     }
   }
 
-  // One lattice step for the whole route: the widest clearance asked by the bands
-  // of the Bundles that draw a seat. A Bundle the rule pinned to one point only
-  // reserves its cell, so its own band must not widen everyone else's spacing.
-  const auto draws_seat = [](const RandomBackboneBundleRule& rule) {
-    return rule.height_max_m - rule.height_min_m > kLengthToleranceM ||
-           rule.lateral_abs_max_m - rule.lateral_abs_min_m > kLengthToleranceM;
-  };
-  SeatLattice lattice{};
-  for (bool drawing_only : {true, false}) {
-    if (lattice.step_m > 0.0) break;
-    for (const RandomBackboneBundleRule& rule : input.rules) {
-      const BundleTemplate* bundle_template = find_bundle_template(rule.bundle_template_id);
-      if (bundle_template == nullptr || (drawing_only && !draws_seat(rule))) continue;
-      const int lane_count = rule.conductor_count > 0 ? rule.conductor_count
-                                                      : bundle_template->default_count;
-      const auto bands = generation::backbone::SelectPortPlacementBands(
-          *pole_type, bundle_template->category, bundle_template->default_layer, lane_count);
-      if (!bands.ok) continue;
-      for (const PortPlacementBand& band : bands.value) {
-        lattice.step_m = std::max(lattice.step_m, band.min_spacing_m);
-      }
-    }
-  }
-
+  std::vector<Seat> seats{};
   std::vector<BackboneBundleSpec> resolved{};
   std::unordered_set<std::uint64_t> placement_keys{};
   for (std::size_t rule_ordinal = 0; rule_ordinal < input.rules.size(); ++rule_ordinal) {
@@ -281,10 +376,7 @@ CoreState::ResolveRouteBundleVariation(const RouteBundleVariationInput& input) c
     const int conductor_count = rule.conductor_count > 0
         ? rule.conductor_count : bundle_template->default_count;
 
-    const std::uint64_t count_seed = rule_seed(input.route_seed, rule_ordinal,
-                                               rule.bundle_template_id, -1);
-    const int instance_count = sample_count(count_seed, rule.min_instances, rule.max_instances);
-    for (int instance_ordinal = 0; instance_ordinal < instance_count; ++instance_ordinal) {
+    for (int instance_ordinal = 0; instance_ordinal < rule.max_instances; ++instance_ordinal) {
       const std::uint64_t base_seed = rule_seed(input.route_seed, rule_ordinal,
                                                 rule.bundle_template_id, instance_ordinal);
       const auto bands = generation::backbone::SelectPortPlacementBands(
@@ -296,27 +388,23 @@ CoreState::ResolveRouteBundleVariation(const RouteBundleVariationInput& input) c
       // How far this category's arm reaches on this pole. The rule asks for a
       // place within it; the pole decides the limit.
       double reach_m = 0.0;
+      double clear_m = 0.0;
       for (const PortPlacementBand& band : bands.value) {
         reach_m = std::max({reach_m, std::abs(band.lateral_min_m), std::abs(band.lateral_max_m)});
+        clear_m = std::max(clear_m, band.min_spacing_m);
       }
-      const std::uint64_t placement_seed = support::hash_combine(base_seed, 0);
-      // An axis the rule pinned to one value keeps that value exactly and only
-      // reserves its cell; the free axis is what the seat chooses.
-      const bool height_free = rule.height_max_m - rule.height_min_m > kLengthToleranceM;
-      const bool lateral_free =
-          rule.lateral_abs_max_m - rule.lateral_abs_min_m > kLengthToleranceM;
-      const auto [column, row] = take_seat(
-          &lattice, placement_seed,
-          height_free ? lattice.cells_in(rule.height_min_m, rule.height_max_m)
-                      : std::vector<int>{lattice.cell_of(rule.height_min_m)},
-          lateral_free ? lattice.cells_in(rule.lateral_abs_min_m,
-                                          std::min(rule.lateral_abs_max_m, reach_m))
-                       : std::vector<int>{lattice.cell_of(rule.lateral_abs_min_m)},
-          lattice.cell_of(reach_m));
-      const double height_m = height_free ? lattice.position_of(row) : rule.height_min_m;
-      const double magnitude =
-          lateral_free ? lattice.position_of(column) : rule.lateral_abs_min_m;
-      const double lateral_m = static_cast<double>(side_sign) * magnitude;
+      // An axis the rule pinned to one value keeps that value exactly.
+      Range reach{rule.lateral_abs_min_m, rule.lateral_abs_min_m};
+      if (rule.lateral_abs_max_m - rule.lateral_abs_min_m > kLengthToleranceM) {
+        const double off_shaft_m = kShaftReachM + generation::backbone::route_support::kSeatPitchM;
+        reach = {std::max(rule.lateral_abs_min_m, off_shaft_m), std::max(rule.lateral_abs_max_m, reach_m)};
+      }
+      const Range allowed{rule.height_min_m, rule.height_max_m};
+      const Seat seat = take_seat(&seats, base_seed,
+                                  own_part(support::hash_combine(input.route_seed, rule_ordinal), allowed), allowed,
+                                  reach, clear_m);
+      const double height_m = seat.height_m;
+      const double lateral_m = static_cast<double>(side_sign) * seat.out_m;
 
       std::uint64_t placement_key = support::hash_combine(base_seed, 0x504c4143454d454eull) &
                                     kJavascriptExactIntegerMask;
@@ -336,6 +424,7 @@ CoreState::ResolveRouteBundleVariation(const RouteBundleVariationInput& input) c
       spec.height_m = height_m;
       spec.lateral_m = lateral_m;
       spec.spacing_m = bundle_template->default_spacing_m;
+      spec.comes_and_goes = instance_ordinal >= rule.min_instances;
       resolved.push_back(spec);
     }
   }
@@ -464,33 +553,36 @@ CoreState::GenerateBackboneBundleVariation(
   EditResult<GenerateBundleFromPathResult> generated =
       trial.generate_from_backbone_here(concrete);
   if (!generated.ok) return reject(generated.error);
-  if (generated.value.bundle_ids.size() != resolved.value.size()) {
-    return reject("backbone internal: variation generation Bundle result is incomplete");
-  }
 
   SavedBackboneBundleVariation variation{};
-  variation.variation_id = trial.identity_.id_generator.next();
   variation.descriptor = descriptor;
-  for (std::size_t i = 0; i < resolved.value.size(); ++i) {
-    const ObjectId bundle_id = generated.value.bundle_ids[i];
+  for (ObjectId bundle_id : generated.value.bundle_ids) {
     const Bundle* bundle = trial.view().bundles().find(bundle_id);
     if (bundle == nullptr) {
       return reject("backbone internal: variation generation placement identity mismatch");
     }
     // A lane that joined a line already on the pole keeps that line's identity,
     // so this route owns only the lines it put up itself.
-    if (bundle->placement_key != resolved.value[i].placement_key) continue;
+    if (view().bundles().find(bundle_id) != nullptr) continue;
     variation.instances.push_back({bundle->placement_key, bundle_id});
   }
   if (variation.instances.empty()) {
-    return reject(
-        "backbone unsupported: variation generation put up no line of its own");
+    // Every lane ran on along a line already up, so the route those lines belong
+    // to has grown and there is no second route to keep.
+    for (ObjectId bundle_id : generated.value.bundle_ids) {
+      const auto* owner = trial.view().backbone_bundle_variation_for_bundle(bundle_id);
+      if (owner == nullptr) continue;
+      variation = *owner;
+      break;
+    }
+  } else {
+    variation.variation_id = trial.identity_.id_generator.next();
+    std::sort(variation.instances.begin(), variation.instances.end(),
+              [](const auto& a, const auto& b) {
+                return a.placement_key < b.placement_key;
+              });
+    trial.authoritative_.backbone_bundle_variations.push_back(variation);
   }
-  std::sort(variation.instances.begin(), variation.instances.end(),
-            [](const auto& a, const auto& b) {
-              return a.placement_key < b.placement_key;
-            });
-  trial.authoritative_.backbone_bundle_variations.push_back(variation);
   const auto finalized = trial.finalize_bundle_variation(variation, generated.change_set);
   if (!finalized.ok) return reject(finalized.error);
   publish_trial_state(trial);
@@ -540,7 +632,10 @@ CoreState::ExtendBackboneBundleVariation(
     return reject(
         "backbone invalid input: variation extension pole type mismatch");
   }
-  auto carry_bundle = [&](const Bundle& bundle) {
+  std::map<std::uint64_t, BackboneBundleSpec> not_up =
+      lines_that_come_and_go(trial, updated.descriptor);
+  const std::map<std::uint64_t, BackboneBundleSpec> ours_come_and_go = not_up;
+  auto carry_bundle = [&](const Bundle& bundle, bool comes_and_goes) {
     const BundleTemplate* bundle_template =
         trial.find_bundle_template(bundle.bundle_template_id);
     if (bundle_template == nullptr) return false;
@@ -555,6 +650,7 @@ CoreState::ExtendBackboneBundleVariation(
     bundle_spec.spacing_m = bundle.spacing_override_m;
     bundle_spec.source_bundle_id = bundle.id;
     bundle_spec.existing_bundle_id = bundle.id;
+    bundle_spec.comes_and_goes = comes_and_goes;
     concrete.bundles.push_back(bundle_spec);
     return true;
   };
@@ -565,10 +661,6 @@ CoreState::ExtendBackboneBundleVariation(
     if (bundle == nullptr || bundle->placement_key != instance.placement_key) {
       return reject(
           "backbone invalid input: variation extension exact scope is stale");
-    }
-    if (!carry_bundle(*bundle)) {
-      return reject(
-          "backbone invalid input: variation extension Bundle template is missing");
     }
     own.insert(bundle->id);
   }
@@ -595,7 +687,7 @@ CoreState::ExtendBackboneBundleVariation(
       return;
     }
   };
-  std::unordered_set<ObjectId> carried = own;
+  std::vector<ObjectId> on_line{};
   const BackboneIndex& index = trial.view().backbone_index();
   auto bundle_on_edge = [&](ObjectId edge_bundle_id) {
     const auto position = index.edge_bundle_positions.find(edge_bundle_id);
@@ -619,14 +711,40 @@ CoreState::ExtendBackboneBundleVariation(
       if (!ours) continue;
       for (ObjectId edge_bundle_id : on_edge->second) {
         const ObjectId bundle_id = bundle_on_edge(edge_bundle_id);
-        if (bundle_id == kInvalidObjectId) continue;
-        if (!carried.insert(bundle_id).second) continue;
-        const Bundle* bundle = trial.view().bundles().find(bundle_id);
-        if (bundle == nullptr || !carry_bundle(*bundle)) continue;
-        release_scope_of(bundle_id);
+        if (bundle_id == kInvalidObjectId ||
+            std::ranges::find(on_line, bundle_id) != on_line.end()) continue;
+        on_line.push_back(bundle_id);
       }
     }
   }
+  // Another route may have run on with only some of this one's lines. The rest
+  // never reach that end, so only those that come and go can start from it.
+  for (const SavedBackboneBundleVariationInstance& instance : updated.instances) {
+    const bool comes_and_goes = ours_come_and_go.contains(instance.placement_key);
+    not_up.erase(instance.placement_key);
+    if (!comes_and_goes && !on_line.empty() &&
+        std::ranges::find(on_line, instance.bundle_id) == on_line.end()) continue;
+    if (!carry_bundle(*trial.view().bundles().find(instance.bundle_id), comes_and_goes)) {
+      return reject(
+          "backbone invalid input: variation extension Bundle template is missing");
+    }
+  }
+  for (ObjectId bundle_id : on_line) {
+    if (own.contains(bundle_id)) continue;
+    const Bundle* bundle = trial.view().bundles().find(bundle_id);
+    if (bundle == nullptr) continue;
+    const auto* owner = trial.view().backbone_bundle_variation_for_bundle(bundle_id);
+    if (!carry_bundle(*bundle, owner != nullptr &&
+                                   lines_that_come_and_go(trial, owner->descriptor)
+                                       .contains(bundle->placement_key))) continue;
+    // It stands in for one this route would otherwise put up itself.
+    const auto stood_in_for = std::ranges::find_if(not_up, [bundle](const auto& line) {
+      return line.second.bundle_template_id == bundle->bundle_template_id;
+    });
+    if (stood_in_for != not_up.end()) not_up.erase(stood_in_for);
+    release_scope_of(bundle_id);
+  }
+  for (const auto& [key, line] : not_up) concrete.bundles.push_back(line);
 
   EditResult<GenerateBundleFromPathResult> generated =
       trial.generate_from_backbone_here(concrete);
@@ -644,6 +762,13 @@ CoreState::ExtendBackboneBundleVariation(
           "backbone internal: variation extension changed exact Bundle identity");
     }
   }
+  for (ObjectId bundle_id : generated.value.bundle_ids) {
+    const Bundle* bundle = trial.view().bundles().find(bundle_id);
+    if (bundle != nullptr && view().bundles().find(bundle_id) == nullptr) {
+      updated.instances.push_back({bundle->placement_key, bundle_id});
+    }
+  }
+  std::ranges::sort(updated.instances, {}, &SavedBackboneBundleVariationInstance::placement_key);
   auto placeholder = std::ranges::find_if(
       trial.authoritative_.backbone_bundle_variations,
       [variation_id](const SavedBackboneBundleVariation& value) {
@@ -706,6 +831,12 @@ EditResult<bool> CoreState::ApplyBackboneBundleVariation(
     final_bundle_id_by_key.emplace(instance.placement_key, instance.bundle_id);
   }
 
+  const EditResult<std::vector<BackboneBundleSpec>> drawn_with =
+      trial.ResolveRouteBundleVariation(updated.descriptor);
+  if (!drawn_with.ok) return reject(drawn_with.error);
+  leave_out_shared_lines(trial.view(), updated, drawn_with.value, &resolved.value);
+
+  std::vector<BackboneBundleSpec> put_up{};
   for (const BackboneBundleSpec& desired : resolved.value) {
     BackboneBundleReconcileEntry entry{};
     entry.desired = desired;
@@ -731,21 +862,29 @@ EditResult<bool> CoreState::ApplyBackboneBundleVariation(
           desired_template->count_rule == BundleCountRuleKind::kFixed
               ? desired_template->fixed_count
               : desired.count;
+      // The line that runs furthest tells best where the route goes.
+      std::size_t furthest = 0;
       for (const SavedBackboneBundleVariationInstance& candidate :
            updated.instances) {
         const Bundle* bundle = trial.view().bundles().find(candidate.bundle_id);
-        if (bundle != nullptr &&
-            bundle->bundle_template_id == desired.bundle_template_id &&
-            bundle->conductor_count == desired_count) {
+        if (bundle == nullptr ||
+            bundle->bundle_template_id != desired.bundle_template_id ||
+            bundle->conductor_count != desired_count) continue;
+        const std::size_t length =
+            trial.view().backbone_index().bundle_edge.at(bundle->id).size();
+        if (length > furthest) {
+          furthest = length;
           entry.anchor_bundle_id = bundle->id;
-          break;
         }
       }
       if (entry.anchor_bundle_id == kInvalidObjectId) {
         return reject(
             "backbone unsupported: zero-instance variation has no live exact membership source");
       }
+      if (desired.comes_and_goes &&
+          !runs_beside(trial.view(), entry.anchor_bundle_id, desired.placement_key)) continue;
     }
+    put_up.push_back(desired);
     reconcile.desired_bundles.push_back(entry);
   }
 
@@ -759,7 +898,7 @@ EditResult<bool> CoreState::ApplyBackboneBundleVariation(
 
   updated.descriptor = descriptor;
   updated.instances.clear();
-  for (const BackboneBundleSpec& desired : resolved.value) {
+  for (const BackboneBundleSpec& desired : put_up) {
     auto final_id = final_bundle_id_by_key.find(desired.placement_key);
     if (final_id == final_bundle_id_by_key.end()) {
       for (const Bundle& bundle : trial.view().bundles().items()) {

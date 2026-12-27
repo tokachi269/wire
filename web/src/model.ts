@@ -96,6 +96,7 @@ export interface VisualPartInfo {
   sampleCount: number;
   resolvedHelixRadius: number;
   fittingCount: number;
+  tiedToMessenger: boolean;
 }
 
 export interface VisualModelInstanceInfo {

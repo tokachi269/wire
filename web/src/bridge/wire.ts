@@ -37,7 +37,7 @@ import type {
   WireIntervalResult
 } from "../model";
 import type { RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
-import type { PackedList, RoadIntervalPreview } from "./wasm";
+import type { PackedChanges, PackedList, RoadIntervalPreview } from "./wasm";
 import {
   decodeBackboneEdges,
   decodePoles,
@@ -68,6 +68,26 @@ export interface SceneData {
 export interface WireIntervalPreview extends WireIntervalResult {
   parts: VisualPartData[];
   poles: PoleInfo[];
+}
+
+// A list kept across edits. An item away from the edit stays the same object and an
+// untouched list the same array, so the viewer can tell at a glance.
+class KeptList<T> {
+  private readonly held = new Map<string, T>();
+  private list: T[] = [];
+
+  constructor(
+    private readonly decode: (rows: PackedList) => T[],
+    private readonly keyOf: (item: T) => string
+  ) {}
+
+  apply(changes: PackedChanges): T[] {
+    if (changes.count === 0 && changes.removed.length === 0) return this.list;
+    for (const key of changes.removed.split("\n")) this.held.delete(key);
+    for (const item of this.decode(changes)) this.held.set(this.keyOf(item), item);
+    this.list = [...this.held.values()];
+    return this.list;
+  }
 }
 
 export class WireBridge {
@@ -495,24 +515,9 @@ export class WireBridge {
 
   // An edit leaves most of the world alone, and the lists it did not touch are
   // handed back as they were, so the viewer can tell at a glance.
-  private readonly decodedLists = new Map<string, { key: string; text: string; value: unknown }>();
-
-  private decodedList<T>(name: string, list: PackedList, decode: (list: PackedList) => T[]): T[] {
-    let hash = 2166136261;
-    for (let index = 0; index < list.fields.length; index += 1) {
-      hash = Math.imul(hash ^ Math.round(list.fields[index] * 1000000), 16777619);
-    }
-    const key = `${list.count}:${list.text.length}:${hash >>> 0}`;
-    const held = this.decodedLists.get(name);
-    // The ids a list names live in its text, so two different worlds can agree
-    // on every number it carries.
-    if (held !== undefined && held.key === key && held.text === list.text) {
-      return held.value as T[];
-    }
-    const value = decode(list);
-    this.decodedLists.set(name, { key, text: list.text, value });
-    return value;
-  }
+  private readonly poleList = new KeptList(decodePoles, (pole) => pole.id);
+  private readonly nodeList = new KeptList(decodeSupportNodes, (node) => node.id);
+  private readonly edgeList = new KeptList(decodeBackboneEdges, (edge) => `${edge.nodeAId}|${edge.nodeBId}`);
 
   // Nothing draws ports or spans, so the whole world's worth of them is not
   // handed over per edit; the panels that list them ask pole by pole.
@@ -661,12 +666,10 @@ export class WireBridge {
       this.worldParts.set(info.partKey, { part, models: fittings, slot });
     }
 
-    // One call per list: an item accessor rebuilds the list it reads from, so
-    // item by item grew with the square of the world.
-    const poles = this.decodedList("poles", this.state.poles(), decodePoles);
-    const backbone = this.state.backboneLists();
-    const supportNodes = this.decodedList("supportNodes", backbone.nodes, decodeSupportNodes);
-    const backboneEdges = this.decodedList("backboneEdges", backbone.edges, decodeBackboneEdges);
+    const lists = this.state.sceneListChanges();
+    const poles = this.poleList.apply(lists.poles);
+    const supportNodes = this.nodeList.apply(lists.nodes);
+    const backboneEdges = this.edgeList.apply(lists.edges);
     this.portsByPole.clear();
     this.spansByPole.clear();
     const timing = this.state.lastGenerationTiming();

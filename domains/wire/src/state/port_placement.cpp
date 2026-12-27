@@ -1,5 +1,6 @@
 #include "port_placement.hpp"
 
+#include "city/wire/coord_utils.hpp"
 #include "city/wire/core_state.hpp"
 #include "city/wire/support/numeric_tolerances.hpp"
 #include "city/wire/core_view.hpp"
@@ -41,6 +42,32 @@ BandDressing DressingOnPole(const CoreState& state, const Pole& pole, const Port
   const auto pole_type = state.view().pole_types().find(pole.pole_type_id);
   if (pole_type == state.view().pole_types().end()) return {};
   return DressingForBand(state.view().variation_settings(), pole, pole_type->second, band);
+}
+
+Vec3d WornOffsetOnPole(const CoreState& state, const Pole& pole, const Port& port, const PortPlacementBand& band) {
+  const SavedBackbonePortBinding* binding = state.view().backbone_port_binding_for_port(port.id);
+  const SavedBackboneEdgeBundle* edge_bundle =
+      binding == nullptr ? nullptr : state.view().backbone_edge_bundle(binding->edge_bundle_id);
+  const Bundle* bundle = edge_bundle == nullptr ? nullptr : state.view().bundles().find(edge_bundle->bundle_id);
+  PortPlacementBand placed = band;
+  Vec3d worn{};
+  if (bundle != nullptr && bundle->placement_explicit) {
+    placed.height_center_m = bundle->height_m;
+    worn.y = SeatedLateralM(state.view().variation_settings(), pole.world_transform.position, band.category,
+                            bundle->lateral_m) - bundle->lateral_m;
+  }
+  worn.z = DressingOnPole(state, pole, placed).height_offset_m;
+  return worn;
+}
+
+Vec3d OutwardFromPoleAt(const CoreState& state, ObjectId node_id, const Vec3d& point) {
+  const SavedBackboneNode* node = state.view().backbone_node(node_id);
+  const Pole* pole = node == nullptr ? nullptr : state.view().poles().find(node->pole_id);
+  if (pole == nullptr) return {};
+  const PoleFrame frame = BuildPoleFrame(pole->world_transform, 0);
+  Vec3d outward = point - frame.origin;
+  outward = outward - ScaleVec(frame.up, Dot(outward, frame.up));
+  return Normalize(&outward) ? outward : Vec3d{};
 }
 
 SlotSide inner_side_for_turn(double turn_sign) {

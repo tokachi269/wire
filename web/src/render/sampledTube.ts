@@ -8,13 +8,17 @@ interface SampledTubeBuffers {
   indices: Uint16Array | Uint32Array;
 }
 
-export function makeSampledTubeGeometry(samples: Float64Array, radius: number): THREE.BufferGeometry {
+export function makeSampledTubeGeometry(
+  samples: Float64Array,
+  radius: number,
+  sides: number = WIRE_RADIAL_SEGMENTS
+): THREE.BufferGeometry {
   const pointCount = Math.floor(samples.length / 3);
   const geometry = new THREE.BufferGeometry();
   if (pointCount < 2) return geometry;
 
-  const buffers = makeSampledTubeBuffers(pointCount);
-  writeSampledTubeBuffers(samples, radius, buffers);
+  const buffers = makeSampledTubeBuffers(pointCount, sides);
+  writeSampledTubeBuffers(samples, radius, buffers, sides);
   geometry.setAttribute("position", new THREE.BufferAttribute(buffers.positions, 3));
   geometry.setAttribute("normal", new THREE.BufferAttribute(buffers.normals, 3));
   geometry.setIndex(new THREE.BufferAttribute(buffers.indices, 1));
@@ -22,8 +26,7 @@ export function makeSampledTubeGeometry(samples: Float64Array, radius: number): 
   return geometry;
 }
 
-function makeSampledTubeBuffers(pointCount: number): SampledTubeBuffers {
-  const radialSegments = WIRE_RADIAL_SEGMENTS;
+function makeSampledTubeBuffers(pointCount: number, radialSegments: number): SampledTubeBuffers {
   const vertexCount = pointCount * radialSegments;
   const IndexArray = vertexCount <= 0xffff ? Uint16Array : Uint32Array;
   return {
@@ -67,9 +70,13 @@ function segmentDirections(centers: THREE.Vector3[]): THREE.Vector3[] {
   return directions;
 }
 
-export function writeSampledTubeBuffers(samples: Float64Array, radius: number, buffers: SampledTubeBuffers): void {
+export function writeSampledTubeBuffers(
+  samples: Float64Array,
+  radius: number,
+  buffers: SampledTubeBuffers,
+  radialSegments: number = WIRE_RADIAL_SEGMENTS
+): void {
   const pointCount = Math.floor(samples.length / 3);
-  const radialSegments = WIRE_RADIAL_SEGMENTS;
   const centers: THREE.Vector3[] = [];
   for (let index = 0; index < pointCount; index += 1) {
     centers.push(new THREE.Vector3(

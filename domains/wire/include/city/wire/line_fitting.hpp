@@ -47,9 +47,10 @@ struct LineFitting {
   double after_m() const { return exit->local_position.x; }
 };
 
-inline LineFitting line_fitting(const ModelAssemblyTemplate& assembly) {
-  if (assembly.parts.size() != 1) return {};
-  const auto& part = assembly.parts.front();
+// The parts of a fitting are alternatives: one of them is put up at each place.
+inline LineFitting line_fitting(const ModelAssemblyTemplate& assembly, std::size_t choice = 0) {
+  if (choice >= assembly.parts.size()) return {};
+  const auto& part = assembly.parts[choice];
   const auto& local = part.local_transform;
   if (part.fit_mode != ModelFitMode::kRigid || Length(local.position) > kGeometryToleranceM ||
       Length(local.rotation_euler_deg) > kAngleToleranceDeg ||
@@ -85,6 +86,12 @@ inline const char* lead_fitting_error(const BundleTemplate& bundle, const Assemb
     if (id == kInvalidModelAssemblyTemplateId) continue;
     const auto it = assemblies.find(id);
     if (it == assemblies.end()) return "Lead fitting references an unknown assembly";
+    if (it->second.parts.size() > 1 && id != bundle.inline_assembly_id)
+      return "Only a fitting set into the span may offer alternatives";
+    for (std::size_t choice = 1; choice < it->second.parts.size(); ++choice) {
+      if (!line_fitting(it->second, choice).part)
+        return "Lead fitting requires a rigid asset with line_in and line_out on its X axis";
+    }
     const auto fit = line_fitting(it->second);
     if (!fit.part) return "Lead fitting requires a rigid asset with line_in and line_out on its X axis";
     if ((fit.route_start || fit.start_handle || fit.end_handle || fit.route_end) &&

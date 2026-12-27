@@ -2,8 +2,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -900,6 +902,7 @@ private:
       part_fields_.push_back(static_cast<double>(part.cable_run_id));
       part_fields_.push_back(part.resolved_helix_radius_m);
       part_fields_.push_back(static_cast<double>(part.fittings.size()));
+      part_fields_.push_back(part.tied_to_messenger ? 1.0 : 0.0);
       ++descriptor_index;
     }
     val result = val::object();
@@ -994,20 +997,6 @@ public:
     return CoreView(*state_).poles().size();
   }
 
-  [[nodiscard]] val poles() {
-    list_fields_.clear();
-    list_text_.clear();
-    std::size_t count = 0;
-    for (const city::wire::Pole& pole : CoreView(*state_).poles().items()) {
-      append_text(std::to_string(pole.id));
-      list_fields_.push_back(static_cast<double>(pole.pole_type_id));
-      list_fields_.push_back(pole.height_m);
-      append_transform(pole.world_transform);
-      ++count;
-    }
-    return packed_list(count);
-  }
-
   [[nodiscard]] val pole(std::size_t index) const {
     const auto& poles = CoreView(*state_).poles();
     const auto* pole = poles.at_index(index);
@@ -1037,8 +1026,6 @@ public:
     list_fields_.push_back(transform.scale.y);
     list_fields_.push_back(transform.scale.z);
   }
-
-  std::string edge_text_{};
 
   [[nodiscard]] val packed_list(std::size_t count) const {
     val out = val::object();
@@ -1237,84 +1224,110 @@ public:
     return output;
   }
 
-  // Both lists read the same saved graph. Deriving the whole backbone twice a
-  // scene, junctions and node copies included, is what made it grow with the
-  // world; nothing here needs more than the graph itself.
-  [[nodiscard]] val backbone_lists() {
-    const city::wire::SavedBackboneGraph& graph = CoreView(*state_).backbone();
-    std::unordered_map<ObjectId, std::vector<ObjectId>> bundles_by_edge{};
-    for (const city::wire::SavedBackboneEdgeBundle& edge_bundle : graph.edge_bundles) {
-      if (edge_bundle.edge_id == city::wire::kInvalidObjectId ||
-          edge_bundle.bundle_id == city::wire::kInvalidObjectId) {
+  // Only what changed since the last call: the rows whose pages the edits since
+  // then replaced, and the ids that are gone.
+  [[nodiscard]] val scene_list_changes() {
+    const CoreView view(*state_);
+    const city::wire::SavedBackboneGraph& graph = view.backbone();
+    const city::wire::BackboneIndex& index = view.backbone_index();
+    val out = val::object();
+
+    std::size_t count = 0;
+    std::string removed{};
+    const auto remove = [&](const std::string& key) { removed.append(key).push_back('\n'); };
+    // Each list is copied out: the next one reuses the buffer it is a view of.
+    const auto finish = [&](const char* name) {
+      val list = packed_list(count);
+      list.set("fields", val::global("Float64Array").new_(list["fields"]));
+      list.set("removed", removed);
+      out.set(name, list);
+    };
+    const auto begin = [&] {
+      count = 0;
+      list_fields_.clear();
+      list_text_.clear();
+      removed.clear();
+    };
+
+    begin();
+    sent_.poles.for_each_changed(view.poles().items(), [&](const city::wire::Pole& pole) {
+      if (view.poles().find(pole.id) == nullptr) remove(std::to_string(pole.id));
+    });
+    view.poles().items().for_each_changed(sent_.poles, [&](const city::wire::Pole& pole) {
+      append_text(std::to_string(pole.id));
+      list_fields_.push_back(static_cast<double>(pole.pole_type_id));
+      list_fields_.push_back(pole.height_m);
+      append_transform(pole.world_transform);
+      ++count;
+    });
+    finish("poles");
+
+    std::map<ObjectId, std::pair<ObjectId, ObjectId>> edges{};
+    std::set<ObjectId> nodes{};
+    const auto touch_edge = [&](const city::wire::SavedBackboneEdge& edge) {
+      edges.insert_or_assign(edge.edge_id, std::pair(edge.node_a, edge.node_b));
+      nodes.insert({edge.node_a, edge.node_b});
+    };
+    const auto touch_line = [&](const city::wire::SavedBackboneEdgeBundle& line) {
+      if (const auto* edge = view.backbone_edge(line.edge_id)) touch_edge(*edge);
+    };
+    const auto touch_node = [&](const city::wire::SavedBackboneNode& node) { nodes.insert(node.node_id); };
+    sent_.edges.for_each_changed(graph.edges, touch_edge);
+    graph.edges.for_each_changed(sent_.edges, touch_edge);
+    sent_.lines.for_each_changed(graph.edge_bundles, touch_line);
+    graph.edge_bundles.for_each_changed(sent_.lines, touch_line);
+    sent_.nodes.for_each_changed(graph.nodes, touch_node);
+    graph.nodes.for_each_changed(sent_.nodes, touch_node);
+
+    const auto bundles_on = [&](ObjectId edge_id) {
+      std::set<ObjectId> ids{};
+      const auto lines = index.edge_bundles.find(edge_id);
+      if (view.backbone_edge(edge_id) == nullptr || lines == index.edge_bundles.end()) return ids;
+      for (ObjectId line_id : lines->second) {
+        const auto* line = view.backbone_edge_bundle(line_id);
+        if (line != nullptr && line->bundle_id != city::wire::kInvalidObjectId) ids.insert(line->bundle_id);
+      }
+      return ids;
+    };
+
+    begin();
+    for (ObjectId node_id : nodes) {
+      const auto* node = view.backbone_node(node_id);
+      const auto on = index.node_edges.find(node_id);
+      const bool carries = node != nullptr && on != index.node_edges.end() &&
+                           std::ranges::any_of(on->second, [&](ObjectId id) { return !bundles_on(id).empty(); });
+      if (!carries) {
+        remove(std::to_string(node_id));
         continue;
       }
-      bundles_by_edge[edge_bundle.edge_id].push_back(edge_bundle.bundle_id);
-    }
-    std::vector<const city::wire::SavedBackboneEdge*> live_edges{};
-    std::unordered_set<ObjectId> live_nodes{};
-    for (const city::wire::SavedBackboneEdge& edge : graph.edges) {
-      if (!bundles_by_edge.contains(edge.edge_id)) continue;
-      live_nodes.insert(edge.node_a);
-      live_nodes.insert(edge.node_b);
-      if (edge.edge_id == city::wire::kInvalidObjectId ||
-          edge.node_a == city::wire::kInvalidObjectId ||
-          edge.node_b == city::wire::kInvalidObjectId || edge.node_a == edge.node_b) {
-        continue;
-      }
-      live_edges.push_back(&edge);
-    }
-    std::sort(live_edges.begin(), live_edges.end(),
-              [](const city::wire::SavedBackboneEdge* lhs, const city::wire::SavedBackboneEdge* rhs) {
-                if (lhs->node_a != rhs->node_a) return lhs->node_a < rhs->node_a;
-                return lhs->node_b < rhs->node_b;
-              });
-
-    std::vector<const city::wire::SavedBackboneNode*> nodes{};
-    if (!bundles_by_edge.empty()) {
-      nodes.reserve(graph.nodes.size());
-      for (const city::wire::SavedBackboneNode& node : graph.nodes) {
-        if (node.node_id == city::wire::kInvalidObjectId || !live_nodes.contains(node.node_id)) continue;
-        nodes.push_back(&node);
-      }
-      std::sort(nodes.begin(), nodes.end(),
-                [](const city::wire::SavedBackboneNode* lhs, const city::wire::SavedBackboneNode* rhs) {
-                  return lhs->node_id < rhs->node_id;
-                });
-    }
-
-    list_fields_.clear();
-    list_text_.clear();
-    for (const city::wire::SavedBackboneNode* node : nodes) {
       append_text(std::to_string(node->node_id));
       append_text(std::to_string(node->pole_id));
       list_fields_.push_back(static_cast<double>(node->support_kind));
       list_fields_.push_back(node->position.x);
       list_fields_.push_back(node->position.y);
       list_fields_.push_back(node->position.z);
+      ++count;
     }
-    val out = val::object();
-    out.set("nodes", packed_list(nodes.size()));
+    finish("nodes");
 
-    edge_text_.clear();
-    std::string bundles{};
-    for (const city::wire::SavedBackboneEdge* edge : live_edges) {
-      edge_text_.append(std::to_string(edge->node_a)).push_back('\n');
-      edge_text_.append(std::to_string(edge->node_b)).push_back('\n');
-      std::vector<ObjectId>& ids = bundles_by_edge[edge->edge_id];
-      std::sort(ids.begin(), ids.end());
-      ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-      bundles.clear();
-      for (std::size_t index = 0; index < ids.size(); ++index) {
-        if (index != 0) bundles.push_back(',');
-        bundles.append(std::to_string(ids[index]));
+    begin();
+    for (const auto& [edge_id, ends] : edges) {
+      const std::string key = std::to_string(ends.first) + "|" + std::to_string(ends.second);
+      const std::set<ObjectId> bundles = bundles_on(edge_id);
+      if (bundles.empty() || ends.first == ends.second) {
+        remove(key);
+        continue;
       }
-      edge_text_.append(bundles).push_back('\n');
+      append_text(std::to_string(ends.first));
+      append_text(std::to_string(ends.second));
+      std::string ids{};
+      for (ObjectId id : bundles) ids.append(ids.empty() ? "" : ",").append(std::to_string(id));
+      append_text(ids);
+      ++count;
     }
-    val edges = val::object();
-    edges.set("count", live_edges.size());
-    edges.set("fields", val::global("Float64Array").new_(std::size_t{0}));
-    edges.set("text", edge_text_);
-    out.set("edges", edges);
+    finish("edges");
+
+    sent_ = {view.poles().items(), graph.nodes, graph.edges, graph.edge_bundles};
     return out;
   }
 
@@ -2043,6 +2056,13 @@ private:
   std::string removed_model_text_{};
   std::vector<double> model_fields_{};
   std::string model_text_{};
+  struct SentLists {
+    city::wire::EditRows<city::wire::Pole> poles;
+    city::wire::EditRows<city::wire::SavedBackboneNode> nodes;
+    city::wire::EditRows<city::wire::SavedBackboneEdge> edges;
+    city::wire::EditRows<city::wire::SavedBackboneEdgeBundle> lines;
+  };
+  SentLists sent_{};
   std::vector<double> list_fields_{};
   std::string list_text_{};
   std::string save_bytes_{};
@@ -2940,14 +2960,13 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("lastGenerationTiming", &WireState::last_generation_timing)
       .function("visualScene", &WireState::visual_scene)
       .function("visualSceneUpdate", &WireState::visual_scene_update)
-      .function("poles", &WireState::poles)
       .function("ports", &WireState::ports)
       .function("portsOfPole", &WireState::ports_of_pole)
       .function("unownedPorts", &WireState::unowned_ports)
       .function("spansOfPole", &WireState::spans_of_pole)
       .function("spanById", &WireState::span_by_id)
       .function("spans", &WireState::spans)
-      .function("backboneLists", &WireState::backbone_lists)
+      .function("sceneListChanges", &WireState::scene_list_changes)
       .function("supportNodes", &WireState::support_nodes)
       .function("backboneEdges", &WireState::backbone_edges)
       .function("configureModelAssemblies", &WireState::configure_model_assemblies)

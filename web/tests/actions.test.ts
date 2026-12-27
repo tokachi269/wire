@@ -28,7 +28,7 @@ import {
   type WorkspaceRecord
 } from "../src/store/workspace";
 import { missingBackboneEntryCells } from "./backbone_semantics_contract";
-import { routeBundleRules } from "../src/profile/defaultBundlePreset";
+import { DEFAULT_BUNDLE_RULES, routeBundleRules } from "../src/profile/defaultBundlePreset";
 import { verifySharedDrawContract } from "./drawSessionContract";
 import { WORKSPACE_SAVE_IDLE_MS } from "../src/actions/workspace_actions";
 
@@ -329,7 +329,8 @@ describe("viewer actions", () => {
             runId: 1,
             sampleCount: 2,
             resolvedHelixRadius: 0,
-            fittingCount: 0
+            fittingCount: 0,
+            tiedToMessenger: false
           },
           samples: new Float64Array([0, 0, 2, 10, 0, 2])
         }
@@ -497,7 +498,8 @@ describe("viewer actions", () => {
         runId: 1,
         sampleCount: 2,
         resolvedHelixRadius: 0,
-        fittingCount: 0
+        fittingCount: 0,
+        tiedToMessenger: false
       },
       samples: new Float64Array([0, 0, 2, 10, 0, 2])
     };
@@ -968,6 +970,36 @@ describe("viewport tool routing", () => {
     expect(resolveRouteBundleVariation).toHaveBeenCalledTimes(2);
   });
 
+  it("ties a drawn placement to its own line when the route put up fewer than it lists", () => {
+    const placement = (id: number, bundleTemplateId: number, height: number) => ({
+      id, bundleTemplateId, count: 1, explicit: true, height, offset: -0.3, spacing: 0.2
+    });
+    const store = new ViewerStore();
+    const actions = new ViewerActions(actionBridge({
+      resolveRouteBundleVariation: () => ({
+        ok: true, error: "", placements: [placement(1, 101, 11.15), placement(2, 102, 8.6)]
+      }),
+      generateWireInterval: (request: WireIntervalRequest) => ({
+        ok: true, error: "", generatedPoleCount: 1, generatedSpanCount: 1,
+        generatedBundleIds: ["302"], generatedPoleIds: ["101"],
+        generatedSpanIds: ["201"], totalMs: 1, timing: timing(1),
+        variationId: "901", endpoint: request.points[1], endpointSpec: null
+      }),
+      backboneBundleVariation: () => ({
+        ok: true, error: "", found: true, variationId: "901", routeSeed: 123,
+        preferredSideSign: -1, poleTypeId: 1,
+        rules: routeBundleRules({ density: 1, heightSpread: 1, lateralSpread: 1 }),
+        instances: [{ placementKey: 2, bundleId: "302" }]
+      })
+    }), store);
+    actions.initialize();
+    actions.addViewportPoint([0, 0, 0]);
+    actions.addViewportPoint([12, 0, 0]);
+
+    expect(current(store).drawBundlePlacements.map((item) => [item.id, item.generatedBundleId]))
+      .toEqual([[1, undefined], [2, "302"]]);
+  });
+
   it("keeps the finished route as the variation target until a new route starts", () => {
     const descriptor = {
       ok: true, error: "", found: true, variationId: "901", routeSeed: 123,
@@ -1068,8 +1100,11 @@ describe("viewport tool routing", () => {
     expect(applyBackboneBundleVariation).toHaveBeenCalledTimes(3);
     expect(appliedVariationId).toBe("901");
     expect(appliedRouteSeed).toBe(rerolledSeed);
-    expect(appliedRules[1].heightMax - appliedRules[1].heightMin).toBeCloseTo(0.35, 12);
-    expect(appliedRules[1].lateralAbsMax - appliedRules[1].lateralAbsMin).toBeCloseTo(0.3, 12);
+    const authored = DEFAULT_BUNDLE_RULES[1];
+    expect(appliedRules[1].heightMax - appliedRules[1].heightMin)
+      .toBeCloseTo((authored.heightMax - authored.heightMin) * 0.5, 12);
+    expect(appliedRules[1].lateralAbsMax - appliedRules[1].lateralAbsMin)
+      .toBeCloseTo((authored.lateralAbsMax - authored.lateralAbsMin) * 0.75, 12);
   });
 
   it("uses the persisted descriptor as the neutral Apply baseline", () => {
@@ -1362,7 +1397,7 @@ describe("viewport tool routing", () => {
     expect(current(store).error).toContain("zero-instance variation");
   });
 
-  it("surfaces source-edge add rejection and restores the persisted controls", () => {
+  it("surfaces an exact-target rejection and restores the persisted controls", () => {
     const descriptor = {
       ok: true, error: "", found: true, variationId: "902", routeSeed: 456,
       preferredSideSign: -1, poleTypeId: 1,
@@ -1379,7 +1414,7 @@ describe("viewport tool routing", () => {
       backboneBundleVariation: () => descriptor,
       applyBackboneBundleVariation: () => ({
         ok: false,
-        error: "backbone unsupported: added Bundle source-edge dependency requires exact source Bundle mapping"
+        error: "backbone unsupported: exact Bundle retirement target is missing"
       })
     }), store);
 
@@ -1387,7 +1422,7 @@ describe("viewport tool routing", () => {
     actions.setRouteVariation("density", 1.25);
 
     expect(current(store).selectedRouteVariationControls.density).toBe(1);
-    expect(current(store).error).toContain("source-edge dependency");
+    expect(current(store).error).toContain("retirement target");
   });
 
   it("applies route controls before the route and delegates active changes to persisted Apply", () => {
@@ -1414,9 +1449,10 @@ describe("viewport tool routing", () => {
     const rules = resolveRouteBundleVariation.mock.calls[0][0];
     expect(rules[0]).toMatchObject({ bundleTemplateId: 101, minInstances: 1, maxInstances: 1 });
     expect(rules[1]).toMatchObject({
-      bundleTemplateId: 102, minInstances: 2, maxInstances: 3
+      bundleTemplateId: 102, minInstances: 1, maxInstances: 2
     });
-    expect(rules[1].heightMax - rules[1].heightMin).toBeCloseTo(0.35, 12);
+    expect(rules[1].heightMax - rules[1].heightMin)
+      .toBeCloseTo((DEFAULT_BUNDLE_RULES[1].heightMax - DEFAULT_BUNDLE_RULES[1].heightMin) * 0.5, 12);
     const seed = current(store).wireRouteSeed;
     expect(seed).not.toBeNull();
 

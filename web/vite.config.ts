@@ -3,9 +3,11 @@ import type { Plugin, ViteDevServer } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { execSync, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import packageJson from "./package.json" with { type: "json" };
+import { computeWasmSourceHash } from "./scripts/wasm-source-hash.mjs";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
 const repoRoot = path.resolve(webRoot, "..");
@@ -30,10 +32,6 @@ function readGitValue(command: string, fallback: string): string {
   } catch {
     return fallback;
   }
-}
-
-function computeWasmSourceHash(): string {
-  return readGitValue("node scripts/wasm-source-hash.mjs", "unknown");
 }
 
 export function buildWireBuildInfo(): {
@@ -65,9 +63,12 @@ function wireWasmDevSyncPlugin(): Plugin {
   let debounce: NodeJS.Timeout | null = null;
   let building = false;
   let queued = false;
+  // Hashing every source file stalls the server, and the page waits for it.
+  let served: ReturnType<typeof buildWireBuildInfo> | null = null;
 
   function scheduleBuild(server: ViteDevServer, changedPath: string): void {
     if (!isWasmSourcePath(changedPath)) return;
+    served = null;
     if (debounce !== null) clearTimeout(debounce);
     debounce = setTimeout(() => void buildIfStale(server), 500);
   }
@@ -90,6 +91,8 @@ function wireWasmDevSyncPlugin(): Plugin {
           stdio: "inherit",
           shell: true
         });
+        // The compilers take every core, and the page being opened needs one.
+        if (child.pid !== undefined) os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
         child.on("error", reject);
         child.on("exit", (code) => {
           if (code === 0) resolve();
@@ -120,7 +123,8 @@ function wireWasmDevSyncPlugin(): Plugin {
       server.middlewares.use("/__wire_build_info", (_request, response) => {
         response.setHeader("content-type", "application/json");
         response.setHeader("cache-control", "no-store");
-        response.end(JSON.stringify(buildWireBuildInfo()));
+        served ??= buildWireBuildInfo();
+        response.end(JSON.stringify(served));
       });
     }
   };

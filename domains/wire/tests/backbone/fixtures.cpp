@@ -133,7 +133,12 @@ city::wire::BandDressing dressing_for_binding(const city::wire::CoreState& state
   const city::wire::PortPlacementBand* band = city::wire::state_internal::FindPortPlacementBandById(
       pole_type->second, binding.placement_band_id);
   if (band == nullptr) return {};
-  return city::wire::state_internal::DressingOnPole(state, *pole, *band);
+  city::wire::PortPlacementBand placed = *band;
+  const auto* edge_bundle = state.view().backbone_edge_bundle(binding.edge_bundle_id);
+  const city::wire::Bundle* bundle =
+      edge_bundle == nullptr ? nullptr : state.view().bundles().find(edge_bundle->bundle_id);
+  if (bundle != nullptr && bundle->placement_explicit) placed.height_center_m = bundle->height_m;
+  return city::wire::state_internal::DressingOnPole(state, *pole, placed);
 }
 
 double worn_band_z(const city::wire::CoreState& state, city::wire::ObjectId port_id, double nominal_z) {
@@ -367,6 +372,9 @@ std::vector<city::wire::Vec3d> offset_curve_points(double offset) {
 std::vector<city::wire::Vec3d> offset_points(
     double offset, city::wire::PathDirectionMode direction_mode) {
   city::wire::CoreState state;
+  city::wire::VariationSettings variation = state.view().variation_settings();
+  variation.enabled = false;
+  if (!state.UpdateVariationSettings(variation).ok) return {};
   city::wire::BackboneSpec req = line_req(state);
   req.constraints.lateral_offset_m = offset;
   req.direction_mode = direction_mode;
@@ -1211,7 +1219,8 @@ bool backbone_common_invariants_pass(const city::wire::CoreState& state, std::st
       }
       const city::wire::Vec3d fixture_local = city::wire::WorldPointToLocal(
           frame, plan_it->second.endpoint_fixture_root.position);
-      if (std::abs(fixture_local.y - expected_lateral) > 1e-9) {
+      // A bracket on the shaft holds its one line where the bracket ends.
+      if (!plan_it->second.row_fixture.on_shaft && std::abs(fixture_local.y - expected_lateral) > 1e-9) {
         return fail("row frame coherence binding " +
                     std::to_string(binding.edge_bundle_id) + " port " +
                     std::to_string(binding.port_id) +

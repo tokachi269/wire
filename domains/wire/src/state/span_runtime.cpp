@@ -320,11 +320,8 @@ EditResult<UpdatePlan> CoreState::make_update_plan(UpdateRequest request) const 
     if (const auto edge_bundle_it = runtime_.backbone_index.span_edge_bundle.find(request.target_id);
         edge_bundle_it != runtime_.backbone_index.span_edge_bundle.end()) {
       const ObjectId edge_bundle_id = edge_bundle_it->second;
-      const auto bundle_it =
-          std::find_if(authoritative_.backbone.edge_bundles.begin(), authoritative_.backbone.edge_bundles.end(),
-                       [&](const SavedBackboneEdgeBundle& bundle) { return bundle.edge_bundle_id == edge_bundle_id; });
-      if (bundle_it != authoritative_.backbone.edge_bundles.end()) {
-        add_unique(&plan.affected.edges, bundle_it->edge_id);
+      if (const SavedBackboneEdgeBundle* bundle = view().backbone_edge_bundle(edge_bundle_id)) {
+        add_unique(&plan.affected.edges, bundle->edge_id);
       }
     }
     break;
@@ -350,24 +347,22 @@ EditResult<UpdatePlan> CoreState::complete_update_plan(UpdatePlan plan) const {
   EditResult<UpdatePlan> out{};
   // A port edit can affect one lane without marking the whole edge. Follow the
   // saved span bindings so each projected endpoint gets the rebuilt carrier.
-  std::unordered_multimap<ObjectId, ObjectId> branches;
-  for (const SavedBackboneSpanBinding& binding : authoritative_.backbone.span_bindings) {
-    const SpanLayoutRulesView rules = runtime_.cache_state.span_layout_cache.rules_view(binding.span_id);
-    if (!rules.has_rule()) {
-      continue;
-    }
+  const auto taps = [&](ObjectId span_id, ObjectId carrier_span_id) {
+    const SpanLayoutRulesView rules = runtime_.cache_state.span_layout_cache.rules_view(span_id);
+    if (!rules.has_rule()) return false;
     for (const auto* side : {&rules.rule->start, &rules.rule->end}) {
-      const auto& ref = side->source_projection;
-      if (!ref.valid()) continue;
-      if (const auto* source = generation::backbone::source_span_binding_for(*this, ref)) {
-        branches.emplace(source->span_id, binding.span_id);
-      }
+      if (!side->source_projection.valid()) continue;
+      const auto* source = generation::backbone::source_span_binding_for(*this, side->source_projection);
+      if (source != nullptr && source->span_id == carrier_span_id) return true;
     }
-  }
+    return false;
+  };
+  std::unordered_set<ObjectId> taken(plan.affected.spans.begin(), plan.affected.spans.end());
   for (std::size_t i = 0; i < plan.affected.spans.size(); ++i) {
-    const auto [first, last] = branches.equal_range(plan.affected.spans[i]);
-    for (auto it = first; it != last; ++it) {
-      add_unique_id(plan.affected.spans, it->second);
+    const ObjectId carrier = plan.affected.spans[i];
+    for (ObjectId span_id : generation::backbone::spans_leaving_edge_of(*this, carrier)) {
+      if (!taps(span_id, carrier)) continue;
+      if (taken.insert(span_id).second) plan.affected.spans.push_back(span_id);
       if (plan.kind == UpdateKind::kReshape) plan.kind = UpdateKind::kReposition;
     }
   }
@@ -607,56 +602,6 @@ void CoreState::remove_span_from_caches(ObjectId span_id) {
   runtime_.cache_state.render_cache.by_span.erase(span_id);
   generation::backbone::drop_span_visual_parts(&runtime_.cache_state.visual_curve_part_cache,
                                                span_id, &runtime_.visual_part_update);
-}
-
-EditResult<bool> CoreState::merge_cached_span_outputs_from(
-    const CoreState& source, ObjectId span_id) {
-  EditResult<bool> out{};
-  const auto layout_it =
-      source.runtime_.cache_state.span_layout_cache.records_by_span.find(span_id);
-  const auto curve_it =
-      source.runtime_.cache_state.curve_cache.by_span.find(span_id);
-  const auto bounds_it =
-      source.runtime_.cache_state.bounds_cache.by_span.find(span_id);
-  const auto visual_it =
-      source.runtime_.cache_state.visual_cache.by_span.find(span_id);
-  const auto render_it =
-      source.runtime_.cache_state.render_cache.by_span.find(span_id);
-  if (layout_it ==
-          source.runtime_.cache_state.span_layout_cache.records_by_span.end() ||
-      curve_it == source.runtime_.cache_state.curve_cache.by_span.end() ||
-      bounds_it == source.runtime_.cache_state.bounds_cache.by_span.end() ||
-      visual_it == source.runtime_.cache_state.visual_cache.by_span.end() ||
-      render_it == source.runtime_.cache_state.render_cache.by_span.end()) {
-    out.error =
-        "backbone internal: authoritative deserialization: span " +
-        std::to_string(span_id) + " outputs are incomplete";
-    return out;
-  }
-  runtime_.cache_state.span_layout_cache.records_by_span[span_id] =
-      layout_it->second;
-  runtime_.cache_state.curve_cache.by_span[span_id] = curve_it->second;
-  runtime_.cache_state.bounds_cache.by_span[span_id] = bounds_it->second;
-  runtime_.cache_state.visual_cache.by_span[span_id] = visual_it->second;
-  runtime_.cache_state.render_cache.by_span[span_id] = render_it->second;
-  out.ok = true;
-  out.value = true;
-  return out;
-}
-
-void CoreState::merge_cached_support_groups_from(const CoreState& source) {
-  for (const auto& [key, decision] :
-       source.runtime_.cache_state.span_layout_cache.support_groups.decision
-           .by_key) {
-    runtime_.cache_state.span_layout_cache.support_groups.decision.by_key[key] =
-        decision;
-  }
-  for (const auto& [key, placement] :
-       source.runtime_.cache_state.span_layout_cache.support_groups.placement
-           .by_key) {
-    runtime_.cache_state.span_layout_cache.support_groups.placement.by_key[key] =
-        placement;
-  }
 }
 
 } // namespace city::wire

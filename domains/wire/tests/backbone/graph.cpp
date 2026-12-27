@@ -683,7 +683,7 @@ bool C434_backbone_reverse_duplicate_same_bundle_rejected() {
   na.node_id = a;
   second.path.node_specs = {nb, na};
   const auto second_out = state.GenerateFromBackboneSpec(second);
-  return !second_out.ok && contains_text(second_out.error, "duplicate saved span binding") &&
+  return !second_out.ok && contains_text(second_out.error, "already joined by") &&
          state.view().backbone().edges.size() == 1 && state.view().backbone().edge_bundles.size() == 1 &&
          edge_bundle_span_count(state, state.view().backbone().edge_bundles.front().edge_bundle_id) ==
              first.value.generated_span_ids.size();
@@ -715,7 +715,7 @@ bool C435_backbone_edge_metadata_is_not_overwritten_on_duplicate_reject() {
   na.node_id = a;
   second.path.node_specs = {nb, na};
   const auto second_out = state.GenerateFromBackboneSpec(second);
-  if (second_out.ok || !contains_text(second_out.error, "duplicate saved span binding") ||
+  if (second_out.ok || !contains_text(second_out.error, "already joined by") ||
       state.view().backbone().edges.size() != 1) {
     return false;
   }
@@ -3568,7 +3568,7 @@ bool C848_backbone_scoped_regenerate_uses_edge_bundle_continuity_component() {
   return true;
 }
 
-bool C849_backbone_load_rejects_ambiguous_edge_bundle_component() {
+bool C849_backbone_load_opens_a_branching_edge_bundle_component() {
   city::wire::CoreState source{};
   city::wire::BackboneSpec base = line_req(source);
   base.bundles.clear();
@@ -3645,19 +3645,15 @@ bool C849_backbone_load_rejects_ambiguous_edge_bundle_component() {
   WIRE_TEST_EXPECT(corrupted.SerializeAuthoritative(&broken).ok,
                    "ambiguous component serialization failed");
   city::wire::CoreState target{};
-  const auto target_seed = target.GenerateFromBackboneSpec(line_req(target));
-  WIRE_TEST_EXPECT(target_seed.ok, target_seed.error);
-  std::string before{};
-  WIRE_TEST_EXPECT(target.SerializeAuthoritative(&before).ok,
-                   "ambiguous component target snapshot failed");
   const auto loaded = target.DeserializeAuthoritative(broken);
+  WIRE_TEST_EXPECT(loaded.ok, loaded.error);
+  for (const city::wire::Span& span : source.view().spans().items()) {
+    WIRE_TEST_EXPECT(target.find_curve_cache(span.id) != nullptr,
+                     "a span of the branching component was not drawn");
+  }
   std::string after{};
-  WIRE_TEST_EXPECT(target.SerializeAuthoritative(&after).ok,
-                   "ambiguous component post-failure snapshot failed");
-  WIRE_TEST_EXPECT(!loaded.ok && contains_text(loaded.error, "ambiguous"),
-                   "ambiguous edge-bundle component was not explicitly rejected");
-  WIRE_TEST_EXPECT(after == before,
-                   "ambiguous component load changed authoritative state");
+  WIRE_TEST_EXPECT(target.SerializeAuthoritative(&after).ok && after == broken,
+                   "opening a branching component changed what was saved");
   return true;
 }
 
@@ -4016,7 +4012,7 @@ bool C463_backbone_duplicate_same_edge_bundle_rejected() {
   second.path.polyline = {pa->world_transform.position, pb->world_transform.position};
   second.path.node_specs = {pole_spec(0, a), pole_spec(1, b)};
   const auto second_out = state.GenerateFromBackboneSpec(second);
-  return !second_out.ok && contains_text(second_out.error, "duplicate saved span binding") &&
+  return !second_out.ok && contains_text(second_out.error, "already joined by") &&
          state.view().backbone().edges.size() == edge_count &&
          state.view().backbone().edge_bundles.size() == edge_bundle_count && state.view().spans().size() == span_count &&
          edge_bundle_span_count(state, edge_bundle_id) == saved_span_count;
@@ -4070,7 +4066,7 @@ bool C466_backbone_duplicate_reject_keeps_state_unchanged() {
   second.path.node_specs = {pole_spec(0, a), pole_spec(1, b)};
   const auto second_out = state.GenerateFromBackboneSpec(second);
   const city::wire::BackboneFrontier frontier = state.view().pole_frontier(a);
-  return !second_out.ok && contains_text(second_out.error, "duplicate saved span binding") &&
+  return !second_out.ok && contains_text(second_out.error, "already joined by") &&
          state.view().poles().size() == pole_count && state.view().ports().size() == port_count &&
          state.view().bundles().size() == bundle_count_before && state.view().spans().size() == span_count &&
          state.view().backbone().edges.size() == edge_count &&
@@ -4143,7 +4139,7 @@ bool C469_backbone_row_port_binding_rejects_duplicate_without_resolution() {
   duplicate.path.polyline = {pa->world_transform.position, pb->world_transform.position};
   duplicate.path.node_specs = {pole_spec(0, a), pole_spec(1, b)};
   const auto second = state.GenerateFromBackboneSpec(duplicate);
-  return !second.ok && contains_text(second.error, "duplicate saved span binding") &&
+  return !second.ok && contains_text(second.error, "already joined by") &&
          state.view().backbone().port_bindings.size() == before;
 }
 

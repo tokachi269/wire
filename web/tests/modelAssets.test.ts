@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { materializeFixedWiring } from "../src/render/fixedWiring";
 import {
   buildDefaultModelBootstrap,
   cloneSharedAsset,
@@ -21,6 +22,12 @@ function fixtureScene(): THREE.Group {
   root.name = modelAssetAdapters.leadSupportH01.rootNode;
   root.add(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.2, 0.4), new THREE.MeshStandardMaterial()));
   source.add(root);
+  for (const name of ["pole_body_end", "endpoint_mount", "wire"]) {
+    const socket = new THREE.Object3D();
+    socket.userData.wire_socket = name;
+    socket.position.set(0.02, name === "pole_body_end" ? -1.235 : 0.05, 0);
+    source.add(socket);
+  }
   return source;
 }
 
@@ -116,53 +123,55 @@ describe("model asset cache", () => {
     const cache = new ModelAssetCache(load);
     const assets = await loadModelAssets(cache);
     const { poleBody: pole, crossarmHv: crossarm, belt } = assets;
-    const { communicationClamp: clamp, communicationClampLong: clampLong } = assets;
     expect(cache.loadCount("poleBody")).toBe(1);
     expect(cache.loadCount("crossarmHv")).toBe(1);
     expect(cache.loadCount("belt")).toBe(1);
     expect(cache.loadCount("hvInsulator")).toBe(1);
-    expect(cache.loadCount("communicationClampLong")).toBe(1);
-    expect(cache.loadCount("communicationClamp")).toBe(1);
     const bootstrap = buildDefaultModelBootstrap(assets);
 
-    expect(bootstrap.poleAssignments).toEqual([
-      {
-        poleTypeId: 1, assemblyId: 9201,
-        radiusBaseM: pole.radialReferenceM, radiusTopM: pole.radialTopM
-      },
-      {
-        poleTypeId: 2, assemblyId: 9201,
-        radiusBaseM: pole.radialReferenceM, radiusTopM: pole.radialTopM
-      }
-    ]);
+    // The steel top starts at nine tenths of the pole, and the concrete below
+    // it still tapers to its own measured top there.
+    expect(bootstrap.poleAssignments.map((assignment) => assignment.poleTypeId)).toEqual([1, 2]);
+    for (const { assemblyId, radiusBaseM, radiusTopM } of bootstrap.poleAssignments) {
+      expect(assemblyId).toBe(9201);
+      expect(radiusBaseM).toBe(pole.radialReferenceM);
+      expect(radiusBaseM + (radiusTopM - radiusBaseM) * 0.9).toBeCloseTo(pole.radialTopM!, 12);
+    }
     const distributionPole = bootstrap.assemblies.find((assembly) => assembly.id === 9201)!;
     expect(distributionPole.parts.map((p) => p.modelKey)).toEqual(["pole_body", "ground_peak"]);
-    expect(distributionPole.parts[0].localTransform.scaleZ * pole.adapter.visibleLengthM!).toBeCloseTo(1, 12);
+    expect(distributionPole.parts[0].localTransform.scaleZ * pole.adapter.visibleLengthM!).toBeCloseTo(0.9, 12);
     expect(bootstrap.bundleAssignments).toContainEqual({
       bundleTemplateId: 102,
       rowAssemblyId: 9207,
       endpointAssemblyId: 9206,
+      tapAssemblyId: 9214,
       outletBindingAssemblyId: 9210,
       supportBranchAssemblyId: 9211
     });
     expect(bootstrap.bundleAssignments).toContainEqual({
       bundleTemplateId: 104,
+      tapAssemblyId: 9215,
       rowAssemblyId: 9207,
-      endpointAssemblyId: 9204
+      endpointAssemblyId: 9204,
+      supportBranchAssemblyId: 9211
     });
     expect(bootstrap.bundleAssignments).toContainEqual({
       bundleTemplateId: 105,
       inlineAssemblyId: 9213,
+      tapAssemblyId: 9215,
       supportBranchAssemblyId: 9211,
       rowAssemblyId: 9207,
       endpointAssemblyId: 9204
     });
     const communication = bootstrap.assemblies.find((assembly) => assembly.id === 9204)!;
-    const clampPart = communication.parts[0];
-    expect(clampPart.modelKey).toBe("communication_clamp");
-    expect(communication.parts.map((part) => part.modelKey)).toEqual(["communication_clamp"]);
-    const beltRow = bootstrap.assemblies.find((assembly) => assembly.id === 9207)!;
-    const beltPart = beltRow.parts[0];
+    expect(communication.parts.map((part) => part.modelKey)).toEqual(["messenger_clamp"]);
+    const cableRow = bootstrap.assemblies.find((assembly) => assembly.id === 9207)!;
+    expect(cableRow.parts.map((part) => [part.modelKey, part.fitMode])).toEqual([
+      ["cable_arm", 5], ["pole_belt", 2], ["shaft_bracket", 6]
+    ]);
+    expect(cableRow.endpointMountSocket).toEqual({ partId: 1, socketName: "endpoint_mount" });
+    expect(cableRow.parts[0].sockets[0].positionZ).toBeCloseTo(0.05, 12);
+    const beltPart = cableRow.parts[1];
     expect(pole.radialReferenceM).not.toBeNull();
     expect(pole.radialTopM).not.toBeNull();
     expect(pole.radialReferenceM).toBeCloseTo((0.190 + 10 / 75) * 0.5, 12);
@@ -175,10 +184,6 @@ describe("model asset cache", () => {
     expect(beltPart.localTransform.scaleX).toBeCloseTo(1 / belt.radialReferenceM!, 12);
     expect(beltPart.localTransform.scaleY).toBeCloseTo(1 / belt.radialReferenceM!, 12);
     expect(beltPart.localTransform.scaleZ).toBe(1);
-    expect(clampPart.fitMode).toBe(3);
-    expect(clampPart.localTransform.rotationZ).toBe(180);
-    expect(clampPart.localTransform.positionY).toBeCloseTo(clamp.size.z * 0.5, 12);
-    expect(clampPart.sockets[0].positionY).toBeCloseTo(clamp.size.z * 0.5, 12);
     expect(communication.wireSocket).toEqual({ partId: 1, socketName: "wire" });
     const highVoltage = bootstrap.assemblies.find((assembly) => assembly.id === 9202)!;
     const highVoltageArm = highVoltage.parts.find((part) => part.modelKey === "hv_crossarm")!;
@@ -192,14 +197,24 @@ describe("model asset cache", () => {
     expect(leadSupport.fitMode).toBe(0);
     expect(leadSupport.localTransform.positionZ).toBe(0);
     const lowVoltage = bootstrap.assemblies.find((assembly) => assembly.id === 9206)!;
-    expect(lowVoltage.parts.map((part) => part.modelKey)).toEqual(["communication_clamp_long"]);
+    expect(lowVoltage.parts.map((part) => part.modelKey)).toEqual(["low_voltage_spool"]);
     expect(lowVoltage.parts[0].fitMode).toBe(0);
-    expect(lowVoltage.parts[0].localTransform.rotationZ).toBe(180);
-    expect(lowVoltage.parts[0].localTransform.positionY).toBeCloseTo(clampLong.size.z * 0.5, 12);
-    expect(lowVoltage.parts[0].sockets[0].positionY).toBeCloseTo(clampLong.size.z * 0.5, 12);
-    expect(lowVoltage.parts[0].sockets[0].positionZ).toBeCloseTo(0, 12);
+    expect(lowVoltage.parts[0].sockets[0].positionZ).toBeCloseTo(0.05, 12);
     expect(lowVoltage.wireSocket).toEqual({ partId: 1, socketName: "wire" });
+    const splices = bootstrap.assemblies.find((assembly) => assembly.id === 9213)!;
+    expect(new Set(splices.parts.map((part) => part.modelKey)).size).toBe(4);
   });
+  it("gives a fixed wire the points and the section it was authored with", async () => {
+    const line = new THREE.LineSegments(new THREE.BufferGeometry()
+      .setAttribute("position", new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 2, 0.001, 0], 3))
+      .setIndex([0, 1, 1, 2]));
+    line.userData = { wire_radius_m: 0.01, wire_sides: 5 };
+    const root = new THREE.Group().add(line);
+    materializeFixedWiring(root);
+    const tube = root.children[0].children[0] as THREE.Mesh;
+    expect(tube.geometry.getAttribute("position").count).toBe(3 * 5);
+  });
+
   it.each([
     ["transformer_m_01", "pole_fittings.glb"],
     ["strain_bead", "strain_bead.glb"]
@@ -224,8 +239,10 @@ describe("model asset cache", () => {
       }
     }
   });
-  it("exports optical cable entries at both authored sockets, including the mirrored end", async () => {
-    const scene = await readFittings("optical_splice.glb");
+  it.each([
+    "optical_splice", "optical_closure_large", "optical_closure_slim", "optical_closure_pale"
+  ])("exports the cable entries of %s at both authored sockets", async (name) => {
+    const scene = await readFittings(`${name}.glb`);
     scene.updateMatrixWorld(true);
     const bodies: THREE.Box3[] = [];
     const sockets = new Map<string, THREE.Vector3>();
@@ -240,6 +257,14 @@ describe("model asset cache", () => {
       expect(Math.min(...bodies.map(box => box.distanceToPoint(sockets.get(name)!))), name).toBeLessThan(0.001);
     }
   });
+  it.each([["low_voltage_spool", "wire"], ["messenger_clamp", "wire"], ["cable_arm", "endpoint_mount"]])(
+    "stands %s on the face it is bolted to", async (name, socketName) => {
+      const asset = await new ModelAssetCache(async () => readFittings(`${name}.glb`)).loadModel(name);
+      const socket = asset.sockets.find((candidate) => candidate.name === socketName)!;
+      const box = new THREE.Box3().setFromObject(asset.source, true);
+      if (name === "cable_arm") expect(socket.positionZ).toBeCloseTo(box.max.z, 4);
+      else expect(socket.positionZ).toBeGreaterThan(0.03);
+    });
   it("connects both ground-wire sockets to the bead's authored wire edges", async () => {
     const scene = await readFittings("strain_bead.glb");
     scene.updateMatrixWorld(true);
@@ -315,7 +340,7 @@ describe("model asset cache", () => {
     expect(new THREE.Box3().setFromObject(insulator).min.z).toBeCloseTo(0, 6);
   });
 
-  it("offers every pattern that names a pole space, and leaves room for bare poles", async () => {
+  it("offers every pattern that names a pole space, and puts only the number on every pole", async () => {
     const source = await readFittings();
     const authored: string[] = [];
     source.traverse((node) => { if (node.userData.pole_space !== undefined) authored.push(node.name); });
@@ -328,7 +353,10 @@ describe("model asset cache", () => {
     for (const { poleSpace, poleShare } of devices) {
       shares.set(poleSpace!, (shares.get(poleSpace!) ?? 0) + poleShare!);
     }
-    for (const [space, share] of shares) expect(share, space).toBeLessThan(1);
+    for (const [space, share] of shares) {
+      if (space === "number") expect(share).toBe(1);
+      else expect(share, space).toBeLessThan(1);
+    }
   });
 
   it("spends few triangles on a device, its wires included", async () => {

@@ -20,6 +20,13 @@ namespace state_internal {
 [[nodiscard]] BandDressing DressingOnPole(const CoreState& state, const Pole& pole,
                                           const PortPlacementBand& band);
 
+// How far off the drawing, sideways and up, this pole holds the port.
+[[nodiscard]] Vec3d WornOffsetOnPole(const CoreState& state, const Pole& pole, const Port& port,
+                                     const PortPlacementBand& band);
+
+// Level and away from the pole that stands at this node, zero where none does.
+[[nodiscard]] Vec3d OutwardFromPoleAt(const CoreState& state, ObjectId node_id, const Vec3d& point);
+
 [[nodiscard]] SlotSide inner_side_for_turn(double turn_sign);
 [[nodiscard]] double apply_corner_side_scale(
     double local_y, SlotSide slot_side, double turn_sign, double side_scale);

@@ -531,8 +531,12 @@ EditResult<bool> CoreState::update_backbone_port_binding_frame_exact(
     return out;
   }
   std::size_t match_index = static_cast<std::size_t>(-1);
-  for (std::size_t i = 0; i < authoritative_.backbone.port_bindings.size(); ++i) {
-    const SavedBackbonePortBinding& binding = authoritative_.backbone.port_bindings[i];
+  const auto& index = std::as_const(runtime_.backbone_index).edge_bundle_ports;
+  const auto held = index.find(edge_bundle_id);
+  const std::vector<std::size_t> none{};
+  for (const std::size_t i : held == index.end() ? none : held->second) {
+    // Reading through a writable reference would copy the page.
+    const SavedBackbonePortBinding& binding = std::as_const(authoritative_.backbone.port_bindings)[i];
     if (binding.edge_bundle_id != edge_bundle_id || binding.row_key != row_key ||
         binding.lane_index != lane_index || binding.port_id != port_id) {
       continue;
@@ -933,23 +937,11 @@ CoreState::ResolveBranchPick(const PickResult& pick, const ResolveBranchPickOpti
         if (edge_bundle_it == runtime_.backbone_index.span_edge_bundle.end()) {
           return false;
         }
-        const auto bundle_it = std::find_if(authoritative_.backbone.edge_bundles.begin(),
-                                            authoritative_.backbone.edge_bundles.end(),
-                                            [&](const SavedBackboneEdgeBundle& item) {
-                                              return item.edge_bundle_id == edge_bundle_it->second;
-                                            });
-        if (bundle_it == authoritative_.backbone.edge_bundles.end()) {
-          return false;
-        }
-        const auto edge_it = std::find_if(authoritative_.backbone.edges.begin(), authoritative_.backbone.edges.end(),
-                                          [&](const SavedBackboneEdge& item) {
-                                            return item.edge_id == bundle_it->edge_id;
-                                          });
-        if (edge_it == authoritative_.backbone.edges.end()) {
-          return false;
-        }
-        *out_saved_a = bundle_it->edge_forward ? edge_it->node_a : edge_it->node_b;
-        *out_saved_b = bundle_it->edge_forward ? edge_it->node_b : edge_it->node_a;
+        const SavedBackboneEdgeBundle* row = view().backbone_edge_bundle(edge_bundle_it->second);
+        const SavedBackboneEdge* edge = row == nullptr ? nullptr : view().backbone_edge(row->edge_id);
+        if (edge == nullptr) return false;
+        *out_saved_a = row->edge_forward ? edge->node_a : edge->node_b;
+        *out_saved_b = row->edge_forward ? edge->node_b : edge->node_a;
         return true;
       };
       ObjectId saved_node_a = kInvalidObjectId;

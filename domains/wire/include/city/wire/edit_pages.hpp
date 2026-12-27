@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <iterator>
 #include <memory>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 #include <utility>
@@ -106,6 +108,21 @@ public:
   bool operator==(const EditRows& other) const {
     return size() == other.size() && std::equal(begin(), end(), other.begin());
   }
+  // The rows of every page that is not the very one `before` holds, so what
+  // changed between two versions is found without reading what did not.
+  template<class Visit> void for_each_changed(const EditRows& before, Visit visit) const {
+    if (!pages_ || pages_ == before.pages_) return;
+    for (std::size_t g = 0; g < pages_->size(); ++g) {
+      const auto& group = (*pages_)[g];
+      const auto old = before.pages_ && g < before.pages_->size() ? (*before.pages_)[g] : nullptr;
+      if (!group || group == old) continue;
+      for (std::size_t p = 0; p < group->size(); ++p) {
+        const auto& page = (*group)[p];
+        if (!page || (old && (*old)[p] == page)) continue;
+        for (const T& row : *page) visit(row);
+      }
+    }
+  }
   void reserve(std::size_t n) { writable(pages_).reserve((n + width * 32 - 1) / (width * 32)); }
   void clear() { pages_.reset(); count_ = 0; }
   void push_back(T item) {
@@ -142,21 +159,27 @@ public:
 // partitions share no allocations. Iteration visits only populated buckets.
 template<class K, class V, class Hash = std::hash<K>> class EditMap {
   using Bucket = std::unordered_map<K, V, Hash>;
-  using Group = std::array<std::shared_ptr<Bucket>, 32>;
-  using Directory = std::array<std::shared_ptr<Group>, 32>;
+  // Wide enough that a bucket stays a few records in a world of thousands of
+  // poles: an edit copies whole buckets, and history keeps every copy.
+  static constexpr std::size_t fan = 128;
+  using Group = std::array<std::shared_ptr<Bucket>, fan>;
+  using Directory = std::array<std::shared_ptr<Group>, fan>;
   std::shared_ptr<Directory> pages_;
   std::size_t count_ = 0;
-  static constexpr std::size_t limit = 1024;
+  static constexpr std::size_t limit = fan * fan;
   static std::size_t slot(const K& key) {
+    // Ids are handed out in order, so one edit's records share a few groups
+    // instead of detaching every group there is.
+    if constexpr (std::is_same_v<K, std::uint64_t>) return static_cast<std::size_t>(key % limit);
     auto h = Hash{}(key);
     return (h ^ (h >> 16)) % limit;
   }
   const Bucket* read(std::size_t i) const {
-    if (!pages_ || !(*pages_)[i / 32]) return nullptr;
-    return (*(*pages_)[i / 32])[i % 32].get();
+    if (!pages_ || !(*pages_)[i / fan]) return nullptr;
+    return (*(*pages_)[i / fan])[i % fan].get();
   }
   Bucket& write(std::size_t i) {
-    auto& bucket = writable(writable(pages_)[i / 32])[i % 32];
+    auto& bucket = writable(writable(pages_)[i / fan])[i % fan];
     if (bucket.use_count() > 1) {
       page_copies.records += bucket->size();
       page_copies.bytes += bucket->size() * sizeof(typename Bucket::value_type);
@@ -179,7 +202,7 @@ template<class K, class V, class Hash = std::hash<K>> class EditMap {
     void advance() {
       while (index < limit) {
         if (!owner->pages_) { index = limit; break; }
-        if (!(*owner->pages_)[index / 32]) { index += 32; continue; }
+        if (!(*owner->pages_)[index / fan]) { index += fan; continue; }
         if (const auto* bucket = owner->read(index); bucket && !bucket->empty()) {
           if constexpr (std::is_const_v<Owner>) it = bucket->begin();
           else it = owner->write(index).begin();

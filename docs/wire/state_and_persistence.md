@@ -35,7 +35,7 @@ pending support nodeの生存期間は次の通り。
 
 ## Persistence
 
-保存対象は識別情報とauthoritative storageのみとし、実行時キャッシュとdebug storageは保存しない。loadは保存済みtopology / binding / settingsから既存pipelineを通してlayout、curve、bounds、visualを再導出する。
+保存対象は識別情報とauthoritative storageのみとし、実行時キャッシュとdebug storageは保存しない。loadは保存済みtopology / binding / settingsの値からlayout、curve、bounds、visualを再導出する。線を引き直さないので、新しい線を引くときの対応付けや拒否条件は、保存済みの世界には働かない。
 
 同一状態をsave -> loadしたときに、正本を再保存したbyte列、派生出力の意味値、浮動小数点のbit表現がそれぞれ一致することをroundtrip等価性とする。実行時固有のバージョン、計測値、コンテナのアドレスは等価性に含めない。
 

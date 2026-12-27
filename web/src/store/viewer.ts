@@ -218,7 +218,7 @@ export function createViewerSnapshot(): ViewerSnapshot {
     intervalM: 0,
     clickedPointsOnly: true,
     directionMode: 0,
-    maxTiltDeg: 12,
+    maxTiltDeg: 5,
     solidSupportRender: true,
     selectionIncludePoles: true,
     selectionIncludeMidair: true,

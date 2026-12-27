@@ -42,30 +42,23 @@ bool C892_generic_pipeline_and_rebuild_do_not_read_variation_retention() {
     }
   }
   std::string rebuild_body{};
-  std::string route_builder_body{};
   if (!function_body(
           regenerate_text,
           "EditResult<bool> CoreState::rebuild_loaded_outputs()",
-          &rebuild_body) ||
-      !function_body(
-          regenerate_text,
-          "EditResult<std::vector<LoadedRoute>> continuity_routes_from_saved_graph(",
-          &route_builder_body)) {
+          &rebuild_body)) {
     return false;
   }
   const std::array<std::string, 4> rebuild_forbidden = {
       "backbone_bundle_variations", "memberships", "retained_edge_ids",
       "preserve_edge_ids"};
   for (const std::string& token : rebuild_forbidden) {
-    if (contains_text(rebuild_body, token) ||
-        contains_text(route_builder_body, token)) {
+    if (contains_text(rebuild_body, token)) {
       return false;
     }
   }
   return !contains_text(regenerate_text, "retained_edge_ids") &&
          !contains_text(regenerate_text, "preserve_edge_ids") &&
-         contains_text(rebuild_body,
-                       "continuity_routes_from_saved_graph(saved)");
+         contains_text(rebuild_body, "draw_saved()");
 }
 
 bool C370_backbone_no_v1_deps() {
@@ -650,15 +643,12 @@ bool C520_backbone_duplicate_span_binding_preflight_before_emit() {
       check_call > emit_call) {
     return false;
   }
-  const std::size_t fn_pos = cpp.find("EditResult<bool> pipeline::check(const pairs& ps) const");
-  const std::size_t next_pos = cpp.find("EditResult<bool> pipeline::emit_bundles", fn_pos);
-  if (fn_pos == std::string::npos || next_pos == std::string::npos) {
+  std::string body;
+  if (!function_body(cpp, "EditResult<bool> pipeline::prepare()", &body)) {
     return false;
   }
-  const std::string body = cpp.substr(fn_pos, next_pos - fn_pos);
-  return contains_text(body, "edge_bundle_span_bindings") && contains_text(body, "span_bindings") &&
-         contains_text(body, "lane_index") && !contains_text(body, "AddPort") && !contains_text(body, "AddSpan") &&
-         !contains_text(body, "AddBundle");
+  return contains_text(body, "blocked(") && contains_text(body, "requirement constraint") &&
+         !contains_text(body, "AddPort") && !contains_text(body, "AddSpan") && !contains_text(body, "AddBundle");
 }
 
 bool C522_backbone_supported_scope_is_documented() {
@@ -1408,7 +1398,7 @@ bool C722_unresolved_source_edge_reference_fails_before_mutation() {
   node.node_id = pending.node_id;
   branch.path.node_specs = {node};
   const auto out = state.GenerateFromBackboneSpec(branch);
-  return !out.ok && contains_text(out.error, "unsupported") && state.view().poles().size() == pole_count &&
+  return !out.ok && contains_text(out.error, "requirement constraint") && state.view().poles().size() == pole_count &&
          state.view().ports().size() == port_count && state.view().spans().size() == span_count &&
          state.view().bundles().size() == bundle_count_before && state.view().backbone().nodes.size() == saved_node_count &&
          state.view().backbone().edges.size() == saved_edge_count;
@@ -1687,7 +1677,7 @@ bool C720_source_edge_pipeline_front_half_does_not_read_curve_projection() {
       return false;
     }
   }
-  return contains_text(check_body, "source_span_binding_for") &&
+  return contains_text(check_body, "draws(") &&
          contains_text(emit_ports_body, "source_span_binding_for");
 }
 
@@ -2259,7 +2249,7 @@ bool C788_model_assembly_keeps_belt_and_socket_authority_in_materialization() {
   return contains_text(model_assembly, "ModelFitMode::kPoleRadial") &&
          contains_text(model_assembly, "pole_radius_at_height_m(pole, placement_height_m)") &&
          contains_text(model_assembly, "row_reference_world") &&
-         contains_text(model_assembly, "fixture_root.position = final_anchor + mount_delta_world") &&
+         contains_text(model_assembly, "fixture_root.position = seat + mount_delta_world") &&
          !contains_text(model_assembly, "Box3") &&
          !contains_text(model_assembly, "bounds") &&
          !contains_text(model_assembly, "mesh") &&

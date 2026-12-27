@@ -148,6 +148,7 @@ bool same_visual_part(const city::wire::VisualCurvePart& a, const city::wire::Vi
       a.section_key.instance_index == b.section_key.instance_index;
   if (a.kind != b.kind || a.supplemental_kind != b.supplemental_kind || a.piece_index != b.piece_index ||
       a.fittings != b.fittings || !same_double(a.resolved_helix_radius_m, b.resolved_helix_radius_m) ||
+      a.tied_to_messenger != b.tied_to_messenger ||
       a.node_patch_classification != b.node_patch_classification ||
       a.source_node_id != b.source_node_id || a.source_edge_id != b.source_edge_id ||
       a.source_span_id != b.source_span_id || a.source_bundle_id != b.source_bundle_id ||

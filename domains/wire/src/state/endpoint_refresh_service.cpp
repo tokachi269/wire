@@ -101,14 +101,19 @@ void EndpointRefreshService::RefreshOwnedEndpointsFromPole(CoreState& state, Obj
             (previous_pole != nullptr)
                 ? WorldPointToLocal(BuildPoleFrame(previous_pole->world_transform, previous_layout_yaw), port->world_position)
                 : WorldPointToLocal(BuildPoleFrame(pole->world_transform, layout_yaw), port->world_position);
+        // The band bounds the design; what one pole adds to it is drawn anew
+        // where the pole now stands.
+        const Vec3d worn = WornOffsetOnPole(state, *pole, *port, *band);
+        const Vec3d designed_local =
+            reference_local - (previous_pole == nullptr ? worn : WornOffsetOnPole(state, *previous_pole, *port, *band));
         Vec3d adjusted_local{
             0.0,
-            (port->placement_source == PortPlacementSourceKind::kPlacementBandConstrained)
-                ? reference_local.y
-                : std::clamp(reference_local.y, band->lateral_min_m, band->lateral_max_m),
-            (port->placement_source == PortPlacementSourceKind::kPlacementBandConstrained)
-                ? reference_local.z
-                : std::clamp(reference_local.z, band->height_min_m, band->height_max_m),
+            worn.y + ((port->placement_source == PortPlacementSourceKind::kPlacementBandConstrained)
+                          ? designed_local.y
+                          : std::clamp(designed_local.y, band->lateral_min_m, band->lateral_max_m)),
+            worn.z + ((port->placement_source == PortPlacementSourceKind::kPlacementBandConstrained)
+                          ? designed_local.z
+                          : std::clamp(designed_local.z, band->height_min_m, band->height_max_m)),
         };
         apply_angle_correction = state.authoritative_.layout_settings.angle_correction_enabled &&
                                  pole->context.kind == PoleContextKind::kCorner && band->side != SlotSide::kCenter;
@@ -128,9 +133,14 @@ void EndpointRefreshService::RefreshOwnedEndpointsFromPole(CoreState& state, Obj
         new_world = local_to_world_on_pole(pole->world_transform, layout_yaw, old_local);
       }
     } else if (previous_pole != nullptr) {
-      const Vec3d old_local =
+      Vec3d local =
           WorldPointToLocal(BuildPoleFrame(previous_pole->world_transform, previous_layout_yaw), port->world_position);
-      new_world = local_to_world_on_pole(pole->world_transform, layout_yaw, old_local);
+      const PortPlacementBand* band =
+          pole_type == nullptr ? nullptr : FindPortPlacementBandForPort(state, *pole_type, *port);
+      if (band != nullptr) {
+        local = local + WornOffsetOnPole(state, *pole, *port, *band) - WornOffsetOnPole(state, *previous_pole, *port, *band);
+      }
+      new_world = local_to_world_on_pole(pole->world_transform, layout_yaw, local);
     }
 
     const bool moved = std::abs(new_world.x - port->world_position.x) > kLengthToleranceM ||

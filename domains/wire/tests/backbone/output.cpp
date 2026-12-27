@@ -570,30 +570,38 @@ bool tangent_compatible(const city::wire::Vec3d& a, const city::wire::Vec3d& b) 
 
 bool sampled_boundary_is_g1(const city::wire::VisualCurvePart& a, const city::wire::VisualCurvePart& b,
                             const city::wire::Vec3d& boundary) {
+  // Trimming leaves the first interval of a body shorter than the rest, so the
+  // slope has to be read at the spacing the samples really have.
   auto direction_into_part = [&](const city::wire::VisualCurvePart& part, city::wire::Vec3d* out) {
     if (part.samples.size() < 4 || out == nullptr) {
       return false;
     }
-    if (almost_equal(part.samples.front(), boundary, 1e-9)) {
-      *out = {-11.0 * part.samples[0].x + 18.0 * part.samples[1].x - 9.0 * part.samples[2].x +
-                  2.0 * part.samples[3].x,
-              -11.0 * part.samples[0].y + 18.0 * part.samples[1].y - 9.0 * part.samples[2].y +
-                  2.0 * part.samples[3].y,
-              -11.0 * part.samples[0].z + 18.0 * part.samples[1].z - 9.0 * part.samples[2].z +
-                  2.0 * part.samples[3].z};
-      return true;
+    const bool from_front = almost_equal(part.samples.front(), boundary, 1e-9);
+    if (!from_front && !almost_equal(part.samples.back(), boundary, 1e-9)) {
+      return false;
     }
-    if (almost_equal(part.samples.back(), boundary, 1e-9)) {
-      const std::size_t last = part.samples.size() - 1;
-      *out = {-11.0 * part.samples[last].x + 18.0 * part.samples[last - 1].x -
-                  9.0 * part.samples[last - 2].x + 2.0 * part.samples[last - 3].x,
-              -11.0 * part.samples[last].y + 18.0 * part.samples[last - 1].y -
-                  9.0 * part.samples[last - 2].y + 2.0 * part.samples[last - 3].y,
-              -11.0 * part.samples[last].z + 18.0 * part.samples[last - 1].z -
-                  9.0 * part.samples[last - 2].z + 2.0 * part.samples[last - 3].z};
-      return true;
+    std::array<city::wire::Vec3d, 4> points{};
+    std::array<double, 4> along{};
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      points[i] = part.samples[from_front ? i : part.samples.size() - 1 - i];
+      if (i > 0) {
+        along[i] = along[i - 1] + std::hypot(std::hypot(points[i].x - points[i - 1].x,
+                                                        points[i].y - points[i - 1].y),
+                                             points[i].z - points[i - 1].z);
+      }
     }
-    return false;
+    city::wire::Vec3d slope{};
+    for (std::size_t i = 1; i < points.size(); ++i) {
+      double weight = 1.0 / along[i];
+      for (std::size_t k = 1; k < points.size(); ++k) {
+        if (k != i) weight *= along[k] / (along[k] - along[i]);
+      }
+      slope.x += weight * (points[i].x - points[0].x);
+      slope.y += weight * (points[i].y - points[0].y);
+      slope.z += weight * (points[i].z - points[0].z);
+    }
+    *out = slope;
+    return true;
   };
 
   city::wire::Vec3d a_direction{};
@@ -806,6 +814,9 @@ bool C760_backbone_terminal_edge_body_ends_at_port() {
 
 bool C761_default_optical_bundle_emits_helix() {
   city::wire::CoreState state;
+  city::wire::VariationSettings variation = state.view().variation_settings();
+  variation.enabled = false;
+  if (!state.UpdateVariationSettings(variation).ok) return false;
   city::wire::BackboneSpec request = line_req(state);
   const auto optical_template = state.view().bundle_templates().find(city::wire::kDefaultOpticalBundleTemplateId);
   const auto communication_template =
@@ -1463,6 +1474,9 @@ bool C645_backbone_node_patch_inner_fillet_keeps_curvature() {
 
 bool C646_backbone_node_patch_turns_monotonically_inside_corner() {
   city::wire::CoreState state;
+  city::wire::VariationSettings variation = state.view().variation_settings();
+  variation.enabled = false;
+  if (!state.UpdateVariationSettings(variation).ok) return false;
   city::wire::GeometrySettings settings = state.view().geometry_settings();
   settings.sag_enabled = true;
   if (!state.UpdateGeometrySettings(settings).ok) {
@@ -1663,12 +1677,29 @@ bool C665_backbone_midair_attachment_uses_derived_curve() {
       if (part.kind == city::wire::VisualCurvePartKind::kEdgeBody) branch_body = &part;
     }
     if (lead == nullptr || branch_body == nullptr) return result;
+    const auto on_drawn_line = [&](const city::wire::Vec3d& point) {
+      for (const city::wire::VisualCurvePart& part : state.view().visual_curve_parts().parts) {
+        if (part.source_span_id != source_span_id || part.kind != city::wire::VisualCurvePartKind::kEdgeBody) continue;
+        for (std::size_t i = 1; i < part.samples.size(); ++i) {
+          const city::wire::Vec3d leg = part.samples[i] - part.samples[i - 1];
+          const double length = city::wire::Length(leg);
+          if (length <= 0.0) continue;
+          const double t = std::clamp(city::wire::Dot(point - part.samples[i - 1], leg) / (length * length), 0.0, 1.0);
+          if (city::wire::Length(point - part.samples[i - 1] - city::wire::ScaleVec(leg, t)) < 5e-3) return true;
+        }
+      }
+      return false;
+    };
     result.stage = 71;
     if (lead->samples.size() < 2 || !lead->has_attachment_point ||
         !lead->passes_attachment_point) return result;
     result.stage = 72;
     if (!almost_equal(lead->boundary_a, lead->attachment_point, 1e-9) ||
-        !almost_equal(lead->boundary_a, *attachment, 1e-9)) return result;
+        !on_drawn_line(lead->boundary_a)) return result;
+    // The branch hauls the line it hangs from its own way.
+    const city::wire::Vec3d hauled = lead->boundary_a - *attachment;
+    const city::wire::Vec3d away = branch.path.polyline[1] - branch.path.polyline[0];
+    if (hauled.x * away.x + hauled.y * away.y <= 1e-3 || city::wire::Length(hauled) > 1.5) return result;
     result.stage = 73;
     if (!almost_equal(branch_body->boundary_a, lead->boundary_b, 1e-9) &&
         !almost_equal(branch_body->boundary_b, lead->boundary_b, 1e-9)) {
@@ -1694,9 +1725,11 @@ bool C665_backbone_midair_attachment_uses_derived_curve() {
     source_curve = state.find_curve_cache(source_span_id);
     if (source_curve == nullptr) return result;
     city::wire::Vec3d expected_tangent = source_curve->detail.EvaluateTangent(u);
-    if (!source_forward) expected_tangent = city::wire::ScaleVec(expected_tangent, -1.0);
+    if (expected_tangent.x * away.x + expected_tangent.y * away.y < 0.0) {
+      expected_tangent = city::wire::ScaleVec(expected_tangent, -1.0);
+    }
     result.source_tangent = lead->tangent_a;
-    if (!tangent_compatible(lead->tangent_a, expected_tangent)) return result;
+    if (city::wire::Dot(lead->tangent_a, expected_tangent) < 0.98) return result;
     result.ok = true;
     result.stage = 9;
     result.source_tangent = lead->tangent_a;
@@ -1712,7 +1745,7 @@ bool C665_backbone_midair_attachment_uses_derived_curve() {
         std::to_string(reverse.stage));
   }
   return forward.ok && reverse.ok &&
-         !tangent_compatible(forward.source_tangent, reverse.source_tangent);
+         tangent_compatible(forward.source_tangent, reverse.source_tangent);
 }
 
 bool C666_backbone_terminal_extension_creates_connectivity_patch() {
@@ -3087,6 +3120,11 @@ bool C769_bundle_placements_duplicate_template_as_independent_bundles() {
     const city::wire::Port* port = state.view().ports().find(start ? span.port_a_id : span.port_b_id);
     return state.view().poles().find(port->owner_pole_id)->world_transform.position;
   };
+  const auto worn = [&](const city::wire::Span& span, bool start) {
+    return dressing_for_binding(
+               state, *state.view().backbone_port_binding_for_port(start ? span.port_a_id : span.port_b_id))
+        .height_offset_m;
+  };
   for (bool start : {true, false}) {
     const auto a = local_port(*bundle_a_first_span, start);
     const auto b = local_port(*bundle_b_first_span, start);
@@ -3094,7 +3132,8 @@ bool C769_bundle_placements_duplicate_template_as_independent_bundles() {
         std::abs((b->y - a->y) - city::wire::SeatedLateralM(
             state.view().variation_settings(), pole_of(*bundle_b_first_span, start),
             city::wire::ConnectionCategory::kOptical, 0.4)) > 1e-9 ||
-        std::abs((b->z - a->z) - 1.0) > 1e-9) {
+        std::abs((b->z - a->z) - 1.0 - (worn(*bundle_b_first_span, start) - worn(*bundle_a_first_span, start))) >
+            1e-9) {
       return false;
     }
   }

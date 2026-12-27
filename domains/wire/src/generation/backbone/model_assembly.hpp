@@ -17,6 +17,10 @@ namespace city::wire::generation::backbone {
 [[nodiscard]] VisualModelInstance place_line_model(const ModelAssemblyPart& part,
     const Vec3d& position, const Vec3d& tangent, const Vec3d& toward, std::string key);
 
+// The socket a pole top holds the ground wire by.
+inline constexpr std::string_view kGroundWireSocket = "peak_tip";
+[[nodiscard]] bool edge_carries_ground_wire(const CoreView& view, const SavedBackboneEdge& edge);
+
 [[nodiscard]] std::optional<Vec3d> pole_model_socket(const CoreState& state, const Pole& pole, std::string_view name);
 
 // The poles an edit touched. Instances, rows and endpoint fixtures each belong
@@ -74,6 +78,15 @@ struct RowFixturePlacementPlan {
   double placement_height_m = 0.0;
   Transformd root{};
   Vec3d rigid_offset_world{};
+  // Signed by the side of the pole the arm is on; zero for a row without one.
+  double arm_reach_m = 0.0;
+  double seat_shift_m = 0.0;
+  bool carries_arm = false;
+  bool on_shaft = false;
+  // How far out of true the arm was bolted on, and the clamp on the arm.
+  double arm_turn_deg = 0.0;
+  double arm_tilt_deg = 0.0;
+  double clamp_turn_deg = 0.0;
 };
 
 struct FixturePlacementPlan {

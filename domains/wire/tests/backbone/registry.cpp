@@ -1340,10 +1340,10 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "scoped regenerate derives only its authoritative edge-bundle continuity component",
                          "Invariant", false,
                          C848_backbone_scoped_regenerate_uses_edge_bundle_continuity_component);
-  test_registry::AddTest(tests, "C849_backbone_load_rejects_ambiguous_edge_bundle_component",
-                         "load still rejects a genuinely ambiguous edge-bundle continuity component atomically",
+  test_registry::AddTest(tests, "C849_backbone_load_opens_a_branching_edge_bundle_component",
+                         "a save whose line runs on three ways at one pole opens with every span drawn",
                          "Boundary", true,
-                         C849_backbone_load_rejects_ambiguous_edge_bundle_component);
+                         C849_backbone_load_opens_a_branching_edge_bundle_component);
   test_registry::AddTest(tests, "C850_backbone_fixed_count_increase_scopes_independent_bundle_components",
                          "fixed-count increase scopes same-template placements by Bundle continuity component",
                          "Invariant", false,
@@ -1388,10 +1388,10 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "exact Bundle instance addition clones anchor branch/cross/sharp relations without re-pairing",
                          "Invariant", true,
                          C874_backbone_add_instance_clones_branch_cross_and_sharp);
-  test_registry::AddTest(tests, "C875_backbone_add_instance_rejects_invalid_identity_and_source_edge",
-                         "exact Bundle instance addition rejects duplicate placement and source-edge dependency atomically",
+  test_registry::AddTest(tests, "C875_backbone_add_instance_rejects_duplicate_identity_and_follows_source_edge",
+                         "exact Bundle instance addition rejects duplicate placement atomically and taps the line its anchor taps",
                          "Boundary", true,
-                         C875_backbone_add_instance_rejects_invalid_identity_and_source_edge);
+                         C875_backbone_add_instance_rejects_duplicate_identity_and_follows_source_edge);
   test_registry::AddTest(tests, "C876_backbone_add_instance_rejects_incomplete_anchor_relations",
                          "exact Bundle instance addition fails closed on incomplete anchor binding or lane continuity",
                          "Boundary", true,
@@ -1409,7 +1409,7 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "Invariant", true,
                          C879_backbone_reconcile_is_order_independent_across_saved_topologies);
   test_registry::AddTest(tests, "C880_backbone_reconcile_failures_are_outer_transaction_atomic",
-                         "late retire and source-edge add failures roll back every earlier concrete Bundle reconcile edit",
+                         "late retire failure rolls back every earlier concrete Bundle reconcile edit",
                          "Boundary", true,
                          C880_backbone_reconcile_failures_are_outer_transaction_atomic);
   test_registry::AddTest(tests, "C881_backbone_reconcile_rejects_invalid_scope_and_desired_specs",
@@ -1498,6 +1498,30 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C921_poles_draw_one_device_for_each_space",
                          "A pole carries at most one device for each space, as often as its share says",
                          "Invariant", false, C921_poles_draw_one_device_for_each_space);
+  test_registry::AddTest(tests, "C927_poles_wear_only_the_hardware_their_lines_need",
+                         "A pole gets an arm, a shaft bracket or a peak fitting only for a line that needs it",
+                         "Invariant", false, C927_poles_wear_only_the_hardware_their_lines_need);
+  test_registry::AddTest(tests, "C928_midair_branches_are_joined_to_their_line_not_to_each_other",
+                         "Branches leaving one midair point are joined to the line they tap and to nothing else",
+                         "Invariant", false, C928_midair_branches_are_joined_to_their_line_not_to_each_other);
+  test_registry::AddTest(tests, "C929_lines_come_and_go_along_a_route_however_it_is_drawn",
+                         "Lines above a kind's minimum come and go along a route, the same however it is drawn",
+                         "Invariant", false, C929_lines_come_and_go_along_a_route_however_it_is_drawn);
+  test_registry::AddTest(tests, "C930_a_line_joining_two_others_continues_only_one",
+                         "A line whose two ends meet two different lines is drawn, saved and opened again",
+                         "Invariant", false, C930_a_line_joining_two_others_continues_only_one);
+  test_registry::AddTest(tests, "C931_cables_round_a_corner_in_a_plain_arc_clear_of_the_pole",
+                         "Cables go round a corner without a hanging loop and never through the pole",
+                         "Invariant", false, C931_cables_round_a_corner_in_a_plain_arc_clear_of_the_pole);
+  test_registry::AddTest(tests, "C932_running_a_route_on_reads_no_more_as_the_world_grows",
+                         "running a drawn route on reads the same number of rows however many other routes stand",
+                         "Invariant", false, C932_running_a_route_on_reads_no_more_as_the_world_grows);
+  test_registry::AddTest(tests, "C933_lines_branching_in_midair_each_tap_a_line_of_their_own",
+                         "lines branching in midair each tap a line of their own, in the order they hang",
+                         "Invariant", false, C933_lines_branching_in_midair_each_tap_a_line_of_their_own);
+  test_registry::AddTest(tests, "C934_an_edit_copies_only_the_records_it_touches",
+                         "Picking a line and extending a route copy no more records in a larger world",
+                         "Invariant", false, C934_an_edit_copies_only_the_records_it_touches);
   test_registry::AddTest(tests, "C918_a_rehearsal_leaves_the_world_it_drew_in_alone",
                          "A rehearsal leaves the world and every derived cache as it found them",
                          "Invariant", false, C918_a_rehearsal_leaves_the_world_it_drew_in_alone);
@@ -1552,6 +1576,26 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "A variation route closed into a ring can be saved and loaded again",
                          "Invariant", false,
                          C917_a_variation_route_closed_into_a_ring_loads_again);
+  test_registry::AddTest(tests, "C922_a_route_from_midair_leaves_out_what_may_not_branch_there",
+                         "A route drawn from midair leaves out what may not branch there",
+                         "Invariant", false,
+                         C922_a_route_from_midair_leaves_out_what_may_not_branch_there);
+  test_registry::AddTest(tests, "C923_a_route_can_end_on_another_routes_line",
+                         "A route can end on another route's line",
+                         "Invariant", false,
+                         C923_a_route_can_end_on_another_routes_line);
+  test_registry::AddTest(tests, "C924_a_route_that_only_joins_goes_on_as_the_route_it_joined",
+                         "A route that only joins goes on as the route it joined",
+                         "Invariant", false,
+                         C924_a_route_that_only_joins_goes_on_as_the_route_it_joined);
+  test_registry::AddTest(tests, "C925_restyling_a_joined_route_counts_the_lines_it_shares",
+                         "Restyling a joined route counts the lines it shares",
+                         "Invariant", false,
+                         C925_restyling_a_joined_route_counts_the_lines_it_shares);
+  test_registry::AddTest(tests, "C926_restyling_a_midair_route_leaves_out_what_never_came",
+                         "Restyling a midair route leaves out what never came",
+                         "Invariant", false,
+                         C926_restyling_a_midair_route_leaves_out_what_never_came);
   test_registry::AddTest(tests, "C856_route_bundle_variation_is_seed_stable_and_seed_sensitive",
                          "route bundle variation is stable for one seed and differs for representative seeds",
                          "Invariant", false, C856_route_bundle_variation_is_seed_stable_and_seed_sensitive);
@@ -1570,9 +1614,9 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C862_non_hv_route_variation_covers_each_category_and_keeps_hv_fixed",
                          "non-HV route variation covers each category while HV remains fixed",
                          "Invariant", false, C862_non_hv_route_variation_covers_each_category_and_keeps_hv_fixed);
-  test_registry::AddTest(tests, "C863_non_hv_support_rows_are_shared_and_direct_attachment_stays_direct",
-                         "compatible supported bundles share rows and near-pole bundles stay direct",
-                         "Invariant", false, C863_non_hv_support_rows_are_shared_and_direct_attachment_stays_direct);
+  test_registry::AddTest(tests, "C863_non_hv_cables_sit_on_the_arm_they_share",
+                         "every non-HV cable stands on an arm, and every arm carries a cable",
+                         "Invariant", false, C863_non_hv_cables_sit_on_the_arm_they_share);
   test_registry::AddTest(tests, "C864_non_hv_span_visual_variation_preserves_attachment_contracts",
                          "non-HV main and connection curves preserve attachment authority while visual members keep one compact two-dimensional cross-section",
                          "Invariant", false, C864_non_hv_span_visual_variation_preserves_attachment_contracts);

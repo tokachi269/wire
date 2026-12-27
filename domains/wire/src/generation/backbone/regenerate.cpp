@@ -264,43 +264,6 @@ EditResult<LoadedRoute> continuity_route_from_saved_graph(
   return result;
 }
 
-EditResult<std::vector<LoadedRoute>> continuity_routes_from_saved_graph(
-    const SavedBackboneGraph& graph) {
-  EditResult<std::vector<LoadedRoute>> result{};
-  std::vector<ObjectId> remaining{};
-  remaining.reserve(graph.edge_bundles.size());
-  for (const SavedBackboneEdgeBundle& edge_bundle : graph.edge_bundles) {
-    remaining.push_back(edge_bundle.edge_bundle_id);
-  }
-  while (!remaining.empty()) {
-    const ObjectId seed = *std::min_element(remaining.begin(), remaining.end());
-    EditResult<LoadedRoute> route =
-        continuity_route_from_saved_graph(graph, seed);
-    if (!route.ok) {
-      result.error = route.error;
-      return result;
-    }
-    for (ObjectId edge_bundle_id : route.value.edge_bundle_ids) {
-      remaining.erase(
-          std::remove(remaining.begin(), remaining.end(), edge_bundle_id),
-          remaining.end());
-    }
-    result.value.push_back(std::move(route.value));
-  }
-  std::sort(result.value.begin(), result.value.end(),
-            [](const LoadedRoute& a, const LoadedRoute& b) {
-              const ObjectId a_id = a.edge_bundle_ids.empty()
-                                        ? kInvalidObjectId
-                                        : a.edge_bundle_ids.front();
-              const ObjectId b_id = b.edge_bundle_ids.empty()
-                                        ? kInvalidObjectId
-                                        : b.edge_bundle_ids.front();
-              return a_id < b_id;
-            });
-  result.ok = true;
-  return result;
-}
-
 bool port_is_retired_only(const CoreState& state, ObjectId port_id,
                           const std::vector<ObjectId>& retired_spans,
                           const std::vector<ObjectId>& edge_bundle_ids,
@@ -653,9 +616,9 @@ EditResult<bool> CoreState::regenerate_backbone_edge_bundles(BundleTemplateId bu
 
 EditResult<ObjectId> CoreState::AddBackboneBundleInstance(
     ObjectId anchor_bundle_id, std::uint64_t placement_key,
-    double height_m, double lateral_m, double spacing_m) {
+    double height_m, double lateral_m, double spacing_m, bool comes_and_goes) {
   if (history_.enabled && !history_.preview) {
-    return commit_edit([&](CoreState& trial) { return trial.AddBackboneBundleInstance(anchor_bundle_id, placement_key, height_m, lateral_m, spacing_m); });
+    return commit_edit([&](CoreState& trial) { return trial.AddBackboneBundleInstance(anchor_bundle_id, placement_key, height_m, lateral_m, spacing_m, comes_and_goes); });
   }
   EditResult<ObjectId> result{};
   auto reject = [&](std::string error) {
@@ -695,15 +658,9 @@ EditResult<ObjectId> CoreState::AddBackboneBundleInstance(
   std::vector<ObjectId> anchor_edge_bundle_ids{};
   std::unordered_set<ObjectId> anchor_edge_bundle_id_set{};
   std::unordered_set<ObjectId> anchor_edge_ids{};
+  std::unordered_set<ObjectId> left_out{};
   for (const SavedBackboneEdgeBundle& edge_bundle : graph.edge_bundles) {
     if (edge_bundle.bundle_id != anchor_bundle_id) continue;
-    if (edge_bundle.edge_bundle_id == kInvalidObjectId ||
-        edge_bundle.edge_id == kInvalidObjectId ||
-        !anchor_edge_bundle_id_set.insert(edge_bundle.edge_bundle_id).second ||
-        !anchor_edge_ids.insert(edge_bundle.edge_id).second) {
-      return reject(
-          "backbone invalid input: anchor Bundle edge membership is invalid");
-    }
     const SavedBackboneEdge* edge =
         saved_edge_by_id(graph, edge_bundle.edge_id);
     const SavedBackboneNode* node_a =
@@ -714,9 +671,18 @@ EditResult<ObjectId> CoreState::AddBackboneBundleInstance(
       return reject(
           "backbone invalid input: anchor Bundle physical membership is incomplete");
     }
-    if (node_a->has_source_edge || node_b->has_source_edge) {
+    if (comes_and_goes &&
+        !LineRunsAt(view().variation_settings(),
+                    ScaleVec(node_a->position + node_b->position, 0.5), placement_key)) {
+      left_out.insert(edge_bundle.edge_bundle_id);
+      continue;
+    }
+    if (edge_bundle.edge_bundle_id == kInvalidObjectId ||
+        edge_bundle.edge_id == kInvalidObjectId ||
+        !anchor_edge_bundle_id_set.insert(edge_bundle.edge_bundle_id).second ||
+        !anchor_edge_ids.insert(edge_bundle.edge_id).second) {
       return reject(
-          "backbone unsupported: added Bundle source-edge dependency requires exact source Bundle mapping");
+          "backbone invalid input: anchor Bundle edge membership is invalid");
     }
     anchor_edge_bundle_ids.push_back(edge_bundle.edge_bundle_id);
   }
@@ -774,6 +740,8 @@ EditResult<ObjectId> CoreState::AddBackboneBundleInstance(
       all_constraints{};
   for (const SavedBackboneRowContinuity& continuity :
        graph.row_continuities) {
+    if (left_out.contains(continuity.a.edge_bundle_id) ||
+        left_out.contains(continuity.b.edge_bundle_id)) continue;
     const bool a_anchor =
         anchor_edge_bundle_id_set.contains(continuity.a.edge_bundle_id);
     const bool b_anchor =
@@ -852,112 +820,123 @@ EditResult<ObjectId> CoreState::AddBackboneBundleInstance(
       return reject(
           "backbone invalid input: anchor Bundle continuity component is empty");
     }
+    // Where the line is not up, the anchor's run falls into pieces drawn one by one.
+    std::vector<std::vector<LoadedRouteEdge>> pieces(1);
     std::unordered_set<ObjectId> component_edge_ids{};
+    for (const LoadedRouteEdge& route_edge : loaded.value.edges) {
+      if (anchor_edge_ids.contains(route_edge.edge->edge_id)) {
+        pieces.back().push_back(route_edge);
+        component_edge_ids.insert(route_edge.edge->edge_id);
+      } else if (!pieces.back().empty()) {
+        pieces.emplace_back();
+      }
+    }
+    if (pieces.back().empty()) pieces.pop_back();
     for (ObjectId edge_bundle_id : loaded.value.edge_bundle_ids) {
-      if (!anchor_edge_bundle_id_set.contains(edge_bundle_id)) {
+      if (!anchor_edge_bundle_id_set.contains(edge_bundle_id) &&
+          !left_out.contains(edge_bundle_id)) {
         return reject(
             "backbone invalid input: anchor Bundle continuity component crosses identity");
       }
       remaining.erase(
           std::remove(remaining.begin(), remaining.end(), edge_bundle_id),
           remaining.end());
-      const SavedBackboneEdgeBundle* edge_bundle =
-          saved_edge_bundle_by_id(graph, edge_bundle_id);
-      if (edge_bundle == nullptr) {
+    }
+    for (const std::vector<LoadedRouteEdge>& piece : pieces) {
+
+      generation::backbone::graph made_graph{};
+      std::vector<ObjectId> route_node_ids{};
+      route_node_ids.push_back(piece.front().from_node_id);
+      for (const LoadedRouteEdge& route_edge : piece) {
+        if (route_node_ids.back() != route_edge.from_node_id) {
+          return reject(
+              "backbone invalid input: anchor Bundle component is not contiguous");
+        }
+        route_node_ids.push_back(route_edge.to_node_id);
+      }
+      for (std::size_t node_index = 0; node_index < route_node_ids.size();
+           ++node_index) {
+        const SavedBackboneNode* saved_node =
+            saved_node_by_id(graph, route_node_ids[node_index]);
+        if (saved_node == nullptr) {
+          return reject(
+              "backbone invalid input: anchor Bundle component node is missing");
+        }
+        generation::backbone::node node{};
+        node.id = node_index;
+        node.pos = saved_node->position;
+        node.support = saved_node->support_kind;
+        node.pole = saved_node->pole_id;
+        node.saved = saved_node->node_id;
+        node.has_source_edge = saved_node->has_source_edge;
+        node.source_edge_node_a = saved_node->source_edge_node_a;
+        node.source_edge_node_b = saved_node->source_edge_node_b;
+        node.source_edge_t = saved_node->source_edge_t;
+        node.is_new = false;
+        node.on_route = true;
+        node.bundle_modes = saved_node->bundle_modes;
+        made_graph.nodes.push_back(std::move(node));
+      }
+      for (std::size_t edge_index = 0;
+           edge_index < piece.size(); ++edge_index) {
+        const LoadedRouteEdge& route_edge = piece[edge_index];
+        generation::backbone::link link{};
+        link.id = edge_index;
+        link.a = edge_index;
+        link.b = edge_index + 1;
+        link.route = 0;
+        link.order = edge_index;
+        link.dir = route_edge.dir;
+        link.saved = route_edge.edge->edge_id;
+        link.is_new = true;
+        made_graph.links.push_back(std::move(link));
+      }
+
+      std::vector<generation::backbone::row_continuity_constraint>
+          component_constraints{};
+      for (const auto& constraint : all_constraints) {
+        if (component_edge_ids.contains(constraint.edge_a) &&
+            component_edge_ids.contains(constraint.edge_b)) {
+          component_constraints.push_back(constraint);
+        }
+      }
+
+      BackboneSpec spec{};
+      spec.pole_type_id = kInvalidPoleTypeId;
+      spec.constraints.lateral_offset_m =
+          piece.front().edge->lateral_offset_m;
+      BackboneBundleSpec bundle_spec{};
+      bundle_spec.bundle_template_id = anchor->bundle_template_id;
+      bundle_spec.placement_key = placement_key;
+      bundle_spec.layer = template_it->second.default_layer;
+      bundle_spec.placement_explicit = true;
+      bundle_spec.height_m = height_m;
+      bundle_spec.lateral_m = lateral_m;
+      bundle_spec.spacing_m = spacing_m;
+      bundle_spec.existing_bundle_id = new_bundle_id;
+      if (template_it->second.count_rule == BundleCountRuleKind::kRange) {
+        bundle_spec.count = anchor->conductor_count;
+      }
+      spec.bundles.push_back(bundle_spec);
+
+      generation::backbone::pipeline pipeline(trial, spec);
+      EditResult<GenerateBundleFromPathResult> replay = pipeline.build(
+          pipeline.build_input_from_saved_scope(
+              std::move(made_graph), {0}, false,
+              std::move(component_constraints)));
+      if (!replay.ok) return reject(replay.error);
+      if (replay.value.bundle_ids.size() != 1 ||
+          replay.value.bundle_ids.front() == kInvalidObjectId ||
+          (new_bundle_id != kInvalidObjectId &&
+           replay.value.bundle_ids.front() != new_bundle_id)) {
         return reject(
-            "backbone invalid input: anchor Bundle component edge is missing");
+            "backbone internal: added Bundle identity is inconsistent across components");
       }
-      component_edge_ids.insert(edge_bundle->edge_id);
+      new_bundle_id = replay.value.bundle_ids.front();
+      append_unique(change_set.created_ids, replay.change_set.created_ids);
+      append_unique(change_set.updated_ids, replay.change_set.updated_ids);
+      append_unique(change_set.deleted_ids, replay.change_set.deleted_ids);
     }
-
-    generation::backbone::graph made_graph{};
-    std::vector<ObjectId> route_node_ids{};
-    route_node_ids.push_back(loaded.value.edges.front().from_node_id);
-    for (const LoadedRouteEdge& route_edge : loaded.value.edges) {
-      if (route_node_ids.back() != route_edge.from_node_id) {
-        return reject(
-            "backbone invalid input: anchor Bundle component is not contiguous");
-      }
-      route_node_ids.push_back(route_edge.to_node_id);
-    }
-    for (std::size_t node_index = 0; node_index < route_node_ids.size();
-         ++node_index) {
-      const SavedBackboneNode* saved_node =
-          saved_node_by_id(graph, route_node_ids[node_index]);
-      if (saved_node == nullptr || saved_node->has_source_edge) {
-        return reject(
-            "backbone unsupported: added Bundle requires source-edge-free membership");
-      }
-      generation::backbone::node node{};
-      node.id = node_index;
-      node.pos = saved_node->position;
-      node.support = saved_node->support_kind;
-      node.pole = saved_node->pole_id;
-      node.saved = saved_node->node_id;
-      node.is_new = false;
-      node.on_route = true;
-      node.bundle_modes = saved_node->bundle_modes;
-      made_graph.nodes.push_back(std::move(node));
-    }
-    for (std::size_t edge_index = 0;
-         edge_index < loaded.value.edges.size(); ++edge_index) {
-      const LoadedRouteEdge& route_edge = loaded.value.edges[edge_index];
-      generation::backbone::link link{};
-      link.id = edge_index;
-      link.a = edge_index;
-      link.b = edge_index + 1;
-      link.route = 0;
-      link.order = edge_index;
-      link.dir = route_edge.dir;
-      link.saved = route_edge.edge->edge_id;
-      link.is_new = true;
-      made_graph.links.push_back(std::move(link));
-    }
-
-    std::vector<generation::backbone::row_continuity_constraint>
-        component_constraints{};
-    for (const auto& constraint : all_constraints) {
-      if (component_edge_ids.contains(constraint.edge_a) &&
-          component_edge_ids.contains(constraint.edge_b)) {
-        component_constraints.push_back(constraint);
-      }
-    }
-
-    BackboneSpec spec{};
-    spec.pole_type_id = kInvalidPoleTypeId;
-    spec.constraints.lateral_offset_m =
-        loaded.value.edges.front().edge->lateral_offset_m;
-    BackboneBundleSpec bundle_spec{};
-    bundle_spec.bundle_template_id = anchor->bundle_template_id;
-    bundle_spec.placement_key = placement_key;
-    bundle_spec.layer = template_it->second.default_layer;
-    bundle_spec.placement_explicit = true;
-    bundle_spec.height_m = height_m;
-    bundle_spec.lateral_m = lateral_m;
-    bundle_spec.spacing_m = spacing_m;
-    bundle_spec.existing_bundle_id = new_bundle_id;
-    if (template_it->second.count_rule == BundleCountRuleKind::kRange) {
-      bundle_spec.count = anchor->conductor_count;
-    }
-    spec.bundles.push_back(bundle_spec);
-
-    generation::backbone::pipeline pipeline(trial, spec);
-    EditResult<GenerateBundleFromPathResult> replay = pipeline.build(
-        pipeline.build_input_from_saved_scope(
-            std::move(made_graph), {0}, false, true,
-            std::move(component_constraints)));
-    if (!replay.ok) return reject(replay.error);
-    if (replay.value.bundle_ids.size() != 1 ||
-        replay.value.bundle_ids.front() == kInvalidObjectId ||
-        (new_bundle_id != kInvalidObjectId &&
-         replay.value.bundle_ids.front() != new_bundle_id)) {
-      return reject(
-          "backbone internal: added Bundle identity is inconsistent across components");
-    }
-    new_bundle_id = replay.value.bundle_ids.front();
-    append_unique(change_set.created_ids, replay.change_set.created_ids);
-    append_unique(change_set.updated_ids, replay.change_set.updated_ids);
-    append_unique(change_set.deleted_ids, replay.change_set.deleted_ids);
   }
 
   const Bundle* added = trial.view().bundles().find(new_bundle_id);
@@ -1236,7 +1215,7 @@ EditResult<bool> CoreState::ReconcileBackboneBundleInstances(
     if (current_by_key.contains(placement_key)) continue;
     EditResult<ObjectId> added = trial.AddBackboneBundleInstance(
         entry->anchor_bundle_id, placement_key, entry->desired.height_m,
-        entry->desired.lateral_m, entry->desired.spacing_m);
+        entry->desired.lateral_m, entry->desired.spacing_m, entry->desired.comes_and_goes);
     if (!added.ok) return reject(added.error);
     added_by_key.emplace(placement_key, added.value);
     changed = true;
@@ -1517,186 +1496,10 @@ EditResult<bool> CoreState::regenerate_backbone_span_override(ObjectId span_id, 
 }
 
 EditResult<bool> CoreState::rebuild_loaded_outputs() {
-  EditResult<bool> result{};
-  const SavedBackboneGraph saved = view().backbone();
-  const CoreState loaded_state = *this;
-  CoreState assembled = loaded_state;
-  assembled.runtime_.cache_state = {};
-  EditResult<std::vector<LoadedRoute>> saved_routes =
-      continuity_routes_from_saved_graph(saved);
-  if (!saved_routes.ok) {
-    result.error = saved_routes.error;
-    return result;
-  }
-
-  for (const LoadedRoute& saved_route : saved_routes.value) {
-    const std::vector<LoadedRouteEdge>& edges = saved_route.edges;
-    if (edges.empty()) {
-      continue;
-    }
-
-    generation::backbone::graph graph{};
-    for (std::size_t i = 0; i <= edges.size(); ++i) {
-      const ObjectId node_id = i == 0 ? edges.front().from_node_id : edges[i - 1].to_node_id;
-      if (i > 0 && i < edges.size() && edges[i].from_node_id != node_id) {
-        result.error = "authoritative invalid input: authoritative deserialization: saved route is not contiguous";
-        return result;
-      }
-      const SavedBackboneNode* saved_node = saved_node_by_id(saved, node_id);
-      if (saved_node == nullptr) {
-        result.error = "authoritative invalid input: authoritative deserialization: saved route node is missing";
-        return result;
-      }
-      generation::backbone::node node{};
-      node.id = static_cast<int>(i);
-      node.pos = saved_node->position;
-      node.support = saved_node->support_kind;
-      node.pole = saved_node->pole_id;
-      node.saved = saved_node->node_id;
-      node.has_source_edge = saved_node->has_source_edge;
-      node.source_edge_node_a = saved_node->source_edge_node_a;
-      node.source_edge_node_b = saved_node->source_edge_node_b;
-      node.source_edge_t = saved_node->source_edge_t;
-      node.is_new = false;
-      node.on_route = true;
-      node.bundle_modes = saved_node->bundle_modes;
-      graph.nodes.push_back(std::move(node));
-    }
-    for (std::size_t i = 0; i < edges.size(); ++i) {
-      generation::backbone::link link{};
-      link.id = static_cast<int>(i);
-      link.a = static_cast<int>(i);
-      link.b = static_cast<int>(i + 1);
-      link.route = 0;
-      link.order = i;
-      link.dir = edges[i].dir;
-      link.saved = edges[i].edge->edge_id;
-      link.is_new = true;
-      graph.links.push_back(std::move(link));
-    }
-
-    std::unordered_map<ObjectId, int> node_index{};
-    for (std::size_t i = 0; i < graph.nodes.size(); ++i) {
-      node_index.emplace(graph.nodes[i].saved, static_cast<int>(i));
-    }
-    auto append_context_node = [&](ObjectId node_id) -> int {
-      if (const auto found = node_index.find(node_id); found != node_index.end()) return found->second;
-      const SavedBackboneNode* saved_node = saved_node_by_id(saved, node_id);
-      if (saved_node == nullptr) return -1;
-      generation::backbone::node node{};
-      node.id = static_cast<int>(graph.nodes.size());
-      node.pos = saved_node->position;
-      node.support = saved_node->support_kind;
-      node.pole = saved_node->pole_id;
-      node.saved = saved_node->node_id;
-      node.has_source_edge = saved_node->has_source_edge;
-      node.source_edge_node_a = saved_node->source_edge_node_a;
-      node.source_edge_node_b = saved_node->source_edge_node_b;
-      node.source_edge_t = saved_node->source_edge_t;
-      node.is_new = false;
-      node.on_route = false;
-      node.bundle_modes = saved_node->bundle_modes;
-      graph.nodes.push_back(std::move(node));
-      node_index.emplace(node_id, static_cast<int>(graph.nodes.back().id));
-      return graph.nodes.back().id;
-    };
-    std::unordered_set<ObjectId> route_edge_ids{};
-    for (const LoadedRouteEdge& route_edge : edges) route_edge_ids.insert(route_edge.edge->edge_id);
-    const std::size_t context_route_offset = saved_routes.value.size() + saved.edges.size() + 1;
-    for (const SavedBackboneEdge& candidate : saved.edges) {
-      const bool live = std::ranges::any_of(
-          saved.edge_bundles,
-          [&](const SavedBackboneEdgeBundle& edge_bundle) {
-            return edge_bundle.edge_id == candidate.edge_id;
-          });
-      if (!live) continue;
-      if (route_edge_ids.contains(candidate.edge_id) ||
-          (!node_index.contains(candidate.node_a) && !node_index.contains(candidate.node_b))) continue;
-      const int a = append_context_node(candidate.node_a);
-      const int b = append_context_node(candidate.node_b);
-      if (a < 0 || b < 0) {
-        result.error = "authoritative invalid input: authoritative deserialization: saved context node is missing";
-        return result;
-      }
-      generation::backbone::link link{};
-      link.id = static_cast<int>(graph.links.size());
-      link.a = a;
-      link.b = b;
-      link.route = context_route_offset + static_cast<std::size_t>(link.id);
-      link.order = static_cast<std::size_t>(link.id);
-      link.dir = candidate.dir;
-      link.saved = candidate.edge_id;
-      link.is_new = false;
-      graph.links.push_back(std::move(link));
-    }
-
-    BackboneSpec spec{};
-    spec.pole_type_id = kInvalidPoleTypeId;
-    spec.constraints.lateral_offset_m = edges.front().edge->lateral_offset_m;
-    std::vector<std::size_t> active_bundle_indices{};
-    const SavedBackboneEdgeBundle* first_edge_bundle =
-        saved_edge_bundle_by_id(saved, edges.front().edge_bundle_id);
-    const Bundle* bundle = first_edge_bundle == nullptr
-                               ? nullptr
-                               : authoritative_.edit_state.bundles.find(
-                                     first_edge_bundle->bundle_id);
-    if (bundle == nullptr) {
-      result.error = "authoritative invalid input: authoritative deserialization: saved edge bundle is missing its bundle";
-      return result;
-    }
-    const auto template_it =
-        authoritative_.bundle_templates.find(bundle->bundle_template_id);
-    if (template_it == authoritative_.bundle_templates.end()) {
-      result.error = "authoritative invalid input: authoritative deserialization: saved bundle template is missing";
-      return result;
-    }
-    BackboneBundleSpec bundle_spec{};
-    bundle_spec.bundle_template_id = bundle->bundle_template_id;
-    bundle_spec.placement_key = bundle->placement_key;
-    bundle_spec.existing_bundle_id = bundle->id;
-    bundle_spec.layer = template_it->second.default_layer;
-    bundle_spec.placement_explicit = bundle->placement_explicit;
-    bundle_spec.height_m = bundle->height_m;
-    bundle_spec.lateral_m = bundle->lateral_m;
-    bundle_spec.spacing_m = bundle->spacing_override_m;
-    if (template_it->second.count_rule == BundleCountRuleKind::kRange) {
-      bundle_spec.count = bundle->conductor_count;
-    }
-    spec.bundles.push_back(bundle_spec);
-    active_bundle_indices.push_back(0);
-    CoreState route_trial = loaded_state;
-    route_trial.runtime_.cache_state = assembled.runtime_.cache_state;
-    generation::backbone::pipeline pipeline(route_trial, spec);
-    auto input = pipeline.build_input_from_saved_scope(std::move(graph), std::move(active_bundle_indices), false, false);
-    input.with_visual_curves = false;
-    const auto replay = pipeline.build(std::move(input));
-    if (!replay.ok) {
-      result.error =
-          "backbone load route " +
-          std::to_string(edges.front().edge == nullptr
-                             ? kInvalidObjectId
-                             : edges.front().edge->edge_id) +
-          ": " + replay.error;
-      return result;
-    }
-
-    for (const SavedBackboneSpanBinding& binding : saved.span_bindings) {
-      if (!contains_id(saved_route.edge_bundle_ids,
-                       binding.edge_bundle_id)) {
-        continue;
-      }
-      EditResult<bool> merged =
-          assembled.merge_cached_span_outputs_from(route_trial, binding.span_id);
-      if (!merged.ok) {
-        result.error = merged.error;
-        return result;
-      }
-    }
-    assembled.merge_cached_support_groups_from(route_trial);
-  }
-
-  runtime_.cache_state = std::move(assembled.runtime_.cache_state);
-  return redraw_from_caches();
+  runtime_.cache_state = {};
+  const BackboneSpec nothing_new{};
+  EditResult<bool> drawn = generation::backbone::pipeline(*this, nothing_new).draw_saved();
+  return drawn.ok ? redraw_from_caches() : drawn;
 }
 
 EditResult<bool> CoreState::redraw_from_caches() {

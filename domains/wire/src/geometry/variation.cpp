@@ -101,6 +101,20 @@ double DrawAt(const VariationSettings& settings, const Vec3d& place, std::uint64
   return unit_from_hash(hash_combine(hash_combine(settings.global_seed, standing_key(place)), work));
 }
 
+bool LineRunsAt(const VariationSettings& settings, const Vec3d& place, std::uint64_t line) {
+  if (!settings.enabled) return true;
+  const auto noise = [&](std::uint64_t seed) {
+    return world_noise_2d(seed, place.x, place.y, settings.world_cell_size_m);
+  };
+  // Lines crowd the same stretches: drawn apart, one kind fills in where another
+  // thins out and every span looks as full as the next.
+  return noise(settings.global_seed) + noise(hash_combine(settings.global_seed, line)) >= 0.0;
+}
+
+double ScaleFromDraw(double draw, double spread) {
+  return std::exp(spread * draw);
+}
+
 HierarchicalVariationSample EvaluateHierarchicalVariation(const VariationSettings& settings,
                                                           const VariationContext& context) {
   HierarchicalVariationSample sample{};
@@ -133,9 +147,19 @@ namespace {
 // An arm is bolted through the pole at the height the design calls for. What
 // hangs below it is strapped on by hand, at whatever height and standoff the
 // crew left, and that is where a street stops looking built to one drawing.
-bool hangs(ConnectionCategory category) {
-  return category == ConnectionCategory::kCommunication || category == ConnectionCategory::kOptical ||
-         category == ConnectionCategory::kDrop;
+enum class Crew { kNone, kLowVoltage, kCommunication };
+
+Crew crew_for(ConnectionCategory category) {
+  switch (category) {
+  case ConnectionCategory::kLowVoltage:
+    return Crew::kLowVoltage;
+  case ConnectionCategory::kCommunication:
+  case ConnectionCategory::kOptical:
+  case ConnectionCategory::kDrop:
+    return Crew::kCommunication;
+  default:
+    return Crew::kNone;
+  }
 }
 
 // What a route carries is shared, but what one crew did at one pole is not: the
@@ -154,35 +178,50 @@ VariationSettings own_work(const VariationSettings& settings) {
 BandDressing DressingForBand(const VariationSettings& settings, const Pole& pole,
                              const PoleTypeDefinition& pole_type, const PortPlacementBand& band) {
   BandDressing dressing{};
-  if (!settings.enabled || !hangs(band.category)) return dressing;
+  const Crew crew = crew_for(band.category);
+  if (!settings.enabled || crew == Crew::kNone) return dressing;
   const VariationSettings own = own_work(settings);
   const std::uint64_t key = standing_key(pole.world_transform.position);
   VariationContext context{};
   context.world_position = pole.world_transform.position;
   context.pole_key = key;
   context.flow_key = kFlowSalt;
-  context.local_key = hash_combine(key, kLocalSalt);
+  context.local_key = hash_combine(key, kLocalSalt + static_cast<std::uint64_t>(crew));
   const double height_draw = EvaluateHierarchicalVariation(own, context).final_value;
   // Everything strapped to the pole moved together when it was put up, so the
   // reach is the least any of it may travel: a shared belt stays one belt.
   double height_reach = std::numeric_limits<double>::max();
+  double low = std::numeric_limits<double>::max();
+  double high = std::numeric_limits<double>::lowest();
   for (const PortPlacementBand& held : pole_type.port_bands) {
-    if (!held.enabled || !hangs(held.category)) continue;
+    if (!held.enabled || crew_for(held.category) != crew) continue;
+    low = std::min(low, held.height_min_m);
+    high = std::max(high, held.height_max_m);
     height_reach = std::min(height_reach, std::max(0.0, (held.height_max_m - held.height_min_m) * 0.5));
   }
   if (height_reach == std::numeric_limits<double>::max()) return dressing;
-  dressing.height_offset_m = height_draw * height_reach;
+  // One crew had room to stack the lines apart, the next squeezed them in.
+  constexpr double kStackSpread = 0.35;
+  const double spread = ScaleFromDraw(
+      DrawAt(settings, pole.world_transform.position, hash_combine(kPoleSalt, static_cast<std::uint64_t>(crew))),
+      kStackSpread);
+  const double from_middle = std::clamp(band.height_center_m, low, high) - 0.5 * (low + high);
+  dressing.height_offset_m = height_draw * height_reach + from_middle * (spread - 1.0);
   return dressing;
 }
 
 double SeatedLateralM(const VariationSettings& settings, const Vec3d& position,
                       ConnectionCategory category, double lateral_m) {
-  constexpr double kClampedReachM = 0.18;
   constexpr double kArmLengthM = 0.28;
+  // Where there was room on the shaft the crew strapped the line there and put
+  // up no arm at all.
+  constexpr double kStrappedShare = 0.4;
   if (!settings.enabled || category == ConnectionCategory::kHighVoltage ||
-      std::abs(lateral_m) <= kClampedReachM) return lateral_m;
+      std::abs(lateral_m) <= kShaftReachM) return lateral_m;
   const std::uint64_t arm = category == ConnectionCategory::kLowVoltage ? 1 : 2;
-  const double out = kArmLengthM * (0.5 + 0.5 * DrawAt(settings, position, hash_combine(0x61726Dull, arm)));
+  const double draw = 0.5 + 0.5 * DrawAt(settings, position, hash_combine(0x61726Dull, arm));
+  if (draw < kStrappedShare) return std::copysign(kShaftReachM, lateral_m);
+  const double out = kArmLengthM * (draw - kStrappedShare) / (1.0 - kStrappedShare);
   return lateral_m + std::copysign(out, lateral_m);
 }
 

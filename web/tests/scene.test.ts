@@ -304,10 +304,9 @@ describe("backbone pick payload", () => {
 
 describe("scene part reuse", () => {
   it("rebuilds only the part the core redrew", () => {
-    const patternSpy = vi.spyOn(wirePatternAssetCache, "asset").mockReturnValue({
-      points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)),
-      minX: 0, maxX: 4, sourceLength: 4
-    });
+    const patternSpy = vi.spyOn(wirePatternAssetCache, "variants").mockReturnValue([{
+      points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)), length: 4
+    }]);
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
     scene.partMeshes = new Map();
@@ -335,7 +334,8 @@ describe("scene part reuse", () => {
         runId: 1,
         sampleCount: 2,
         resolvedHelixRadius: 0,
-        fittingCount: 0
+        fittingCount: 0,
+        tiedToMessenger: false
       },
       samples: new Float64Array([0, 0, 0, 10, 0, 0])
     }, {
@@ -357,7 +357,8 @@ describe("scene part reuse", () => {
         runId: 2,
         sampleCount: 2,
         resolvedHelixRadius: 0,
-        fittingCount: 0
+        fittingCount: 0,
+        tiedToMessenger: false
       },
       samples: new Float64Array([0, 1, 0, 10, 1, 0])
     }];
@@ -416,10 +417,9 @@ describe("scene part reuse", () => {
   });
 
   it("renders supplemental parts from core color without a support material override", () => {
-    const patternSpy = vi.spyOn(wirePatternAssetCache, "asset").mockReturnValue({
-      points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)),
-      minX: 0, maxX: 4, sourceLength: 4
-    });
+    const patternSpy = vi.spyOn(wirePatternAssetCache, "variants").mockReturnValue([{
+      points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)), length: 4
+    }]);
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
     scene.partMeshes = new Map();
@@ -447,7 +447,8 @@ describe("scene part reuse", () => {
         runId: 1,
         sampleCount: 2,
         resolvedHelixRadius: 0,
-        fittingCount: 0
+        fittingCount: 0,
+        tiedToMessenger: false
       },
       samples: new Float64Array([0, y, 0, 10, y, 0])
     });
@@ -530,12 +531,9 @@ function modelBootstrap(): ModelAssemblyBootstrapInput {
 
 describe("scene geometry from wasm", () => {
   it("creates three distinct model-aware HV meshes on first sync from a bridge snapshot", async () => {
-    const patternSpy = vi.spyOn(wirePatternAssetCache, "asset").mockReturnValue({
-      points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)),
-      minX: 0,
-      maxX: 4,
-      sourceLength: 4
-    });
+    const patternSpy = vi.spyOn(wirePatternAssetCache, "variants").mockReturnValue([{
+      points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)), length: 4
+    }]);
     const bridge = await WireBridge.create();
     const configured = bridge.configureModelAssemblies(modelBootstrap());
     expect(configured.ok, configured.error).toBe(true);
@@ -719,12 +717,9 @@ describe("scene model reuse", () => {
   });
 
   it("draws pole decoration drop wires and keeps the retired proxies out", () => {
-    const patternSpy = vi.spyOn(wirePatternAssetCache, "asset").mockReturnValue({
-      points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)),
-      minX: 0,
-      maxX: 4,
-      sourceLength: 4
-    });
+    const patternSpy = vi.spyOn(wirePatternAssetCache, "variants").mockReturnValue([{
+      points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)), length: 4
+    }]);
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
     scene.partMeshes = new Map();
@@ -752,7 +747,8 @@ describe("scene model reuse", () => {
         runId: 1,
         sampleCount: 2,
         resolvedHelixRadius: 0,
-        fittingCount: 0
+        fittingCount: 0,
+        tiedToMessenger: false
       },
       samples: new Float64Array([0, 0, 0, 1, 0, 0])
     }];

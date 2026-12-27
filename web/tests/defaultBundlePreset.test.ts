@@ -12,18 +12,18 @@ describe("default route bundle variation controls", () => {
     expect(rules[0]).toEqual(DEFAULT_BUNDLE_RULES[0]);
     // Communication follows density fully, optical nearly, low voltage barely.
     expect(rules.slice(1).map(({ minInstances, maxInstances }) =>
-      [minInstances, maxInstances])).toEqual([[2, 3], [1, 2], [1, 1]]);
+      [minInstances, maxInstances])).toEqual([[1, 2], [1, 3], [1, 1]]);
   });
 
   it("scales each height envelope around its authored center", () => {
     const rules = routeBundleRules({ density: 1, heightSpread: 0.5, lateralSpread: 1 });
-    const lowVoltage = rules.find((rule) => rule.bundleTemplateId === 102);
-    const communication = rules.find((rule) => rule.bundleTemplateId === 104);
-
-    expect(lowVoltage?.heightMin).toBeCloseTo(8.695, 12);
-    expect(lowVoltage?.heightMax).toBeCloseTo(9.045, 12);
-    expect(communication?.heightMin).toBeCloseTo(5.9, 12);
-    expect(communication?.heightMax).toBeCloseTo(6.3, 12);
+    for (const [index, authored] of DEFAULT_BUNDLE_RULES.entries()) {
+      if (index === 0) continue;
+      expect(rules[index].heightMax + rules[index].heightMin)
+        .toBeCloseTo(authored.heightMax + authored.heightMin, 12);
+      expect(rules[index].heightMax - rules[index].heightMin)
+        .toBeCloseTo((authored.heightMax - authored.heightMin) * 0.5, 12);
+    }
     expect(rules[0]).toEqual(DEFAULT_BUNDLE_RULES[0]);
   });
 
@@ -45,7 +45,7 @@ describe("default route bundle variation controls", () => {
 
     expect(rules).toHaveLength(1);
     expect(rules[0].bundleTemplateId).toBe(104);
-    expect(rules[0].maxInstances).toBe(2);
+    expect(rules[0].maxInstances).toBe(3);
   });
 
   it("uses a persisted descriptor as the relative baseline and keeps neutral Apply exact", () => {

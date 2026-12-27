@@ -28,9 +28,9 @@ struct ModelPlacementRule {
 };
 
 // Distance along the displayed line, or nothing when the span is too short to
-// carry the fitting at all.
+// carry the fitting at all or neither end is at a pole that could serve it.
 [[nodiscard]] std::optional<double> inline_placement(const BundleTemplate& bundle, double length_m,
-                                                     double draw);
+                                                     double draw, bool starts_at_pole, bool ends_at_pole);
 
 struct SpanAnchorFrame {
   Transformd transform{};

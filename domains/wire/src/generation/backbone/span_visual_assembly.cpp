@@ -5,6 +5,7 @@
 #include "city/wire/support/numeric_tolerances.hpp"
 #include "city/wire/coord_utils.hpp"
 #include "../../geometry/detail_curve_postprocess.hpp"
+#include "../../state/port_placement.hpp"
 #include "../../support/hash_mix.hpp"
 #include "out.hpp"
 
@@ -12,6 +13,7 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <unordered_map>
 
 namespace city::wire::generation::backbone {
@@ -29,8 +31,7 @@ std::optional<RouteSection> route_member_count(const CoreView& view, ObjectId bu
   RouteSection out{};
   out.key = bundle->placement_key;
   out.member_count = base;
-  // Suspended members have one-to-one branch connections. Keep that count.
-  if (!section.support_path_enabled && base > 1) {
+  if (base > 1) {
     const int spread = std::min(2, base - 1);
     const auto draw = support::splitmix64(out.key) % (2 * spread + 1);
     out.member_count = base - spread + static_cast<int>(draw);
@@ -42,7 +43,13 @@ std::optional<RouteSection> route_member_count(const CoreView& view, ObjectId bu
   context.flow_key = out.key;
   context.local_key = support::hash_combine(out.key, 0x47415547ull);
   const double draw = EvaluateHierarchicalVariation(settings, context).final_value;
-  out.gauge_scale = std::max(0.4, 1.0 + draw * settings.cable_gauge_variation_scale);
+  // A power conductor is sized to one load. A telecom line is anything from a
+  // drop wire to a trunk of many pairs.
+  constexpr double kPowerGaugeSpread = 1.0;
+  constexpr double kTelecomGaugeSpread = 3.5;
+  out.gauge_spread = !settings.enabled ? 0.0
+      : settings.cable_gauge_variation_scale *
+            (tpl.category == ConnectionCategory::kLowVoltage ? kPowerGaugeSpread : kTelecomGaugeSpread);
   // Members only ever move away from the section centre, so a looser bundle can
   // never close the clearance its spacing already guarantees.
   out.spread_scale = std::abs(draw) * settings.section_spread_variation_scale;
@@ -265,15 +272,19 @@ std::vector<VisualCurvePart> make_visual_members(
     const VisualCurvePart& center) {
   const auto it = counts.find(center.source_bundle_id);
   const RouteSection section = it == counts.end()
-      ? RouteSection{settings.visual_member_count, 1.0, 0.0, 0.0, 0}
+      ? RouteSection{settings.visual_member_count, 0.0, 0.0, 0.0, 0}
       : it->second;
   const int count = section.member_count;
   // Change gauge and pitch together, keeping the compact section's clearance.
   const double scale = std::clamp(std::sqrt(static_cast<double>(count) / settings.visual_member_count),
                                   0.75, 1.25);
-  const double cable_diameter = center.wire_radius_m * scale * section.gauge_scale * 2.0;
+  std::vector<double> radii(static_cast<std::size_t>(count));
+  for (std::size_t index = 0; index < radii.size(); ++index) {
+    const double draw = unit_fraction(support::hash_combine(section.key, 0x47415547ull + index)) * 2.0 - 1.0;
+    radii[index] = center.wire_radius_m * scale * ScaleFromDraw(draw, section.gauge_spread);
+  }
   const double spacing = count < 2 ? 0.0 :
-      std::max(cable_diameter + kLengthToleranceM,
+      std::max(*std::ranges::max_element(radii) * 2.0 + kLengthToleranceM,
                settings.visual_member_spacing_m * scale);
   std::vector<VisualCurvePart> members(
       static_cast<std::size_t>(count), center);
@@ -292,7 +303,7 @@ std::vector<VisualCurvePart> make_visual_members(
   std::vector<cross_section_offset> offsets = compact_cross_section(count, spacing);
   for (int member_index = 0; member_index < count; ++member_index) {
     VisualCurvePart& member = members[static_cast<std::size_t>(member_index)];
-    member.wire_radius_m = cable_diameter * 0.5;
+    member.wire_radius_m = radii[static_cast<std::size_t>(member_index)];
     member.section_count = static_cast<std::size_t>(count);
     member.section_key.instance_index = static_cast<std::size_t>(member_index);
     cross_section_offset& offset = offsets[static_cast<std::size_t>(member_index)];
@@ -417,6 +428,9 @@ VisualCurvePart make_helix_part(const VisualCurvePart& support, const SpanVisual
     const Vec3d axis = anchor.point - ScaleVec(up, radius - inset);
     helix.samples.push_back(axis);
   }
+  // Wound off onto the messenger, not left standing clear of it.
+  helix.samples.front() = sample_at_distance(support.samples, distances.front()).point;
+  helix.samples.back() = sample_at_distance(support.samples, distances.back()).point;
   helix.boundary_a = helix.samples.front();
   helix.boundary_b = helix.samples.back();
   helix.bounds = bounds_for(helix.samples);
@@ -493,6 +507,65 @@ std::optional<VisualCurvePart> make_support_path(
 
 } // namespace
 
+std::uint64_t cable_key(const CoreState& state, ObjectId bundle_id, std::size_t lane_index) {
+  const Bundle* bundle = state.view().bundles().find(bundle_id);
+  return support::hash_combine(bundle == nullptr ? 0 : bundle->placement_key, lane_index);
+}
+
+double template_connection_slack(const CoreState& state, BundleTemplateId template_id) {
+  const auto found = state.view().bundle_templates().find(template_id);
+  // High voltage has a messenger too, but its conductor is too stiff to hang.
+  if (found == state.view().bundle_templates().end() ||
+      found->second.category == ConnectionCategory::kHighVoltage ||
+      !found->second.span_visual_assembly.support_path_enabled) {
+    return 0.0;
+  }
+  return state.view().cable_templates().at(found->second.cable_template_id).connection_slack_m;
+}
+
+// Each side pulls along the other only as far as they face the same way, so a
+// square corner leaves a plain arc.
+static CrossingSlack draw_crossing_slack(const CoreState& state, const VisualCurvePart& crossing, std::uint64_t cable,
+                                         double least_m) {
+  const VariationSettings& settings = state.view().variation_settings();
+  const Vec3d middle = ScaleVec(crossing.boundary_a + crossing.boundary_b, 0.5);
+  const double length = Length(crossing.boundary_b - crossing.boundary_a);
+  CrossingSlack slack{};
+  if (length <= kLengthToleranceM) return slack;
+  const double facing = std::max(0.0, -Dot(crossing.tangent_a, crossing.tangent_b));
+  slack.drop_m = facing * (least_m + length * settings.connection_slack_variation_scale *
+                                               (0.5 + 0.5 * DrawAt(settings, middle, cable)));
+  // A cable is too stiff to turn tighter, so a short crossing has no room to hang.
+  constexpr double kTightestBendM = 0.5;
+  slack.drop_m = std::min(slack.drop_m, length * length / (2.0 * std::numbers::pi * std::numbers::pi * kTightestBendM));
+  slack.lean = DrawAt(settings, middle, support::hash_combine(cable, 1));
+  constexpr double kMostAside = 0.8;
+  const double aside = kMostAside * std::abs(DrawAt(settings, middle, support::hash_combine(cable, 2)));
+  slack.fall = ScaleVec(WorldUp(), -slack.drop_m) +
+               ScaleVec(state_internal::OutwardFromPoleAt(state, crossing.source_node_id, middle), slack.drop_m * aside);
+  slack.turn_rad = 4.0 * std::atan(std::numbers::pi * slack.drop_m / length);
+  return slack;
+}
+
+CrossingSlack crossing_slack(const CoreState& state, const VisualCurvePart& crossing) {
+  const double least_m = template_connection_slack(state, crossing.bundle_template_id);
+  if (least_m <= kLengthToleranceM) return {};
+  return draw_crossing_slack(state, crossing, cable_key(state, crossing.source_bundle_id, crossing.lane_index), least_m);
+}
+
+// The offset and its slope both vanish at the two joins, so the spans either
+// side keep their position and their direction.
+void hang_crossing(const CrossingSlack& slack, std::vector<Vec3d>* samples) {
+  if (slack.drop_m <= 0.0 || samples->size() < 3) return;
+  constexpr double kMostLean = 0.6;
+  const double last = static_cast<double>(samples->size() - 1);
+  for (std::size_t index = 1; index + 1 < samples->size(); ++index) {
+    const double t = static_cast<double>(index) / last;
+    const double shape = std::sin(std::numbers::pi * (t + kMostLean * slack.lean * t * (1.0 - t)));
+    (*samples)[index] = (*samples)[index] + ScaleVec(slack.fall, shape * shape);
+  }
+}
+
 // The ground wire and the grip that holds a conductor are support-grade wire,
 // not the conductor they run beside.
 void apply_support_wire_appearance(const CoreState& state, VisualCurvePart* part) {
@@ -502,6 +575,19 @@ void apply_support_wire_appearance(const CoreState& state, VisualCurvePart* part
   part->color_rgba = it->second.color_rgba;
   part->material_style = it->second.material_style;
   part->source_version = std::max(part->source_version, it->second.version);
+}
+
+// The lashing stops either side of the pole, so in between each cable hangs by itself.
+static void loosen_crossing_members(const CoreState& state, const VisualCurvePart& crossing,
+                             std::vector<VisualCurvePart>* members) {
+  if (members->size() < 2 ||
+      template_connection_slack(state, crossing.bundle_template_id) <= kLengthToleranceM) return;
+  const std::uint64_t key = cable_key(state, crossing.source_bundle_id, crossing.lane_index);
+  for (std::size_t index = 0; index < members->size(); ++index) {
+    VisualCurvePart& member = (*members)[index];
+    hang_crossing(draw_crossing_slack(state, crossing, support::hash_combine(~key, index), 0.0), &member.samples);
+    member.bounds = bounds_for(member.samples);
+  }
 }
 
 void append_connection_members(const RouteMemberCounts& counts, const SpanVisualAssemblyTemplate& settings,
@@ -550,6 +636,9 @@ void apply_span_visual_assemblies(const CoreState& state, const RouteMemberCount
     std::optional<VisualCurvePart> support_result = make_support_path(
         state, *span, template_it->second, settings, center, member_endpoints, cache);
     if (!support_result.has_value()) continue;
+    // A lone conductor is strung tight; only cables lashed together are uneven.
+    const bool lashed = visual_members.size() > 1;
+    for (VisualCurvePart& member : visual_members) member.tied_to_messenger = lashed;
     VisualCurvePart support = std::move(*support_result);
     std::optional<VisualCurvePart> helix_part{};
     if (settings.helix_enabled) {
@@ -593,6 +682,7 @@ void apply_span_visual_assemblies(const CoreState& state, const RouteMemberCount
     const SpanVisualAssemblyTemplate& settings = template_it->second.span_visual_assembly;
     std::vector<VisualCurvePart> visual_members = make_visual_members(
         counts, settings, part);
+    if (part.kind == VisualCurvePartKind::kNodePatch) loosen_crossing_members(state, part, &visual_members);
     part = std::move(visual_members.front());
     for (std::size_t member_index = 1; member_index < visual_members.size(); ++member_index) {
       connection_members.push_back(std::move(visual_members[member_index]));

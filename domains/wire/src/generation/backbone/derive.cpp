@@ -96,7 +96,7 @@ EditResult<bool> CoreState::refresh_model_instances_for_poles(
     return out;
   }
   EditResult<generation::backbone::FixturePlacementPlanByPort> fixture_plan =
-      generation::backbone::fixture_placement_plan_from_cache(*this);
+      generation::backbone::fixture_placement_plan_from_cache(*this, &scope);
   if (!fixture_plan.ok) {
     out.error = fixture_plan.error;
     return out;
@@ -229,8 +229,12 @@ EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
       hydrate_endpoint_from_decision(cached_span_id, &rule.end);
       reposition_rules.push_back(std::move(rule));
     }
+    // Both ends of every rule are resolved below, so the plan reaches the poles
+    // one span past the scope and no further.
+    const generation::backbone::ModelPoleScope plan_scope =
+        generation::backbone::model_pole_scope(*this, cached_span_ids);
     EditResult<generation::backbone::FixturePlacementPlanByPort> fixture_plan =
-        generation::backbone::fixture_placement_plan_from_rules(*this, reposition_rules);
+        generation::backbone::fixture_placement_plan_from_rules(*this, reposition_rules, &plan_scope);
     if (!fixture_plan.ok) {
       built.error = fixture_plan.error;
       return built;

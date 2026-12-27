@@ -28,7 +28,7 @@ matrix / aspectは外部仕様と観測点を表す。authority guardは、各�
 
 | Authority | Owner | Required担当箇所tokens | Unique production tokens | Forbidden担当箇所tokens |
 |---|---|---|---|---|
-| row_support_placement | `domains/wire/src/generation/backbone/pipeline.cpp` | `enable_branch_down_offset` `branch_endpoint_offset_m * static_cast<double>(support_level)` `endpoint->branch_down_offset_m` | `branch_endpoint_offset_m * static_cast<double>(support_level)` | `BundleKind::kHighVoltage` `row_height_offsets` `stable_row_slot_plan` `kRowHeightSeparationM` |
+| row_support_placement | `domains/wire/src/generation/backbone/pipeline.cpp` | `enable_branch_down_offset` `branch_endpoint_offset_m * static_cast<double>(support_level)` `e.branch_down_offset_m` | `branch_endpoint_offset_m * static_cast<double>(support_level)` | `BundleKind::kHighVoltage` `row_height_offsets` `stable_row_slot_plan` `kRowHeightSeparationM` |
 | layout_endpoint_lowering_projection | `domains/wire/include/city/wire/span_layout_types.hpp` | `ApplyEndpointLayoutRule` `dst.branch_down_offset_m = rule.branch_down_offset_m` | `dst.branch_down_offset_m = rule.branch_down_offset_m` |  |
 | sharp_representation_threshold | `domains/wire/src/generation/backbone/row_representation.cpp` | `kSharpCornerInteriorAngleMaxDeg` | `kSharpCornerInteriorAngleMaxDeg` |  |
 | sharp_jumper_derivation | `domains/wire/src/generation/backbone/curve_parts.cpp` | `endpoint.jumper_peer_port_id` `VisualCurvePartKind::kJumper` |  | `Length(peer->point - endpoint.point)` |
@@ -571,7 +571,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C846 | SourceGuard | Boundary | save_graphのPortBinding保存はplacement_band_idをlogical span laneではなく、選択したPortと同じphysical trow laneから読む | `source_guard` | behavior fixtureが未到達のmirror形状でspan.lane参照が再導入される回帰を防ぐ |
 | C847 | Behavior | Invariant | 同一physical edge上のHV/LVが別peer edgeへ接続する独立edge-bundle continuity componentはauthoritative検証、save/load、derived rebuildを維持する | `anchor` | edge-bundle識別情報をload前にphysical edgeへcollapseし、合法な保存状態をambiguousとして読めなくする回帰を防ぐ |
 | C848 | Behavior | Invariant | scoped regenerateは対象edge-bundle componentを先に選び、無関係componentをauthority・出力の判断入力にしない | `legacy_unclassified` | 同じphysical edge上の別bundle continuityがHV/LV個別regenerateを失敗または変質させる回帰を防ぐ |
-| C849 | Behavior | Boundary | 同一edge-bundle component内で3方向へ分岐するsaved continuityはload時に明示失敗し、既存正本を変更しない | `legacy_unclassified` | component識別情報修正をambiguityのsilent skipやfallbackへ変える回帰を防ぐ |
+| C849 | Behavior | Boundary | 同一edge-bundle component内で3方向へ分岐するsaved continuityも開け、全spanを描き、保存内容を変えない | `legacy_unclassified` | 新しい線を引くときの拒否条件が読み込みにかかり、保存した世界が開けなくなる回帰を防ぐ |
 | C850 | Behavior | Invariant | 同じfixed BundleTemplateを使う独立Bundle placementは、各Bundle識別情報とedge-bundle continuity componentをscopeに3→4更新し、単独実行・配置順反転と同じ意味結果を得る | `legacy_unclassified` | テンプレート全体を一括regenerateして独立componentを混同する、または無関係componentを判断入力にする回帰を防ぐ |
 | C851 | Behavior | Invariant | 同じfixed BundleTemplateを使う独立Bundle placementの4→3更新は、各componentのlane 3だけをretireし、残存PortBinding・SpanBinding・continuityをcomponent内に保つ | `legacy_unclassified` | component横断でSpan/Portを削除する、または残存relationを別Bundleへ結ぶ回帰を防ぐ |
 | C866 | Behavior | Invariant | range Bundleの個別count更新はexact Bundle識別情報とlane prefix識別情報を保ち、無関係Bundleを判断入力・変更対象にせず、save/load後もbindingを再構築できる | `presence` `anchor` `differential` | テンプレート共有Bundleを巻き込む、存続laneを置換する、退役lane relationを残す回帰を防ぐ |
@@ -583,12 +583,12 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C872 | Behavior | Boundary | exact Bundle scopeの必須SpanBindingが不足する退役要求はfail-closedでauthorityを変更しない | `presence` `differential` | incomplete binding scopeをsilent skipしてBundleだけ削除する回帰を防ぐ |
 | C873 | Behavior | Invariant | exact anchor Bundleから別placement識別情報を追加し、全physical edge membershipとlane continuityを同型に保つ一方、Bundle/Port/Span識別情報を共有せずpeerを変更しない。save/load後も維持し、追加Bundleの退役でanchor topologyへ戻る | `anchor` `presence` `differential` | テンプレート一致だけの再利用、Port/Span共有、部分component生成、stale binding/cacheを防ぐ |
 | C874 | Behavior | Invariant | branch/cross/sharpのexact anchor relationをcategoryや通常pair候補から再判断せず新Bundleへ同型複製し、Jumper/NodePatchは既存derived経路から生成する | `anchor` `oracle` `presence` | branch除外、cross component混同、sharp continuityの再判定、parallel derived実装を防ぐ |
-| C875 | Behavior | FailureAtomicity | placement_key重複とexact source Bundle mappingを持たないsource-edge dependent anchorは状態変更前に拒否してauthorityを変更しない | `differential` `presence` | 識別情報衝突とsource dependency推測、部分状態変更を防ぐ |
+| C875 | Behavior | FailureAtomicity | placement_key重複は状態変更前に拒否してauthorityを変更しない。空中分岐の線の隣にも追加でき、追加した線は同じ相手につながり、保存して開き直しても同じ | `differential` `presence` | 識別情報衝突と部分状態変更、空中分岐への追加が拒否される回帰を防ぐ |
 | C876 | Behavior | Boundary | anchorの必須SpanBindingまたはmulti-lane row continuityが部分欠落したBundle instance追加はfail-closedでauthorityを変更しない | `differential` `presence` | incomplete scopeやlane relationをsilent skipし、欠落したmembershipを複製成功扱いする回帰を防ぐ |
 | C877 | Behavior | Invariant | exact currentとdesired concrete Bundle集合が同一ならsemantic状態を変えず、同keyのplacementとkRange count変更ではBundle ObjectIdと存続lane識別情報を維持する | `anchor` `differential` `presence` | no-opでID/counterを進める、survivorをretire/addへ置換する、count変更で存続laneを置換する回帰を防ぐ |
 | C878 | Behavior | Invariant | current/desiredのkey差分をouter trial内でadd/retireし、A+B、Aへの縮小、A+BからA+Cへの置換、2 -> 4 -> 2を通じて存続Bundle識別情報とexact membershipを維持する | `anchor` `presence` | partial commit、scope外retire、survivor識別情報置換、stale relationを防ぐ |
 | C879 | Behavior | Invariant | 3点以上およびbranch/cross/sharpのsaved relationを既存Add/Retireだけでreconcileし、desired/current入力順を反転しても同じkey別semantic topologyを得てsave/load後も維持する | `metamorphic` `anchor` `differential` `oracle` `presence` | 入力vector順を新しいBundle ordering authorityにする、branch membershipやpairingを再判断する回帰を防ぐ |
-| C880 | Behavior | FailureAtomicity | survive placement/countとaddの後にlate retireがuser authorityで失敗する場合、およびsource-edge addがunsupportedとなる場合もouterトランザクション全体を元authorityへ戻す | `differential` `presence` | nested generic操作の途中commitを本状態へ漏らす回帰を防ぐ |
+| C880 | Behavior | FailureAtomicity | survive placement/countとaddの後にlate retireがuser authorityで失敗しても、outerトランザクション全体を元authorityへ戻す | `differential` `presence` | nested generic操作の途中commitを本状態へ漏らす回帰を防ぐ |
 | C881 | Behavior | Boundary | duplicate/nonzero key、template/layer/count/spacing、current-scope外anchor、anchor lane topology不一致を状態変更前またはouter trial内で拒否し、scope外の同値keyは別correlationとして扱う | `differential` `presence` | category/template/geometryによるscopeやanchor推測、placement keyのglobal識別情報化、silent normalization、暗黙テンプレートmigrationを防ぐ |
 | C882 | Behavior | Invariant | Generate/Applyトランザクションはその場のresolved resultとcommitするplacement識別情報を厳密対応させる一方、loadはstructurally validなdescriptorとsaved exact concrete scopeを復元しcurrent resolverを再実行しない | `anchor` `differential` `presence` | session-only recipe、トランザクション時の非resolver識別情報、resolver変更によるload不能、load時reroll、scope識別情報欠落を防ぐ |
 | C883 | Behavior | Differential | explicit Applyは同じplacement keyのBundle識別情報を維持してdensity/height/lateralを更新し、失敗時はdescriptorとconcrete authorityを同時に元へ戻す | `anchor` `differential` `presence` | Apply途中のpartial commit、survivor置換、descriptorとconcrete topologyのずれを防ぐ |
@@ -603,13 +603,13 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C854 | SourceGuard | Boundary | productionのrow height経路にrow-height offset、stable slot、bundle update時の保存offsetを残さず、row ordering角度はatan2直後にdegreeへ正規化する | `source_guard` | 別経路のno-op故障を他経路が補償する構造とradian/degree混在が再導入される回帰を防ぐ |
 | C855 | Behavior | Invariant | 非Autoのmain spanも単一のsag_factorをspan全体へ1回適用し、`chord length * ratio`の物理sag量と独立式`4u(1-u)`のparabolic profileを使う | `oracle` `presence` | continuity policyによるprofile分岐、sag ratio二重加算、長さ・pass・剛性による隠れ倍率を防ぐ |
 | C856 | Behavior | Invariant | 同じroute seedとruleはBundle数・placement_key・height・lateralを完全同一に解決し、代表的な別seedは異なる結果になる | `legacy_unclassified` | redrawでrerollする、またはseedを無視して常に同じ配置になる回帰を防ぐ |
-| C857 | Behavior | Invariant | route bundle variationは全Bundleを指定sideとruleの高さenvelope内に保ち、横位置にもvariationを持つ。各Bundleはseat latticeの1セルを占め、互いに近接しない。席が尽きたときだけ横方向へ外側に伸びる | `legacy_unclassified` | 高さだけの縦積み、左右反転、同一位置への重複配置を防ぐ |
+| C857 | Behavior | Invariant | route bundle variationは全Bundleを指定sideとruleの高さenvelope内に保ち、互いに近接させない | `legacy_unclassified` | 高さだけの縦積み、左右反転、同一位置への重複配置を防ぐ |
 | C858 | Behavior | Boundary | Communication/Opticalだけのruleは指定テンプレートだけを通常Bundle・Port・Span・saved bindingとして生成する | `legacy_unclassified` | category推測でHV/LVを追加する、またはvisual-only線へ戻る回帰を防ぐ |
 | C860 | Behavior | Invariant | acute cornerを通るrandomized multi-bundle routeはbackbone不変条件を満たし、save/load後もconcrete placementを維持する | `anchor` | load時rerollとlane/continuity twist再発を防ぐ |
 | C861 | Behavior | Invariant | incremental extensionは同じresolved placementとsource Bundleを使い、既存spanとconnection出力を保つ | `anchor` | extension時rerollと既存visual update scope欠落を防ぐ |
 | C862 | Behavior | Invariant | 固定seed群でLV・Communication・OpticalのBundle構成または配置が実際に変わり、Communicationは1 conductor Bundleを複数生成する一方、HV 3相配置は不変 | `legacy_unclassified` | 見た目の束をtopology laneで増やす、またはHVまでrandom化する回帰を防ぐ |
-| C863 | Behavior | Invariant | 近いCommunication/Opticalは1本のsupport rowを共有しper-Bundle row fixtureを残さず、visual member数を増やしてもSpan・Port・endpoint fixture・support数は増えない。鋭角でも支持腕は別キー、同じ位置の環状バンドは1個に保つ | `legacy_unclassified` | Bundleごとの横棒・belt乱造、visual memberによるattachment増殖、direct fixtureの浮遊を防ぐ |
-| C864 | Behavior | Invariant | 非HV logical centerlineは通常のsag curveを維持する。3-member visual bundleは線径由来のcompactな三角断面を全長とendpointで保ち、NodePatchを含む接続曲線にも同じ固定断面を引き継ぐ。非HV sagだけが明示spread内で変化する | `legacy_unclassified` | random wander/phase/twistの復活、endpointで一点へ収束する扇形、接続部だけcenter 1本へ戻る回帰、横一列、member衝突・離脱、HV形状変化を防ぐ |
+| C863 | Behavior | Invariant | 高圧以外の線は必ず1本の腕金の上面に載り、何も載らない腕金・先端より外の線・重なる金具がない。高さの近い線は1本を共有し、同じ場所を指定された線は横へ並べる。再読込でも同じで、visual member数を増やしてもSpan・Port・金具数は増えず、鋭角でも環状バンドは高さごとに1個 | `differential` | 線が腕金の中心を貫く、線のない腕金が重なる、共有時に金具が重なる、復元で線が腕金から離れる回帰を防ぐ |
+| C864 | Behavior | Invariant | 非HV logical centerlineは通常のsag curveを維持する。3-member visual bundleは線径由来のcompactな三角断面を、線が終わる端の1mを除く全長と、線が続くendpointで保ち、NodePatchを含む接続曲線にも同じ固定断面を引き継ぐ。非HV sagだけが明示spread内で変化する | `legacy_unclassified` | random wander/phase/twistの復活、線が続くendpointで一点へ収束する扇形、接続部だけcenter 1本へ戻る回帰、横一列、member衝突・離脱、HV形状変化を防ぐ |
 | C865 | Behavior | Invariant | 保存済みplacementからのmember断面はderived rebuildとsave/loadで同一で、Opticalも同じlogical-span packingから3 member・support・helixを生成し、member外周を共有helix containment内へ保つ | `legacy_unclassified` | rebuild/load時reroll、Communication/Opticalの断面処理分裂、helix外へのmember離脱を防ぐ |
 | C895 | Behavior | Differential | Webで公開するDensity 5xとHeight/Lateral spreadの全域はresolverが通常specへ解決でき、既存variationへatomic Applyすると本数および各spread由来のconcrete placementが変化する | `differential` `presence` `anchor` | 選択可能なcontrolがunsupportedになり、またはdescriptorだけ変わってconcrete placementへ反映されない回帰を防ぐ |
 | C896 | Behavior | Invariant | Coreはsag済みVisualCurvePartとhelix axis/resolved radiusだけを決定し、asset catalogを知らずにrebuild/save-loadで同じcurve意味論を維持する | `oracle` `differential` `presence` | asset presentation decisionのCore逆流、helix幾何semanticの欠落、GLB導入によるlogical topology変化を防ぐ |
@@ -627,7 +627,15 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C908 | Behavior | Invariant | 1回の設置が読む行バインディング数が、経路の長さに関係なく同じであること | `oracle` `presence` | 設置のたびに重くなる回帰（派生範囲が世界全体へ広がる変更）を検出する |
 | C919 | Behavior | Invariant | 1回の編集が丸ごと読む保存済みレコードの件数が、経路の長さに関係なく同じであること | `oracle` `presence` | 編集のたびに世界ぜんぶを走査する経路が戻る回帰を検出する |
 | C920 | Behavior | Invariant | 空中分岐の引き出し位置は線ごとにずれても必ず描かれた線の上にあり、編集で描き直しても同じ位置に残る | `presence` `oracle` `differential` `derived_equality` | 引き出しが線から浮く回帰と、部分再計算でずれが二重に掛かる回帰を検出する |
-| C921 | Behavior | Invariant | 電柱には占有場所ごとに機材が高々1つ、機材の割合どおりに付き、すべての組み合わせが現れる。繋ぐ線が来ていない機材は付かず、引下げ支持はその列に繋ぐ機材がある柱だけに付く | `presence` `oracle` `derived_equality` | 同じ場所に機材が重なる回帰、どの柱も同じ機材になる回帰、線のない引下げ支持が残る回帰を検出する |
+| C921 | Behavior | Invariant | 電柱には占有場所ごとに機材が高々1つ、機材の割合どおりに付き、すべての組み合わせが現れる。繋ぐ線が1種類でも来ていない機材は付かず、引下げ支持はその列に繋ぐ機材がある柱だけに付く | `presence` `oracle` `derived_equality` | 同じ場所に機材が重なる回帰、どの柱も同じ機材になる回帰、線のない引下げ支持が残る回帰を検出する |
+| C927 | Behavior | Invariant | 柱に近い線が1本なら柱へ直付けし、離れた線には腕金が付く。柱頂の金具は架空地線が来る柱にだけ付く | `anchor` `presence` `oracle` | 線のない金具や要らない腕金が付く回帰を検出する |
+| C928 | Behavior | Invariant | 空中の同じ点から出る分岐は、それぞれ継手で本線につながり、分岐どうしはつながない | `presence` `oracle` | 空中の十字に行き先のない切れ端が浮く回帰を検出する |
+| C929 | Behavior | Invariant | 種類ごとの最小本数はルートの端から端まで続き、それを超える線は途中の柱で終わったり始まったりする。一度に引いても1径間ずつ延ばしても各径間に来る線は同じで、終わる線は支持線の留め具に収まり、保存しても密度を変えても状態はvalidのまま、残した描画は全再構築と一致する | `oracle` `presence` `derived_equality` | どの径間も同じ本数に戻る回帰と、引き方で線の区間が変わる回帰、終わる線の切り口が留め具の横に浮く回帰を検出する |
+| C930 | Behavior | Invariant | 両端が別々の線に届く線は片方だけを引き継いで引け、保存して開き直せる。すでにつながった柱の間へ同じ線を引くと、つなぎ先を直す案内として拒否する | `oracle` | 1本が2本の続きになると見なして引けない・開けない状態へ戻る回帰を防ぐ |
+| C931 | Behavior | Invariant | 柱を渡る線は、直進では余長を残して垂れ、直角以上に曲がる所では垂れずに円弧で回り、どの角度でも柱を通り抜けない | `presence` `oracle` | 角で線が波打つ、内側へ切れ込んで柱を貫く回帰を防ぐ |
+| C932 | Behavior | Invariant | 引いた線を延長する編集が読む行バインディング数が、ほかの経路の数に関係なく同じであること | `oracle` `presence` | 延長のたびに世界中の腕金を並べ直す回帰を防ぐ |
+| C933 | Behavior | Invariant | 空中から分岐する線は、同じ種類の線へ下から順に1本ずつつながる。元より多い線はそこから引かない | `oracle` `presence` | 分岐の線が1点に集まる、上の線へ偏る、互いに交差する回帰を防ぐ |
+| C934 | Behavior | Invariant | 線を狙って選ぶ操作とルートの延長は、世界が大きくなっても複製する記録の数が増えない | `oracle` | 書き込み用の参照で全記録を読み、触れていないページまで複製する再発を防ぐ |
 | C909 | Behavior | Invariant | 触れた範囲だけ描き直しても、保持しているvisual curve partが全Spanを描き直した結果と一致する。分岐・移動・傾き・Span削除のいずれの後でも一致し、離れた電柱のpartは描き直されない | `derived_equality` `differential` `presence` | 範囲外に古いpartが残る、または範囲の取り違えでpartが消える回帰を検出する |
 | C910 | Behavior | Invariant | 却下された編集が派生キャッシュと索引を一切変えない。layout・curve・bounds・visual・render・visual part・モデルインスタンス・support groupが元のままで、索引3つを作り直した結果が編集で積み上げたものと一致する | `oracle` `presence` `derived_equality` | 試行コピーをやめた分の巻き戻し漏れと、索引の作り直し漏れを検出する |
 | C911 | Behavior | Invariant | 可変本数の経路を含め、設置・傾き・Layoutの間をUndoとRedoで1件ずつ移動する。履歴は直近100件を保持し、記録開始・復元時に共有ページを複製しない。30本と300本で10回の追加時の保持量を比較する。undoが、取っておいた時点のauthoritativeと派生出力の両方へ正確に戻る。取っていない分まで戻ろうとすると拒否され状態は変わらない。状態の複製は履歴を持たない。試行状態を丸ごと受け取る経路でも履歴は残る | `oracle` `presence` `derived_equality` | テキスト化をやめた履歴が、戻り先を取り違える回帰を検出する |
@@ -637,6 +645,11 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C915 | Behavior | Invariant | ルートを延長したとき、描き直すのは触った所と、起点の柱に取り合う線だけ。後ろの区間は描き直さない | `oracle` `presence` | 延長のたびにルート全体を描き直して、クリックするほど重くなる回帰を検出する |
 | C916 | Behavior | Invariant | 自分の柱へ戻って輪になった線も、保存した世界をそのまま読み込める | `oracle` | 輪になった線で保存した世界が開けなくなる回帰を検出する |
 | C917 | Behavior | Invariant | バリエーションのルートを輪に閉じても、保存した世界をそのまま読み込める | `oracle` | 輪になったルートの読み込みで線の向きが合わなくなる回帰を検出する |
+| C922 | Behavior | Invariant | 線の途中を起点にルートを引ける。空中分岐が許されない線だけが外れ、残りはすべてルートの持ち物になる。状態はvalidのまま、引いたスパンはすべて描かれる | `oracle` `presence` `differential` | 外れた線の分だけ本数が合わず内部エラーになる回帰を検出する |
+| C923 | Behavior | Invariant | ルートを延長して別のルートの線の途中で終えられる。相手の線が運ぶものは変わらず、状態はvalidのまま、引いたスパンはすべて描かれる | `oracle` `presence` `differential` | 相手の線に同じ種類があるのに、持っていないと拒否される回帰を検出する |
+| C924 | Behavior | Invariant | すべての線が既にある線へ合流したルートは、合流先のルートの続きになる。延長で続くのは起点まで来ている線だけ。状態はvalidのまま、引いたスパンはすべて描かれる | `presence` `oracle` `differential` | 自分の線がないルートが拒否される回帰と、届いていない線が延長で突然始まる回帰を検出する |
+| C925 | Behavior | Invariant | 合流したルートの本数やseedを後から変えられる。先に立っていた線も本数に数え、合流先のルートは変わらない。合流先を変えるとき、後から来た線は数えない | `presence` `oracle` `differential` | 合流した線の分だけ本数が増える回帰と、変更が拒否される回帰を検出する |
+| C926 | Behavior | Invariant | 空中から引いたルートの本数やseedを後から変えられる。その場所に来なかった種類は外れたまま | `presence` `oracle` `differential` | 来なかった線を理由に変更が拒否される回帰を検出する |
 | C918 | Behavior | Invariant | 下描きは線を引いたあと、世界も派生キャッシュも元のまま残し、索引を世界ぶん読み直さない | `presence` `oracle` `differential` | 下描きが世界を汚す回帰と、戻すたびに世界ぶん読み直す回帰を検出する |
 | C836 | Behavior | Invariant | 操作×状態表の各確定セルを実際の正本状態から分類し、各Observation tokenへその操作結果の独立した証拠を結び付けて実行する | `oracle` `presence` `anchor` | テストケース内の別cellやObserve自体の検証条件で未検証cellをcoverage済みにする、または接続状態だけ正しく派生frameが分裂する回帰を防ぐ |
 

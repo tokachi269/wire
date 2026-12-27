@@ -1274,18 +1274,18 @@ EditResult<bool> CoreState::refresh_backbone_rows_for_incident_edges(
 
   std::unordered_set<ObjectId> changed_edges{};
   std::unordered_set<ObjectId> affected_nodes{};
-  for (const SavedBackboneEdge& edge : authoritative_.backbone.edges) {
-    if (edge.node_a != moved_node->node_id && edge.node_b != moved_node->node_id) {
-      continue;
+  // Everything here is read before it is edited; a writable reference would
+  // copy the page it reads.
+  const BackboneIndex& graph = view().backbone_index();
+  if (const auto edges = graph.node_edges.find(moved_node->node_id); edges != graph.node_edges.end()) {
+    for (ObjectId edge_id : edges->second) {
+      const SavedBackboneEdge* edge = view().backbone_edge(edge_id);
+      const auto live = graph.edge_bundles.find(edge_id);
+      if (edge == nullptr || live == graph.edge_bundles.end() || live->second.empty()) continue;
+      changed_edges.insert(edge_id);
+      affected_nodes.insert(edge->node_a);
+      affected_nodes.insert(edge->node_b);
     }
-    const auto live = runtime_.backbone_index.edge_bundles.find(edge.edge_id);
-    if (live == runtime_.backbone_index.edge_bundles.end() ||
-        live->second.empty()) {
-      continue;
-    }
-    changed_edges.insert(edge.edge_id);
-    affected_nodes.insert(edge.node_a);
-    affected_nodes.insert(edge.node_b);
   }
   if (changed_edges.empty()) {
     return out;
@@ -1298,13 +1298,16 @@ EditResult<bool> CoreState::refresh_backbone_rows_for_incident_edges(
     ObjectId bundle_id = kInvalidObjectId;
   };
   std::vector<PlannedEndpoint> planned{};
-  for (std::size_t index = 0;
-       index < authoritative_.backbone.port_bindings.size(); ++index) {
+  std::vector<std::size_t> binding_indices{};
+  for (ObjectId node_id : affected_nodes) {
+    const auto held = graph.port_bindings_by_node.find(node_id);
+    if (held == graph.port_bindings_by_node.end()) continue;
+    binding_indices.insert(binding_indices.end(), held->second.begin(), held->second.end());
+  }
+  std::ranges::sort(binding_indices);
+  for (const std::size_t index : binding_indices) {
     const SavedBackbonePortBinding& binding =
-        authoritative_.backbone.port_bindings[index];
-    if (affected_nodes.find(binding.row_key.node_id) == affected_nodes.end()) {
-      continue;
-    }
+        std::as_const(authoritative_.backbone.port_bindings)[index];
     const SavedBackboneEdgeBundle* edge_bundle =
         view().backbone_edge_bundle(binding.edge_bundle_id);
     if (edge_bundle == nullptr) {
@@ -1777,7 +1780,7 @@ EditResult<bool> CoreState::UpdateGeometrySettings(const GeometrySettings& setti
   EditResult<UpdatePlan> plan{};
   if (changed) {
     bool has_source_projection_endpoint = false;
-    for (const SavedBackboneSpanBinding& binding : authoritative_.backbone.span_bindings) {
+    for (const SavedBackboneSpanBinding& binding : std::as_const(authoritative_.backbone.span_bindings)) {
       const SpanLayoutRulesView rules = span_layout_rules(binding.span_id);
       if (!rules.has_rule()) {
         continue;
@@ -2150,9 +2153,11 @@ EditResult<bool> CoreState::UpdateBackboneBundlePlacement(ObjectId bundle_id, bo
   }
 
   std::vector<ObjectId> edge_bundle_ids{};
-  for (const SavedBackboneEdgeBundle& edge_bundle : authoritative_.backbone.edge_bundles) {
-    if (edge_bundle.bundle_id == bundle_id) {
-      add_unique_id(edge_bundle_ids, edge_bundle.edge_bundle_id);
+  const BackboneIndex& graph = view().backbone_index();
+  if (const auto edges = graph.bundle_edge.find(bundle_id); edges != graph.bundle_edge.end()) {
+    for (ObjectId edge_id : edges->second) {
+      const auto row = graph.edge_bundle_by_edge_and_bundle.find({edge_id, bundle_id});
+      if (row != graph.edge_bundle_by_edge_and_bundle.end()) add_unique_id(edge_bundle_ids, row->second);
     }
   }
   if (edge_bundle_ids.empty()) {
@@ -2952,6 +2957,9 @@ EditResult<bool> CoreState::update_pole_type_and_refresh_instances(const PoleTyp
           continue;
         }
 
+        const auto worn_height = [&](const PoleTypeDefinition& type, const PortPlacementBand& band) {
+          return WithDressing(band, DressingForBand(authoritative_.variation_settings, *pole, type, band)).height_center_m;
+        };
         const double layout_yaw =
             effective_port_layout_yaw_deg(*pole, existing_port->id, existing_port->category);
         const Vec3d current_local =
@@ -2961,8 +2969,7 @@ EditResult<bool> CoreState::update_pole_type_and_refresh_instances(const PoleTyp
             0.0,
             current_local.y +
                 (band_ptr->lateral_center_m - previous_band_ptr->lateral_center_m),
-            current_local.z +
-                (band_ptr->height_center_m - previous_band_ptr->height_center_m),
+            current_local.z + worn_height(pole_type, *band_ptr) - worn_height(before, *previous_band_ptr),
         };
         const bool apply_angle_correction = authoritative_.layout_settings.angle_correction_enabled &&
                                             pole->context.kind == PoleContextKind::kCorner &&

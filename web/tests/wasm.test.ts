@@ -3525,7 +3525,7 @@ describe("road wasm smoke", () => {
     const request = {
       corridorId: added.corridorId!,
       direction: 0 as const,
-      side: "right" as const,
+      side: "left" as const,
       startSegmentId: added.segmentId!,
       startT: 0.25,
       completeSegmentId: added.segmentId!,
@@ -3588,7 +3588,7 @@ describe("road wasm smoke", () => {
     const committed = state.addLane({
       corridorId: first.corridorId!,
       direction: 0,
-      side: "right",
+      side: "left",
       startSegmentId: first.segmentId!,
       startT: 0.5,
       completeSegmentId: second.segmentId!,

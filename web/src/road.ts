@@ -297,7 +297,7 @@ export function createRoadToolState(): RoadToolState {
     selectedLaneSegmentId: 0,
     selectedLaneDirection: 0,
     laneEditStage: "select",
-    laneSide: "right",
+    laneSide: "left",
     laneWidthM: 3,
     laneTransitionStartSegmentId: 0,
     laneTransitionStartT: 0,

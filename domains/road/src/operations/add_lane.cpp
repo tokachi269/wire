@@ -245,7 +245,7 @@ struct OuterLaneSelection {
                std::tie(b.strip_index, b.center_in_strip_m);
       });
   return Result<OuterLaneSelection>::Ok(
-      OuterLaneSelection{side == RoadSide::kRight
+      OuterLaneSelection{side == RoadSide::kLeft
                              ? extremes.second->strip_index
                              : extremes.first->strip_index});
 }
@@ -297,7 +297,7 @@ struct LaneSectionIds {
       divider_marking};
   // The alignment keeps its distance to the side that is not growing, so every
   // element beyond the insertion keeps its lateral position.
-  if (side == RoadSide::kRight) {
+  if (side == RoadSide::kLeft) {
     extended.strips.insert(
         extended.strips.begin() + selected.value.strip_index + 1, strip);
     extended.boundaries.insert(
@@ -494,7 +494,7 @@ Result<LaneId> RoadState::AddLane(AddLaneRequest request) {
   const std::size_t lane_strip_index = selected.value.strip_index;
   const TransitionAnchor anchor = TransitionAnchor::kBoundary;
   const BoundaryId anchor_boundary_id =
-      source->boundaries[local_side == RoadSide::kRight ? lane_strip_index
+      source->boundaries[local_side == RoadSide::kLeft ? lane_strip_index
                                                         : lane_strip_index + 1]
           .boundary_id;
 
@@ -708,7 +708,7 @@ Result<LaneId> RoadState::AddLane(AddLaneRequest request) {
       const std::size_t strip_index = lane_selection.value.strip_index;
       const TransitionAnchor segment_anchor = TransitionAnchor::kBoundary;
       const BoundaryId fixed_boundary =
-          base->boundaries[side == RoadSide::kRight ? strip_index
+          base->boundaries[side == RoadSide::kLeft ? strip_index
                                                     : strip_index + 1]
               .boundary_id;
       const RoadLayoutTransitionId transition_id = next_id++;

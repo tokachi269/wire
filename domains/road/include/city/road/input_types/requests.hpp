@@ -86,7 +86,7 @@ struct EditRoadLayoutTemplateRequest { RoadLayoutTemplate layout_template{}; };
 struct AddLaneRequest {
   RoadCorridorId corridor_id = 0;
   LaneTravelDirection direction = LaneTravelDirection::kAlongSegment;
-  RoadSide side = RoadSide::kRight;
+  RoadSide side = RoadSide::kLeft;
   SegmentPosition transition_start{};
   SegmentPosition transition_complete{};
   double lane_width_m = 0.0;

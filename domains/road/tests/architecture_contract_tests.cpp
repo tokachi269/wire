@@ -2256,6 +2256,38 @@ bool a_ramp_parts_from_a_bend(std::string& failure) {
   return true;
 }
 
+bool a_lane_is_added_on_the_side_asked_for(std::string& failure) {
+  for (const RoadSide side : {RoadSide::kLeft, RoadSide::kRight}) {
+    for (const LaneTravelDirection direction :
+         {LaneTravelDirection::kAlongSegment, LaneTravelDirection::kAgainstSegment}) {
+      RoadState state{};
+      const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+      const auto road = state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {100.0, 0.0})}), layout});
+      ROAD_CONTRACT_EXPECT(road.ok, road.error);
+      AddLaneRequest lane{};
+      lane.corridor_id = state.graph().corridors.front().id;
+      lane.direction = direction;
+      lane.side = side;
+      lane.transition_start = {road.value, 0.3};
+      lane.transition_complete = {road.value, 0.6};
+      lane.lane_width_m = 3.0;
+      const auto added = state.AddLane(lane);
+      ROAD_CONTRACT_EXPECT(added.ok, added.error);
+      const auto edge_at = [&](double distance_m) {
+        for (const RoadEdge& edge : state.derived().edges)
+          for (std::size_t index = 0; index < edge.points.size(); ++index)
+            if (edge.side == side && std::abs(edge.segment_distances_m[index] - distance_m) < 1e-6)
+              return std::abs(edge.points[index].y);
+        return 0.0;
+      };
+      ROAD_CONTRACT_EXPECT(std::abs(edge_at(100.0) - edge_at(0.0) - 3.0) < 1e-6,
+                           "the road widened from " + std::to_string(edge_at(0.0)) + " to " +
+                               std::to_string(edge_at(100.0)) + " on the side asked for");
+    }
+  }
+  return true;
+}
+
 bool a_ramp_follows_edits_of_its_road(std::string& failure) {
   RoadState state{};
   const auto main = road_fixture::AddLayout(state, of_class(road_fixture::ShoulderedLayout(0), RoadClass::kMotorway));
@@ -2909,7 +2941,7 @@ bool add_lane_leaves_unrelated_corridors_bit_identical(std::string& failure) {
   AddLaneRequest request{};
   request.corridor_id = corridor_id;
   request.direction = LaneTravelDirection::kAlongSegment;
-  request.side = RoadSide::kRight;
+  request.side = RoadSide::kLeft;
   request.transition_start = SegmentPosition{widened.value, 0.25};
   request.transition_complete = SegmentPosition{widened.value, 0.75};
   const RoadSegment* widened_segment = nullptr;
@@ -3505,6 +3537,7 @@ int main(int argc, char** argv) {
       {"a_ramp_parts_from_a_plain_road", a_ramp_parts_from_a_plain_road},
       {"a_ramp_parts_from_a_divided_road", a_ramp_parts_from_a_divided_road},
       {"a_ramp_parts_from_a_bend", a_ramp_parts_from_a_bend},
+      {"a_lane_is_added_on_the_side_asked_for", a_lane_is_added_on_the_side_asked_for},
       {"a_ramp_follows_edits_of_its_road", a_ramp_follows_edits_of_its_road},
       {"a_ramp_that_does_not_fit_is_refused", a_ramp_that_does_not_fit_is_refused},
       {"partial_generation_carries_an_added_lane", partial_generation_carries_an_added_lane},

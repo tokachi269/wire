@@ -1275,7 +1275,7 @@ bool gutter_uv_runs_along_the_road_and_the_contour(std::string& failure) {
   city::road::AddLaneRequest request{};
   request.corridor_id = corridor->id;
   request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  request.side = city::road::RoadSide::kRight;
+  request.side = city::road::RoadSide::kLeft;
   request.lane_width_m = 3.0;
   ROAD_TEST_EXPECT(SetAddLaneRange(state, request, 20.0, 60.0),
                    "gutter transition UV range could not be resolved");
@@ -1307,7 +1307,7 @@ bool gutter_uv_runs_along_the_road_and_the_contour(std::string& failure) {
   city::road::AddLaneRequest short_request{};
   short_request.corridor_id = short_corridor->id;
   short_request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  short_request.side = city::road::RoadSide::kRight;
+  short_request.side = city::road::RoadSide::kLeft;
   short_request.lane_width_m = 3.0;
   ROAD_TEST_EXPECT(SetAddLaneRange(short_state, short_request, 2.0, 4.0),
                    "short transition UV range could not be resolved");
@@ -1334,7 +1334,7 @@ bool gutter_uv_runs_along_the_road_and_the_contour(std::string& failure) {
   city::road::AddLaneRequest curve_request{};
   curve_request.corridor_id = curve_corridor->id;
   curve_request.direction = city::road::LaneTravelDirection::kAgainstSegment;
-  curve_request.side = city::road::RoadSide::kLeft;
+  curve_request.side = city::road::RoadSide::kRight;
   curve_request.lane_width_m = 3.0;
   ROAD_TEST_EXPECT(SetAddLaneRange(curve_state, curve_request, 20.0, 40.0),
                    "curve transition UV range could not be resolved");
@@ -1483,7 +1483,7 @@ bool road_elevation_profile_drives_derived_geometry(std::string& failure) {
   city::road::AddLaneRequest add_lane{};
   add_lane.corridor_id = add_lane_state.graph().corridors.front().id;
   add_lane.direction = city::road::LaneTravelDirection::kAlongSegment;
-  add_lane.side = city::road::RoadSide::kRight;
+  add_lane.side = city::road::RoadSide::kLeft;
   add_lane.lane_width_m = 3.0;
   ROAD_TEST_EXPECT(SetAddLanePositions(add_lane_state, add_lane, 20.0, 40.0),
                    "elevated ADD LANE positions could not be resolved");
@@ -3756,7 +3756,7 @@ bool add_lane_preserves_existing_lanes(std::string& failure) {
   city::road::AddLaneRequest request{};
   request.corridor_id = corridor->id;
   request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  request.side = city::road::RoadSide::kRight;
+  request.side = city::road::RoadSide::kLeft;
   ROAD_TEST_EXPECT(SetAddLaneRange(state, request, 20.0, 60.0),
                    "ADD LANE test range could not be resolved");
   request.lane_width_m = 3.0;
@@ -3878,7 +3878,7 @@ bool add_lane_stores_one_segment_local_transition(std::string& failure) {
   city::road::AddLaneRequest request{};
   request.corridor_id = corridor->id;
   request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  request.side = city::road::RoadSide::kRight;
+  request.side = city::road::RoadSide::kLeft;
   request.transition_start = {segment.value, 0.2};
   request.transition_complete = {segment.value, 0.6};
   request.lane_width_m = 3.0;
@@ -4106,7 +4106,7 @@ bool add_lane_continues_to_the_operation_direction_terminal(std::string& failure
   city::road::AddLaneRequest request{};
   request.corridor_id = corridor_id;
   request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  request.side = city::road::RoadSide::kRight;
+  request.side = city::road::RoadSide::kLeft;
   request.transition_start = {first.value, 0.25};
   request.transition_complete = {first.value, 0.75};
   request.lane_width_m = 3.0;
@@ -4156,7 +4156,7 @@ bool add_lane_rejects_taper_across_segment_boundaries(std::string& failure) {
   city::road::AddLaneRequest request{};
   request.corridor_id = corridor_id;
   request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  request.side = city::road::RoadSide::kRight;
+  request.side = city::road::RoadSide::kLeft;
   request.transition_start = {first.value, 0.5};
   request.transition_complete = {second.value, 0.5};
   request.lane_width_m = 3.0;
@@ -5141,7 +5141,7 @@ bool add_lane_propagates_from_middle_corridor_segment(std::string& failure) {
   city::road::AddLaneRequest request{};
   request.corridor_id = corridor_id;
   request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  request.side = city::road::RoadSide::kRight;
+  request.side = city::road::RoadSide::kLeft;
   ROAD_TEST_EXPECT(SetAddLaneRange(state, request, 20.0, 60.0),
                    "ADD LANE test range could not be resolved");
   request.lane_width_m = 3.0;
@@ -5491,7 +5491,7 @@ bool add_lane_normalizes_reversed_corridor_direction(std::string& failure) {
   city::road::AddLaneRequest request{};
   request.corridor_id = corridor->id;
   request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  request.side = city::road::RoadSide::kRight;
+  request.side = city::road::RoadSide::kLeft;
   ROAD_TEST_EXPECT(SetAddLaneRange(loaded.value, request, 20.0, 60.0),
                    "ADD LANE test range could not be resolved");
   request.lane_width_m = 3.0;
@@ -5554,7 +5554,7 @@ bool add_lane_reaches_mixed_section_junction(std::string& failure) {
   city::road::AddLaneRequest request{};
   request.corridor_id = corridor->id;
   request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  request.side = city::road::RoadSide::kRight;
+  request.side = city::road::RoadSide::kLeft;
   ROAD_TEST_EXPECT(SetAddLaneRange(state, request, 20.0, 60.0),
                    "ADD LANE test range could not be resolved");
   request.lane_width_m = 3.0;
@@ -5655,7 +5655,7 @@ bool add_lane_connects_the_only_matching_junction_approach(
   city::road::AddLaneRequest request{};
   request.corridor_id = corridor->id;
   request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  request.side = city::road::RoadSide::kRight;
+  request.side = city::road::RoadSide::kLeft;
   ROAD_TEST_EXPECT(SetAddLaneRange(state, request, 20.0, 60.0),
                    "ADD LANE test range could not be resolved");
   request.lane_width_m = 3.0;
@@ -5731,7 +5731,7 @@ bool add_lane_terminates_at_ambiguous_junction_destinations(
   city::road::AddLaneRequest request{};
   request.corridor_id = corridor->id;
   request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  request.side = city::road::RoadSide::kRight;
+  request.side = city::road::RoadSide::kLeft;
   ROAD_TEST_EXPECT(SetAddLaneRange(state, request, 20.0, 60.0),
                    "ADD LANE test range could not be resolved");
   request.lane_width_m = 3.0;
@@ -5763,7 +5763,7 @@ bool add_lane_allows_a_later_non_overlapping_addition(std::string& failure) {
   city::road::AddLaneRequest first{};
   first.corridor_id = corridor->id;
   first.direction = city::road::LaneTravelDirection::kAlongSegment;
-  first.side = city::road::RoadSide::kRight;
+  first.side = city::road::RoadSide::kLeft;
   ROAD_TEST_EXPECT(SetAddLaneRange(state, first, 20.0, 50.0),
                    "ADD LANE test range could not be resolved");
   first.lane_width_m = 3.0;
@@ -5822,7 +5822,7 @@ bool add_lane_allows_an_earlier_non_overlapping_addition(
   city::road::AddLaneRequest first_add{};
   first_add.corridor_id = corridor_id;
   first_add.direction = city::road::LaneTravelDirection::kAlongSegment;
-  first_add.side = city::road::RoadSide::kRight;
+  first_add.side = city::road::RoadSide::kLeft;
   ROAD_TEST_EXPECT(SetAddLaneRange(state, first_add, 60.0, 100.0),
                    "ADD LANE test range could not be resolved");
   first_add.lane_width_m = 3.0;
@@ -5856,7 +5856,7 @@ bool add_lane_accepts_multiple_lanes_on_one_carriageway_strip(
   city::road::AddLaneRequest request{};
   request.corridor_id = corridor->id;
   request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  request.side = city::road::RoadSide::kRight;
+  request.side = city::road::RoadSide::kLeft;
   ROAD_TEST_EXPECT(SetAddLaneRange(state, request, 20.0, 60.0),
                    "ADD LANE test range could not be resolved");
   request.lane_width_m = 3.0;
@@ -5932,7 +5932,7 @@ bool add_lane_supports_every_section_outer_side(
   city::road::AddLaneRequest request{};
   request.corridor_id = corridor->id;
   request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  request.side = city::road::RoadSide::kRight;
+  request.side = city::road::RoadSide::kLeft;
   ROAD_TEST_EXPECT(SetAddLaneRange(single_strip_state, request, 20.0, 60.0),
                    "ADD LANE test range could not be resolved");
   request.lane_width_m = 3.0;
@@ -6541,7 +6541,7 @@ bool M3_lane_count_change_begins_and_terminates_lines(std::string& failure) {
     city::road::AddLaneRequest request{};
     request.corridor_id = corridor->id;
     request.direction = city::road::LaneTravelDirection::kAlongSegment;
-    request.side = city::road::RoadSide::kRight;
+    request.side = city::road::RoadSide::kLeft;
     ROAD_TEST_EXPECT(SetAddLaneRange(state, request, 20.0, 50.0),
                      "lane addition range could not be resolved");
     request.lane_width_m = 3.0;
@@ -7067,7 +7067,7 @@ bool add_lane_on_either_side_keeps_existing_lanes_still(std::string& failure) {
     // The new lane goes next to the outermost lane on the chosen side, so
     // everything from there to the far outer end keeps its lateral position.
     const std::vector<BoundaryId> held =
-        side == city::road::RoadSide::kLeft
+        side == city::road::RoadSide::kRight
             ? std::vector<BoundaryId>{250ULL, 300ULL}
             : std::vector<BoundaryId>{100ULL, 150ULL, 200ULL};
     const auto before_sections = road_test_view::sections(state.derived());
@@ -7114,7 +7114,7 @@ bool layout_alignment_basis_is_continuous_across_a_transition(std::string& failu
   city::road::AddLaneRequest request{};
   request.corridor_id = corridor->id;
   request.direction = city::road::LaneTravelDirection::kAlongSegment;
-  request.side = city::road::RoadSide::kRight;
+  request.side = city::road::RoadSide::kLeft;
   ROAD_TEST_EXPECT(SetAddLaneRange(state, request, 20.0, 60.0),
                    "transition range could not be resolved");
   request.lane_width_m = 3.0;
@@ -7956,7 +7956,7 @@ bool add_lane_beside_a_gutter_tapers_from_nothing(std::string& failure) {
     const auto before = road_test_view::sections(state.derived());
     ROAD_TEST_EXPECT(!before.empty(), "guttered road has no sections");
     const auto divider_before = boundary_lateral(*before.front(), 200);
-    const double left_end_before = before.front()->boundaries.front().lateral_m;
+    const double right_end_before = before.front()->boundaries.front().lateral_m;
     ROAD_TEST_EXPECT(divider_before.has_value(), "guttered fixture divider is missing");
 
     city::road::AddLaneRequest request{};
@@ -7989,12 +7989,12 @@ bool add_lane_beside_a_gutter_tapers_from_nothing(std::string& failure) {
     for (const auto* section : sections) {
       const auto divider = boundary_lateral(*section, 200);
       ROAD_TEST_EXPECT(divider.has_value(), "the centre line went missing");
-      if (side == city::road::RoadSide::kRight) {
+      if (side == city::road::RoadSide::kLeft) {
         ROAD_TEST_EXPECT(std::abs(*divider - *divider_before) < 1e-9,
-                         "adding a lane on the right moved the centre line");
+                         "adding a lane on the left moved the centre line");
         ROAD_TEST_EXPECT(
-            std::abs(section->boundaries.front().lateral_m - left_end_before) < 1e-9,
-            "adding a lane on the right moved the left outer end");
+            std::abs(section->boundaries.front().lateral_m - right_end_before) < 1e-9,
+            "adding a lane on the left moved the right outer end");
       }
     }
 

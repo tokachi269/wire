@@ -746,6 +746,21 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     }
   }
 
+  const auto side_overrides = pointers_to(graph.side_overrides);
+  writer.UInt("side_override.count", side_overrides.size());
+  for (std::size_t i = 0; i < side_overrides.size(); ++i) {
+    const SideOverride& item = *side_overrides[i];
+    const std::string prefix = "side_override." + std::to_string(i);
+    writer.UInt(prefix + ".id", item.id);
+    writer.UInt(prefix + ".segment_id", item.segment_id);
+    writer.Int(prefix + ".side", static_cast<int>(item.side));
+    writer.Int(prefix + ".middle.kind", static_cast<int>(item.middle.kind));
+    writer.Double(prefix + ".middle.value", item.middle.value);
+    writer.Double(prefix + ".length_m", item.length_m);
+    writer.Double(prefix + ".edge_step_m", item.edge_step_m);
+    writer.Double(prefix + ".ramp_m", item.ramp_m);
+  }
+
   const auto manual_areas = pointers_to(graph.manual_areas);
   writer.UInt("manual_area.count", manual_areas.size());
   for (std::size_t i = 0; i < manual_areas.size(); ++i) {
@@ -1327,6 +1342,34 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
     }
     if (!loaded.graph.manual_lines.insert(std::move(marking)))
       return repeated("manual_line");
+  }
+
+  // Roads saved before an edge could be lowered have no such table.
+  Result<std::size_t> side_override_count =
+      reader.Has("side_override.count") ? require_count("side_override.count") : Result<std::size_t>::Ok(0);
+  if (!side_override_count.ok)
+    return Result<LoadedRoad>::Fail(side_override_count.failure_category, side_override_count.error);
+  for (std::size_t i = 0; i < side_override_count.value; ++i) {
+    const std::string prefix = "side_override." + std::to_string(i);
+    const Result<std::uint64_t> id = reader.RequireU64(prefix + ".id");
+    const Result<std::uint64_t> segment = reader.RequireU64(prefix + ".segment_id");
+    const Result<RoadSide> side = enum_value<RoadSide>(reader, prefix + ".side", 0, 1);
+    const Result<DistanceRefKind> kind = enum_value<DistanceRefKind>(reader, prefix + ".middle.kind", 0, 1);
+    const Result<double> middle = reader.RequireDouble(prefix + ".middle.value");
+    const Result<double> length = reader.RequireDouble(prefix + ".length_m");
+    const Result<double> step = reader.RequireDouble(prefix + ".edge_step_m");
+    const Result<double> ramp = reader.RequireDouble(prefix + ".ramp_m");
+    for (const Result<double>& read : {middle, length, step, ramp}) {
+      if (!read.ok) return Result<LoadedRoad>::Fail(read.failure_category, read.error);
+    }
+    if (!id.ok) return Result<LoadedRoad>::Fail(id.failure_category, id.error);
+    if (!segment.ok) return Result<LoadedRoad>::Fail(segment.failure_category, segment.error);
+    if (!side.ok) return Result<LoadedRoad>::Fail(side.failure_category, side.error);
+    if (!kind.ok) return Result<LoadedRoad>::Fail(kind.failure_category, kind.error);
+    if (!loaded.graph.side_overrides.insert(SideOverride{id.value, segment.value, side.value,
+                                                         {kind.value, middle.value}, length.value,
+                                                         step.value, ramp.value}))
+      return repeated("side_override");
   }
 
   Result<std::size_t> manual_area_count = require_count("manual_area.count");

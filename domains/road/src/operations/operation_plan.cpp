@@ -43,6 +43,8 @@ Result<bool> Apply(const OperationPlan& plan, SavedRoadGraph& authoritative, std
   if (!result.ok) return result;
   result = remove_rows(authoritative.manual_areas, plan.remove_manual_areas, "manual area");
   if (!result.ok) return result;
+  result = remove_rows(authoritative.side_overrides, plan.remove_side_overrides, "side override");
+  if (!result.ok) return result;
   result = remove_rows(authoritative.connection_policy_overrides, plan.remove_connection_policy_overrides, "connection policy override");
   if (!result.ok) return result;
   result = remove_rows(authoritative.approach_geometry_overrides, plan.remove_approach_geometry_overrides, "approach geometry override");
@@ -94,6 +96,8 @@ Result<bool> Apply(const OperationPlan& plan, SavedRoadGraph& authoritative, std
   result = add_rows(authoritative.manual_lines, plan.add_manual_lines, "manual line");
   if (!result.ok) return result;
   result = add_rows(authoritative.manual_areas, plan.add_manual_areas, "manual area");
+  if (!result.ok) return result;
+  result = add_rows(authoritative.side_overrides, plan.add_side_overrides, "side override");
   if (!result.ok) return result;
 
   next_id = plan.next_id_after;

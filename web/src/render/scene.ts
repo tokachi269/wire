@@ -829,7 +829,8 @@ export class WireScene {
   }
 
   private picksRoadside(): boolean {
-    return this.snapshot?.activeTool === "road" && this.snapshot.road.operation === "fence";
+    return this.snapshot?.activeTool === "road" &&
+      (this.snapshot.road.operation === "fence" || this.snapshot.road.operation === "opening");
   }
 
   // On what is drawn, because a road in a cut lies well below the ground the
@@ -1516,7 +1517,7 @@ export class WireScene {
       }
     }
     const stretch = snapshot.roadside.stretch;
-    if (snapshot.road.operation === "fence" && stretch !== null && stretch.length > 0) {
+    if (stretch !== null && stretch.length > 0) {
       const line = new THREE.Line(
         new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(stretch, 3)),
         new THREE.LineBasicMaterial({ color: 0xffb13b, depthTest: false, transparent: true })

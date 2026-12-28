@@ -178,6 +178,8 @@ Result<bool> RoadState::DeleteSegment(DeleteSegmentRequest request) {
     plan.remove_manual_lines.push_back(marking->id);
   for (const ManualAreaMarking* marking : graph_.manual_areas.referring(segment_id))
     plan.remove_manual_areas.push_back(marking->id);
+  for (const SideOverride* item : graph_.side_overrides.referring(segment_id))
+    plan.remove_side_overrides.push_back(item->id);
   for (const LaneConnection* connection : graph_.lane_connections.referring(segment_id))
     plan.remove_lane_connections.push_back(connection->id);
   for (const BoundaryContinuation* continuation : graph_.boundary_continuations.referring(segment_id))
@@ -200,6 +202,40 @@ Result<bool> RoadState::DeleteSegment(DeleteSegmentRequest request) {
   if (target->transition.has_value() && graph_.segments.count_referring(*target->transition) == 1)
     plan.remove_transitions.push_back(*target->transition);
   plan.next_id_after = next_id;
+  return Execute(plan);
+}
+
+Result<SideOverrideId> RoadState::AddSideOverride(AddSideOverrideRequest request) {
+  using Out = Result<SideOverrideId>;
+  const DerivedSegment* segment = FindDerivedSegment(derived_, request.segment_id);
+  if (segment == nullptr)
+    return Out::Fail(CommitFailureCategory::kInvalidInput, "road segment does not exist");
+  if (!is_finite(request.middle_m) || request.middle_m < 0.0 || request.middle_m > segment->length_m)
+    return Out::Fail(CommitFailureCategory::kInvalidInput, "side override lies off the road segment");
+  const SideOverrideId id = next_id_;
+  operations::OperationPlan plan{};
+  plan.next_id_after = next_id_ + 1;
+  plan.add_side_overrides.push_back(
+      SideOverride{id, request.segment_id, request.side,
+                   internal::from_nearer_end(request.middle_m, segment->length_m), request.length_m,
+                   request.edge_step_m, request.ramp_m});
+  RoadState trial = *this;
+  const Result<bool> added = trial.Execute(plan);
+  if (!added.ok) return Out::Fail(added.failure_category, added.error);
+  const std::vector<DerivedSideOverride>& openings =
+      FindDerivedSegment(trial.derived_, request.segment_id)->side_overrides;
+  if (std::ranges::none_of(openings, [id](const DerivedSideOverride& item) { return item.id == id && item.drawn; }))
+    return Out::Fail(CommitFailureCategory::kNotImplemented, "the road has no edge to lower here");
+  *this = std::move(trial);
+  return Out::Ok(id);
+}
+
+Result<bool> RoadState::RemoveSideOverride(RemoveSideOverrideRequest request) {
+  if (!graph_.side_overrides.contains(request.id))
+    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput, "side override does not exist");
+  operations::OperationPlan plan{};
+  plan.next_id_after = next_id_;
+  plan.remove_side_overrides.push_back(request.id);
   return Execute(plan);
 }
 } // namespace city::road

@@ -78,6 +78,7 @@ using RoadLayoutTransitionId = std::uint64_t;
 using ManualMarkingId = std::uint64_t;
 using NodeConnectionPolicyOverrideId = std::uint64_t;
 using JunctionMarkingOverrideId = std::uint64_t;
+using SideOverrideId = std::uint64_t;
 
 struct SurfaceStyleId {
   std::uint64_t value = 0;

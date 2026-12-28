@@ -2,11 +2,14 @@ import { promises as fs } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { beforeAll, describe, expect, it } from "vitest";
+import { ViewerActionContext } from "../src/actions/context";
+import { RoadActions } from "../src/actions/road_actions";
 import { WireBridge } from "../src/bridge/wire";
 import type { RoadMeshData } from "../src/road";
 import { readRoadShapes } from "../src/render/roadShapes";
 import { seedRoadSections } from "../src/road_templates";
 import type { RoadRunShapeInput, RoadSectionInput } from "../src/road_templates";
+import { ViewerStore } from "../src/store/viewer";
 
 let shapes: RoadRunShapeInput[] = [];
 
@@ -105,6 +108,56 @@ describe("road shapes", () => {
       expect(mesh.indices.length, `mesh ${index}`).toBeGreaterThan(swept[index].indices.length);
       bounds(mesh).forEach((value, side) => expect(Math.abs(value - bounds(swept[index])[side])).toBeLessThan(0.02));
     });
+    bridge.dispose();
+  });
+});
+
+describe("driveway", () => {
+  it("lowers the modelled kerb with a ramp each side, keeps its rounding, and comes back up", async () => {
+    const bridge = await WireBridge.create();
+    const ctx = new ViewerActionContext(bridge, new ViewerStore());
+    const road = new RoadActions(ctx);
+    const seeded = seedRoadSections((section) => bridge.roadAddRoadLayoutTemplate(section));
+    ctx.store.update((current) => ({
+      ...current,
+      road: { ...current.road, selectedRoadLayoutTemplateId: seeded.ok ? seeded.sections.initialId : 0 }
+    }));
+    expect(bridge.setRoadShapes(shapes).ok).toBe(true);
+    road.addViewportPoint([0, 0, 0]);
+    road.addViewportPoint([60, 0, 0]);
+    road.cancelSession();
+    const kerb = () => bridge.roadScene().surfaceMeshes.find((mesh) => mesh.material === "curb")!;
+    // Of the kerb on one side, the highest point near a place along the road.
+    const top = (x: number, side: number, mesh = kerb()) => {
+      let high = -1;
+      for (let at = 0; at < mesh.vertices.length; at += 3) {
+        const [vx, vy, vz] = mesh.vertices.slice(at, at + 3);
+        if (Math.abs(vx - x) < 0.31 && vy * side > 0) high = Math.max(high, vz);
+      }
+      return high;
+    };
+    const before = kerb();
+    road.setOperation("opening");
+    road.previewViewportPoint([30, -6, 0]);
+    const stretch = ctx.readSnapshot().roadside.stretch!;
+    expect([stretch[0], stretch[stretch.length - 3]].map((x) => Math.round(x * 1000) / 1000)).toEqual([28, 32]);
+    road.addViewportPoint([30, -6, 0]);
+    expect(top(24, -1)).toBeCloseTo(top(24, -1, before), 5);
+    expect(top(24, -1) - top(30, -1)).toBeCloseTo(0.1, 2);
+    expect(top(30, 1)).toBeCloseTo(top(30, 1, before), 5);
+    // Vertices of the rounding stay the same distances apart where the face is low.
+    const arc = (x: number, mesh: RoadMeshData) => {
+      const heights = new Set<number>();
+      for (let at = 0; at < mesh.vertices.length; at += 3) {
+        const [vx, vy, vz] = mesh.vertices.slice(at, at + 3);
+        if (Math.abs(vx - x) < 0.01 && vy < 0) heights.add(Math.round(vz * 1e4) / 1e4);
+      }
+      const high = Math.max(...heights);
+      return [...heights].map((z) => Math.round((high - z) * 1e3) / 1e3).filter((drop) => drop < 0.015).sort();
+    };
+    expect(arc(30, kerb())).toEqual(arc(30, before));
+    road.addViewportPoint([31, -6, 0]);
+    expect(kerb()).toEqual(before);
     bridge.dispose();
   });
 });

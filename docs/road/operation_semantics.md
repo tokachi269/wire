@@ -82,6 +82,7 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
 | connected | node IDを共有する同一断面segment。connection kindはbuild派生で保存しない |
 | transitioning | segmentが 1個のRoadLayoutTransitionを参照する |
 | marked | segmentがManualLineMarking / ManualAreaMarkingを所有する |
+| side overridden | segmentが`SideOverride`を所有する。他の状態と重なる。規則は「道端の一部の変更」 |
 
 ## 操作 x 状態
 
@@ -100,6 +101,32 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
 | Viewer delete road | 1 segment pick | `DeleteSegment` | hoverしたRoadSegment全体を1クリックで削除 | hoverとclickは同じ明示segment IDを使う | splitやrange境界を作らない |
 | Add/EditRoadLayoutTemplate | supported | supported | supported | supported | supported |
 | AddLane | 検証 | corridor距離でsupported | taperは1 segment内だけsupported。完成区間は操作方向のcorridor終端までsegment境界を跨いでsupported | 1 segment 1 transition。同一区間の競合は具体的な検証 | supported |
+
+## 道端の一部の変更
+
+`SideOverride`は、区間の片側の一部で、縁の段差を低くする。車の乗入れに使う。値は区間、左右、開口の中心、幅、下げた段差、すり付けの長さで、中心は近い方の端からの距離で保存する。左右は区間の始点から終点を見た向きで決める。
+
+下げる縁は、歩道があれば歩道と車道側の境目、なければ道の端である。境目の断面で一番低い点から外側を、下げた段差まで下げる。縁の内側と歩道の奥の高さは変えないので、歩道は奥から縁へ向かって下がる。開口の両側は、すり付けの長さをかけて元の段差へ戻す。
+
+| 場所 | 描き方 |
+|---|---|
+| 開口とすり付けが路面の中に収まる | そのまま描く |
+| 交差点の口、道の端に重なる | 端で元の段差へ戻るように、入る部分だけ描く |
+| 路面の中に入る部分がない | 描かない。保存値は残す |
+| 縁の段差が、下げた段差以下 | 描かない。保存値は残す |
+| 同じ側で重なる | 低い方に合わせる |
+
+| 操作 | 結果 |
+|---|---|
+| AddSideOverride | 描ける場所なら保存する。描けない場所は拒否し、何も変えない |
+| RemoveSideOverride | その1件だけを消す |
+| MoveNode / EditSegmentShape | 端からの距離と幅を保つ |
+| SplitSegmentAtDistance、区間への接続 | 距離で分ける。境界をまたぐ開口は両側へ分ける。近い方の端を選び直す |
+| ExtendCorridorFromEnd | 変えない |
+| AddLane / EditRoadLayoutTemplate | 保つ。下げる縁がなくなれば描かない |
+| DeleteSegment | 一緒に消す |
+
+描けないものも`DerivedSegment::side_overrides`に残し、描けたかどうかを示す。
 
 ## P1 node semantics
 

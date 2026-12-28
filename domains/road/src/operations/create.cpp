@@ -403,6 +403,29 @@ Result<PlannedSegmentSplit> plan_segment_split(
     plan.remove_manual_areas.push_back(marking.id);
     plan.add_manual_areas.push_back(std::move(mapped));
   }
+  for (const SideOverride* row : graph.side_overrides.referring(source->id)) {
+    const double middle_m = internal::distance_value(row->middle, source_length.value);
+    const double from_m = middle_m - row->length_m * 0.5;
+    const double to_m = middle_m + row->length_m * 0.5;
+    const double second_length_m = source_length.value - segment_distance_m;
+    const auto keep = [&](RoadSegmentId segment_id, SideOverrideId id, double low_m, double high_m,
+                          double origin_m, double length_m) {
+      SideOverride part = *row;
+      part.id = id;
+      part.segment_id = segment_id;
+      part.length_m = high_m - low_m;
+      part.middle = internal::from_nearer_end((low_m + high_m) * 0.5 - origin_m, length_m);
+      plan.add_side_overrides.push_back(part);
+    };
+    const bool before = from_m < segment_distance_m - distance_epsilon;
+    const bool after = to_m > segment_distance_m + distance_epsilon;
+    plan.remove_side_overrides.push_back(row->id);
+    if (before)
+      keep(source->id, row->id, from_m, std::min(to_m, segment_distance_m), 0.0, segment_distance_m);
+    if (after)
+      keep(second_id, before ? next_id++ : row->id, std::max(from_m, segment_distance_m), to_m,
+           segment_distance_m, second_length_m);
+  }
   for (const AutoMarkingOverride* row : graph.auto_marking_overrides.referring(source->id)) {
     const AutoMarkingOverride& override = *row;
     if (override.key.owner.kind != MarkingOwner::Kind::kRoadSegment ||

@@ -67,6 +67,8 @@ public:
   [[nodiscard]] Result<bool> MoveNode(MoveNodeRequest request);
   [[nodiscard]] Result<bool> DeleteSegment(DeleteSegmentRequest request);
   [[nodiscard]] Result<bool> FitToGround(FitToGroundRequest request);
+  [[nodiscard]] Result<SideOverrideId> AddSideOverride(AddSideOverrideRequest request);
+  [[nodiscard]] Result<bool> RemoveSideOverride(RemoveSideOverrideRequest request);
   [[nodiscard]] Result<RoadLayoutTemplateId> AddRoadLayoutTemplate(AddRoadLayoutTemplateRequest request);
   [[nodiscard]] Result<bool> EditRoadLayoutTemplate(EditRoadLayoutTemplateRequest request);
   [[nodiscard]] Result<LaneId> AddLane(AddLaneRequest request);

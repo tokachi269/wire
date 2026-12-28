@@ -258,6 +258,17 @@ struct JunctionPlane {
 
 // One segment resolved from the authoritative graph: canonical alignment, the
 // distances every consumer shares, and the section evaluated at those distances.
+// The opening as far as the surface has room for it. Nothing of it is drawn
+// where it has none, or where the edge is no higher than it asks for.
+struct DerivedSideOverride {
+  SideOverrideId id = 0;
+  RoadSide side = RoadSide::kRight;
+  double from_m = 0.0;
+  double to_m = 0.0;
+  bool drawn = false;
+
+  bool operator==(const DerivedSideOverride&) const = default;
+};
 struct DerivedSegment {
   RoadSegmentId id = 0;
   Path alignment{};
@@ -271,6 +282,7 @@ struct DerivedSegment {
   std::vector<double> semantic_segment_distances_m{};
   std::vector<double> surface_segment_distances_m{};
   std::vector<SectionEvaluation> sections{};
+  std::vector<DerivedSideOverride> side_overrides{};
 
   bool operator==(const DerivedSegment&) const = default;
 };

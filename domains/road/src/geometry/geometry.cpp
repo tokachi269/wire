@@ -10,6 +10,17 @@ bool is_finite(double value) { return std::isfinite(value); }
 
 bool is_finite(Vec2d value) { return is_finite(value.x) && is_finite(value.y); }
 
+double distance_value(DistanceRef ref, double total_m) {
+  if (ref.kind == DistanceRefKind::kFromEnd) return total_m - ref.value;
+  if (ref.kind == DistanceRefKind::kRatio) return total_m * ref.value;
+  return ref.value;
+}
+
+DistanceRef from_nearer_end(double distance_m, double total_m) {
+  return distance_m > total_m * 0.5 ? DistanceRef{DistanceRefKind::kFromEnd, total_m - distance_m}
+                                    : DistanceRef{DistanceRefKind::kFromStart, distance_m};
+}
+
 Vec2d add(Vec2d a, Vec2d b) { return {a.x + b.x, a.y + b.y}; }
 
 Vec2d subtract(Vec2d a, Vec2d b) { return {a.x - b.x, a.y - b.y}; }

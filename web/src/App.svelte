@@ -5,6 +5,7 @@
     ArrowUpToLine,
     BrickWall,
     Cable,
+    CarFront,
     Check,
     CheckCheck,
     Equal,
@@ -428,6 +429,10 @@
             aria-label="Roadside fence" title="Fence along the edge of a road"
             onclick={() => actions.setRoadOperation("fence")}
           ><Fence size={19} aria-hidden="true" /></button>
+          <button class:active={snapshot.road.operation === "opening"} type="button"
+            aria-label="Driveway" title="Lower the kerb for a driveway. Click it again to bring the kerb back"
+            onclick={() => actions.setRoadOperation("opening")}
+          ><CarFront size={19} aria-hidden="true" /></button>
         </div>
       {/if}
       {#if snapshot.activeTool === "road" && snapshot.road.operation === "fence"}

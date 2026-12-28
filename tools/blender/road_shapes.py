@@ -22,12 +22,12 @@ OUTPUT = ROOT / "web/src/assets/road/road_shapes.glb"
 
 LENGTH_M = 6.0
 ARC_PARTS = 3
-ROUNDING_M = 0.03
-# Name, corners across and up from the walkway side, radius by corner.
+# Name, corners across and up from the walkway side, radius by corner, and how far
+# the rounding reaches from a corner. A kerb lowered to 0.05 m has room for 0.025.
 SHAPES = (
-    ("walkway_gutter", ((-0.15, 0.0), (0.0, 0.0), (0.015, -0.15), (0.515, -0.12)), {1: 0.025, 2: 0.015}),
-    ("street_gutter", ((-0.1, 0.0), (0.0, 0.0), (0.0, -0.1), (0.25, -0.075), (0.35, -0.07)), {1: 0.025, 2: 0.015}),
-    ("island_kerb", ((-0.2, 0.12), (-0.02, 0.12), (0.0, 0.0)), {1: 0.03}),
+    ("walkway_gutter", ((-0.15, 0.0), (0.0, 0.0), (0.015, -0.15), (0.515, -0.12)), {1: 0.025, 2: 0.015}, 0.025),
+    ("street_gutter", ((-0.1, 0.0), (0.0, 0.0), (0.0, -0.1), (0.25, -0.075), (0.35, -0.07)), {1: 0.025, 2: 0.015}, 0.025),
+    ("island_kerb", ((-0.2, 0.12), (-0.02, 0.12), (0.0, 0.0)), {1: 0.03}, 0.03),
 )
 
 
@@ -75,7 +75,7 @@ def outline(corners, radii):
     return arcs
 
 
-def add_shape(name, corners, radii, place):
+def add_shape(name, corners, radii, rounding, place):
     vertices, faces, normals, uvs = [], [], [], []
     for a, b in outline(corners, radii):
         base = len(vertices)
@@ -97,7 +97,7 @@ def add_shape(name, corners, radii, place):
     item.location.y = place
     item["road_surface"] = "curb"
     item["length_m"] = LENGTH_M
-    item["rounding_m"] = ROUNDING_M
+    item["rounding_m"] = rounding
     item["contour"] = json.dumps(corners)
     bpy.context.scene.collection.objects.link(item)
 
@@ -107,8 +107,8 @@ def create():
         raise ValueError(f"{BLEND} already exists")
     for item in list(bpy.data.objects):
         bpy.data.objects.remove(item, do_unlink=True)
-    for index, (name, corners, radii) in enumerate(SHAPES):
-        add_shape(name, corners, radii, index * 1.0)
+    for index, (name, corners, radii, rounding) in enumerate(SHAPES):
+        add_shape(name, corners, radii, rounding, index * 1.0)
     BLEND.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(BLEND))
 

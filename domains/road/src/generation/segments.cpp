@@ -11,6 +11,7 @@
 namespace city::road::generation {
 namespace {
 
+using internal::distance_value;
 using internal::find_node;
 using internal::find_template;
 using internal::find_transition;
@@ -19,14 +20,6 @@ using internal::sort_unique_distances;
 using internal::distance_epsilon;
 using internal::subtract;
 using internal::surface_sample_step_m;
-
-double distance_value(DistanceRef ref, double total_m) {
-  if (ref.kind == DistanceRefKind::kFromEnd)
-    return total_m - ref.value;
-  if (ref.kind == DistanceRefKind::kRatio)
-    return total_m * ref.value;
-  return ref.value;
-}
 
 void append_if_in_range(std::vector<double> &distances,
                         double segment_distance_m,
@@ -152,6 +145,120 @@ Result<std::vector<Stretch>> find_bends(const SavedRoadGraph &graph,
       apart.push_back(bend);
   }
   return Out::Ok(std::move(apart));
+}
+
+// The boundary where the side steps down to what vehicles use, past any
+// walkway.
+const BoundaryProfile *stepped_boundary(const RoadLayoutTemplate &section,
+                                        RoadSide side) {
+  const std::size_t count = section.strips.size();
+  std::size_t walkways = 0;
+  while (walkways < count &&
+         section.strips[side == RoadSide::kRight ? walkways
+                                                 : count - 1 - walkways]
+                 .function == StripFunction::kSidewalk)
+    ++walkways;
+  if (walkways == count || section.boundaries.size() != count + 1)
+    return nullptr;
+  return &section.boundaries[side == RoadSide::kRight ? walkways
+                                                      : count - walkways];
+}
+
+// Brings down what stands above the foot of the step, `share` of the way to
+// `step_m`. Whether there was more than that to bring down.
+bool lower_step(SectionEvaluation &section, const BoundaryProfile &boundary,
+                RoadSide side, double step_m, double share) {
+  std::vector<SectionBoundarySample *> inward{};
+  for (SectionBoundarySample &sample : section.boundaries) {
+    if (sample.boundary_id == boundary.boundary_id)
+      inward.push_back(&sample);
+  }
+  if (side == RoadSide::kLeft)
+    std::ranges::reverse(inward);
+  const auto foot = std::ranges::min_element(
+      inward, {}, [](const SectionBoundarySample *item) { return item->height_m; });
+  bool lowered = false;
+  for (auto item = inward.begin(); item != foot; ++item) {
+    const double above_m = (*item)->height_m - (*foot)->height_m - step_m;
+    if (above_m <= distance_epsilon)
+      continue;
+    (*item)->height_m -= above_m * share;
+    lowered = true;
+  }
+  return lowered;
+}
+
+double opening_share(const DerivedSideOverride &opening, double ramp_m,
+                     double distance_m) {
+  const double outside_m =
+      std::max(opening.from_m - distance_m, distance_m - opening.to_m);
+  return std::clamp(1.0 - outside_m / ramp_m, 0.0, 1.0);
+}
+
+// Openings end within the surface, so what a connection takes from the end of a
+// segment is never lowered.
+Result<bool> resolve_side_overrides(const SavedRoadGraph &graph,
+                                    const RoadSegment &segment,
+                                    DerivedSegment &derived) {
+  for (const SideOverride *item : graph.side_overrides.referring(segment.id)) {
+    const double middle_m = distance_value(item->middle, derived.length_m);
+    DerivedSideOverride opening{
+        item->id, item->side,
+        std::max(middle_m - item->length_m * 0.5,
+                 derived.surface_start_m + item->ramp_m),
+        std::min(middle_m + item->length_m * 0.5,
+                 derived.surface_end_m - item->ramp_m)};
+    if (opening.to_m - opening.from_m > distance_epsilon) {
+      const double at_m = (opening.from_m + opening.to_m) * 0.5;
+      const Result<RoadLayoutTemplate> section =
+          internal::template_at(graph, segment, at_m, derived.length_m);
+      Result<SectionEvaluation> evaluated =
+          internal::section_at(graph, segment, at_m, derived.length_m);
+      if (!section.ok)
+        return Result<bool>::Fail(section.failure_category, section.error);
+      if (!evaluated.ok)
+        return Result<bool>::Fail(evaluated.failure_category, evaluated.error);
+      const BoundaryProfile *boundary =
+          stepped_boundary(section.value, item->side);
+      opening.drawn = boundary != nullptr &&
+                      lower_step(evaluated.value, *boundary, item->side,
+                                 item->edge_step_m, 1.0);
+    }
+    if (opening.drawn) {
+      for (const double at_m :
+           {opening.from_m - item->ramp_m, opening.from_m, opening.to_m,
+            opening.to_m + item->ramp_m})
+        derived.semantic_segment_distances_m.push_back(at_m);
+    } else {
+      opening.from_m = opening.to_m = middle_m;
+    }
+    derived.side_overrides.push_back(opening);
+  }
+  return Result<bool>::Ok(true);
+}
+
+Result<bool> apply_side_overrides(const SavedRoadGraph &graph,
+                                  const RoadSegment &segment,
+                                  const DerivedSegment &derived,
+                                  SectionEvaluation &section) {
+  for (const DerivedSideOverride &opening : derived.side_overrides) {
+    const SideOverride *item = graph.side_overrides.find(opening.id);
+    const double share =
+        opening.drawn ? opening_share(opening, item->ramp_m,
+                                      section.segment_distance_m)
+                      : 0.0;
+    if (share <= 0.0)
+      continue;
+    const Result<RoadLayoutTemplate> layout = internal::template_at(
+        graph, segment, section.segment_distance_m, derived.length_m);
+    if (!layout.ok)
+      return Result<bool>::Fail(layout.failure_category, layout.error);
+    const BoundaryProfile *boundary =
+        stepped_boundary(layout.value, item->side);
+    if (boundary != nullptr)
+      lower_step(section, *boundary, item->side, item->edge_step_m, share);
+  }
+  return Result<bool>::Ok(true);
 }
 
 } // namespace
@@ -320,6 +427,9 @@ derive_segment_sections(const SavedRoadGraph &graph,
   derived.surface_end_m = surface_end;
   derived.semantic_segment_distances_m.push_back(surface_start);
   derived.semantic_segment_distances_m.push_back(surface_end);
+  const Result<bool> openings = resolve_side_overrides(graph, *segment, derived);
+  if (!openings.ok)
+    return Out::Fail(openings.failure_category, openings.error);
   sort_unique_distances(derived.semantic_segment_distances_m);
 
   derived.surface_segment_distances_m.clear();
@@ -364,6 +474,10 @@ derive_segment_sections(const SavedRoadGraph &graph,
     if (!evaluated.ok) {
       return Out::Fail(evaluated.failure_category, evaluated.error);
     }
+    const Result<bool> lowered =
+        apply_side_overrides(graph, *segment, derived, evaluated.value);
+    if (!lowered.ok)
+      return Out::Fail(lowered.failure_category, lowered.error);
     derived.sections.push_back(std::move(evaluated.value));
   }
   return Out::Ok(std::move(derived));

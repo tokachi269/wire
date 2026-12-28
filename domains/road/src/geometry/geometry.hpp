@@ -5,6 +5,9 @@
 namespace city::road::internal {
 
 inline constexpr double distance_epsilon = 1e-9;
+
+[[nodiscard]] double distance_value(DistanceRef ref, double total_m);
+[[nodiscard]] DistanceRef from_nearer_end(double distance_m, double total_m);
 inline constexpr double surface_sample_step_m = 2.0;
 
 [[nodiscard]] bool is_finite(double value);

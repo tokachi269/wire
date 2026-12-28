@@ -51,6 +51,9 @@ Touched find_touched(const SavedRoadGraph &before,
       each([&](const auto &item) { segment(item.owner_segment_id); });
   after.manual_lines.for_each_change(before.manual_lines, owned);
   after.manual_areas.for_each_change(before.manual_areas, owned);
+  after.side_overrides.for_each_change(
+      before.side_overrides,
+      each([&](const SideOverride &item) { segment(item.segment_id); }));
   const auto ends = each([&](const auto &item) {
     segment(item.source.segment_id);
     segment(item.target.segment_id);

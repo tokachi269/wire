@@ -50,7 +50,7 @@ import {
 } from "./visual_scene";
 
 import type { RoadSectionEditInput } from "./wasm";
-import type { RoadRunShapeInput, RoadSectionInput } from "../road_templates";
+import type { RoadEdgeOpening, RoadRunShapeInput, RoadSectionInput } from "../road_templates";
 
 export interface VisualPartData {
   info: VisualPartInfo;
@@ -836,6 +836,14 @@ export class WireBridge {
 
   setFence(x: number, y: number, kind: FenceChoice): OperationResult {
     return this.roadState.setFence(x, y, kind);
+  }
+
+  edgeOpening(x: number, y: number, lengthM: number): Float64Array | null {
+    return this.roadState.edgeOpening(x, y, lengthM);
+  }
+
+  toggleEdgeOpening(x: number, y: number, opening: RoadEdgeOpening): OperationResult {
+    return this.roadState.toggleEdgeOpening(x, y, opening);
   }
 
   groundSaveState(): string {

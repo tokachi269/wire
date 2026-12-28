@@ -1733,6 +1733,224 @@ bool partial_generation_lets_go_of_an_anchor(std::string& failure) {
   return true;
 }
 
+// The heights across one side, from its outer end to the foot of its step.
+std::vector<double> side_heights(const DerivedSegment& segment, double distance_m, RoadSide side) {
+  const SectionEvaluation* section = FindSectionAt(segment, distance_m);
+  if (section == nullptr) return {};
+  std::vector<double> heights{};
+  for (const SectionBoundarySample& sample : section->boundaries) heights.push_back(sample.height_m);
+  if (side == RoadSide::kLeft) std::reverse(heights.begin(), heights.end());
+  heights.erase(heights.begin() + static_cast<std::ptrdiff_t>(heights.size() / 2), heights.end());
+  heights.erase(std::min_element(heights.begin(), heights.end()) + 1, heights.end());
+  return heights;
+}
+
+// Crosses every kind of edge with where the opening lies and how low it asks to
+// go, and expects each row of the table in operation_semantics.md to turn up.
+bool a_side_override_lowers_the_edge_it_names(std::string& failure) {
+  constexpr double kLengthM = 60.0;
+  constexpr double kRampM = 0.6;
+  std::map<std::string, int> seen{};
+  struct Edge {
+    RoadLayoutTemplate layout{};
+    double step_m = 0.0;
+    std::size_t beyond = 0;  // Samples behind the edge, which stay.
+  };
+  RoadLayoutTemplate flat = road_fixture::BidirectionalLayout(0);
+  for (BoundaryProfile& boundary : flat.boundaries) {
+    boundary.contour = {{0.0, 0.0}};
+    boundary.segment_styles.clear();
+  }
+  const auto step_of = [](const RoadLayoutTemplate& layout, std::size_t boundary) {
+    const auto& contour = layout.boundaries[boundary].contour;
+    const auto low = std::ranges::min_element(contour, {}, &ProfilePoint::height_m);
+    return contour.front().height_m - low->height_m;
+  };
+  const RoadLayoutTemplate walkway = road_fixture::GutteredLayout(0);
+  const RoadLayoutTemplate street = road_fixture::LocalStreetLayout(0);
+  for (const Edge& edge : {Edge{walkway, step_of(walkway, 1), 1}, Edge{street, step_of(street, 0), 0}, Edge{flat}}) {
+    for (const RoadSide side : {RoadSide::kRight, RoadSide::kLeft}) {
+      for (const double middle_m : {0.3, 2.0, 20.0, 45.0, 59.0}) {
+        for (const double length_m : {0.4, 4.0}) {
+          for (const double asked_m : {0.05, 1.0}) {
+            RoadState state{};
+            const auto layout = road_fixture::AddLayout(state, edge.layout);
+            const auto road = state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {kLengthM, 0.0})}), layout});
+            ROAD_CONTRACT_EXPECT(road.ok, road.error);
+            const DerivedSegment before = state.derived().segments.front();
+            const auto added = state.AddSideOverride({road.value, side, middle_m, length_m, asked_m, kRampM});
+            const double from_m = std::max(middle_m - length_m * 0.5, kRampM);
+            const double to_m = std::min(middle_m + length_m * 0.5, kLengthM - kRampM);
+            const bool steps = edge.step_m > asked_m;
+            const bool room = to_m > from_m;
+            if (!steps || !room) {
+              ROAD_CONTRACT_EXPECT(!added.ok && state.graph().side_overrides.empty() &&
+                                       state.derived().segments.front() == before,
+                                   "an opening with nothing to lower was taken");
+              ++seen[steps ? "no room" : "no step"];
+              continue;
+            }
+            ROAD_CONTRACT_EXPECT(added.ok, added.error);
+            const DerivedSegment& after = state.derived().segments.front();
+            ROAD_CONTRACT_EXPECT(after.side_overrides.size() == 1 && after.side_overrides.front().drawn &&
+                                     std::abs(after.side_overrides.front().from_m - from_m) < 1e-9 &&
+                                     std::abs(after.side_overrides.front().to_m - to_m) < 1e-9,
+                                 "the opening lies elsewhere");
+            ++seen[to_m - from_m < length_m - 1e-9 ? "cut short" : "whole"];
+            const RoadSide other = side == RoadSide::kLeft ? RoadSide::kRight : RoadSide::kLeft;
+            const std::vector<double> untouched = side_heights(before, 0.0, side);
+            for (const auto& [at_m, step_m] :
+                 {std::pair{from_m - kRampM, edge.step_m}, {from_m, asked_m}, {to_m, asked_m},
+                  {to_m + kRampM, edge.step_m}, {0.0, edge.step_m}, {kLengthM, edge.step_m}}) {
+              const std::vector<double> heights = side_heights(after, at_m, side);
+              ROAD_CONTRACT_EXPECT(heights.size() == untouched.size(), "no section where the edge turns");
+              ROAD_CONTRACT_EXPECT(side_heights(after, at_m, other) == side_heights(before, 0.0, other),
+                                   "the other side moved");
+              ROAD_CONTRACT_EXPECT(heights.back() == untouched.back(), "the foot of the step moved");
+              for (std::size_t index = 0; index + 1 < heights.size(); ++index) {
+                const double expected =
+                    index < edge.beyond ? untouched[index] : heights.back() + step_m;
+                ROAD_CONTRACT_EXPECT(std::abs(heights[index] - expected) < 1e-9, "the edge stands at another height");
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  for (const char* state : {"whole", "cut short", "no room", "no step"})
+    ROAD_CONTRACT_EXPECT(seen[state] > 0, std::string("no case came to: ") + state);
+  return true;
+}
+
+bool the_lower_of_two_openings_shows(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
+  const auto road = state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {60.0, 0.0})}), layout});
+  ROAD_CONTRACT_EXPECT(road.ok, road.error);
+  for (const auto& [middle_m, step_m] : {std::pair{20.0, 0.02}, {22.0, 0.05}}) {
+    const auto added = state.AddSideOverride({road.value, RoadSide::kLeft, middle_m, 4.0, step_m, 0.6});
+    ROAD_CONTRACT_EXPECT(added.ok, added.error);
+  }
+  const DerivedSegment& segment = state.derived().segments.front();
+  for (const auto& [at_m, step_m] : {std::pair{18.0, 0.02}, {20.0, 0.02}, {22.0, 0.02}, {24.0, 0.05}}) {
+    const std::vector<double> heights = side_heights(segment, at_m, RoadSide::kLeft);
+    ROAD_CONTRACT_EXPECT(heights.size() > 2, "no section where the edge turns");
+    ROAD_CONTRACT_EXPECT(std::abs(heights[1] - heights.back() - step_m) < 1e-9, "overlapping openings add up");
+  }
+  return true;
+}
+
+// Follows openings through every edit in the table of operation_semantics.md.
+bool a_side_override_stays_with_its_road(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
+  const auto road = state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {100.0, 0.0})}), layout});
+  ROAD_CONTRACT_EXPECT(road.ok, road.error);
+  for (const double middle_m : {10.0, 40.0, 90.0}) {
+    const auto added = state.AddSideOverride({road.value, RoadSide::kRight, middle_m, 4.0, 0.05, 0.6});
+    ROAD_CONTRACT_EXPECT(added.ok, added.error);
+  }
+  const auto matches_whole = [&](const RoadState& now) {
+    const auto whole = generation::generate_road(now.graph());
+    ROAD_CONTRACT_EXPECT(whole.ok, whole.error);
+    ROAD_CONTRACT_EXPECT(whole.value == now.derived(), "partial generation differs from the whole");
+    const auto saved = now.Save();
+    ROAD_CONTRACT_EXPECT(saved.ok, saved.error);
+    const auto loaded = RoadState::Load(saved.value);
+    ROAD_CONTRACT_EXPECT(loaded.ok, loaded.error);
+    ROAD_CONTRACT_EXPECT(loaded.value.graph().side_overrides == now.graph().side_overrides &&
+                             loaded.value.derived() == now.derived(),
+                         "an opening changed through save and load");
+    return true;
+  };
+  // Where the openings lie along the x axis, which every road here follows.
+  const auto openings = [](const RoadState& now, bool drawn_only) {
+    std::vector<std::pair<double, double>> found{};
+    for (const DerivedSegment& segment : now.derived().segments) {
+      const double start_m = segment.alignment.spans.front().p0.x;
+      for (const DerivedSideOverride& item : segment.side_overrides) {
+        if (item.drawn || !drawn_only) found.push_back({start_m + item.from_m, start_m + item.to_m});
+      }
+    }
+    std::ranges::sort(found);
+    return found;
+  };
+  using Places = std::vector<std::pair<double, double>>;
+  const auto near = [](const Places& a, const Places& b) {
+    return a.size() == b.size() && std::ranges::equal(a, b, [](const auto& x, const auto& y) {
+      return std::abs(x.first - y.first) < 1e-6 && std::abs(x.second - y.second) < 1e-6;
+    });
+  };
+  const Places placed{{8.0, 12.0}, {38.0, 42.0}, {88.0, 92.0}};
+  ROAD_CONTRACT_EXPECT(near(openings(state, true), placed) && matches_whole(state), failure);
+  const RoadNodeId end = state.graph().segments.front().node_b;
+
+  RoadState moved = state;
+  ROAD_CONTRACT_EXPECT(moved.MoveNode({end, {80.0, 0.0}}).ok, "the end does not move");
+  ROAD_CONTRACT_EXPECT(near(openings(moved, true), {{8.0, 12.0}, {38.0, 42.0}, {68.0, 72.0}}) && matches_whole(moved),
+                       "an opening left the end it is near");
+  ROAD_CONTRACT_EXPECT(moved.MoveNode({end, {30.0, 0.0}}).ok, "the end does not move");
+  ROAD_CONTRACT_EXPECT(moved.graph().side_overrides.size() == 3 && openings(moved, true).size() == 2 &&
+                           openings(moved, false).size() == 3 && matches_whole(moved),
+                       "an opening off the end is drawn or lost");
+  ROAD_CONTRACT_EXPECT(moved.MoveNode({end, {100.0, 0.0}}).ok, "the end does not move");
+  ROAD_CONTRACT_EXPECT(moved.Save().value == state.Save().value && moved.derived() == state.derived(),
+                       "moving back does not bring the openings back");
+
+  for (const auto& [at_m, cut] : {std::pair{25.0, false}, {40.5, true}, {60.0, false}}) {
+    RoadState split = state;
+    ROAD_CONTRACT_EXPECT(split.SplitSegmentAtDistance({road.value, at_m}).ok, "the road does not split");
+    Places expected = placed;
+    if (cut) expected = {{8.0, 12.0}, {38.0, 39.9}, {41.1, 42.0}, {88.0, 92.0}};
+    ROAD_CONTRACT_EXPECT(near(openings(split, true), expected) && matches_whole(split),
+                         "an opening moved when its road was split");
+    for (const SideOverride& item : split.graph().side_overrides) {
+      const DerivedSegment* owner = FindDerivedSegment(split.derived(), item.segment_id);
+      ROAD_CONTRACT_EXPECT(item.middle.value <= owner->length_m * 0.5 + 1e-9, "an opening is held from the far end");
+    }
+  }
+
+  RoadState joined = state;
+  const auto branch = joined.AddSegmentConnectedToSegment(
+      {MakePath({MakeLine({40.0, 0.0}, {40.0, 50.0})}), layout, road.value, 40.0});
+  ROAD_CONTRACT_EXPECT(branch.ok, branch.error);
+  ROAD_CONTRACT_EXPECT(near(openings(joined, true), {{8.0, 12.0}, {88.0, 92.0}}) &&
+                           joined.graph().side_overrides.size() == 4 && matches_whole(joined),
+                       "an opening shows in the mouth of a junction");
+
+  RoadState flattened = state;
+  RoadLayoutTemplate flat = *flattened.graph().layout_templates.find(layout);
+  for (BoundaryProfile& boundary : flat.boundaries) {
+    if (boundary.contour.size() == 1) continue;
+    boundary.contour = {{0.0, 0.0}};
+    boundary.segment_styles.clear();
+  }
+  const auto edited = flattened.EditRoadLayoutTemplate({flat});
+  ROAD_CONTRACT_EXPECT(edited.ok, edited.error);
+  ROAD_CONTRACT_EXPECT(openings(flattened, true).empty() && flattened.graph().side_overrides.size() == 3 &&
+                           matches_whole(flattened),
+                       "an opening is drawn on a level edge or lost with it");
+
+  RoadState removed = state;
+  ROAD_CONTRACT_EXPECT(removed.RemoveSideOverride({removed.graph().side_overrides.front().id}).ok,
+                       "an opening does not go");
+  ROAD_CONTRACT_EXPECT(openings(removed, true).size() == 2 && matches_whole(removed), "the wrong opening went");
+  ROAD_CONTRACT_EXPECT(!removed.RemoveSideOverride({999999}).ok, "an opening nobody made was removed");
+  ROAD_CONTRACT_EXPECT(removed.DeleteSegment({road.value}).ok && removed.graph().side_overrides.empty(),
+                       "an opening outlives its road");
+
+  RoadState plain{};
+  const auto plain_layout = road_fixture::AddLayout(plain, road_fixture::GutteredLayout(0));
+  ROAD_CONTRACT_EXPECT(plain.AddSegment({MakePath({MakeLine({0.0, 0.0}, {50.0, 0.0})}), plain_layout}).ok, "no road");
+  std::string text = plain.Save().value;
+  const std::string key = "side_override.count=0\n";
+  const std::size_t at = text.find(key);
+  ROAD_CONTRACT_EXPECT(at != std::string::npos, "the archive has no table of openings");
+  ROAD_CONTRACT_EXPECT(RoadState::Load(text.erase(at, key.size())).ok, "a road saved before openings does not open");
+  return true;
+}
+
 // Ladders of crossing streets, far enough apart that rungs meet no others.
 bool lay_ladder(RoadState& state, RoadLayoutTemplateId layout, int rungs, std::vector<RoadNodeId>& nodes,
                 std::string& failure) {
@@ -2882,6 +3100,9 @@ int main(int argc, char** argv) {
       {"road_cuts_through_a_cliff", road_cuts_through_a_cliff},
       {"only_an_edit_moves_a_road_to_new_ground", only_an_edit_moves_a_road_to_new_ground},
       {"partial_generation_matches_the_whole", partial_generation_matches_the_whole},
+      {"a_side_override_lowers_the_edge_it_names", a_side_override_lowers_the_edge_it_names},
+      {"the_lower_of_two_openings_shows", the_lower_of_two_openings_shows},
+      {"a_side_override_stays_with_its_road", a_side_override_stays_with_its_road},
       {"partial_generation_carries_an_added_lane", partial_generation_carries_an_added_lane},
       {"partial_generation_lets_go_of_an_anchor", partial_generation_lets_go_of_an_anchor},
       {"row_tables_answer_as_a_map_does", row_tables_answer_as_a_map_does},

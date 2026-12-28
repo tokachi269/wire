@@ -111,6 +111,21 @@ struct ManualAreaMarking {
 
   bool operator==(const ManualAreaMarking&) const = default;
 };
+// Part of one side of a segment whose edge steps down lower than its section
+// says. How it is drawn is in docs/road/operation_semantics.md.
+struct SideOverride {
+  SideOverrideId id = 0;
+  RoadSegmentId segment_id = 0;
+  RoadSide side = RoadSide::kRight;
+  // The middle of the opening, from the nearer end.
+  DistanceRef middle{};
+  double length_m = 0.0;
+  double edge_step_m = 0.0;
+  // Over which either end of the opening comes back up, outside length_m.
+  double ramp_m = 0.0;
+
+  bool operator==(const SideOverride&) const = default;
+};
 struct AutoMarkingOverride {
   AutoMarkingKey key{};
   bool suppressed = false;
@@ -208,6 +223,10 @@ struct RoadRefs {
   void operator()(const ManualAreaMarking& row, Visit visit) const {
     visit(row.owner_segment_id);
   }
+  template <typename Visit>
+  void operator()(const SideOverride& row, Visit visit) const {
+    visit(row.segment_id);
+  }
 };
 template <typename T, typename KeyOf = ById>
 using RoadRows = LinkedRows<T, KeyOf, RoadRefs>;
@@ -226,6 +245,7 @@ struct SavedRoadGraph {
   RoadRows<AutoMarkingOverride, ByKey> auto_marking_overrides{};
   RoadRows<ManualLineMarking> manual_lines{};
   RoadRows<ManualAreaMarking> manual_areas{};
+  RoadRows<SideOverride> side_overrides{};
 };
 
 } // namespace city::road

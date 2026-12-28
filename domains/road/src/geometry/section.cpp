@@ -59,14 +59,6 @@ const BoundaryProfile *find_boundary(const RoadLayoutTemplate &section,
   return found == section.boundaries.end() ? nullptr : &*found;
 }
 
-double distance_value(DistanceRef ref, double total_m) {
-  if (ref.kind == DistanceRefKind::kFromEnd)
-    return total_m - ref.value;
-  if (ref.kind == DistanceRefKind::kRatio)
-    return total_m * ref.value;
-  return ref.value;
-}
-
 Result<double> missing_lane_edge(const RoadLayoutTemplate &present,
                                  const RoadLayoutTemplate &missing,
                                  const LaneBand &lane) {

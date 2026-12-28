@@ -92,6 +92,16 @@ export interface RoadSectionBoundaryInput {
   marking?: RoadSectionMarkingInput;
 }
 
+/** Where the edge of a road steps down for vehicles to cross it. */
+export interface RoadEdgeOpening {
+  lengthM: number;
+  edgeStepM: number;
+  rampM: number;
+}
+
+/** docs/road/street_design.md says where the step comes from; one block makes the ramp. */
+export const DRIVEWAY: RoadEdgeOpening = { lengthM: 4.0, edgeStepM: 0.05, rampM: 0.6 };
+
 /** One length of something modelled, standing in for the swept face of a profile. */
 export interface RoadRunShapeInput {
   name: string;

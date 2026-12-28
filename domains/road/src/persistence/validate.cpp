@@ -50,6 +50,7 @@ void for_each_id_table(Visit visit) {
   visit(&SavedRoadGraph::junction_marking_overrides);
   visit(&SavedRoadGraph::manual_lines);
   visit(&SavedRoadGraph::manual_areas);
+  visit(&SavedRoadGraph::side_overrides);
 }
 template <typename Visit>
 void for_each_table(Visit visit) {
@@ -363,6 +364,21 @@ Result<bool> check(const SavedRoadGraph& graph, const ManualAreaMarking& marking
       marking.length_m <= 0.0) {
     return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
                               "manual area marking is invalid");
+  }
+  return Result<bool>::Ok(true);
+}
+
+Result<bool> check(const SavedRoadGraph& graph, const SideOverride& item) {
+  constexpr double kLeastRampM = 0.05;
+  if (!owns_id(graph, item.id)) return id_taken("side_override");
+  if (!graph.segments.contains(item.segment_id) ||
+      (item.side != RoadSide::kLeft && item.side != RoadSide::kRight) ||
+      (item.middle.kind != DistanceRefKind::kFromStart && item.middle.kind != DistanceRefKind::kFromEnd) ||
+      !finite(item.middle.value) || item.middle.value < 0.0 ||
+      !finite(item.length_m) || item.length_m <= 0.0 ||
+      !finite(item.edge_step_m) || item.edge_step_m < 0.0 ||
+      !finite(item.ramp_m) || item.ramp_m < kLeastRampM) {
+    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput, "side override is invalid");
   }
   return Result<bool>::Ok(true);
 }

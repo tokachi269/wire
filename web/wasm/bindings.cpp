@@ -2468,6 +2468,38 @@ public:
     return road_point_array(city::roadside::part_of(line, stretch.range).points);
   }
 
+  // The stretch of road edge a click would lower, or bring back up.
+  val edge_opening(double x, double y, double length_m) const {
+    const auto found = edge_near(x, y);
+    if (!found.has_value()) return val::null();
+    const city::roadside::EdgeLine line = edge_line(*found->first);
+    double from_m = found->second - length_m * 0.5;
+    double to_m = found->second + length_m * 0.5;
+    if (const auto* opening = opening_at(*found->first, found->second)) {
+      from_m = opening->from_m;
+      to_m = opening->to_m;
+    }
+    const city::roadside::EdgeRange range{line.key,
+                                          {city::roadside::End::kStart, std::max(from_m, 0.0)},
+                                          {city::roadside::End::kStart, std::min(to_m, line.road_length_m)}};
+    return road_point_array(city::roadside::part_of(line, range).points);
+  }
+
+  val toggle_edge_opening(double x, double y, const val& input) {
+    const auto found = edge_near(x, y);
+    if (!found.has_value())
+      return road_result_value(false, "no road edge is here", city::road::CommitFailureCategory::kInvalidInput);
+    const auto& edge = *found->first;
+    if (const auto* opening = opening_at(edge, found->second)) {
+      const auto removed = state_->RemoveSideOverride({opening->id});
+      return road_result_value(removed.ok, removed.error, removed.failure_category);
+    }
+    const auto added = state_->AddSideOverride({edge.segment_id, edge.side, found->second,
+                                                input["lengthM"].as<double>(), input["edgeStepM"].as<double>(),
+                                                input["rampM"].as<double>()});
+    return road_result_value(added.ok, added.error, added.failure_category);
+  }
+
   val set_fence(double x, double y, const std::string& kind) {
     const auto found = edge_near(x, y);
     if (!found.has_value())
@@ -3507,6 +3539,15 @@ private:
     return found;
   }
 
+  const city::road::DerivedSideOverride* opening_at(const city::road::RoadEdge& edge, double distance_m) const {
+    const auto* segment = city::road::FindDerivedSegment(state_->derived(), edge.segment_id);
+    if (segment == nullptr) return nullptr;
+    const auto found = std::ranges::find_if(segment->side_overrides, [&](const auto& item) {
+      return item.drawn && item.side == edge.side && item.from_m <= distance_m && distance_m <= item.to_m;
+    });
+    return found == segment->side_overrides.end() ? nullptr : &*found;
+  }
+
   // After every edit that can part or remove a road.
   void follow_roads() {
     city::roadside::RoadChange change{};
@@ -3573,6 +3614,8 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("fences", &RoadStateBinding::fences)
       .function("fenceStretch", &RoadStateBinding::fence_stretch)
       .function("setFence", &RoadStateBinding::set_fence)
+      .function("edgeOpening", &RoadStateBinding::edge_opening)
+      .function("toggleEdgeOpening", &RoadStateBinding::toggle_edge_opening)
       .function("settlePoles", &RoadStateBinding::settle_poles)
       .function("undoSegment", &RoadStateBinding::undo_segment)
       .function("clear", &RoadStateBinding::clear)

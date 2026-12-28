@@ -72,6 +72,15 @@ struct MoveNodeRequest {
 };
 struct FitToGroundRequest { std::vector<RoadSegmentId> segment_ids{}; };
 struct DeleteSegmentRequest { RoadSegmentId segment_id = 0; };
+struct AddSideOverrideRequest {
+  RoadSegmentId segment_id = 0;
+  RoadSide side = RoadSide::kRight;
+  double middle_m = 0.0;
+  double length_m = 0.0;
+  double edge_step_m = 0.0;
+  double ramp_m = 0.0;
+};
+struct RemoveSideOverrideRequest { SideOverrideId id = 0; };
 struct AddRoadLayoutTemplateRequest { RoadLayoutTemplate layout_template{}; };
 struct EditRoadLayoutTemplateRequest { RoadLayoutTemplate layout_template{}; };
 struct AddLaneRequest {

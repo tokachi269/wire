@@ -11,6 +11,7 @@ import type { FenceChoice } from "../roadside";
 import { CommitFailureCategory } from "../model";
 import {
   composeRoadSection,
+  DRIVEWAY,
   LANE_LINE,
   roadSectionLines,
   type RoadSectionMarkingInput,
@@ -280,6 +281,10 @@ export class RoadActions {
       );
       return { kind: "operation-applied" };
     }
+    if (current.operation === "opening") {
+      this.finish(this.ctx.bridge.toggleEdgeOpening(target.x, target.y, DRIVEWAY), "driveway");
+      return { kind: "operation-applied" };
+    }
     if (current.operation !== "draw") {
       this.applyOperation(current, target, snap);
       return { kind: "operation-applied" };
@@ -306,8 +311,10 @@ export class RoadActions {
 
   previewViewportPoint(point: WorldPoint, snap?: RoadSnapInfo): void {
     const current = this.ctx.readSnapshot().road;
-    if (current.operation === "fence") {
-      const stretch = this.ctx.bridge.fenceStretch(point[0], point[1]);
+    if (current.operation === "fence" || current.operation === "opening") {
+      const stretch = current.operation === "fence"
+        ? this.ctx.bridge.fenceStretch(point[0], point[1])
+        : this.ctx.bridge.edgeOpening(point[0], point[1], DRIVEWAY.lengthM);
       this.ctx.store.update((snapshot) => ({ ...snapshot, roadside: { ...snapshot.roadside, stretch } }));
       return;
     }

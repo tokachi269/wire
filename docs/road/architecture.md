@@ -196,7 +196,7 @@ authoritative graph
 | `derive_segment_shapes` | node位置 + `SegmentShape` | `CanonicalAlignment`、長さ | `derive_segment_sections`、`resolve_connections`、viewer |
 | `resolve_connections` | incidence、alignment、policy override、approach override | `ResolvedConnection`(種別・approach順・auto値・resolved値・gate) | `derive_segment_sections`、`resolve_connection_geometry`、inspection |
 | `resolve_approach_marks` | 道路の格、gate | `ResolvedApproach`の停止線と横断歩道の位置 | `derive_segment_sections`、`derive_markings` |
-| `derive_segment_sections` | alignment、テンプレート、transition、gate distance | semantic / surface distance、`SectionEvaluation` | `resolve_connection_geometry`、`derive_markings`、`emit_geometry` |
+| `derive_segment_sections` | alignment、テンプレート、transition、`SideOverride`、gate distance | semantic / surface distance、`SectionEvaluation` | `resolve_connection_geometry`、`derive_markings`、`emit_geometry` |
 | `derive_topology_paths` | lane connection、境界continuation | junction内のlane / 境界経路 | `derive_segment_lane_paths`、`derive_markings` |
 | `derive_segment_lane_paths` | section評価、topology経路 | segment内のlane経路 | scene payload、`derive_markings` |
 | `resolve_connection_geometry` | `ResolvedConnection`、gate断面 | corner / junction surface | `emit_geometry` |
@@ -204,7 +204,7 @@ authoritative graph
 | `emit_geometry` | 解決済み幾何のみ | mesh | viewer |
 | `derive_segment_outline`、`derive_connection_outline` | section評価、接続のmesh | `RoadFootprint`、`RoadEdge`、`RoadCornerEdge` | terrain、roadside |
 
-`SavedRoadGraph`の13フィールドはすべて生成側に読み手がある。保留機能の`manual_lines` / `manual_areas`は標準UIと公開APIから外したが、既存workspaceを開くために保存と生成の読み取りを維持する。`lane_connections` / `boundary_continuations`はjunction生成が内部で使う。
+`SavedRoadGraph`の14フィールドはすべて生成側に読み手がある。保留機能の`manual_lines` / `manual_areas`は標準UIと公開APIから外したが、既存workspaceを開くために保存と生成の読み取りを維持する。`lane_connections` / `boundary_continuations`はjunction生成が内部で使う。
 
 失敗分類は全工程共通で、入力不正は`kInvalidInput`、現在の対応範囲外は`kNotImplemented`、正しい正本から派生が欠ける場合は`kInternalError`とする。保留機能のデータを持たない通常道路が、その機能の処理を理由に失敗してはならない。
 
@@ -540,6 +540,7 @@ stripに挟まれた境界では、contourのlateral 0がedge datumであり、�
 | 端数が出る | 最後の1つを、余った長さで切る |
 | 1回分より短い | 1つを切って使う |
 
+- `rounding_m`は、いちばん低く下げた段差の半分以下にする。乗入れは段差0.05 mなので0.025 mまで。
 - 縁石の高さは断面の角と角の高さの差で、丸みは含めない。低くした所でも丸みの半径は変わらない。
 - 形は断面の並びの位置でも切る。輪郭の両端は、隣の歩道や路面の縁と同じ折れ線に乗るので、曲がり、スロープ、交差点の角との境目にすき間が出ない。
 - 形そのものは、輪郭の両端に頂点を持ち、始まりと終わりの断面が同じでなければならない。継ぎ目の溝には底を付ける。この条件は形ごとにテストで確かめる。

@@ -74,8 +74,39 @@ Result RoadsideState::SetFenceAt(EdgeKey edge, double at_m, std::optional<FenceK
   return {true, {}, stretch.fence};
 }
 
+Result RoadsideState::Stand(std::uint64_t object, EdgeKey edge, const Spot& spot,
+                            double road_length_m) {
+  if (object == 0 || edge.road == 0 || !std::isfinite(spot.at_m) ||
+      !std::isfinite(spot.inset_m) || !(spot.at_m >= 0.0 && spot.at_m <= road_length_m))
+    return {false, "place beside the road is invalid"};
+  Leave(object);
+  const bool from_start = spot.at_m * 2.0 <= road_length_m;
+  standings_.push_back({object, edge,
+                        {from_start ? End::kStart : End::kEnd,
+                         from_start ? spot.at_m : road_length_m - spot.at_m},
+                        spot.inset_m});
+  return {true, {}, object};
+}
+
+void RoadsideState::Leave(std::uint64_t object) {
+  std::erase_if(standings_, [object](const Standing& standing) { return standing.object == object; });
+}
+
 void RoadsideState::Follow(const RoadChange& change) {
+  const auto gone = [&change](std::uint64_t road) {
+    return std::find(change.roads.begin(), change.roads.end(), road) == change.roads.end();
+  };
   for (const RoadSplit& split : change.splits) {
+    for (Standing& standing : standings_) {
+      if (standing.edge.road != split.road) continue;
+      Distance& at = standing.at;
+      if (absolute(at, split.length_m) >= split.at_m) {
+        standing.edge.road = split.rest;
+        if (at.from == End::kStart) at.value_m -= split.at_m;
+      } else if (at.from == End::kEnd) {
+        at.value_m -= split.length_m - split.at_m;
+      }
+    }
     std::vector<Fence> rest{};
     for (Fence& fence : fences_) {
       EdgeRange& range = fence.range;
@@ -107,10 +138,8 @@ void RoadsideState::Follow(const RoadChange& change) {
       fences_.push_back(fence);
     }
   }
-  std::erase_if(fences_, [&change](const Fence& fence) {
-    return std::find(change.roads.begin(), change.roads.end(),
-                     fence.range.edge.road) == change.roads.end();
-  });
+  std::erase_if(fences_, [&gone](const Fence& fence) { return gone(fence.range.edge.road); });
+  std::erase_if(standings_, [&gone](const Standing& standing) { return gone(standing.edge.road); });
 }
 
 std::string RoadsideState::Save() const {
@@ -125,6 +154,14 @@ std::string RoadsideState::Save() const {
         << static_cast<int>(range.begin.from) << ' ' << range.begin.value_m << ' '
         << static_cast<int>(range.end.from) << ' ' << range.end.value_m << ' '
         << static_cast<int>(fence.kind);
+  }
+  out << "\nstanding " << standings_.size();
+  for (const Standing& standing : standings_) {
+    out << '\n'
+        << standing.object << ' ' << standing.edge.road << ' '
+        << static_cast<int>(standing.edge.side) << ' '
+        << static_cast<int>(standing.at.from) << ' ' << standing.at.value_m << ' '
+        << standing.inset_m;
   }
   out << "\nend\n";
   return out.str();
@@ -159,7 +196,28 @@ Result RoadsideState::Load(const std::string& text) {
       return broken;
     loaded.fences_.push_back(fence);
   }
-  if (!(in >> word) || word != "end" || in >> word) return broken;
+  if (!(in >> word)) return broken;
+  if (word == "standing") {
+    if (!(in >> count)) return broken;
+    for (std::size_t index = 0; index < count; ++index) {
+      Standing standing{};
+      int side = 0;
+      int from = 0;
+      if (!(in >> standing.object >> standing.edge.road >> side >> from >>
+            standing.at.value_m >> standing.inset_m))
+        return broken;
+      if ((side != 0 && side != 1) || (from != 0 && from != 1) || standing.object == 0 ||
+          standing.edge.road == 0 || !(standing.at.value_m >= 0.0) ||
+          std::any_of(loaded.standings_.begin(), loaded.standings_.end(),
+                      [&standing](const Standing& other) { return other.object == standing.object; }))
+        return broken;
+      standing.edge.side = static_cast<Side>(side);
+      standing.at.from = static_cast<End>(from);
+      loaded.standings_.push_back(standing);
+    }
+    if (!(in >> word)) return broken;
+  }
+  if (word != "end" || in >> word) return broken;
   *this = std::move(loaded);
   return {true};
 }

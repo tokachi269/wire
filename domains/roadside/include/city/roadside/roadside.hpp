@@ -79,6 +79,23 @@ struct Fence {
   bool operator==(const Fence&) const = default;
 };
 
+// Something another domain owns, known here by the number it was given, that
+// stands beside a road.
+struct Standing {
+  std::uint64_t object = 0;
+  EdgeKey edge{};
+  Distance at{};
+  // From the edge in towards the road.
+  double inset_m = 0.0;
+
+  bool operator==(const Standing&) const = default;
+};
+
+struct Spot {
+  double at_m = 0.0;
+  double inset_m = 0.0;
+};
+
 // The road keeps its number up to `at_m`; the rest goes on as `rest`.
 struct RoadSplit {
   std::uint64_t road = 0;
@@ -116,15 +133,21 @@ public:
   // one. Where nothing stands, a new one fills the gap to its neighbours.
   [[nodiscard]] Result SetFenceAt(EdgeKey edge, double at_m, std::optional<FenceKind> kind,
                                   double road_length_m);
+  // The object stands here from now on, wherever it stood before.
+  [[nodiscard]] Result Stand(std::uint64_t object, EdgeKey edge, const Spot& spot,
+                             double road_length_m);
+  void Leave(std::uint64_t object);
   void Follow(const RoadChange& change);
 
   [[nodiscard]] const std::vector<Fence>& fences() const { return fences_; }
+  [[nodiscard]] const std::vector<Standing>& standings() const { return standings_; }
 
   [[nodiscard]] std::string Save() const;
   [[nodiscard]] Result Load(const std::string& text);
 
 private:
   std::vector<Fence> fences_{};
+  std::vector<Standing> standings_{};
   std::uint64_t next_id_ = 1;
 };
 
@@ -149,6 +172,17 @@ struct FenceMesh {
 
 // What is left of a range on the road as it is now.
 [[nodiscard]] EdgeLine part_of(const EdgeLine& edge, const EdgeRange& range);
+
+// Nothing where the edge has no length.
+[[nodiscard]] std::optional<Spot> spot_beside(const EdgeLine& edge, double x, double y);
+
+// Nothing where the road no longer reaches. Where a junction has opened, the
+// near side of its mouth.
+[[nodiscard]] std::optional<Point> place_of(const Standing& standing, const EdgeLine& edge);
+
+// How far in from the edge a pole may stand: against the plot, and against the
+// kerb where there is a walkway.
+[[nodiscard]] std::vector<double> pole_insets(double walkway_m);
 
 // Empty where the road has become too short for the fence.
 [[nodiscard]] FenceMesh derive_fence(const Fence& fence, const EdgeLine& edge);

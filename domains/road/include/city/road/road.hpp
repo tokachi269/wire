@@ -53,6 +53,9 @@ public:
   // What the last operation parted, in order, for whoever keeps things by
   // segment id.
   [[nodiscard]] const std::vector<SegmentSplit>& last_splits() const { return splits_; }
+  // The width of the walkway between the edge and the carriageway, 0 without one.
+  [[nodiscard]] double WalkwayWidthM(RoadSegmentId segment_id, RoadSide side, double distance_m,
+                                     double segment_length_m) const;
 
   [[nodiscard]] Result<RoadSegmentId> AddSegment(AddSegmentRequest request);
   [[nodiscard]] Result<RoadSegmentId> ExtendCorridorFromEnd(ExtendCorridorFromEndRequest request);

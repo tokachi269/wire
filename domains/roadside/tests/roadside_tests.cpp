@@ -221,6 +221,71 @@ bool archive_round_trips(std::string& failure) {
   return true;
 }
 
+bool what_stands_by_a_road_moves_with_it(std::string& failure) {
+  for (const Side side : {Side::kRight, Side::kLeft}) {
+    const double in = side == Side::kRight ? 1.0 : -1.0;
+    const EdgeLine edge = straight(40.0, 0.1, side);
+    RoadsideState state{};
+    const auto stand = [&](std::uint64_t object, double x, double inset) {
+      const auto spot = spot_beside(edge, x, -2.0 * in + inset * in);
+      return spot.has_value() && state.Stand(object, edge.key, *spot, edge.road_length_m).ok;
+    };
+    ROADSIDE_EXPECT(stand(7, 5.0, 0.5) && stand(8, 33.0, -0.4), "a place beside the road was refused");
+    const auto place = [&](std::size_t index, const EdgeLine& line) { return place_of(state.standings()[index], line); };
+    const auto near_start = place(0, edge);
+    ROADSIDE_EXPECT(near_start && near(near_start->x, 5.0) && near(near_start->y, -1.5 * in) && near(near_start->z, 0.5),
+                    "it does not stand where it was put");
+    ROADSIDE_EXPECT(near(place(1, edge)->y, -2.4 * in), "outside the edge was taken for inside");
+
+    const EdgeLine longer = straight(60.0, 0.0, side);
+    ROADSIDE_EXPECT(near(place(0, longer)->x, 5.0) && near(place(1, longer)->x, 53.0),
+                    "it does not keep its distance to the nearer end");
+    ROADSIDE_EXPECT(!place(1, straight(6.0, 0.0, side)), "it stands past the end of the road");
+    EdgeLine opened = edge;
+    opened.points.erase(opened.points.begin(), opened.points.begin() + 4);
+    opened.along_m.erase(opened.along_m.begin(), opened.along_m.begin() + 4);
+    ROADSIDE_EXPECT(near(place(0, opened)->x, 8.0), "it stands in the mouth of a junction");
+
+    ROADSIDE_EXPECT(stand(7, 10.0, 0.2) && state.standings().size() == 2, "it stands in two places");
+    ROADSIDE_EXPECT(!state.Stand(9, edge.key, {41.0, 0.0}, 40.0).ok && state.standings().size() == 2,
+                    "a place off the road was taken");
+  }
+  return true;
+}
+
+bool what_stands_by_a_road_goes_on_with_its_part(std::string& failure) {
+  RoadsideState state{};
+  for (const auto& [object, at] : {std::pair{1, 5.0}, {2, 25.0}, {3, 38.0}})
+    ROADSIDE_EXPECT(state.Stand(static_cast<std::uint64_t>(object), {1, Side::kLeft}, {at, 0.2}, 40.0).ok, "stand failed");
+  state.Follow({{{1, 2, 22.0, 40.0}}, {1, 2}});
+  const std::vector<Standing> expected{{1, {1, Side::kLeft}, {End::kStart, 5.0}, 0.2},
+                                       {2, {2, Side::kLeft}, {End::kEnd, 15.0}, 0.2},
+                                       {3, {2, Side::kLeft}, {End::kEnd, 2.0}, 0.2}};
+  ROADSIDE_EXPECT(state.standings() == expected, "a split moved what stands there");
+
+  RoadsideState loaded{};
+  const std::string text = state.Save();
+  ROADSIDE_EXPECT(loaded.Load(text).ok && loaded.standings() == expected && loaded.Save() == text, "the save lost it");
+  ROADSIDE_EXPECT(!loaded.Load("roadside 1 0\nstanding 1\n4 1 0 0 -3 0.2\nend\n").ok && loaded.Save() == text,
+                  "a broken archive was read");
+  ROADSIDE_EXPECT(loaded.Load("roadside 1 0\nend\n").ok && loaded.standings().empty(), "an older archive was refused");
+
+  state.Follow({{}, {1}});
+  ROADSIDE_EXPECT(state.standings().size() == 1, "it outlives its road");
+  state.Leave(1);
+  ROADSIDE_EXPECT(state.standings().empty(), "it did not leave");
+  return true;
+}
+
+bool a_pole_stands_against_the_kerb_or_the_plot(std::string& failure) {
+  ROADSIDE_EXPECT(pole_insets(0.0).size() == 1 && pole_insets(0.5).size() == 1, "a pole stands on a walkway too narrow for it");
+  const auto narrow = pole_insets(2.0);
+  const auto wide = pole_insets(3.5);
+  ROADSIDE_EXPECT(narrow.size() == 2 && near(narrow[1], 1.61), "a pole does not touch the kerb of a narrow walkway");
+  ROADSIDE_EXPECT(wide.size() == 2 && near(wide[1], 3.06), "a pole is not 0.25 m clear of the carriageway");
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -229,6 +294,9 @@ int main() {
       {"a_split_shares_the_fence_out", a_split_shares_the_fence_out},
       {"a_place_holds_one_fence", a_place_holds_one_fence},
       {"fence_steps_down_a_slope", fence_steps_down_a_slope},
+      {"what_stands_by_a_road_moves_with_it", what_stands_by_a_road_moves_with_it},
+      {"what_stands_by_a_road_goes_on_with_its_part", what_stands_by_a_road_goes_on_with_its_part},
+      {"a_pole_stands_against_the_kerb_or_the_plot", a_pole_stands_against_the_kerb_or_the_plot},
       {"a_click_sets_one_stretch", a_click_sets_one_stretch},
       {"fence_stands_on_the_wall_that_holds_the_plot", fence_stands_on_the_wall_that_holds_the_plot},
       {"a_corner_is_closed_only_by_matching_fences", a_corner_is_closed_only_by_matching_fences},

@@ -84,6 +84,23 @@ const DerivedRoad& RoadState::derived() const {
   return derived_;
 }
 
+double RoadState::WalkwayWidthM(RoadSegmentId segment_id, RoadSide side, double distance_m,
+                                double segment_length_m) const {
+  const auto segment = std::find_if(graph_.segments.begin(), graph_.segments.end(),
+                                    [segment_id](const RoadSegment& item) { return item.id == segment_id; });
+  if (segment == graph_.segments.end()) return 0.0;
+  const auto section = internal::template_at(graph_, *segment, distance_m, segment_length_m);
+  if (!section.ok) return 0.0;
+  auto strips = section.value.strips;
+  if (side == RoadSide::kRight) std::reverse(strips.begin(), strips.end());
+  double width_m = 0.0;
+  for (const RoadLayoutStrip& strip : strips) {
+    if (strip.function != StripFunction::kSidewalk) break;
+    width_m += strip.width_m;
+  }
+  return width_m;
+}
+
 void RoadState::UseGround(Ground ground) { ground_ = std::move(ground); }
 
 Result<bool> RoadState::Execute(const operations::OperationPlan& plan) {

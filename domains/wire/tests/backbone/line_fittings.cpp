@@ -1206,4 +1206,33 @@ bool C921_poles_draw_one_device_for_each_space() {
   return true;
 }
 
+bool C935_devices_face_the_side_the_lines_are_on() {
+  for (const int side : {-1, 1}) {
+    CoreState state;
+    WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(
+        pole_device("front", 1.0, rigid_part(8100, "front", {}))).ok, "register a device");
+    auto spec = hv_poly3_req(state);
+    spec.path.polyline = {{0, 0, 0}, {30, 0, 0}, {60, 0, 0}};
+    spec.bundles.clear();
+    spec.pole_type_id = 2;
+    city::wire::RouteBundleVariationInput variation{};
+    variation.route_seed = 0x918;
+    variation.preferred_side_sign = side;
+    variation.pole_type_id = 2;
+    variation.rules = {{kDefaultHighVoltageBundleTemplateId, 1, 1, 3, 9.2, 9.2, 0.2, 0.2},
+                       {city::wire::kDefaultLowVoltageBundleTemplateId, 2, 2, 1, 7.0, 7.7, 0.12, 0.52}};
+    const auto generated = state.GenerateBackboneBundleVariation(spec, variation);
+    WIRE_TEST_EXPECT(generated.ok, generated.error);
+    int devices = 0;
+    for (const auto& instance : state.view().visual_model_instances().instances) {
+      if (instance.model_key != "front") continue;
+      ++devices;
+      const double yaw = instance.world_transform.rotation_euler_deg.z * 3.14159265358979 / 180.0;
+      WIRE_TEST_EXPECT_ORACLE(std::sin(yaw) * side > 0.9, "a device faces away from the lines");
+    }
+    WIRE_TEST_EXPECT_PRESENCE(devices == 3, "a pole has no device");
+  }
+  return true;
+}
+
 } // namespace backbone_tests

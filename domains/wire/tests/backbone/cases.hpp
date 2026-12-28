@@ -457,6 +457,7 @@ bool C923_a_route_can_end_on_another_routes_line();
 bool C924_a_route_that_only_joins_goes_on_as_the_route_it_joined();
 bool C925_restyling_a_joined_route_counts_the_lines_it_shares();
 bool C926_restyling_a_midair_route_leaves_out_what_never_came();
+bool C935_devices_face_the_side_the_lines_are_on();
 bool C856_route_bundle_variation_is_seed_stable_and_seed_sensitive();
 bool C857_route_bundle_variation_obeys_side_envelopes();
 bool C858_route_bundle_variation_creates_only_requested_authoritative_topology();

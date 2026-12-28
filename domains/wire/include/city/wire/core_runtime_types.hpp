@@ -273,6 +273,8 @@ struct VisualPartUpdate {
 struct PoleDecorationPlacement {
   ModelAssemblyTemplateId assembly_id = kInvalidModelAssemblyTemplateId;
   Transformd root{};
+  // Faces the other way, so it meets the lanes of a row in reverse.
+  bool turned = false;
 };
 
 struct VisualModelInstanceCache {

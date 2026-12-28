@@ -847,9 +847,10 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
     carriers[state.view().bundle_templates().at(endpoint.bundle_template_id).category].push_back(&side);
   }
   for (auto& [category, sides] : carriers) {
-    std::sort(sides.begin(), sides.end(), [](const tap_side* a, const tap_side* b) {
-      return std::tie(a->endpoint->lane_index, a->endpoint->edge_bundle_id) <
-             std::tie(b->endpoint->lane_index, b->endpoint->edge_bundle_id);
+    std::sort(sides.begin(), sides.end(), [&](const tap_side* a, const tap_side* b) {
+      const auto& [first, second] = decoration.turned ? std::pair{b, a} : std::pair{a, b};
+      return std::tie(first->endpoint->lane_index, a->endpoint->edge_bundle_id) <
+             std::tie(second->endpoint->lane_index, b->endpoint->edge_bundle_id);
     });
   }
 

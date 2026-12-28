@@ -1596,6 +1596,10 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "Restyling a midair route leaves out what never came",
                          "Invariant", false,
                          C926_restyling_a_midair_route_leaves_out_what_never_came);
+  test_registry::AddTest(tests, "C935_devices_face_the_side_the_lines_are_on",
+                         "Devices face the side of the pole the lines are on",
+                         "Invariant", false,
+                         C935_devices_face_the_side_the_lines_are_on);
   test_registry::AddTest(tests, "C856_route_bundle_variation_is_seed_stable_and_seed_sensitive",
                          "route bundle variation is stable for one seed and differs for representative seeds",
                          "Invariant", false, C856_route_bundle_variation_is_seed_stable_and_seed_sensitive);

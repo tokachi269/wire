@@ -398,3 +398,39 @@ export function emptyRoadScene(): RoadSceneData {
     junctions: []
   };
 }
+
+const ROADSIDE_REACH_M = 3;
+
+/** Which side of a line its road lies on: 1 left, -1 right, 0 where no road runs beside it. */
+export function sideOfRoad(
+  line: ReadonlyArray<readonly [number, number, number]>,
+  centerline: ReadonlyArray<RoadCenterlineSegmentData>
+): -1 | 0 | 1 {
+  let left = 0;
+  for (let index = 1; index < line.length; index += 1) {
+    const [ax, ay] = line[index - 1];
+    const dx = line[index][0] - ax;
+    const dy = line[index][1] - ay;
+    const steps = Math.max(2, Math.ceil(Math.hypot(dx, dy) / 2));
+    for (let step = 0; step <= steps; step += 1) {
+      const x = ax + (dx * step) / steps;
+      const y = ay + (dy * step) / steps;
+      let nearest = Infinity;
+      let side = 0;
+      for (const segment of centerline) {
+        const sx = segment.endX - segment.startX;
+        const sy = segment.endY - segment.startY;
+        const along = Math.max(0, Math.min(1,
+          ((x - segment.startX) * sx + (y - segment.startY) * sy) / Math.max(1e-12, sx * sx + sy * sy)));
+        const toX = segment.startX + sx * along - x;
+        const toY = segment.startY + sy * along - y;
+        const distance = Math.hypot(toX, toY);
+        if (distance > segment.pickHalfWidthM + ROADSIDE_REACH_M || distance >= nearest) continue;
+        nearest = distance;
+        side = Math.sign(dx * toY - dy * toX);
+      }
+      left += side;
+    }
+  }
+  return left > 0 ? 1 : left < 0 ? -1 : 0;
+}

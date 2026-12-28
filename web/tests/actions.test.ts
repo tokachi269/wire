@@ -1065,6 +1065,45 @@ describe("viewport tool routing", () => {
       .toEqual([[1, undefined], [2, "302"]]);
   });
 
+  it.each([
+    ["left", [0, 4], 1], ["right", [0, -4], -1], ["nowhere near", [0, 40], -1]
+  ] as const)("leans the lines over the road when it lies %s", (_where, [, roadY], side) => {
+    const resolveRouteBundleVariation = vi.fn((_rules: unknown, _seed: number, sign: number) => ({
+      ok: true, error: "", placements: [{
+        id: 1, bundleTemplateId: 104, count: 1, explicit: true, height: 6, offset: 0.3 * sign, spacing: 0.2
+      }]
+    }));
+    const generateWireInterval = vi.fn((request: WireIntervalRequest) => ({
+      ok: true, error: "", generatedPoleCount: 1, generatedSpanCount: 1,
+      generatedBundleIds: ["301"], generatedPoleIds: ["101"],
+      generatedSpanIds: ["201"], totalMs: 1, timing: timing(1),
+      endpoint: request.points[1], endpointSpec: null
+    }));
+    const store = new ViewerStore();
+    const actions = new ViewerActions(actionBridge({ resolveRouteBundleVariation, generateWireInterval }), store);
+    actions.initialize();
+    store.update((snapshot) => ({
+      ...snapshot,
+      road: {
+        ...snapshot.road,
+        scene: {
+          ...snapshot.road.scene,
+          centerlineSegments: [{
+            id: 1, startX: -20, startY: roadY, startZ: 0, endX: 40, endY: roadY, endZ: 0,
+            startSegmentDistanceM: 0, endSegmentDistanceM: 60, pickHalfWidthM: 3
+          }]
+        }
+      }
+    }));
+
+    actions.addViewportPoint([0, 0, 0]);
+    actions.addViewportPoint([12, 0, 0]);
+
+    expect(generateWireInterval.mock.calls[0][0].preferredSideSign).toBe(side);
+    expect(generateWireInterval.mock.calls[0][0].bundlePlacements[0].offset).toBeCloseTo(0.3 * side);
+    expect(current(store).drawBundlePlacements[0].offset).toBeCloseTo(0.3 * side);
+  });
+
   it("keeps the finished route as the variation target until a new route starts", () => {
     const descriptor = {
       ok: true, error: "", found: true, variationId: "901", routeSeed: 123,

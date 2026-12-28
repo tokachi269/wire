@@ -150,7 +150,20 @@ std::vector<ConnectionCategory> connect_socket_categories(const ModelAssemblyTem
   return out;
 }
 
-// Layout yaw of the row this decoration taps, or nullopt unless every kind of
+// Fittings are modelled for lines on the negative lateral side of the pole.
+bool lines_lean_other_way(const CoreView& view, const Pole& pole, double layout_yaw_deg) {
+  const SavedBackboneNode* node = view.backbone_node_for_pole(pole.id);
+  if (node == nullptr) return false;
+  const PoleFrame frame = BuildPoleFrame(pole.world_transform, layout_yaw_deg);
+  double lean_m = 0.0;
+  for (const SavedBackbonePortBinding* binding : view.backbone_port_bindings_for_node(node->node_id)) {
+    const Port* port = view.ports().find(binding->port_id);
+    if (port != nullptr) lean_m += WorldPointToLocal(frame, port->world_position).y;
+  }
+  return lean_m > kLengthToleranceM;
+}
+
+// Yaw for the row this decoration taps, or nullopt unless every kind of
 // line it ties to lands on the pole. A device that taps nothing faces like any
 // row there.
 // A pole may carry rows at two angles, so the lowest bundle and lane decide
@@ -737,17 +750,18 @@ static PoleDevices pole_devices(const CoreView& view) {
 }
 
 static PoleDecorationPlacement place_device(const VariationSettings& settings, const Pole& pole,
-                                            ModelAssemblyTemplateId id, double yaw_deg) {
+                                            ModelAssemblyTemplateId id, double yaw_deg, bool turned) {
   const Vec3d& place = pole.world_transform.position;
   const std::uint64_t turn = support::hash_combine(id, std::uint64_t{1});
   const std::uint64_t rise = support::hash_combine(id, std::uint64_t{2});
   PoleDecorationPlacement placement{};
   placement.assembly_id = id;
+  placement.turned = turned;
   placement.root = pole.world_transform;
   // Turn around the physical pole axis, preserving its tilt. Replacing only
   // Euler Z would also turn the tilt direction and move the mounting datum.
   const PoleFrame frame = BuildPoleFrame(
-      pole.world_transform, yaw_deg - 90.0 + kDecorationTurnDeg * DrawAt(settings, place, turn));
+      pole.world_transform, yaw_deg + (turned ? 90.0 : -90.0) + kDecorationTurnDeg * DrawAt(settings, place, turn));
   placement.root.rotation_euler_deg = transform_from_frame(frame, frame.origin).rotation_euler_deg;
   placement.root.position = placement.root.position +
       ScaleVec(frame.up, kDecorationRiseM * DrawAt(settings, place, rise));
@@ -767,7 +781,8 @@ static std::vector<PoleDecorationPlacement> pole_decorations_for(const CoreView&
       left -= device->pole_share;
       if (left >= 0.0) continue;
       if (const auto yaw_deg = decoration_target_yaw_deg(view, pole, *device)) {
-        chosen.push_back(place_device(settings, pole, device->id, *yaw_deg));
+        chosen.push_back(place_device(settings, pole, device->id, *yaw_deg,
+                                      lines_lean_other_way(view, pole, *yaw_deg)));
       }
       break;
     }
@@ -1497,16 +1512,25 @@ EditResult<VisualModelInstanceCache> materialize_model_assemblies(
         tapped.contains({row.pole->id, view.bundle_templates().at(row.bundle_template_id).category});
     const ModelFitMode unused = row_plan->on_shaft ? ModelFitMode::kPoleArm : ModelFitMode::kPoleShaft;
     std::string error{};
-    append_instances(
-        state, *row.pole, row_plan->placement_height_m, assembly_it->second, row_plan->root,
-        row_plan->rigid_offset_world,
-        "row:" + std::to_string(row.pole->id) + ":" + row_key_text(row.row_key) + ":" +
-            std::to_string(row.bundle_id),
-        &out.value, &error,
-        [&](const ModelAssemblyPart& part) {
-          return part.fit_mode != unused && (leads || !holds_leads(part));
-        },
-        row_plan, &bands);
+    const bool turned = leads && lines_lean_other_way(view, *row.pole, row_plan->root.rotation_euler_deg.z);
+    const auto append_row = [&](const Transformd& root, const auto& used) {
+      append_instances(
+          state, *row.pole, row_plan->placement_height_m, assembly_it->second, root,
+          row_plan->rigid_offset_world,
+          "row:" + std::to_string(row.pole->id) + ":" + row_key_text(row.row_key) + ":" +
+              std::to_string(row.bundle_id),
+          &out.value, &error, used, row_plan, &bands);
+    };
+    append_row(row_plan->root, [&](const ModelAssemblyPart& part) {
+      return part.fit_mode != unused && (!holds_leads(part) || (leads && !turned));
+    });
+    if (turned && error.empty()) {
+      const PoleFrame facing =
+          BuildPoleFrame(row.pole->world_transform, row_plan->root.rotation_euler_deg.z + 180.0);
+      append_row(transform_from_frame(facing, row_plan->root.position), [&](const ModelAssemblyPart& part) {
+        return part.fit_mode != unused && holds_leads(part);
+      });
+    }
     if (!error.empty()) {
       out.error = std::move(error);
       return out;

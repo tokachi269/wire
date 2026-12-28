@@ -6,6 +6,7 @@ import {
   routeBundleRules
 } from "../profile/defaultBundlePreset";
 import type { RouteVariationControls } from "../model";
+import { sideOfRoad } from "../road";
 
 function newRouteSeed(): number {
   const words = new Uint32Array(2);
@@ -402,12 +403,18 @@ export class DrawActions {
     return this.resolveRouteVariation(newRouteSeed());
   }
 
-  private resolveRouteVariation(routeSeed: number): boolean {
+  // The lines on a pole lean out over the road it stands beside.
+  private roadwardSide(line: ReadonlyArray<WorldPoint>): number {
+    return sideOfRoad(line, this.ctx.readSnapshot().road.scene.centerlineSegments) ||
+      DEFAULT_PREFERRED_SIDE_SIGN;
+  }
+
+  private resolveRouteVariation(routeSeed: number, sideSign = DEFAULT_PREFERRED_SIDE_SIGN): boolean {
     const current = this.ctx.readSnapshot();
     const resolved = this.ctx.bridge.resolveRouteBundleVariation(
       routeBundleRules(current.routeVariation),
       routeSeed,
-      DEFAULT_PREFERRED_SIDE_SIGN,
+      sideSign,
       current.selectedPoleTemplateId ?? 1
     );
     if (!resolved.ok || resolved.placements.length === 0) {
@@ -517,7 +524,7 @@ export class DrawActions {
         ? current.wireRouteSeed ?? undefined
         : undefined,
       preferredSideSign: current.drawBundleSource === "variation" && current.wireVariationId === null
-        ? DEFAULT_PREFERRED_SIDE_SIGN
+        ? this.roadwardSide([anchor, point])
         : undefined
     };
   }
@@ -542,6 +549,14 @@ export class DrawActions {
 
   private commitWireInterval(request: WireIntervalRequest, endSession: boolean): DrawActionResult {
     const commitStart = performance.now();
+    if (request.preferredSideSign !== undefined && request.routeSeed !== undefined &&
+        request.preferredSideSign !== DEFAULT_PREFERRED_SIDE_SIGN) {
+      // The list was made before the road side was known.
+      if (!this.resolveRouteVariation(request.routeSeed, request.preferredSideSign)) {
+        return { kind: "commit-rejected", reasonCode: "wire_route_variation_rejected" };
+      }
+      request = { ...request, bundlePlacements: this.ctx.readSnapshot().drawBundlePlacements };
+    }
     this.ctx.bridge.pushUndoSnapshot();
     const generateStart = performance.now();
     const result = this.ctx.bridge.generateWireInterval(request);
@@ -655,7 +670,7 @@ export class DrawActions {
     const result = before.drawBundleSource === "variation"
       ? this.ctx.bridge.generateBundleVariation(
         flatPoints, routeBundleRules(before.routeVariation),
-        before.wireRouteSeed ?? newRouteSeed(), DEFAULT_PREFERRED_SIDE_SIGN,
+        before.wireRouteSeed ?? newRouteSeed(), this.roadwardSide(points),
         before.clickedPointsOnly ? 0 : before.intervalM,
         before.selectedPoleTemplateId ?? 1, before.directionMode,
         before.maxTiltDeg, nodeSpecs

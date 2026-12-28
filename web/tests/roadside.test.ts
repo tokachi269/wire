@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { GroundActions } from "../src/actions/ground_actions";
 import { RoadActions } from "../src/actions/road_actions";
 import { ViewerActionContext } from "../src/actions/context";
+import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
 import { seedRoadSections } from "../src/road_templates";
 import type { FenceData } from "../src/roadside";
@@ -101,5 +102,57 @@ describe("roadside fences", () => {
     expect(bridge.roadDeleteSegment(bridge.roadScene().editableSegments[0].id).ok).toBe(true);
     expect(bridge.fences()).toHaveLength(0);
     expect(bridge.roadLoadState(bare.slice(0, bare.indexOf("\nroadside ") + 1)).ok).toBe(true);
+  });
+});
+
+describe("poles beside a road", () => {
+  let bridge: WireBridge;
+  let actions: ViewerActions;
+  let store: ViewerStore;
+  const poles = () => bridge.scene().poles
+    .map((pole) => [pole.positionX, pole.positionY])
+    .sort((a, b) => a[0] - b[0]);
+  const drawPoles = (...points: [number, number][]) => {
+    actions.setActiveTool("wire");
+    for (const [x, y] of points) actions.addViewportPoint([x, y, 0]);
+  };
+  const lift = (dy: number) => {
+    for (const node of bridge.roadScene().nodes) {
+      expect(bridge.roadMoveNode(node.id, node.x, node.y + dy).ok).toBe(true);
+    }
+    return bridge.settlePoles();
+  };
+
+  beforeEach(async () => {
+    bridge = await WireBridge.create();
+    store = new ViewerStore();
+    actions = new ViewerActions(bridge, store);
+    expect(actions.initialize()).toBe(true);
+    actions.setActiveTool("road");
+    actions.addViewportPoint([0, 0, 0]);
+    actions.addViewportPoint([80, 0, 0]);
+  });
+
+  it("stand in one line and go where the road goes, through undo and a save", () => {
+    const edge = bridge.fenceStretch(40, -6)![1];
+    drawPoles([10, edge + 0.3], [40, edge + 0.1]);
+    const [first, second] = poles();
+    expect(first[1]).toBeCloseTo(second[1], 6);
+
+    expect(lift(3)).toBe(true);
+    expect(poles().map((pole) => pole[1])).toEqual([expect.closeTo(first[1] + 3, 2), expect.closeTo(first[1] + 3, 2)]);
+
+    actions.undoActiveTool();
+    expect(poles()).toHaveLength(0);
+    actions.redoWireEdit();
+    expect(poles().map((pole) => pole[1])).toEqual([expect.closeTo(first[1] + 3, 2), expect.closeTo(first[1] + 3, 2)]);
+
+    const saved = { wire: bridge.saveStateBytes(), road: bridge.roadSaveState() };
+    const before = poles();
+    expect(bridge.loadStateBytes(saved.wire).ok && bridge.roadLoadState(saved.road).ok).toBe(true);
+    expect(bridge.settlePoles()).toBe(false);
+    expect(poles()).toEqual(before);
+    expect(lift(-3)).toBe(true);
+    expect(poles()[0][1]).toBeCloseTo(first[1], 2);
   });
 });

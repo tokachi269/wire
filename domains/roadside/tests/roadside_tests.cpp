@@ -290,6 +290,316 @@ bool a_pole_stands_against_the_kerb_or_the_plot(std::string& failure) {
   return true;
 }
 
+constexpr PostRules kPoleRules{{0.19, 0.2, 0.25, 3.0}, 0.6, 0.5};
+
+// Puts up posts and keeps its own undo, as the wire domain does.
+struct Owner {
+  std::vector<Post> now{};
+  std::vector<std::vector<Post>> undo{};
+  std::vector<std::vector<Post>> redo{};
+  std::uint64_t travelled = 0;
+  std::uint64_t loaded = 0;
+  std::uint64_t stubborn = 0;
+  std::size_t limit = 100;
+  std::size_t dropped = 0;
+
+  void Do(const std::vector<Post>& posts) {
+    undo.push_back(std::exchange(now, posts));
+    if (undo.size() > limit) {
+      undo.erase(undo.begin());
+      ++dropped;
+    }
+    redo.clear();
+  }
+  void Undo() {
+    redo.push_back(std::exchange(now, undo.back()));
+    undo.pop_back();
+    ++travelled;
+  }
+  void Redo() {
+    undo.push_back(std::exchange(now, redo.back()));
+    redo.pop_back();
+    ++travelled;
+  }
+  Post* Find(std::uint64_t object) {
+    const auto found = std::ranges::find(now, object, &Post::object);
+    return found == now.end() ? nullptr : &*found;
+  }
+};
+
+// A road along x with a 2 m walkway on its right.
+struct Road {
+  std::uint64_t id = 1;
+  double from_x = 0.0;
+  double length_m = 40.0;
+  double y = 0.0;
+  double z = 0.0;
+
+  PostEdge edge() const {
+    EdgeLine line = straight(length_m);
+    line.key.road = id;
+    for (Point& point : line.points) point = {point.x + from_x, point.y + y, z};
+    return {std::move(line), 2.0};
+  }
+};
+
+struct Street {
+  Owner owner{};
+  std::vector<Road> roads{{}};
+  RoadsideState state{};
+  PostHistory history{};
+
+  void Settle() {
+    std::vector<PostEdge> edges{};
+    for (const Road& road : roads) edges.push_back(road.edge());
+    const auto moves =
+        history.Settle(state,
+                       {owner.dropped + owner.undo.size(), owner.dropped, owner.travelled, owner.loaded},
+                       owner.now, edges, kPoleRules);
+    for (const Post& move : moves) {
+      if (move.object != owner.stubborn) owner.Find(move.object)->at = move.at;
+    }
+    history.Keep(state, owner.now);
+  }
+  void Change(const std::vector<RoadSplit>& splits = {}) {
+    RoadChange change{splits, {}};
+    for (const Road& road : roads) change.roads.push_back(road.id);
+    state.Follow(change);
+    history.Follow(change);
+    Settle();
+  }
+  void PutUp(std::uint64_t object, double x, double y) {
+    auto posts = owner.now;
+    posts.push_back({object, {x, y, 0.0}});
+    owner.Do(posts);
+    Settle();
+  }
+  void Move(std::uint64_t object, double x, double y) {
+    auto posts = owner.now;
+    std::ranges::find(posts, object, &Post::object)->at = {x, y, 0.0};
+    owner.Do(posts);
+    Settle();
+  }
+  bool Stands(std::uint64_t object) const {
+    return std::ranges::find(state.standings(), object, &Standing::object) != state.standings().end();
+  }
+  Point At(std::uint64_t object) { return owner.Find(object)->at; }
+};
+
+bool posts_follow_the_road_through_their_owners_history(std::string& failure) {
+  // The edge is at y = -2 and the kerb at y = 0; the usual lines are at -1.81
+  // and -0.39.
+  const auto fresh = [] {
+    Street street{};
+    street.Settle();
+    street.PutUp(1, 10.0, -0.6);
+    street.PutUp(2, 20.0, -9.0);
+    return street;
+  };
+  {
+    Street street = fresh();
+    ROADSIDE_EXPECT(street.Stands(1) && near(street.At(1).y, -0.39), "a new post is not set on the usual line");
+    ROADSIDE_EXPECT(!street.Stands(2) && near(street.At(2).y, -9.0), "a post far from the road belongs to it");
+    street.PutUp(3, 30.0, 0.6);
+    ROADSIDE_EXPECT(!street.Stands(3) && near(street.At(3).y, 0.6), "a post out on the carriageway was drawn in");
+    street.PutUp(4, 45.0, -1.0);
+    ROADSIDE_EXPECT(!street.Stands(4), "a post past the end of the road belongs to it");
+  }
+  {
+    Street street = fresh();
+    street.Move(1, 12.0, -0.8);
+    ROADSIDE_EXPECT(street.Stands(1) && near(street.At(1).y, -0.8), "a post moved by hand was set on a line");
+    street.owner.Undo();
+    street.Settle();
+    ROADSIDE_EXPECT(near(street.At(1).x, 10.0) && near(street.At(1).y, -0.39), "an undone move came back");
+    street.owner.Redo();
+    street.Settle();
+    ROADSIDE_EXPECT(near(street.At(1).x, 12.0) && near(street.At(1).y, -0.8), "a move done again was lost");
+    street.Move(1, 12.0, -8.0);
+    ROADSIDE_EXPECT(!street.Stands(1), "a post taken away from the road still belongs to it");
+    street.roads[0].y = 1.0;
+    street.Change();
+    ROADSIDE_EXPECT(near(street.At(1).y, -8.0), "a free post moved with the road");
+    street.owner.Undo();
+    street.Settle();
+    ROADSIDE_EXPECT(street.Stands(1) && near(street.At(1).y, 0.2),
+                    "a post brought back by an undo does not stand by the road as it is now");
+  }
+  {
+    Street street = fresh();
+    street.Move(2, 20.0, -9.5);
+    street.roads[0].y = 3.0;
+    street.roads[0].z = 0.4;
+    street.Change();
+    ROADSIDE_EXPECT(near(street.At(1).y, 2.61) && near(street.At(1).z, 0.4), "a post did not follow the road");
+    street.owner.Undo();
+    street.Settle();
+    ROADSIDE_EXPECT(near(street.At(1).y, 2.61) && near(street.At(2).y, -9.0),
+                    "undoing something else left a post where the road was");
+    street.owner.Redo();
+    street.Settle();
+    ROADSIDE_EXPECT(near(street.At(1).y, 2.61) && near(street.At(2).y, -9.5), "doing it again lost the road or the move");
+  }
+  {
+    Street street = fresh();
+    street.Move(1, 10.0, -0.5);
+    street.roads[0].y = -9.0;
+    street.Change();
+    ROADSIDE_EXPECT(street.Stands(2) && near(street.At(2).y, -9.0), "a road drawn past a post moved it or missed it");
+    street.roads[0].y = -7.0;
+    street.Change();
+    ROADSIDE_EXPECT(near(street.At(2).y, -7.0), "a post did not follow the road that came to it");
+    street.owner.Undo();
+    street.Settle();
+    ROADSIDE_EXPECT(near(street.At(2).y, -7.0), "an undo to before the road came left the post behind");
+  }
+  {
+    Street street = fresh();
+    street.PutUp(3, 30.0, -1.7);
+    street.roads = {{1, 0.0, 22.0}, {2, 22.0, 18.0}};
+    street.Change({{1, 2, 22.0, 40.0}});
+    ROADSIDE_EXPECT(near(street.At(3).x, 30.0) && street.state.standings().back().edge.road == 2,
+                    "a split moved a post or left it on the wrong part");
+    street.owner.Undo();
+    street.Settle();
+    street.owner.Redo();
+    street.Settle();
+    ROADSIDE_EXPECT(street.Stands(3) && near(street.At(3).x, 30.0), "a post did not come back to its part of the road");
+    street.roads.pop_back();
+    street.Change();
+    ROADSIDE_EXPECT(!street.Stands(3) && near(street.At(3).x, 30.0), "a post went with a road that was removed");
+  }
+  {
+    Street street = fresh();
+    street.PutUp(3, 18.0, -1.7);
+    street.roads[0].length_m = 12.0;
+    street.Change();
+    ROADSIDE_EXPECT(street.Stands(3) && near(street.At(3).x, 18.0), "a post past the shorter road moved");
+    street.roads[0] = {1, 0.0, 40.0, 2.0};
+    street.Change();
+    ROADSIDE_EXPECT(near(street.At(3).y, 0.19), "a post did not follow once the road came back");
+  }
+  {
+    Street street = fresh();
+    street.owner.stubborn = 1;
+    street.roads[0].y = 3.0;
+    street.Change();
+    ROADSIDE_EXPECT(street.Stands(1) && near(street.At(1).y, -0.39), "a post that cannot move was let go");
+    street.owner.stubborn = 0;
+    street.Settle();
+    ROADSIDE_EXPECT(near(street.At(1).y, 2.61), "a post that can move again was left behind");
+  }
+  {
+    Street street = fresh();
+    street.owner.limit = 3;
+    for (const double x : {11.0, 12.0, 13.0, 14.0, 15.0}) street.Move(1, x, -0.5);
+    street.owner.Undo();
+    street.Settle();
+    ROADSIDE_EXPECT(near(street.At(1).x, 14.0), "an undo went back too far once old steps were dropped");
+  }
+  {
+    Street street = fresh();
+    auto posts = street.owner.now;
+    posts.erase(posts.begin());
+    street.owner.Do(posts);
+    street.Settle();
+    ROADSIDE_EXPECT(!street.Stands(1), "a removed post still stands");
+    street.owner.Undo();
+    street.Settle();
+    ROADSIDE_EXPECT(street.Stands(1), "a removed post did not come back to the road");
+    street.owner.now = {{1, {30.0, -0.8, 0.0}}};
+    street.owner.undo.clear();
+    street.owner.redo.clear();
+    ++street.owner.loaded;
+    street.state = {};
+    street.Settle();
+    ROADSIDE_EXPECT(street.Stands(1) && near(street.At(1).y, -0.8), "a post read from a save was set on a line");
+  }
+  return true;
+}
+
+bool posts_keep_to_the_road_whatever_is_done(std::string& failure) {
+  std::uint32_t seed = 20261228;
+  const auto random = [&seed](std::uint32_t below) {
+    seed = seed * 1664525u + 1013904223u;
+    return (seed >> 8) % below;
+  };
+  std::vector<int> done(8, 0);
+  for (int run = 0; run < 300; ++run) {
+    Street street{};
+    street.owner.limit = run % 2 == 0 ? 100 : 4;
+    street.Settle();
+    std::uint64_t next = 1;
+    std::uint64_t next_road = 2;
+    std::string story{};
+    for (int turn = 0; turn < 25; ++turn) {
+      const auto what = random(8);
+      story += std::to_string(what);
+      const double x = random(400) * 0.1;
+      const double y = -3.0 + random(40) * 0.1;
+      Owner& owner = street.owner;
+      if (what == 0) {
+        street.PutUp(next++, x, y);
+      } else if (what == 1 && !owner.now.empty()) {
+        street.Move(owner.now[random(static_cast<std::uint32_t>(owner.now.size()))].object, x, y);
+      } else if (what == 2 && !owner.now.empty()) {
+        auto posts = owner.now;
+        posts.erase(posts.begin() + random(static_cast<std::uint32_t>(posts.size())));
+        owner.Do(posts);
+        street.Settle();
+      } else if (what == 3 && !owner.undo.empty()) {
+        const auto posts = owner.now;
+        const auto standings = street.state.standings().size();
+        owner.Undo();
+        street.Settle();
+        if (!owner.redo.empty() && random(2) == 0) {
+          owner.Redo();
+          street.Settle();
+          ROADSIDE_EXPECT(owner.now == posts && street.state.standings().size() == standings,
+                          "undo and redo do not cancel out after " + story);
+        }
+      } else if (what == 4 && !owner.redo.empty()) {
+        owner.Redo();
+        street.Settle();
+      } else if (what == 5) {
+        for (Road& road : street.roads) {
+          road.y = random(5) * 0.5 - 1.0;
+          road.z = random(3) * 0.2;
+        }
+        street.Change();
+      } else if (what == 6 && street.roads.size() < 4) {
+        Road& road = street.roads[random(static_cast<std::uint32_t>(street.roads.size()))];
+        const double at = road.length_m * 0.5;
+        const RoadSplit split{road.id, next_road, at, road.length_m};
+        const Road rest{next_road++, road.from_x + at, road.length_m - at, road.y, road.z};
+        road.length_m = at;
+        street.roads.push_back(rest);
+        street.Change({split});
+      } else if (what == 7 && street.roads.size() > 1) {
+        street.roads.erase(street.roads.begin() + random(static_cast<std::uint32_t>(street.roads.size())));
+        street.Change();
+      } else {
+        continue;
+      }
+      ++done[what];
+      for (const Standing& standing : street.state.standings()) {
+        const Post* post = owner.Find(standing.object);
+        ROADSIDE_EXPECT(post != nullptr, "a record outlives its post after " + story);
+        const auto road = std::ranges::find(street.roads, standing.edge.road, &Road::id);
+        ROADSIDE_EXPECT(road != street.roads.end(), "a record outlives its road after " + story);
+        const auto place = place_of(standing, road->edge().line);
+        ROADSIDE_EXPECT(!place || std::hypot(place->x - post->at.x, place->y - post->at.y, place->z - post->at.z) < 0.03,
+                        "a post is not where it stands by the road after " + story);
+      }
+    }
+  }
+  std::string counts{};
+  for (const int times : done) counts += " " + std::to_string(times);
+  ROADSIDE_EXPECT(std::ranges::all_of(done, [](int times) { return times >= 50; }),
+                  "an operation was hardly tried:" + counts);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -305,6 +615,8 @@ int main() {
       {"fence_stands_on_the_wall_that_holds_the_plot", fence_stands_on_the_wall_that_holds_the_plot},
       {"a_corner_is_closed_only_by_matching_fences", a_corner_is_closed_only_by_matching_fences},
       {"archive_round_trips", archive_round_trips},
+      {"posts_follow_the_road_through_their_owners_history", posts_follow_the_road_through_their_owners_history},
+      {"posts_keep_to_the_road_whatever_is_done", posts_keep_to_the_road_whatever_is_done},
   };
   int failures = 0;
   for (const auto& [name, test] : tests) {

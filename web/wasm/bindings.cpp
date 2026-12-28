@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -1972,11 +1973,13 @@ public:
 
   val redo_last_edit() {
     const auto redone = state_->RedoLastEdit();
+    if (redone.ok) ++travelled_;
     return result_value(redone.ok, redone.error);
   }
 
   val undo_last_edit() {
     const auto undone = state_->UndoLastEdit();
+    if (undone.ok) ++travelled_;
     return result_value(undone.ok, undone.error);
   }
 
@@ -1989,6 +1992,7 @@ public:
   val load_state_bytes(const val& bytes) {
     copy_load_bytes(bytes);
     const auto loaded = state_->DeserializeAuthoritative(load_bytes_);
+    if (loaded.ok) ++loaded_;
     return result_value(loaded.ok, loaded.error);
   }
 
@@ -2009,7 +2013,14 @@ public:
     }
     *state_ = std::move(trial);
     state_->EnableHistory();
+    ++loaded_;
     return result_value(true, {});
+  }
+
+  [[nodiscard]] CoreState& core() { return *state_; }
+  [[nodiscard]] city::roadside::OwnerStep step() const {
+    const std::size_t dropped = state_->dropped_steps();
+    return {dropped + state_->undo_depth(), dropped, travelled_, loaded_};
   }
 
 private:
@@ -2082,6 +2093,8 @@ private:
     return output;
   }
 
+  std::uint64_t travelled_ = 0;
+  std::uint64_t loaded_ = 0;
   std::unique_ptr<CoreState> state_;
   std::vector<double> sample_buffer_{};
   // Two buffers per list: building an object per item was most of the read.
@@ -2458,6 +2471,35 @@ public:
     const auto result = roadside_.SetFenceAt(edge_key(edge.segment_id, edge.side), found->second, chosen,
                                              edge.segment_length_m);
     return road_result_value(result.ok, result.error, city::road::CommitFailureCategory::kInvalidInput);
+  }
+
+  // Sets new poles beside the roads and takes along those whose road has moved.
+  // Whether any pole moved.
+  bool settle_poles(WireState& wire) {
+    if (wire.core().previewing()) return false;
+    const auto standing = [&wire] {
+      std::vector<city::roadside::Post> posts{};
+      for (const auto& pole : city::wire::CoreView(wire.core()).poles().items()) {
+        const auto& at = pole.world_transform.position;
+        posts.push_back({pole.id, {at.x, at.y, at.z}});
+      }
+      return posts;
+    };
+    std::vector<city::roadside::PostEdge> edges{};
+    for (const auto& edge : state_->derived().edges) {
+      city::roadside::EdgeLine line{edge_key(edge.segment_id, edge.side), {}, edge.segment_distances_m,
+                                    edge.segment_length_m};
+      for (const auto& point : edge.points) line.points.push_back({point.x, point.y, point.z});
+      edges.push_back({std::move(line), walkway_m(edge)});
+    }
+    // docs/roadside/architecture.md says where the numbers come from.
+    constexpr city::roadside::PostRules kPoleRules{{0.19, 0.2, 0.25, 3.0}, 0.6, 0.5};
+    std::vector<city::wire::PoleMove> moves{};
+    for (const auto& post : posts_.Settle(roadside_, wire.step(), standing(), edges, kPoleRules))
+      moves.push_back({post.object, {post.at.x, post.at.y, post.at.z}});
+    const bool moved = !moves.empty() && !wire.core().CarryPoles(moves).value.empty();
+    posts_.Keep(roadside_, standing());
+    return moved;
   }
 
   void use_ground(const TerrainStateBinding& terrain) {
@@ -3213,6 +3255,7 @@ public:
   val clear() {
     state_ = std::make_unique<city::road::RoadState>();
     roadside_ = {};
+    posts_.Restart();
     read_ground();
     return road_result_value(true, {});
   }
@@ -3237,6 +3280,7 @@ public:
         return road_result_value(false, beside.error, city::road::CommitFailureCategory::kInvalidInput);
     }
     roadside_ = std::move(roadside);
+    posts_.Restart();
     *state_ = loaded.value;
     read_ground();
     return road_result_value(true, {});
@@ -3429,10 +3473,30 @@ private:
       change.splits.push_back({split.segment_id, split.rest_id, split.at_m, split.length_m});
     for (const auto& segment : state_->graph().segments) change.roads.push_back(segment.id);
     roadside_.Follow(change);
+    posts_.Follow(change);
+  }
+
+  // The walkway between the edge and the carriageway.
+  double walkway_m(const city::road::RoadEdge& edge) const {
+    const auto& graph = state_->graph();
+    const auto segment = std::ranges::find(graph.segments, edge.segment_id, &city::road::RoadSegment::id);
+    if (segment == graph.segments.end()) return 0.0;
+    const auto section =
+        std::ranges::find(graph.layout_templates, segment->layout_template, &city::road::RoadLayoutTemplate::id);
+    if (section == graph.layout_templates.end()) return 0.0;
+    double width_m = 0.0;
+    const auto& strips = section->strips;
+    for (std::size_t index = 0; index < strips.size(); ++index) {
+      const auto& strip = edge.side == city::road::RoadSide::kRight ? strips[index] : strips[strips.size() - 1 - index];
+      if (strip.function != city::road::StripFunction::kSidewalk) break;
+      width_m += strip.width_m;
+    }
+    return width_m;
   }
 
   std::unique_ptr<city::road::RoadState> state_;
   city::roadside::RoadsideState roadside_{};
+  city::roadside::PostHistory posts_{};
   std::vector<DrawnFence> drawn_fences_{};
   std::shared_ptr<const city::terrain::HeightField> ground_{};
   RoadPieceValues values_{};
@@ -3467,6 +3531,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("fences", &RoadStateBinding::fences)
       .function("fenceStretch", &RoadStateBinding::fence_stretch)
       .function("setFence", &RoadStateBinding::set_fence)
+      .function("settlePoles", &RoadStateBinding::settle_poles)
       .function("undoSegment", &RoadStateBinding::undo_segment)
       .function("clear", &RoadStateBinding::clear)
       .function("saveState", &RoadStateBinding::save_state)

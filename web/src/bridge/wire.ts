@@ -820,6 +820,11 @@ export class WireBridge {
     return this.roadState.fences(this.terrainState);
   }
 
+  /** Keeps the poles beside their roads after an edit to either. Whether any moved. */
+  settlePoles(): boolean {
+    return this.roadState.settlePoles(this.state);
+  }
+
   fenceStretch(x: number, y: number): Float64Array | null {
     return this.roadState.fenceStretch(x, y);
   }

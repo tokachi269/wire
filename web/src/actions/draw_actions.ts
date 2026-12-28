@@ -575,8 +575,12 @@ export class DrawActions {
     const sceneStart = performance.now();
     this.ctx.refreshScene();
     const sceneUpdateMs = performance.now() - sceneStart;
-    const endpoint = result.endpoint ?? request.points[1];
     const generatedEndpointId = result.generatedPoleIds?.at(-1);
+    // A pole set beside a road no longer stands where it was asked for.
+    const endPole = this.ctx.readSnapshot().poles.find((pole) => pole.id === generatedEndpointId);
+    const endpoint: WorldPoint = endPole === undefined
+      ? result.endpoint ?? request.points[1]
+      : [endPole.positionX, endPole.positionY, endPole.positionZ];
     const generatedEndpointNodeId = result.generatedNodeIds?.[1];
     const endpointSpec = result.endpointSpec === null
       ? (generatedEndpointId === undefined

@@ -441,6 +441,7 @@ export interface RoadStateHandle {
   fences(terrain: TerrainStateHandle): FenceData[];
   fenceStretch(x: number, y: number): Float64Array | null;
   setFence(x: number, y: number, kind: FenceChoice): OperationResult;
+  settlePoles(wire: WireStateHandle): boolean;
   undoSegment(): OperationResult;
   clear(): OperationResult;
   saveState(): string;

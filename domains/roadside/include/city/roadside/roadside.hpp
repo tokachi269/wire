@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace city::roadside {
@@ -137,6 +138,7 @@ public:
   [[nodiscard]] Result Stand(std::uint64_t object, EdgeKey edge, const Spot& spot,
                              double road_length_m);
   void Leave(std::uint64_t object);
+  void Restore(std::vector<Standing> standings) { standings_ = std::move(standings); }
   void Follow(const RoadChange& change);
 
   [[nodiscard]] const std::vector<Fence>& fences() const { return fences_; }
@@ -193,6 +195,61 @@ struct PostClearance {
 // How far in from the edge a post may stand: against the plot, and against the
 // kerb where there is a walkway.
 [[nodiscard]] std::vector<double> post_insets(double walkway_m, const PostClearance& clearance);
+
+// Something its owner has put up, and where it stands now.
+struct Post {
+  std::uint64_t object = 0;
+  Point at{};
+
+  bool operator==(const Post&) const = default;
+};
+
+struct PostEdge {
+  EdgeLine line{};
+  double walkway_m = 0.0;
+};
+
+struct PostRules {
+  PostClearance clearance{};
+  // A post this far outside the edge still belongs to the road.
+  double outside_m = 0.0;
+  // A new post this near a usual line is set on it.
+  double draw_in_m = 0.0;
+};
+
+// Where the owner's own history stands. Steps are counted from the first ever
+// made, `oldest` being the first the owner still keeps. `travelled` grows with
+// each undo and redo, `loaded` with each state read in whole.
+struct OwnerStep {
+  std::size_t at = 0;
+  std::size_t oldest = 0;
+  std::uint64_t travelled = 0;
+  std::uint64_t loaded = 0;
+};
+
+// What stood where at each step of the owner's history. Where a post is now
+// cannot tell a move the owner took back from a road that has moved since.
+class PostHistory {
+public:
+  // Takes in what the owner did since the last call, and returns the posts that
+  // belong elsewhere.
+  [[nodiscard]] std::vector<Post> Settle(RoadsideState& state, const OwnerStep& step,
+                                         const std::vector<Post>& posts,
+                                         const std::vector<PostEdge>& edges,
+                                         const PostRules& rules);
+  // The posts as they stand once the owner has moved those it could.
+  void Keep(const RoadsideState& state, const std::vector<Post>& posts);
+  void Follow(const RoadChange& change);
+  void Restart() { *this = {}; }
+
+private:
+  struct KeptPost {
+    Post post{};
+    std::optional<Standing> standing{};
+  };
+  std::vector<std::vector<KeptPost>> steps_{};
+  std::optional<OwnerStep> last_{};
+};
 
 // Empty where the road has become too short for the fence.
 [[nodiscard]] FenceMesh derive_fence(const Fence& fence, const EdgeLine& edge);

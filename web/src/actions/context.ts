@@ -55,7 +55,17 @@ export class ViewerActionContext {
     }));
   }
 
+  /** After an edit to the roads or the ground. */
+  refreshRoadside(): void {
+    if (this.bridge.settlePoles()) this.readScene();
+  }
+
   refreshScene(): void {
+    this.bridge.settlePoles();
+    this.readScene();
+  }
+
+  private readScene(): void {
     const readStart = performance.now();
     const scene = this.bridge.scene();
     this.sceneReadMs = performance.now() - readStart;

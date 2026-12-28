@@ -2,6 +2,7 @@ add_library(
   roadside
   STATIC
   src/fence.cpp
+  src/posts.cpp
   src/standing.cpp
   src/state.cpp
 )

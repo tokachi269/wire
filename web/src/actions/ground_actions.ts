@@ -71,6 +71,7 @@ export class GroundActions {
   }
 
   private refresh(): void {
+    this.ctx.refreshRoadside();
     this.update({ tiles: this.ctx.bridge.groundTiles() });
     this.ctx.store.update((current) => ({
       ...current,

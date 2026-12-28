@@ -643,6 +643,7 @@ export class RoadActions {
       this.ctx.store.setCommitFailure(result, "road segment", [endpoint.x, endpoint.y, 0]);
       return { kind: "commit-rejected", reasonCode: result.reasonCode || "road_commit_rejected" };
     }
+    this.ctx.refreshRoadside();
     const scene = this.ctx.bridge.roadScene();
     this.ctx.store.update((snapshot) => ({
       ...snapshot,
@@ -734,6 +735,7 @@ export class RoadActions {
       this.ctx.store.setCommitFailure(result, log);
       return;
     }
+    this.ctx.refreshRoadside();
     const scene = this.ctx.bridge.roadScene();
     this.ctx.store.update((snapshot) => ({
       ...snapshot,

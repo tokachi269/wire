@@ -87,7 +87,7 @@ using internal::subtract;
         static_cast<int>(strip.function) < 0 || static_cast<int>(strip.function) > 3) {
       return Result<bool>::Fail(CommitFailureCategory::kInvalidInput, "section template strip is invalid");
     }
-    if (!IsKnownSurfaceStyle(strip.style_id)) {
+    if (!IsSurfaceStyle(strip.style_id)) {
       return Result<bool>::Fail(CommitFailureCategory::kInvalidInput, "section template surface style is unknown");
     }
     for (const AutoMarkingPolicy& side : {strip.side_marking.left, strip.side_marking.right}) {
@@ -136,7 +136,7 @@ using internal::subtract;
       previous_lateral = point.lateral_m;
     }
     for (const SurfaceStyleId& style : boundary.segment_styles) {
-      if (!IsKnownSurfaceStyle(style)) {
+      if (!IsSurfaceStyle(style)) {
         return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
                                   "section template boundary surface style is unknown");
       }

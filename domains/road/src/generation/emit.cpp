@@ -262,6 +262,38 @@ strip_distances(const std::vector<ResolvedSurfaceStrip> &strips) {
   return distances;
 }
 
+// The profiles whose faces make up the mesh.
+std::vector<ProfileRun>
+runs_of(const Mesh &mesh, const std::vector<ResolvedSurfaceStrip> &strips,
+        const std::vector<std::vector<double>> &distances) {
+  std::vector<ProfileRun> runs{};
+  if (mesh.uv_mapping != MeshUvMapping::kAlongProfile)
+    return runs;
+  for (std::size_t first = 0; first < strips.size();) {
+    std::size_t end = first + 1;
+    while (end < strips.size() && strips[end].style == strips[first].style &&
+           strips[end].winding == strips[first].winding &&
+           strips[end - 1].right == strips[end].left)
+      ++end;
+    if (strips[first].style == mesh.style) {
+      std::vector<const std::vector<Vec3d> *> rails{};
+      for (std::size_t index = first; index < end; ++index)
+        rails.push_back(&strips[index].left);
+      rails.push_back(&strips[end - 1].right);
+      if (strips[first].winding == SurfaceWinding::kRightToLeft)
+        std::reverse(rails.begin(), rails.end());
+      ProfileRun run{rails.size(), {}, distances[first]};
+      for (std::size_t row = 0; row < run.along_m.size(); ++row) {
+        for (const std::vector<Vec3d> *rail : rails)
+          run.points.push_back((*rail)[row]);
+      }
+      runs.push_back(std::move(run));
+    }
+    first = end;
+  }
+  return runs;
+}
+
 struct painted_stretch {
   double from_m = 0.0;
   double to_m = 0.0;
@@ -577,6 +609,24 @@ Result<segment_output> emit_segment(const segment_input &input) {
   }
   for (Mesh &mesh : output.surface_meshes) {
     finalize_mesh(mesh, mesh.uv_mapping);
+    if (mesh.uv_mapping != MeshUvMapping::kAlongProfile)
+      continue;
+    for (std::size_t first = 0; first < grid.face_styles.size();) {
+      std::size_t end = first + 1;
+      while (end < grid.face_styles.size() &&
+             grid.face_styles[end] == grid.face_styles[first])
+        ++end;
+      if (grid.face_styles[first] == mesh.style) {
+        ProfileRun run{end - first + 1, {}, along[first]};
+        for (std::size_t row = 0; row < rows; ++row) {
+          for (std::size_t index = first; index <= end; ++index)
+            run.points.push_back(
+                vertices[row * grid.row_width + grid.left_of[index]]);
+        }
+        mesh.runs.push_back(std::move(run));
+      }
+      first = end;
+    }
   }
 
   return Result<segment_output>::Ok(std::move(output));
@@ -612,8 +662,10 @@ Result<std::vector<Mesh>> emit_connection(const ConnectionGeometry &input) {
     else
       append_strip(*found, strip.right, strip.left, distances[index]);
   }
-  for (Mesh& mesh : meshes)
+  for (Mesh& mesh : meshes) {
     finalize_mesh(mesh, mesh.uv_mapping);
+    mesh.runs = runs_of(mesh, input.surface_strips, distances);
+  }
   return Result<std::vector<Mesh>>::Ok(std::move(meshes));
 }
 
@@ -659,8 +711,10 @@ Result<junction_output> emit_junction(const JunctionGeometry &input) {
     else
       append_strip(*found, strip.right, strip.left, distances[index]);
   }
-  for (Mesh& mesh : output.surface_meshes)
+  for (Mesh& mesh : output.surface_meshes) {
     finalize_mesh(mesh, mesh.uv_mapping);
+    mesh.runs = runs_of(mesh, input.surface_strips, distances);
+  }
   return Result<junction_output>::Ok(std::move(output));
 }
 

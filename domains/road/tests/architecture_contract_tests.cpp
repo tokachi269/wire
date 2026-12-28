@@ -496,7 +496,7 @@ bool boundary_profile_failures_are_atomic(std::string& failure) {
   unfaced.boundaries[1].segment_styles.pop_back();
   rejected.push_back(unfaced);
   RoadLayoutTemplate unknown_face = road_fixture::GutteredLayout(0);
-  unknown_face.boundaries[1].segment_styles.front() = SurfaceStyleId{4242};
+  unknown_face.boundaries[1].segment_styles.front() = SurfaceStyleId{0};
   rejected.push_back(unknown_face);
 
   for (RoadLayoutTemplate& candidate : rejected) {

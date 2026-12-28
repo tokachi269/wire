@@ -106,11 +106,8 @@ inline constexpr MarkingStyleId kCrosswalk{4};
 inline constexpr MarkingStyleId kWhiteDashed{5};
 } // namespace builtin_marking_styles
 
-[[nodiscard]] inline bool IsKnownSurfaceStyle(SurfaceStyleId id) {
-  return id == builtin_surface_styles::kAsphalt ||
-         id == builtin_surface_styles::kSidewalk ||
-         id == builtin_surface_styles::kCurb ||
-         id == builtin_surface_styles::kMedian;
+[[nodiscard]] inline bool IsSurfaceStyle(SurfaceStyleId id) {
+  return id.value != 0;
 }
 
 [[nodiscard]] inline bool IsMarkingStyle(MarkingStyleId id) {

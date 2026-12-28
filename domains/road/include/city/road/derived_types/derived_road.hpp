@@ -70,6 +70,16 @@ struct SectionEvaluation {
 
   bool operator==(const SectionEvaluation&) const = default;
 };
+// One profile swept along a road, the outline the mesh of its faces was made
+// from. Rows follow each other along the road and points run to its left.
+struct ProfileRun {
+  std::size_t points_per_row = 0;
+  std::vector<Vec3d> points{};
+  // One per row, as uv0 has it.
+  std::vector<double> along_m{};
+
+  bool operator==(const ProfileRun&) const = default;
+};
 struct Mesh {
   RoadSegmentId owner_segment_id = 0;
   RenderStyleRef style{};
@@ -79,6 +89,8 @@ struct Mesh {
   std::vector<Vec3d> normals{};
   std::vector<Vec2d> uv0{};
   std::vector<MeshMaterialGroup> material_groups{};
+  // Only where uv0 runs along a profile.
+  std::vector<ProfileRun> runs{};
 
   bool operator==(const Mesh&) const = default;
 };

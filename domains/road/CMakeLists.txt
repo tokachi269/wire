@@ -13,6 +13,7 @@ add_library(
   src/generation/connections.cpp
   src/generation/markings.cpp
   src/generation/emit.cpp
+  src/generation/lay_along.cpp
   src/generation/footprint.cpp
   src/generation/vertical.cpp
   src/geometry/geometry.cpp

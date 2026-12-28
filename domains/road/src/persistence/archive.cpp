@@ -515,7 +515,7 @@ Result<bool> ValidateAuthoritativeGraph(const SavedRoadGraph& graph,
           strip.width_m <= 0.0 ||
           static_cast<int>(strip.function) < 0 ||
           static_cast<int>(strip.function) > 3 ||
-          !IsKnownSurfaceStyle(strip.style_id)) {
+          !IsSurfaceStyle(strip.style_id)) {
         return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
                                   "section template strip is invalid");
       }
@@ -594,7 +594,7 @@ Result<bool> ValidateAuthoritativeGraph(const SavedRoadGraph& graph,
         previous_lateral = point.lateral_m;
       }
       for (const SurfaceStyleId& style : boundary.segment_styles) {
-        if (!IsKnownSurfaceStyle(style)) {
+        if (!IsSurfaceStyle(style)) {
           return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
                                     "section template boundary surface style is unknown");
         }
@@ -1438,7 +1438,7 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
         Result<std::uint64_t> style =
             reader.RequireU64(boundary_prefix + ".segment_style." + std::to_string(k));
         if (!style.ok) return Result<LoadedRoad>::Fail(style.failure_category, style.error);
-        if (!IsKnownSurfaceStyle(SurfaceStyleId{style.value})) {
+        if (!IsSurfaceStyle(SurfaceStyleId{style.value})) {
           return Result<LoadedRoad>::Fail(CommitFailureCategory::kInvalidInput,
                                           "boundary profile surface style is unknown");
         }

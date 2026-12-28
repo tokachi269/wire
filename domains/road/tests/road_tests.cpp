@@ -1,4 +1,5 @@
 #include "city/road/road.hpp"
+#include "city/road/run_shape.hpp"
 
 #include "derived_view.hpp"
 #include "fixtures/layouts.hpp"
@@ -933,6 +934,300 @@ bool a_kerb_of_any_height_carries_its_picture_unstretched(std::string& failure) 
   return true;
 }
 
+struct Facet {
+  Vec3d middle{};
+  Vec3d normal{};
+  double area = 0.0;
+};
+
+Vec3d minus(const Vec3d& a, const Vec3d& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+double dot(const Vec3d& a, const Vec3d& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+Facet facet_of(const Mesh& mesh, std::size_t first) {
+  const Vec3d& a = mesh.vertices[mesh.indices[first]];
+  const Vec3d& b = mesh.vertices[mesh.indices[first + 1]];
+  const Vec3d& c = mesh.vertices[mesh.indices[first + 2]];
+  const Vec3d u = minus(b, a);
+  const Vec3d v = minus(c, a);
+  const Vec3d n{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
+  const double twice = std::sqrt(dot(n, n));
+  if (twice < 1e-12) return {};
+  return {{(a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0, (a.z + b.z + c.z) / 3.0},
+          {n.x / twice, n.y / twice, n.z / twice},
+          twice * 0.5};
+}
+
+// How far `at` is from the triangle, or infinity where it is not over it.
+double height_over(const Mesh& mesh, std::size_t first, const Facet& facet, const Vec3d& at) {
+  for (std::size_t corner = 0; corner < 3; ++corner) {
+    const Vec3d& a = mesh.vertices[mesh.indices[first + corner]];
+    const Vec3d& b = mesh.vertices[mesh.indices[first + (corner + 1) % 3]];
+    const Vec3d side = minus(b, a);
+    const Vec3d to = minus(at, a);
+    const Vec3d turn{side.y * to.z - side.z * to.y, side.z * to.x - side.x * to.z, side.x * to.y - side.y * to.x};
+    if (dot(turn, facet.normal) < -0.003 * std::sqrt(dot(side, side))) return std::numeric_limits<double>::infinity();
+  }
+  return std::abs(dot(minus(at, facet.middle), facet.normal));
+}
+
+// The faces of `contour` themselves, cut short enough to follow a bend.
+city::road::RunShape plain_shape(std::vector<city::road::ProfilePoint> contour, double length_m) {
+  city::road::RunShape shape{length_m, std::move(contour), 0.0, {}, {}, {}, {}};
+  const auto cuts = static_cast<std::uint32_t>(std::ceil(length_m / 0.1));
+  double v = 0.0;
+  for (std::size_t face = 0; face + 1 < shape.contour.size(); ++face) {
+    const auto& a = shape.contour[face];
+    const auto& b = shape.contour[face + 1];
+    const double dy = b.lateral_m - a.lateral_m;
+    const double dz = b.height_m - a.height_m;
+    const double width = std::hypot(dy, dz);
+    const auto base = static_cast<std::uint32_t>(shape.vertices.size());
+    for (std::uint32_t cut = 0; cut <= cuts; ++cut) {
+      const double x = length_m * cut / cuts;
+      for (const auto& [point, at_v] : {std::pair{a, v}, {b, v + width}}) {
+        shape.vertices.push_back({x, point.lateral_m, point.height_m});
+        shape.normals.push_back({0.0, -dz / width, dy / width});
+        shape.uv0.push_back({x, at_v});
+      }
+      if (cut == cuts) break;
+      const std::uint32_t p = base + cut * 2;
+      shape.indices.insert(shape.indices.end(), {p, p + 2, p + 1, p + 1, p + 2, p + 3});
+    }
+    v += width;
+  }
+  return shape;
+}
+
+bool a_shape_is_laid_along_every_kind_of_run(std::string& failure) {
+  const std::vector<city::road::ProfilePoint> gutter{{-0.1, 0.0}, {0.0, 0.0}, {0.0, -0.1}, {0.25, -0.075}, {0.35, -0.07}};
+  std::map<std::string, std::size_t> cells{};
+  for (const std::string line : {"straight", "curve", "slope"}) {
+    RoadState state{};
+    const auto layout = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
+    const double rise = line == "slope" ? 4.0 : 0.0;
+    const auto span = line == "curve" ? MakeBezier({-40.0, 0.0}, {-15.0, 0.0}, {15.0, 12.0}, {40.0, 12.0})
+                                      : MakeLine({-40.0, 0.0}, {40.0, 0.0});
+    city::road::AddSegmentRequest request{MakePath({span}), layout};
+    request.start_elevation_m = 0.0;
+    request.end_elevation_m = rise;
+    const auto base = state.AddSegment(request);
+    ROAD_TEST_EXPECT(base.ok, base.error);
+    const auto end = state.graph().segments.front().node_b;
+    const double end_y = span.p3.y;
+    city::road::AddSegmentConnectedToRequest bend{
+        MakePath({MakeLine({40.0, end_y}, {60.0, end_y + 35.0})}), layout, end};
+    const auto bent = state.AddSegmentConnectedTo(bend);
+    ROAD_TEST_EXPECT(bent.ok, bent.error);
+    const auto middle = line == "curve" ? Vec2d{0.0, 6.0} : Vec2d{0.0, 0.0};
+    const auto branch = state.AddSegmentConnectedToSegment(city::road::AddSegmentConnectedToSegmentRequest{
+        MakePath({MakeLine(middle, {middle.x, middle.y - 40.0})}), layout, base.value,
+        line == "curve" ? state.derived().segments.front().length_m * 0.5 : 40.0});
+    ROAD_TEST_EXPECT(branch.ok, branch.error);
+
+    for (const auto& [place, meshes] : {std::pair{std::string{"segment"}, &state.derived().segment_meshes},
+                                        {std::string{"bend"}, &state.derived().connection_meshes},
+                                        {std::string{"corner"}, &state.derived().junction_meshes}}) {
+      for (const Mesh& mesh : *meshes) {
+        ROAD_TEST_EXPECT(mesh.runs.empty() == (mesh.uv_mapping == MeshUvMapping::kWorld),
+                         "only what is swept along a profile has runs");
+        double face_area = 0.0;
+        double run_area = 0.0;
+        std::vector<Facet> faces{};
+        for (std::size_t first = 0; first < mesh.indices.size(); first += 3) {
+          faces.push_back(facet_of(mesh, first));
+          face_area += faces.back().area;
+        }
+        for (const auto& run : mesh.runs) {
+          const double run_m = run.along_m.back();
+          for (const std::string piece : {"multiple", "remainder", "shorter"}) {
+            const double length_m = piece == "multiple"    ? run_m / std::max(1.0, std::floor(run_m / 0.6))
+                                    : piece == "remainder" ? std::min(0.7, run_m * 0.61)
+                                                           : run_m * 1.7;
+            if (length_m < 0.1 || (place == "segment" && piece == "shorter")) continue;
+            const std::string where = line + "/" + place + "/" + piece;
+            const auto shape = plain_shape(gutter, length_m);
+            Mesh laid{};
+            ROAD_TEST_EXPECT(city::road::LayAlong(run, shape, laid), where + ": the gutter does not fit its own road");
+            const bool mirrored = run.points[0].z < run.points[run.points_per_row - 1].z;
+            ++cells[where + (mirrored ? "/mirrored" : "/as is")];
+            double farthest_u = 0.0;
+            for (const Vec2d& uv : laid.uv0) farthest_u = std::max(farthest_u, uv.x);
+            ROAD_TEST_EXPECT(std::abs(farthest_u - run_m) < 0.002, where + ": it does not end where the run does");
+            for (std::size_t first = 0; first < laid.indices.size(); first += 3) {
+              const Facet facet = facet_of(laid, first);
+              if (piece == "multiple") run_area += facet.area;
+              if (first % 21 != 0 || facet.area < 1e-6) continue;
+              double nearest = std::numeric_limits<double>::infinity();
+              double agrees = -1.0;
+              for (std::size_t index = 0; index < faces.size(); ++index) {
+                const double off = height_over(mesh, index * 3, faces[index], facet.middle);
+                if (off < 0.01) agrees = std::max(agrees, dot(faces[index].normal, facet.normal));
+                nearest = std::min(nearest, off);
+              }
+              ROAD_TEST_EXPECT(nearest < 0.01, where + ": it is " + std::to_string(nearest) + " m off the profile");
+              ROAD_TEST_EXPECT(agrees > 0.98, where + ": a face is turned away");
+              for (std::size_t corner = 0; corner < 3; ++corner)
+                ROAD_TEST_EXPECT(dot(laid.normals[laid.indices[first + corner]], facet.normal) > 0.97,
+                                 where + ": a normal does not stand on its face");
+            }
+          }
+          auto fewer = gutter;
+          fewer.pop_back();
+          Mesh none{};
+          ROAD_TEST_EXPECT(!city::road::LayAlong(run, plain_shape(fewer, 0.6), none) && none == Mesh{},
+                           line + "/" + place + ": a shape with fewer corners was laid");
+        }
+        if (!mesh.runs.empty())
+          ROAD_TEST_EXPECT(std::abs(run_area / face_area - 1.0) < 0.02,
+                           line + "/" + place + ": the runs cover " + std::to_string(run_area / face_area) +
+                               " of the faces");
+      }
+      for (const std::string piece : {"multiple", "remainder", "shorter"}) {
+        if (place == "segment" && piece == "shorter") continue;
+        for (const std::string side : {"as is", "mirrored"}) {
+          // Whatever turns a junction corner has the site on the same hand.
+          if (place == "corner" && side == "mirrored") continue;
+          ROAD_TEST_EXPECT(cells[line + "/" + place + "/" + piece + "/" + side] > 0,
+                           "not reached: " + line + "/" + place + "/" + piece + "/" + side);
+        }
+      }
+    }
+  }
+  return true;
+}
+
+// An L gutter whose upper edge is turned with a 20 mm radius, in blocks with a
+// groove between them.
+city::road::RunShape rounded_shape() {
+  const std::vector<city::road::ProfilePoint> gutter{{-0.1, 0.0}, {0.0, 0.0}, {0.0, -0.1}, {0.25, -0.075}, {0.35, -0.07}};
+  std::vector<Vec2d> outline{{-0.1, 0.0}};
+  for (int step = 0; step <= 4; ++step) {
+    const double angle = 0.5 * 3.14159265358979 * step / 4;
+    outline.push_back({-0.02 + 0.02 * std::sin(angle), -0.02 + 0.02 * std::cos(angle)});
+  }
+  outline.insert(outline.end(), {{0.0, -0.1}, {0.25, -0.075}, {0.35, -0.07}});
+  city::road::RunShape shape{0.6, gutter, 0.02, {}, {}, {}, {}};
+  double v = 0.0;
+  for (std::size_t face = 0; face + 1 < outline.size(); ++face) {
+    const Vec2d a = outline[face];
+    const Vec2d b = outline[face + 1];
+    const double width = std::hypot(b.x - a.x, b.y - a.y);
+    const auto base = static_cast<std::uint32_t>(shape.vertices.size());
+    for (const double x : {0.0, 0.6}) {
+      for (const auto& [at, at_v] : {std::pair{a, v}, {b, v + width}}) {
+        shape.vertices.push_back({x, at.x, at.y});
+        shape.normals.push_back({0.0, (a.y - b.y) / width, (b.x - a.x) / width});
+        shape.uv0.push_back({x, at_v});
+      }
+    }
+    shape.indices.insert(shape.indices.end(), {base, base + 2, base + 1, base + 1, base + 2, base + 3});
+    v += width;
+  }
+  return shape;
+}
+
+bool a_rounded_kerb_keeps_its_rounding_at_every_height(std::string& failure) {
+  const auto shape = rounded_shape();
+  // How high the step stands at either end of the run.
+  for (const auto& [from_m, to_m] : {std::pair{0.1, 0.1}, {0.25, 0.25}, {0.05, 0.05}, {0.02, 0.02}, {0.0, 0.0},
+                                     {0.1, 0.02}, {0.25, 0.0}, {0.0, 0.15}}) {
+    for (const bool mirrored : {false, true}) {
+      const std::string where = std::to_string(from_m) + " to " + std::to_string(to_m) + (mirrored ? " mirrored" : "");
+      city::road::ProfileRun run{5, {}, {}};
+      std::array<std::vector<Vec3d>, 5> rails{};
+      std::vector<Vec3d> rounding_centre{};
+      for (int row = 0; row <= 4; ++row) {
+        // A quarter turn, so the blocks have to bend as well.
+        const double angle = 0.4 * row;
+        const double step_m = from_m + (to_m - from_m) * row / 4;
+        std::vector<Vec3d> points{};
+        for (const auto& [lateral, height] : {std::pair{-0.1, 0.0}, {0.0, 0.0}, {0.0, -step_m}, {0.25, 0.025 - step_m}, {0.35, 0.03 - step_m}}) {
+          const double radius = 3.0 + (mirrored ? lateral : -lateral);
+          points.push_back({radius * std::sin(angle), 3.0 - radius * std::cos(angle), height});
+        }
+        for (std::size_t index = 0; index < 5; ++index) rails[index].push_back(points[index]);
+        const double centre_m = 3.0 + (mirrored ? -0.02 : 0.02);
+        rounding_centre.push_back({centre_m * std::sin(angle), 3.0 - centre_m * std::cos(angle), -0.02});
+        if (mirrored) std::reverse(points.begin(), points.end());
+        run.points.insert(run.points.end(), points.begin(), points.end());
+        run.along_m.push_back(row == 0 ? 0.0 : run.along_m.back() + 3.0 * 2.0 * std::sin(0.2));
+      }
+      Mesh laid{};
+      ROAD_TEST_EXPECT(city::road::LayAlong(run, shape, laid), where + ": the kerb was not laid");
+      for (std::size_t index = 0; index < laid.vertices.size(); ++index)
+        ROAD_TEST_EXPECT(std::isfinite(laid.vertices[index].z) && std::isfinite(laid.normals[index].z) &&
+                             std::isfinite(laid.uv0[index].y), where + ": a vertex has no place");
+
+      const auto off_line = [](const std::vector<Vec3d>& line, const Vec3d& at) {
+        double nearest = std::numeric_limits<double>::infinity();
+        for (std::size_t index = 0; index + 1 < line.size(); ++index) {
+          const Vec3d run_to = minus(line[index + 1], line[index]);
+          const double t = std::clamp(dot(minus(at, line[index]), run_to) / dot(run_to, run_to), 0.0, 1.0);
+          const Vec3d off = minus(at, {line[index].x + run_to.x * t, line[index].y + run_to.y * t, line[index].z + run_to.z * t});
+          nearest = std::min(nearest, std::sqrt(dot(off, off)));
+        }
+        return nearest;
+      };
+      // Each edge of the mesh that has no face on its other side.
+      std::map<std::array<long long, 6>, int> sides{};
+      const auto key = [](const Vec3d& a, const Vec3d& b) {
+        const auto round = [](double value) { return std::llround(value * 1e6); };
+        std::array<long long, 3> from{round(a.x), round(a.y), round(a.z)};
+        std::array<long long, 3> to{round(b.x), round(b.y), round(b.z)};
+        if (to < from) std::swap(from, to);
+        return std::array<long long, 6>{from[0], from[1], from[2], to[0], to[1], to[2]};
+      };
+      for (std::size_t first = 0; first < laid.indices.size(); first += 3) {
+        for (std::size_t corner = 0; corner < 3; ++corner)
+          ++sides[key(laid.vertices[laid.indices[first + corner]], laid.vertices[laid.indices[first + (corner + 1) % 3]])];
+      }
+      double walkway_m = 0.0;
+      double road_m = 0.0;
+      for (const auto& [side, count] : sides) {
+        if (count % 2 == 0) continue;
+        const Vec3d a{side[0] * 1e-6, side[1] * 1e-6, side[2] * 1e-6};
+        const Vec3d b{side[3] * 1e-6, side[4] * 1e-6, side[5] * 1e-6};
+        const Vec3d run_to = minus(b, a);
+        const double length = std::sqrt(dot(run_to, run_to));
+        if (length < 1e-5) continue;
+        const bool walkway = off_line(rails[0], a) < 1e-5 && off_line(rails[0], b) < 1e-5;
+        const bool road = off_line(rails[4], a) < 1e-5 && off_line(rails[4], b) < 1e-5;
+        const auto at_end = [&](std::size_t row) {
+          const Vec3d along = minus(rails[4][row], rails[0][row]);
+          const Vec3d way{-along.y, along.x, 0.0};
+          return std::abs(dot(minus(a, rails[0][row]), way)) < 1e-5 && std::abs(dot(minus(b, rails[0][row]), way)) < 1e-5;
+        };
+        ROAD_TEST_EXPECT(walkway || road || at_end(0) || at_end(4), where + ": there is a gap in the kerb");
+        if (at_end(0) || at_end(4)) continue;
+        (walkway ? walkway_m : road_m) += length;
+      }
+      const auto length_of_line = [](const std::vector<Vec3d>& line) {
+        double sum = 0.0;
+        for (std::size_t index = 1; index < line.size(); ++index) {
+          const Vec3d run_to = minus(line[index], line[index - 1]);
+          sum += std::sqrt(dot(run_to, run_to));
+        }
+        return sum;
+      };
+      ROAD_TEST_EXPECT(std::abs(walkway_m - length_of_line(rails[0])) < 1e-3 &&
+                           std::abs(road_m - length_of_line(rails[4])) < 1e-3,
+                       where + ": the kerb leaves the edge of what is beside it");
+
+      if (from_m != to_m || from_m < 0.04) continue;
+      std::size_t rounded = 0;
+      for (const Vec3d& at : laid.vertices) {
+        if (at.z < -0.02 || at.z > -1e-4) continue;
+        ++rounded;
+        const double radius_m = off_line(rounding_centre, at);
+        ROAD_TEST_EXPECT(radius_m > 0.019 && radius_m < 0.0203,
+                         where + ": the rounding was stretched to " + std::to_string(radius_m));
+      }
+      ROAD_TEST_EXPECT(rounded > 0, where + ": the rounding is not there");
+    }
+  }
+  return true;
+}
+
 bool gutter_uv_runs_along_the_road_and_the_contour(std::string& failure) {
   RoadState state{};
   const auto layout = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
@@ -1511,7 +1806,7 @@ bool P0_save_load_is_authoritative_and_bit_stable(std::string& failure) {
   }
   ROAD_TEST_EXPECT(!RoadState::Load(archive_with(saved.value, "node.0.position.x", "nan")).ok,
                    "non-finite road archive double was accepted");
-  ROAD_TEST_EXPECT(!RoadState::Load(archive_with(saved.value, "section_template.0.strip.0.style_id", "999")).ok,
+  ROAD_TEST_EXPECT(!RoadState::Load(archive_with(saved.value, "section_template.0.strip.0.style_id", "0")).ok,
                    "unknown road archive surface style was accepted");
   ROAD_TEST_EXPECT(failure.empty(), failure);
   return true;
@@ -8584,6 +8879,8 @@ int main(int argc, char** argv) {
        gutter_uv_runs_along_the_road_and_the_contour},
       {"a_kerb_of_any_height_carries_its_picture_unstretched",
        a_kerb_of_any_height_carries_its_picture_unstretched},
+      {"a_shape_is_laid_along_every_kind_of_run", a_shape_is_laid_along_every_kind_of_run},
+      {"a_rounded_kerb_keeps_its_rounding_at_every_height", a_rounded_kerb_keeps_its_rounding_at_every_height},
       {"every_line_state_is_painted", every_line_state_is_painted},
       {"traffic_on_either_side_stops_on_its_own_half",
        traffic_on_either_side_stops_on_its_own_half},

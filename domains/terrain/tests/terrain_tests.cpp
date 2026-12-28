@@ -1,4 +1,4 @@
-#include "city/terrain/height_field.hpp"
+#include "city/terrain/earthwork.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -55,10 +55,10 @@ bool edits_leave_other_tiles_alone(std::string& failure) {
   return true;
 }
 
-bool inside(const Opening& opening, double x, double y) {
-  for (std::size_t index = 0; index < opening.outline.size(); ++index) {
-    const auto& a = opening.outline[index];
-    const auto& b = opening.outline[(index + 1) % opening.outline.size()];
+bool inside(const Outline& opening, double x, double y) {
+  for (std::size_t index = 0; index < opening.size(); ++index) {
+    const auto& a = opening[index];
+    const auto& b = opening[(index + 1) % opening.size()];
     if ((b.first - a.first) * (y - a.second) - (b.second - a.second) * (x - a.first) < 0.0) return false;
   }
   return true;
@@ -67,11 +67,13 @@ bool inside(const Opening& opening, double x, double y) {
 bool drawn_surface_is_the_height_that_is_read(std::string& failure) {
   HeightField field{};
   TERRAIN_EXPECT(field.Raise({13.0, 9.0, 20.0}, 6.0).ok, "raise failed");
-  const Opening first{{{5.1, 3.2}, {17.3, 6.1}, {15.9, 9.7}, {4.2, 7.3}}};
-  const Opening second{{{12.0, 4.0}, {21.0, 15.0}, {17.0, 17.0}, {9.0, 6.0}}};
-  const SurfaceMesh whole = derive_tile_surface(field, {0, 0}, {});
+  const Outline first{{5.1, 3.2}, {17.3, 6.1}, {15.9, 9.7}, {4.2, 7.3}};
+  const Outline second{{12.0, 4.0}, {21.0, 15.0}, {17.0, 17.0}, {9.0, 6.0}};
+  const SurfaceMesh whole = derive_tile_surface(field, {0, 0}, {}).ground;
   TERRAIN_EXPECT(std::abs(area_of(whole) - 1024.0) < 1e-9, "tile does not cover its square");
-  const SurfaceMesh cut = derive_tile_surface(field, {0, 0}, {&first, &second});
+  const SurfaceMesh cut = derive_tile_surface(
+      field, {0, 0}, {std::make_shared<const GradedFootprint>(grade_footprint(
+          field, std::make_shared<const Footprint>(Footprint{{first, second}, {}})))}).ground;
   for (const Point& vertex : cut.vertices) {
     const auto height = field.HeightAt(std::min(vertex.x, 31.999999), std::min(vertex.y, 31.999999));
     TERRAIN_EXPECT(height.has_value() && std::abs(*height - vertex.z) < 1e-4,
@@ -90,6 +92,135 @@ bool drawn_surface_is_the_height_that_is_read(std::string& failure) {
   TERRAIN_EXPECT(std::abs(area_of(cut) + open_area - 1024.0) < 0.05,
                  "cut ground and openings do not add up: " + std::to_string(area_of(cut)) + " + " +
                      std::to_string(open_area));
+  return true;
+}
+
+// A level road 6 m wide from x = 4 to x = 60 along y = 16.
+std::shared_ptr<const Footprint> level_road(double height_m) {
+  return std::make_shared<const Footprint>(Footprint{
+      {{{4.0, 13.0}, {60.0, 13.0}, {60.0, 19.0}, {4.0, 19.0}}},
+      {{{4.0, 13.0, height_m}, {60.0, 13.0, height_m}, {60.0, 19.0, height_m}, {4.0, 19.0, height_m}, {4.0, 13.0, height_m}}}});
+}
+
+TileSurface drawn(const HeightField& field, std::shared_ptr<const Footprint> road) {
+  return derive_tile_surface(
+      field, {0, 0},
+      {std::make_shared<const GradedFootprint>(grade_footprint(field, std::move(road)))});
+}
+
+// The drawn height at a place, or nothing where the ground is open.
+std::vector<double> heights_at(const SurfaceMesh& mesh, double x, double y) {
+  std::vector<double> heights{};
+  for (std::size_t index = 0; index < mesh.triangles.size(); index += 3) {
+    const Point& a = mesh.vertices[mesh.triangles[index]];
+    const Point& b = mesh.vertices[mesh.triangles[index + 1]];
+    const Point& c = mesh.vertices[mesh.triangles[index + 2]];
+    const double area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+    if (area < 1e-9) continue;
+    const double u = ((x - a.x) * (c.y - a.y) - (c.x - a.x) * (y - a.y)) / area;
+    const double v = ((b.x - a.x) * (y - a.y) - (x - a.x) * (b.y - a.y)) / area;
+    if (u < 0.0 || v < 0.0 || u + v > 1.0) continue;
+    heights.push_back(a.z + (b.z - a.z) * u + (c.z - a.z) * v);
+  }
+  return heights;
+}
+
+HeightField level_ground() {
+  HeightField field{};
+  (void)field.Raise({32.0, 16.0, 60.0}, 1.0);
+  (void)field.Raise({32.0, 16.0, 60.0}, -1.0);
+  return field;
+}
+
+bool ground_slopes_to_a_road_and_walls_hold_the_rest(std::string& failure) {
+  for (const double height : {-1.5, -0.4, 0.0, 0.4, 1.5}) {
+    const TileSurface surface = drawn(level_ground(), level_road(height));
+    TERRAIN_EXPECT(surface.walls.triangles.empty(), "a low difference got a wall");
+    TERRAIN_EXPECT(heights_at(surface.ground, 16.3, 16.1).empty(), "ground covers the road");
+    const double run = height > 0.0 ? 1.5 * height : -1.2 * height;
+    for (const double out : {0.01, 0.3, 1.1, 2.6, 5.0}) {
+      const auto found = heights_at(surface.ground, 16.3, 19.0 + out);
+      const double expected = run <= out ? 0.0 : height * (1.0 - out / run);
+      TERRAIN_EXPECT(!found.empty() && std::abs(found.front() - expected) < 0.15,
+                     "ground " + std::to_string(out) + " m beside a road " + std::to_string(height) +
+                         " m off it is at " + std::to_string(found.empty() ? 0.0 : found.front()));
+    }
+  }
+  for (const double height : {-6.0, 6.0}) {
+    const TileSurface surface = drawn(level_ground(), level_road(height));
+    const auto beside = heights_at(surface.ground, 16.3, 19.5);
+    TERRAIN_EXPECT(!beside.empty() && std::abs(beside.front()) < 1e-9,
+                   "ground behind a wall was graded");
+    double low = 1e9;
+    double high = -1e9;
+    for (const Point& vertex : surface.walls.vertices) {
+      low = std::min(low, vertex.z);
+      high = std::max(high, vertex.z);
+    }
+    TERRAIN_EXPECT(!surface.walls.vertices.empty() && low < std::min(0.0, height) &&
+                       high >= std::max(0.0, height),
+                   "the wall does not span the difference");
+  }
+  return true;
+}
+
+bool graded_ground_has_no_gaps(std::string& failure) {
+  HeightField field{};
+  (void)field.Raise({20.0, 22.0, 30.0}, 9.0);
+  (void)field.Raise({9.0, 6.0, 9.0}, -3.0);
+  const Outline road{{3.3, 11.2}, {28.1, 14.9}, {27.2, 20.8}, {2.4, 17.1}};
+  Footprint footprint{{road}, {{}}};
+  for (std::size_t index = 0; index <= road.size(); ++index)
+    footprint.rims.front().push_back({road[index % 4].first, road[index % 4].second, 2.5});
+  const TileSurface surface = drawn(field, std::make_shared<const Footprint>(footprint));
+  TERRAIN_EXPECT(!surface.walls.triangles.empty(), "the steep side has no wall");
+  // Either side of every line of the fine grid.
+  double widest = 0.0;
+  for (double x = 0.25; x < 32.0; x += 0.5) {
+    for (double y = 0.5; y < 32.0; y += 0.5) {
+      const auto below = heights_at(surface.ground, x + 0.013, y - 1e-7);
+      const auto above = heights_at(surface.ground, x + 0.013, y + 1e-7);
+      const bool open = inside(road, x + 0.013, y - 1e-7) || inside(road, x + 0.013, y + 1e-7);
+      TERRAIN_EXPECT(open || (!below.empty() && !above.empty()), "the ground has a hole");
+      if (!open) widest = std::max(widest, std::abs(below.front() - above.front()));
+    }
+  }
+  TERRAIN_EXPECT(widest < 1e-5, "the ground steps by " + std::to_string(widest) + " m between cells");
+  return true;
+}
+
+bool a_wall_tapers_into_the_slope_beside_it(std::string& failure) {
+  HeightField field{};
+  (void)field.Raise({16.0, 28.0, 14.0}, 14.0);
+  const TileSurface surface = drawn(field, level_road(0.0));
+  // Neither end of a wall may stand higher than the least wall is.
+  double tallest = 0.0;
+  double first = 1e9;
+  for (const Point& vertex : surface.walls.vertices) {
+    tallest = std::max(tallest, vertex.z);
+    first = std::min(first, vertex.x);
+  }
+  TERRAIN_EXPECT(tallest > 3.0, "the hill beside the road needs no wall");
+  for (const Point& vertex : surface.walls.vertices) {
+    TERRAIN_EXPECT(first < 1.0 || vertex.x > first + 0.2 || vertex.z < 1.0,
+                   "a wall starts " + std::to_string(vertex.z) + " m high");
+  }
+  return true;
+}
+
+bool neighbouring_tiles_meet_across_a_graded_road(std::string& failure) {
+  HeightField field{};
+  (void)field.Raise({32.0, 20.0, 40.0}, 6.0);
+  const auto graded = std::make_shared<const GradedFootprint>(grade_footprint(field, level_road(3.0)));
+  const SurfaceMesh left = derive_tile_surface(field, {0, 0}, {graded}).ground;
+  const SurfaceMesh right = derive_tile_surface(field, {1, 0}, {graded}).ground;
+  for (double y = 0.1; y < 32.0; y += 0.2) {
+    if (y > 12.9 && y < 19.1) continue;
+    const auto here = heights_at(left, 32.0 - 1e-7, y);
+    const auto there = heights_at(right, 32.0 + 1e-7, y);
+    TERRAIN_EXPECT(!here.empty() && !there.empty() && std::abs(here.front() - there.front()) < 1e-5,
+                   "tiles part at y = " + std::to_string(y));
+  }
   return true;
 }
 
@@ -132,6 +263,10 @@ int main() {
       {"ground_exists_only_where_edited", ground_exists_only_where_edited},
       {"edits_leave_other_tiles_alone", edits_leave_other_tiles_alone},
       {"drawn_surface_is_the_height_that_is_read", drawn_surface_is_the_height_that_is_read},
+      {"ground_slopes_to_a_road_and_walls_hold_the_rest", ground_slopes_to_a_road_and_walls_hold_the_rest},
+      {"graded_ground_has_no_gaps", graded_ground_has_no_gaps},
+      {"a_wall_tapers_into_the_slope_beside_it", a_wall_tapers_into_the_slope_beside_it},
+      {"neighbouring_tiles_meet_across_a_graded_road", neighbouring_tiles_meet_across_a_graded_road},
       {"ray_stops_at_the_first_ground_it_meets", ray_stops_at_the_first_ground_it_meets},
       {"archive_round_trips", archive_round_trips},
   };

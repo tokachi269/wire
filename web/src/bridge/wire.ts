@@ -91,6 +91,7 @@ class KeptList<T> {
 }
 
 export class WireBridge {
+  private drawnGround: GroundTileData[] = [];
   private modelBootstrap: ModelAssemblyBootstrapInput | null = null;
   // The world as the viewer has it. An edit sends back the parts it changed,
   // and every other part keeps the object the viewer already drew.
@@ -803,8 +804,13 @@ export class WireBridge {
     return this.terrainState.pick(...origin, ...toward, aboveM);
   }
 
+  /** The ground as the roads leave it. The same array while nothing changed. */
   groundTiles(): GroundTileData[] {
-    return this.terrainState.tiles();
+    const tiles = this.roadState.groundTiles(this.terrainState);
+    if (tiles.length !== this.drawnGround.length || tiles.some((tile, index) => tile !== this.drawnGround[index])) {
+      this.drawnGround = tiles;
+    }
+    return this.drawnGround;
   }
 
   groundSaveState(): string {

@@ -162,10 +162,16 @@ std::string derived_observation(const DerivedRoad& derived) {
       out << point.x << ',' << point.y << ',' << point.z << ';';
     }
   }
-  out << derived.terrain_masks.size() << ':';
-  for (const auto& mask : derived.terrain_masks) {
-    out << mask.segment_id << ',' << mask.points.size() << ':';
-    for (const auto& point : mask.points) out << point.x << ',' << point.y << ';';
+  out << derived.footprints.size() << ':';
+  for (const RoadFootprint& footprint : derived.footprints) {
+    for (const auto& piece : footprint.pieces) {
+      for (const Vec2d& point : piece) out << point.x << ',' << point.y << ';';
+      out << ':';
+    }
+    for (const auto& rim : footprint.rims) {
+      for (const Vec3d& point : rim) out << point.x << ',' << point.y << ',' << point.z << ';';
+      out << ':';
+    }
   }
   append_meshes(out, derived.segment_meshes);
   append_meshes(out, derived.marking_meshes);
@@ -1238,6 +1244,86 @@ bool only_an_edit_moves_a_road_to_new_ground(std::string& failure) {
   ROAD_CONTRACT_EXPECT(state.MoveNode({end, {1100.0, 0.0}}).ok && std::abs(elevation(1) - 12.9) < 1e-9,
                        "undecided ground changed a height");
   ROAD_CONTRACT_EXPECT(!state.FitToGround({{999999}}).ok, "a missing road was fitted");
+  return true;
+}
+
+bool footprint_covers_the_road_and_its_rim_goes_all_round(std::string& failure) {
+  const auto covers = [](const DerivedRoad& road, Vec2d point) {
+    for (const RoadFootprint& footprint : road.footprints) {
+      for (const auto& piece : footprint.pieces) {
+        bool inside = true;
+        for (std::size_t index = 0; index < piece.size(); ++index) {
+          const Vec2d a = piece[index];
+          const Vec2d b = piece[(index + 1) % piece.size()];
+          inside = inside && (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x) >= 0.0;
+        }
+        if (inside) return true;
+      }
+    }
+    return false;
+  };
+  // Free ends, a bend and junctions of three and four roads, on slopes.
+  RoadState state{};
+  const auto node_at = [](const RoadState& from, Vec2d at) {
+    for (const RoadNode& node : from.graph().nodes) {
+      if (std::hypot(node.position.x - at.x, node.position.y - at.y) < 1e-6) return node.id;
+    }
+    return RoadNodeId{0};
+  };
+  const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  const auto add = [&](Vec2d from, Vec2d to, double from_m, double to_m) {
+    const auto start = node_at(state, from);
+    const auto end = node_at(state, to);
+    const Path line = MakePath({MakeLine(from, to)});
+    if (start != 0 && end != 0) return state.AddSegmentBetween({line, layout, {start}, {end}}).ok;
+    if (start != 0) return state.AddSegmentConnectedTo({line, layout, start, EndpointRole::kStart, 4.0, to_m}).ok;
+    if (end != 0) return state.AddSegmentConnectedTo({line, layout, end, EndpointRole::kEnd, 4.0, from_m}).ok;
+    return state.AddSegment({line, layout, {}, 4.0, from_m, to_m}).ok;
+  };
+  ROAD_CONTRACT_EXPECT(add({0, 0}, {80, 0}, 0.0, 4.0) && add({80, 0}, {160, 0}, 4.0, 8.0) &&
+                           add({80, 0}, {90, 80}, 4.0, 6.0) && add({80, 0}, {80, -80}, 4.0, 2.0) &&
+                           add({160, 0}, {200, 60}, 8.0, 9.0) && add({160, 0}, {200, -60}, 8.0, 9.0) &&
+                           add({90, 80}, {150, 110}, 6.0, 6.0),
+                       "the roads could not be drawn");
+  const DerivedRoad& road = state.derived();
+  std::vector<Vec3d> starts{};
+  std::vector<Vec3d> ends{};
+  for (const RoadFootprint& footprint : road.footprints) {
+    for (const auto& rim : footprint.rims) {
+      starts.push_back(rim.front());
+      ends.push_back(rim.back());
+      for (std::size_t index = 0; index + 1 < rim.size(); ++index) {
+        const Vec2d along{rim[index + 1].x - rim[index].x, rim[index + 1].y - rim[index].y};
+        const double length = std::hypot(along.x, along.y);
+        if (length < 1e-3) continue;
+        const Vec2d middle{0.5 * (rim[index].x + rim[index + 1].x), 0.5 * (rim[index].y + rim[index + 1].y)};
+        const Vec2d out{0.02 * along.y / length, -0.02 * along.x / length};
+        ROAD_CONTRACT_EXPECT(covers(road, {middle.x - out.x, middle.y - out.y}) &&
+                                 !covers(road, {middle.x + out.x, middle.y + out.y}),
+                             "a rim does not part the road from the outside at " + std::to_string(middle.x) + ", " +
+                                 std::to_string(middle.y));
+      }
+    }
+  }
+  for (const Vec3d& end : ends) {
+    ROAD_CONTRACT_EXPECT(std::any_of(starts.begin(), starts.end(), [&end](const Vec3d& start) {
+                           return std::hypot(start.x - end.x, start.y - end.y, start.z - end.z) < 5e-3;
+                         }),
+                         "the rim stops at " + std::to_string(end.x) + ", " + std::to_string(end.y) + ", " +
+                             std::to_string(end.z));
+  }
+  for (const auto* meshes : {&road.segment_meshes, &road.connection_meshes, &road.junction_meshes}) {
+    for (const Mesh& mesh : *meshes) {
+      for (std::size_t index = 0; index < mesh.indices.size(); index += 3) {
+        const Vec3d& a = mesh.vertices[mesh.indices[index]];
+        const Vec3d& b = mesh.vertices[mesh.indices[index + 1]];
+        const Vec3d& c = mesh.vertices[mesh.indices[index + 2]];
+        if (std::abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) < 1e-3) continue;
+        ROAD_CONTRACT_EXPECT(covers(road, {(a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0}),
+                             "road surface is not covered");
+      }
+    }
+  }
   return true;
 }
 
@@ -2403,6 +2489,7 @@ int main(int argc, char** argv) {
       {"junction_on_a_slope_is_one_plane", junction_on_a_slope_is_one_plane},
       {"vertical_curve_joins_grades_smoothly", vertical_curve_joins_grades_smoothly},
       {"road_follows_the_ground_without_its_bumps", road_follows_the_ground_without_its_bumps},
+      {"footprint_covers_the_road_and_its_rim_goes_all_round", footprint_covers_the_road_and_its_rim_goes_all_round},
       {"road_cuts_through_a_cliff", road_cuts_through_a_cliff},
       {"only_an_edit_moves_a_road_to_new_ground", only_an_edit_moves_a_road_to_new_ground},
       {"partial_generation_matches_the_whole", partial_generation_matches_the_whole},

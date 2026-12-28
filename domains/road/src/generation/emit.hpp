@@ -23,7 +23,6 @@ struct segment_input {
 
 struct segment_output {
   std::vector<Mesh> surface_meshes{};
-  TerrainMaskPolygon terrain_mask{};
 };
 
 struct junction_output {

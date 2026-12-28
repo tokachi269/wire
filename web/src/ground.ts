@@ -1,12 +1,17 @@
 export type GroundOperation = "raise" | "lower" | "level" | "smooth";
 
-export interface GroundTileData {
-  column: number;
-  row: number;
+export interface GroundMeshData {
   vertices: Float64Array;
   normals: Float64Array;
   indices: Uint32Array;
-  /** The 17 x 17 grid points of the tile, row by row. */
+}
+
+export interface GroundTileData {
+  column: number;
+  row: number;
+  ground: GroundMeshData;
+  walls: GroundMeshData;
+  /** Pairs of points, one pair per line. */
   grid: Float64Array;
 }
 

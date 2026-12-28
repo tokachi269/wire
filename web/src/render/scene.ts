@@ -185,22 +185,12 @@ export class SampledWireCurve extends THREE.Curve<THREE.Vector3> {
 }
 
 export function makeGroundGridGeometry(tile: GroundTileData): THREE.BufferGeometry {
-  const side = GROUND_TILE_CELLS + 1;
   const points = new Float32Array(tile.grid.length);
   for (let index = 0; index < points.length; index += 1) {
     points[index] = tile.grid[index] + (index % 3 === 2 ? 0.02 : 0);
   }
-  const lines: number[] = [];
-  for (let row = 0; row < side; row += 1) {
-    for (let column = 0; column < side; column += 1) {
-      const at = row * side + column;
-      if (column + 1 < side) lines.push(at, at + 1);
-      if (row + 1 < side) lines.push(at, at + side);
-    }
-  }
   return new THREE.BufferGeometry()
-    .setAttribute("position", new THREE.BufferAttribute(points, 3))
-    .setIndex(lines);
+    .setAttribute("position", new THREE.BufferAttribute(points, 3));
 }
 
 export function makeRoadMeshGeometry(data: {
@@ -455,6 +445,7 @@ export class WireScene {
     new THREE.BufferGeometry(),
     new THREE.ShadowMaterial({ color: 0x45515a, opacity: 0.24 })
   );
+  private readonly wallMaterial = new THREE.MeshStandardMaterial({ color: 0xb4b1a8, roughness: 0.95 });
   private readonly groundMaterial = new THREE.MeshStandardMaterial({ color: 0x8c9a72, roughness: 1 });
   private readonly gridMaterial = new THREE.LineBasicMaterial({ color: 0x72889a });
   private readonly groundRing = new THREE.LineLoop(
@@ -464,7 +455,7 @@ export class WireScene {
   );
   private groundTiles: GroundTileData[] | null = null;
   private bareGrid: THREE.LineSegments | null = null;
-  private groundDrawn = new Map<GroundTileData, { mesh: THREE.Mesh; grid: THREE.LineSegments }>();
+  private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
   private readonly unsubscribe: () => void;
   private frame = 0;
   private resizeObserver: ResizeObserver | null = null;
@@ -1324,18 +1315,23 @@ export class WireScene {
     for (const tile of tiles) {
       let item = this.groundDrawn.get(tile);
       if (item === undefined) {
-        const mesh = new THREE.Mesh(makeRoadMeshGeometry(tile), this.groundMaterial);
-        mesh.receiveShadow = true;
-        mesh.castShadow = true;
-        item = { mesh, grid: new THREE.LineSegments(makeGroundGridGeometry(tile), this.gridMaterial) };
-        this.ground.add(item.mesh);
+        const meshes = [new THREE.Mesh(makeRoadMeshGeometry(tile.ground), this.groundMaterial)];
+        if (tile.walls.indices.length > 0) {
+          meshes.push(new THREE.Mesh(makeRoadMeshGeometry(tile.walls), this.wallMaterial));
+        }
+        for (const mesh of meshes) {
+          mesh.receiveShadow = true;
+          mesh.castShadow = true;
+          this.ground.add(mesh);
+        }
+        item = { meshes, grid: new THREE.LineSegments(makeGroundGridGeometry(tile), this.gridMaterial) };
         this.groundGrid.add(item.grid);
       }
       drawn.set(tile, item);
     }
     for (const [tile, item] of this.groundDrawn) {
       if (drawn.has(tile)) continue;
-      for (const object of [item.mesh, item.grid]) {
+      for (const object of [...item.meshes, item.grid]) {
         object.removeFromParent();
         object.geometry.dispose();
       }

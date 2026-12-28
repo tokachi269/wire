@@ -92,7 +92,9 @@ corridor extensionは既存終端node elevationを新segment startへ継承し�
 
 XY上で道路が交差しても、それだけではjunctionを作らない。接続はnode共有または明示操作だけで決まる。高さが違う道路を位置近接やXY交差から同一nodeへbindしない。junction / connectionのgateはapproachの3D frameから得る。
 
-banking、terrain cut/fill、bridge/tunnel幾何は別課題である。
+切土、盛土、擁壁は[terrain](../terrain/architecture.md)が導出する。roadは区間と接続ごとに`RoadFootprint`を渡す。中身は地面を隠す範囲(凸な多角形)と、地面が合わせる外側の縁(道路の外を右に見る折れ線)である。端がつながっていない区間は、端も縁に含める。
+
+banking、bridge/tunnel幾何は別課題である。
 
 `RoadNode.elevation_m`はauthoritative archiveへ保存する。evaluated Z sample、3D frame、mesh vertex Z、lane path point Z、marking ZはDerivedであり保存しない。
 
@@ -130,7 +132,7 @@ banking、terrain cut/fill、bridge/tunnel幾何は別課題である。
 - `ResolvedConnection`: PassThrough / Corner / Junction / Unsupported、approach order、corner policy、適用override、reason
 - `ResolvedApproach`: endpoint section ID、auto値、override後のresolved値、gate distance、`ConnectionGate`
 - `DerivedMarking`: 所有元、境界ID、role、style、幅、world points / polygon
-- `RenderStyleRef`付きsurface、curb、sidewalk、marking、terrain mask、mesh、viewer payload
+- `RenderStyleRef`付きsurface、curb、sidewalk、marking、`RoadFootprint`、mesh、viewer payload
 
 StraightとCurvedは同じ`SegmentShape`とcubic Bezier APIを使う。Straight requestは操作planで、`P1 = P0 + (P3 - P0) / 3`、`P2 = P0 + 2 * (P3 - P0) / 3`のlinear cubicへ正規化する。
 
@@ -205,7 +207,8 @@ authoritative graph
 | `derive_segment_lane_paths` | section評価、topology経路 | segment内のlane経路 | scene payload、`derive_markings` |
 | `resolve_connection_geometry` | `ResolvedConnection`、gate断面 | corner / junction surface | `emit_geometry` |
 | `derive_markings` | section境界、marking policy、junction override | `DerivedMarking` | `emit_geometry` |
-| `emit_geometry` | 解決済み幾何のみ | mesh、terrain mask | viewer |
+| `emit_geometry` | 解決済み幾何のみ | mesh | viewer |
+| `derive_segment_footprint`、`derive_connection_footprint` | section評価、接続のmesh | `RoadFootprint` | terrain |
 
 `SavedRoadGraph`の13フィールドはすべて生成側に読み手がある。保留機能の`manual_lines` / `manual_areas`は標準UIと公開APIから外したが、既存workspaceを開くために保存と生成の読み取りを維持する。`lane_connections` / `boundary_continuations`はjunction生成が内部で使う。
 
@@ -213,7 +216,7 @@ authoritative graph
 
 ### 変わった範囲だけの作り直し
 
-生成結果は、区間ごとの部品と接続ごとの部品に分けて持つ。区間の部品は断面、車線の経路、線、面、terrain mask、接続の部品はgateの幾何、接続内の車線と境界の経路、線、面を持つ。`DerivedRoad`の一覧は部品の中身を共有して並べたもので、写しは作らない。
+生成結果は、区間ごとの部品と接続ごとの部品に分けて持つ。区間の部品は断面、車線の経路、線、面、footprint、接続の部品はgateの幾何、接続内の車線と境界の経路、線、面、footprintを持つ。`DerivedRoad`の一覧は部品の中身を共有して並べたもので、写しは作らない。
 
 `RoadState`の編集は、前回のgraphと部品を`generate_road`へ渡す。形状、接続の判定、停止線と横断歩道の位置は毎回全体を求める。そこから先は次の決まりで前回の部品を使う。
 

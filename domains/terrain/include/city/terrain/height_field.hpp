@@ -79,14 +79,4 @@ struct SurfaceMesh {
   std::vector<unsigned> triangles{};
 };
 
-// A convex outline seen from above, counterclockwise, that the ground leaves
-// open for something else to fill.
-struct Opening {
-  std::vector<std::pair<double, double>> outline{};
-};
-
-[[nodiscard]] SurfaceMesh
-derive_tile_surface(const HeightField& field, TileKey key,
-                    const std::vector<const Opening*>& openings);
-
 } // namespace city::terrain

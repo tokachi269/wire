@@ -85,7 +85,7 @@
     },
     {
       "name": "terrain_domain",
-      "patterns": ["domains/terrain/include/city/terrain/*.hpp", "domains/terrain/src/*.cpp"],
+      "patterns": ["domains/terrain/include/city/terrain/*.hpp", "domains/terrain/src/*.cpp", "domains/terrain/src/*.hpp"],
       "forbidden_tokens": ["city/wire", "domains/wire", "city/road", "domains/road"]
     },
     {

@@ -611,6 +611,7 @@ export class RoadActions {
     const scene = this.ctx.bridge.roadScene();
     this.ctx.store.update((snapshot) => ({
       ...snapshot,
+      ground: { ...snapshot.ground, tiles: this.ctx.bridge.groundTiles() },
       road: continueSession
         ? withRoadEnd({
             ...snapshot.road,
@@ -700,6 +701,7 @@ export class RoadActions {
     const scene = this.ctx.bridge.roadScene();
     this.ctx.store.update((snapshot) => ({
       ...snapshot,
+      ground: { ...snapshot.ground, tiles: this.ctx.bridge.groundTiles() },
       road: {
         ...snapshot.road,
         phase: "start",

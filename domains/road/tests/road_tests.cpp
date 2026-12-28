@@ -513,7 +513,7 @@ bool P0_generates_two_lane_segment(std::string& failure) {
   ROAD_TEST_EXPECT(state.graph().segments.size() == 1, "P0 did not save one authoritative segment");
   ROAD_TEST_EXPECT(road_test_view::sections(state.derived()).size() > 2, "P0 did not derive section samples");
   ROAD_TEST_EXPECT(!state.derived().segment_meshes.empty(), "P0 did not derive a surface mesh");
-  ROAD_TEST_EXPECT(!state.derived().terrain_masks.empty(), "P0 did not derive a terrain mask");
+  ROAD_TEST_EXPECT(!state.derived().footprints.empty(), "P0 did not derive a footprint");
   const auto registered = std::find_if(
       state.graph().layout_templates.begin(), state.graph().layout_templates.end(),
       [section](const auto& item) { return item.id == section; });

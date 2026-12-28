@@ -1,6 +1,7 @@
 add_library(
   terrain
   STATIC
+  src/earthwork.cpp
   src/height_field.cpp
   src/surface.cpp
 )

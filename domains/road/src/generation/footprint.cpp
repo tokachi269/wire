@@ -1,0 +1,221 @@
+#include "generation.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+
+#include "vertical.hpp"
+
+namespace city::road::generation {
+namespace {
+
+using internal::cross;
+using internal::subtract;
+
+// Neighbouring parts overlap by this much, so that no ground shows between
+// them where a crowned gate and the straight end of a segment part.
+constexpr double kOverlapM = 0.05;
+constexpr double kGateToleranceM = 0.03;
+constexpr double kThinnestM2 = 1e-8;
+
+Vec2d flat(const Vec3d &point) { return {point.x, point.y}; }
+
+bool is_convex(const std::vector<Vec2d> &points) {
+  for (std::size_t index = 0; index < points.size(); ++index) {
+    const Vec2d &a = points[index];
+    const Vec2d &b = points[(index + 1) % points.size()];
+    const Vec2d &c = points[(index + 2) % points.size()];
+    if (cross(subtract(b, a), subtract(c, b)) < 0.0)
+      return false;
+  }
+  return true;
+}
+
+void add_triangle(std::vector<std::vector<Vec2d>> &pieces, Vec2d a, Vec2d b,
+                  Vec2d c) {
+  const double twice = cross(subtract(b, a), subtract(c, a));
+  if (std::abs(twice) <= kThinnestM2)
+    return;
+  if (twice < 0.0)
+    std::swap(b, c);
+  pieces.push_back({a, b, c});
+}
+
+bool holds(const std::vector<Vec2d> &piece, Vec2d point) {
+  for (std::size_t index = 0; index < piece.size(); ++index) {
+    const Vec2d &a = piece[index];
+    if (cross(subtract(piece[(index + 1) % piece.size()], a),
+              subtract(point, a)) < 0.0)
+      return false;
+  }
+  return true;
+}
+
+using PlaceKey = std::pair<long long, long long>;
+
+PlaceKey place_of(const Vec3d &point) {
+  constexpr double kPerMetre = 1e5;
+  return {std::llround(point.x * kPerMetre), std::llround(point.y * kPerMetre)};
+}
+
+} // namespace
+
+Result<RoadFootprint>
+derive_segment_footprint(const DerivedSegment &segment,
+                         const std::vector<ResolvedApproach> &approaches) {
+  using Out = Result<RoadFootprint>;
+  const auto connected = [&approaches](EndpointRole role) {
+    return std::any_of(approaches.begin(), approaches.end(),
+                       [role](const ResolvedApproach &approach) {
+                         return approach.key.endpoint_role == role;
+                       });
+  };
+  std::vector<std::vector<Vec3d>> rows{};
+  std::vector<Vec2d> tangents{};
+  for (const double distance : segment.surface_segment_distances_m) {
+    const Result<RoadFrame> frame = road_frame_at(segment, distance);
+    const SectionEvaluation *section = FindSectionAt(segment, distance);
+    if (!frame.ok)
+      return Out::Fail(frame.failure_category, frame.error);
+    if (section == nullptr || section->boundaries.size() < 2)
+      return Out::Fail(CommitFailureCategory::kInternalError,
+                       "road footprint sample is missing");
+    std::vector<Vec3d> row{};
+    for (const SectionBoundarySample &boundary : section->boundaries)
+      row.push_back(
+          place_on_frame(frame.value, boundary.lateral_m, boundary.height_m));
+    // Right to left, whichever way the template lists its boundaries.
+    if (section->boundaries.front().lateral_m > section->boundaries.back().lateral_m)
+      std::reverse(row.begin(), row.end());
+    rows.push_back(std::move(row));
+    tangents.push_back(internal::normalize(flat(frame.value.tangent)));
+  }
+  RoadFootprint footprint{};
+  // The junctions at both ends may leave the segment no surface of its own.
+  if (rows.size() < 2)
+    return Out::Ok(std::move(footprint));
+  const auto outer = [&](std::size_t row, const Vec3d &point) {
+    double by = 0.0;
+    if (row == 0 && connected(EndpointRole::kStart))
+      by = -kOverlapM;
+    if (row + 1 == rows.size() && connected(EndpointRole::kEnd))
+      by = kOverlapM;
+    return internal::add(flat(point), internal::scale(tangents[row], by));
+  };
+  std::vector<Vec3d> right{};
+  std::vector<Vec3d> left{};
+  for (std::size_t row = 0; row < rows.size(); ++row) {
+    right.push_back(rows[row].front());
+    left.push_back(rows[row].back());
+    if (row == 0)
+      continue;
+    const std::vector<Vec2d> piece{
+        outer(row - 1, rows[row - 1].front()), outer(row, rows[row].front()),
+        outer(row, rows[row].back()), outer(row - 1, rows[row - 1].back())};
+    if (is_convex(piece)) {
+      footprint.pieces.push_back(piece);
+      continue;
+    }
+    add_triangle(footprint.pieces, piece[0], piece[1], piece[2]);
+    add_triangle(footprint.pieces, piece[0], piece[2], piece[3]);
+  }
+  std::reverse(left.begin(), left.end());
+  footprint.rims.push_back(std::move(right));
+  if (!connected(EndpointRole::kEnd)) {
+    std::vector<Vec3d> &rim = footprint.rims.back();
+    rim.insert(rim.end(), rows.back().begin() + 1, rows.back().end());
+    rim.insert(rim.end(), left.begin() + 1, left.end());
+  } else {
+    footprint.rims.push_back(std::move(left));
+  }
+  if (!connected(EndpointRole::kStart)) {
+    // The left side ends where the start of the road begins.
+    std::vector<Vec3d> &rim = footprint.rims.back();
+    rim.insert(rim.end(), rows.front().rbegin() + 1, rows.front().rend());
+    if (footprint.rims.size() > 1) {
+      rim.insert(rim.end(), footprint.rims.front().begin() + 1,
+                 footprint.rims.front().end());
+      footprint.rims.erase(footprint.rims.begin());
+    }
+  }
+  return Out::Ok(std::move(footprint));
+}
+
+RoadFootprint derive_connection_footprint(const ResolvedConnection &connection,
+                                          const std::vector<Mesh> &meshes) {
+  RoadFootprint footprint{};
+  struct Side {
+    Vec3d from{};
+    Vec3d to{};
+    int uses = 0;
+  };
+  std::map<std::pair<PlaceKey, PlaceKey>, Side> sides{};
+  for (const Mesh &mesh : meshes) {
+    for (std::size_t index = 0; index + 2 < mesh.indices.size(); index += 3) {
+      const Vec3d &a = mesh.vertices[mesh.indices[index]];
+      Vec3d b = mesh.vertices[mesh.indices[index + 1]];
+      Vec3d c = mesh.vertices[mesh.indices[index + 2]];
+      const double twice =
+          cross(subtract(flat(b), flat(a)), subtract(flat(c), flat(a)));
+      if (std::abs(twice) <= kThinnestM2)
+        continue;
+      if (twice < 0.0)
+        std::swap(b, c);
+      footprint.pieces.push_back({flat(a), flat(b), flat(c)});
+      for (const auto &[from, to] : {std::pair{a, b}, std::pair{b, c}, std::pair{c, a}}) {
+        const PlaceKey start = place_of(from);
+        const PlaceKey end = place_of(to);
+        Side &side = sides[std::minmax(start, end)];
+        if (side.uses++ == 0) {
+          side.from = from;
+          side.to = to;
+        }
+      }
+    }
+  }
+  const auto on_gate = [&connection](const Side &side) {
+    return std::any_of(
+        connection.approaches.begin(), connection.approaches.end(),
+        [&side](const ResolvedApproach &approach) {
+          const auto off = [&approach](const Vec3d &point) {
+            return std::abs(internal::dot(
+                subtract(flat(point), flat(approach.gate.position)),
+                internal::normalize(flat(approach.gate.tangent))));
+          };
+          return off(side.from) < kGateToleranceM && off(side.to) < kGateToleranceM;
+        });
+  };
+  std::map<PlaceKey, std::pair<Vec3d, Vec3d>> leaving{};
+  std::map<PlaceKey, int> arriving{};
+  for (const auto &[key, side] : sides) {
+    if (side.uses != 1 || on_gate(side))
+      continue;
+    const Vec2d along =
+        internal::normalize(subtract(flat(side.to), flat(side.from)));
+    const Vec2d outside{0.5 * (side.from.x + side.to.x) + 0.01 * along.y,
+                        0.5 * (side.from.y + side.to.y) - 0.01 * along.x};
+    if (std::any_of(footprint.pieces.begin(), footprint.pieces.end(),
+                    [outside](const auto &piece) { return holds(piece, outside); }))
+      continue;
+    leaving.emplace(place_of(side.from), std::pair{side.from, side.to});
+    ++arriving[place_of(side.to)];
+  }
+  while (!leaving.empty()) {
+    auto next = std::find_if(leaving.begin(), leaving.end(),
+                             [&arriving](const auto &side) {
+                               return !arriving.contains(side.first);
+                             });
+    if (next == leaving.end())
+      next = leaving.begin();
+    std::vector<Vec3d> rim{next->second.first};
+    while (next != leaving.end()) {
+      rim.push_back(next->second.second);
+      leaving.erase(next);
+      next = leaving.find(place_of(rim.back()));
+    }
+    footprint.rims.push_back(std::move(rim));
+  }
+  return footprint;
+}
+
+} // namespace city::road::generation

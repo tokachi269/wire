@@ -461,20 +461,6 @@ Result<segment_output> emit_segment(const segment_input &input) {
     finalize_mesh(mesh, mesh.uv_mapping);
   }
 
-  output.terrain_mask.segment_id = input.segment_id;
-  std::vector<Vec2d> right{};
-  for (const segment_sample &sample : input.samples) {
-    output.terrain_mask.points.push_back(Vec2d{
-        sample.center.x + sample.lateral.x * sample.boundaries.front().lateral_m,
-        sample.center.y + sample.lateral.y * sample.boundaries.front().lateral_m});
-    right.push_back(
-        Vec2d{sample.center.x +
-                  sample.lateral.x * sample.boundaries.back().lateral_m,
-              sample.center.y +
-                  sample.lateral.y * sample.boundaries.back().lateral_m});
-  }
-  output.terrain_mask.points.insert(output.terrain_mask.points.end(),
-                                    right.rbegin(), right.rend());
   return Result<segment_output>::Ok(std::move(output));
 }
 

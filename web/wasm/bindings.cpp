@@ -20,7 +20,7 @@
 #include "city/wire/core_view.hpp"
 #include "city/wire/model_descriptor.hpp"
 #include "city/road/road.hpp"
-#include "city/terrain/height_field.hpp"
+#include "city/terrain/earthwork.hpp"
 
 namespace {
 
@@ -2138,27 +2138,36 @@ public:
     return point;
   }
 
+  using Laid = std::vector<std::shared_ptr<const city::road::RoadFootprint>>;
+
   // A tile no edit reached keeps the object the page already drew.
-  val tiles() {
-    std::map<city::terrain::TileKey, Drawn> drawn{};
+  val tiles(const Laid& laid) {
     val list = val::array();
+    if (field_.tiles().empty()) {
+      graded_.clear();
+      drawn_.clear();
+      return list;
+    }
+    grade(laid);
+    std::map<city::terrain::TileKey, Drawn> drawn{};
     for (const auto& [key, tile] : field_.tiles()) {
       Drawn next{};
-      std::size_t slot = 0;
-      for (int up = -1; up <= 1; ++up) {
-        for (int right = -1; right <= 1; ++right) {
-          const auto near = field_.tiles().find({key.first + right, key.second + up});
-          if (near != field_.tiles().end()) next.made_from[slot] = near->second;
-          ++slot;
-        }
+      next.made_from = tiles_around(key, 1);
+      const auto tile_bounds = city::terrain::bounds_of(key);
+      for (const auto& road : laid) {
+        const Graded& graded = graded_.at(road.get());
+        if (city::terrain::overlap(graded.reach, tile_bounds))
+          next.footprints.push_back(graded.footprint);
       }
       const auto kept = drawn_.find(key);
       const bool untouched =
           kept != drawn_.end() && kept->second.made_from == next.made_from;
       next.heights = untouched ? kept->second.heights : heights_read_by(key);
-      next.value = kept != drawn_.end() && kept->second.heights == next.heights
+      next.value = kept != drawn_.end() &&
+                           kept->second.heights == next.heights &&
+                           kept->second.footprints == next.footprints
                        ? kept->second.value
-                       : tile_value(key);
+                       : tile_value(key, next.footprints);
       list.call<void>("push", next.value);
       drawn.emplace(key, std::move(next));
     }
@@ -2181,14 +2190,88 @@ public:
 private:
   static constexpr std::size_t kMostSteps = 100;
 
+  using Tiles = std::vector<std::shared_ptr<const city::terrain::Tile>>;
+  using Footprints =
+      std::vector<std::shared_ptr<const city::terrain::GradedFootprint>>;
+
+  struct Graded {
+    std::shared_ptr<const city::road::RoadFootprint> road{};
+    Tiles made_from{};
+    city::terrain::Bounds reach{};
+    std::shared_ptr<const city::terrain::GradedFootprint> footprint{};
+  };
   struct Drawn {
-    std::array<std::shared_ptr<const city::terrain::Tile>, 9> made_from{};
+    Tiles made_from{};
+    Footprints footprints{};
     std::vector<double> heights{};
     val value = val::undefined();
   };
 
   static val result(const city::terrain::EditResult& edited) {
     return result_value(edited.ok, edited.error);
+  }
+
+  std::shared_ptr<const city::terrain::Tile>
+  tile_at(city::terrain::TileKey key) const {
+    const auto found = field_.tiles().find(key);
+    return found == field_.tiles().end() ? nullptr : found->second;
+  }
+
+  Tiles tiles_around(city::terrain::TileKey key, int reach) const {
+    Tiles around{};
+    for (int up = -reach; up <= reach; ++up) {
+      for (int right = -reach; right <= reach; ++right)
+        around.push_back(tile_at({key.first + right, key.second + up}));
+    }
+    return around;
+  }
+
+  // Ground that moved without changing how a road meets it keeps the tiles
+  // around that road.
+  void grade(const Laid& laid) {
+    constexpr double kTileM = city::terrain::kCellM * city::terrain::kTileCells;
+    const auto tile_of = [](double at) {
+      return static_cast<int>(std::floor(at / kTileM));
+    };
+    std::unordered_map<const city::road::RoadFootprint*, Graded> graded{};
+    for (const auto& road : laid) {
+      Graded next{road};
+      const auto kept = graded_.find(road.get());
+      if (kept != graded_.end()) next = std::move(kept->second);
+      const auto source = next.footprint == nullptr ? terrain_footprint(*road)
+                                                    : next.footprint->footprint;
+      if (next.footprint == nullptr) next.reach = city::terrain::reach_of(*source);
+      Tiles made_from{};
+      for (int row = tile_of(next.reach.min_y); row <= tile_of(next.reach.max_y); ++row) {
+        for (int column = tile_of(next.reach.min_x); column <= tile_of(next.reach.max_x); ++column)
+          made_from.push_back(tile_at({column, row}));
+      }
+      if (next.footprint == nullptr || next.made_from != made_from) {
+        auto footprint = city::terrain::grade_footprint(field_, source);
+        if (next.footprint == nullptr || next.footprint->rims != footprint.rims)
+          next.footprint = std::make_shared<const city::terrain::GradedFootprint>(
+              std::move(footprint));
+        next.made_from = std::move(made_from);
+      }
+      graded.emplace(road.get(), std::move(next));
+    }
+    graded_ = std::move(graded);
+  }
+
+  static std::shared_ptr<const city::terrain::Footprint>
+  terrain_footprint(const city::road::RoadFootprint& road) {
+    city::terrain::Footprint footprint{};
+    for (const auto& piece : road.pieces) {
+      city::terrain::Outline outline{};
+      for (const auto& point : piece) outline.push_back({point.x, point.y});
+      footprint.pieces.push_back(std::move(outline));
+    }
+    for (const auto& rim : road.rims) {
+      std::vector<city::terrain::Point> points{};
+      for (const auto& point : rim) points.push_back({point.x, point.y, point.z});
+      footprint.rims.push_back(std::move(points));
+    }
+    return std::make_shared<const city::terrain::Footprint>(std::move(footprint));
   }
 
   // Shading reads one grid point past the tile on every side.
@@ -2203,26 +2286,22 @@ private:
     return heights;
   }
 
-  val tile_value(city::terrain::TileKey key) const {
-    const auto mesh = city::terrain::derive_tile_surface(field_, key, {});
-    constexpr int kCells = city::terrain::kTileCells;
-    std::vector<city::terrain::Point> grid{};
-    for (int row = 0; row <= kCells; ++row) {
-      for (int column = 0; column <= kCells; ++column) {
-        const int at_column = key.first * kCells + column;
-        const int at_row = key.second * kCells + row;
-        grid.push_back({at_column * city::terrain::kCellM,
-                        at_row * city::terrain::kCellM,
-                        field_.corner(at_column, at_row)});
-      }
-    }
+  static val mesh_value(const city::terrain::SurfaceMesh& mesh) {
     val value = val::object();
-    value.set("column", key.first);
-    value.set("row", key.second);
     value.set("vertices", road_point_array(mesh.vertices));
     value.set("normals", road_point_array(mesh.normals));
     value.set("indices", road_number_array(mesh.triangles.data(), mesh.triangles.size()));
-    value.set("grid", road_point_array(grid));
+    return value;
+  }
+
+  val tile_value(city::terrain::TileKey key, const Footprints& footprints) const {
+    const auto surface = city::terrain::derive_tile_surface(field_, key, footprints);
+    val value = val::object();
+    value.set("column", key.first);
+    value.set("row", key.second);
+    value.set("ground", mesh_value(surface.ground));
+    value.set("walls", mesh_value(surface.walls));
+    value.set("grid", road_point_array(surface.grid));
     return value;
   }
 
@@ -2232,6 +2311,7 @@ private:
   city::terrain::HeightField& field_ = *ground_;
   std::vector<city::terrain::HeightField> history_{};
   std::map<city::terrain::TileKey, Drawn> drawn_{};
+  std::unordered_map<const city::road::RoadFootprint*, Graded> graded_{};
 };
 
 class RoadPieceValues {
@@ -2257,6 +2337,10 @@ private:
 class RoadStateBinding {
 public:
   RoadStateBinding() : state_(std::make_unique<city::road::RoadState>()) {}
+
+  val ground_tiles(TerrainStateBinding& terrain) const {
+    return terrain.tiles(state_->derived().footprints.shared());
+  }
 
   void use_ground(const TerrainStateBinding& terrain) {
     ground_ = terrain.ground();
@@ -3149,6 +3233,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("previewEditSegment", &RoadStateBinding::preview_edit_segment)
       .function("updateRoadLayoutTemplate", &RoadStateBinding::update_section_template)
       .function("useGround", &RoadStateBinding::use_ground)
+      .function("groundTiles", &RoadStateBinding::ground_tiles)
       .function("fitToGround", &RoadStateBinding::fit_to_ground)
       .function("undoSegment", &RoadStateBinding::undo_segment)
       .function("clear", &RoadStateBinding::clear)
@@ -3163,7 +3248,6 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("clear", &TerrainStateBinding::clear)
       .function("heightAt", &TerrainStateBinding::height_at)
       .function("pick", &TerrainStateBinding::pick)
-      .function("tiles", &TerrainStateBinding::tiles)
       .function("saveState", &TerrainStateBinding::save_state)
       .function("loadState", &TerrainStateBinding::load_state);
 

@@ -435,6 +435,7 @@ export interface RoadStateHandle {
   addRoadLayoutTemplate(input: RoadSectionInput): OperationResult & { roadLayoutTemplateId?: number };
   updateRoadLayoutTemplate(input: Record<string, number | boolean | string>): OperationResult;
   useGround(terrain: TerrainStateHandle): void;
+  groundTiles(terrain: TerrainStateHandle): GroundTileData[];
   fitToGround(): OperationResult;
   undoSegment(): OperationResult;
   clear(): OperationResult;
@@ -454,7 +455,6 @@ export interface TerrainStateHandle {
     towardX: number, towardY: number, towardZ: number,
     aboveM: number
   ): [number, number, number] | null;
-  tiles(): GroundTileData[];
   saveState(): string;
   loadState(text: string): OperationResult;
   delete(): void;

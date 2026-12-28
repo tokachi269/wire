@@ -84,7 +84,12 @@ describe("ground tool", () => {
     expect(heights()).toEqual([3, 0]);
     ground.beginStroke([0, 0, 3]);
     expect(heights()).toEqual([3, 0]);
+    const raised = ctx.readSnapshot().ground.tiles;
     road.fitToGround();
+    const fitted = ctx.readSnapshot().ground.tiles;
+    expect(fitted.some((tile, index) => tile !== raised[index])).toBe(true);
+    expect(fitted.some((tile, index) => tile === raised[index])).toBe(true);
+    expect(bridge.groundTiles()).toBe(fitted);
     expect(heights()).toEqual([6, 0]);
 
     ctx.store.update((current) => ({ ...current, drawPlaneZ: 8 }));
@@ -101,7 +106,7 @@ describe("ground tool", () => {
     ground.beginStroke([16, 16, 0]);
     const tile = ctx.readSnapshot().ground.tiles.find((item) => item.column === 0 && item.row === 0)!;
     const geometry = makeGroundGridGeometry(tile);
-    expect(geometry.getIndex()!.count).toBe(2 * 2 * 16 * 17);
+    expect(geometry.getAttribute("position").count).toBe(2 * 2 * 16 * 17);
     geometry.computeBoundingBox();
     expect(geometry.boundingBox!.max.z).toBeCloseTo(3.02, 5);
   });

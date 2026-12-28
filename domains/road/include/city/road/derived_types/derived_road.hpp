@@ -86,11 +86,15 @@ struct Mesh {
 
   bool operator==(const Mesh&) const = default;
 };
-struct TerrainMaskPolygon {
-  RoadSegmentId segment_id = 0;
-  std::vector<Vec2d> points{};
+// Where one segment or connection hides the ground, and the edges the ground
+// beside it has to meet.
+struct RoadFootprint {
+  // Convex and counterclockwise.
+  std::vector<std::vector<Vec2d>> pieces{};
+  // With the outside to the right.
+  std::vector<std::vector<Vec3d>> rims{};
 
-  bool operator==(const TerrainMaskPolygon&) const = default;
+  bool operator==(const RoadFootprint&) const = default;
 };
 
 enum class NodeConnectionKind {
@@ -364,7 +368,7 @@ struct DerivedRoad {
   SharedList<Mesh> connection_meshes{};
   SharedList<Mesh> junction_meshes{};
   SharedList<Mesh> marking_meshes{};
-  SharedList<TerrainMaskPolygon> terrain_masks{};
+  SharedList<RoadFootprint> footprints{};
 
   bool operator==(const DerivedRoad&) const = default;
 };

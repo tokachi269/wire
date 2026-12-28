@@ -128,9 +128,17 @@ private:
   std::uint64_t next_id_ = 1;
 };
 
+struct SurfacePoint {
+  double along_m = 0.0;
+  double up_m = 0.0;
+};
+
 struct Mesh {
   std::vector<Point> vertices{};
   std::vector<Point> normals{};
+  // Along the fence and up from the top of the blocks. Five blocks to a panel,
+  // so that joints meet where the panels step.
+  std::vector<SurfacePoint> surface{};
   std::vector<unsigned> triangles{};
 };
 

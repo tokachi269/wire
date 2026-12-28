@@ -135,6 +135,16 @@ bool fence_steps_down_a_slope(std::string& failure) {
                         "a face is wound against its normal");
       }
     }
+    ROADSIDE_EXPECT(drawn.block.surface.size() == drawn.block.vertices.size(),
+                    "the blocks have no surface coordinates");
+    for (std::size_t index = 0; index < drawn.block.vertices.size(); ++index) {
+      const SurfacePoint& surface = drawn.block.surface[index];
+      const double courses = (drawn.block.vertices[index].z - surface.up_m) / 0.2;
+      ROADSIDE_EXPECT(near(courses, std::round(courses)), "a course does not line up");
+      if (drawn.block.normals[index].z < 0.5) continue;
+      ROADSIDE_EXPECT(near(surface.along_m, drawn.block.vertices[index].x),
+                      "the blocks do not run along the fence");
+    }
     for (std::size_t index = 0; index < drawn.block.vertices.size(); index += 4) {
       if (drawn.block.normals[index].z < 0.5) continue;
       ROADSIDE_EXPECT(near(drawn.block.vertices[index].z, drawn.block.vertices[index + 1].z), "a top is not level");

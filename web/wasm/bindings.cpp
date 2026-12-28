@@ -2099,6 +2099,12 @@ template <typename Mesh>
   return value;
 }
 
+[[nodiscard]] val fence_mesh_value(const city::roadside::Mesh& mesh) {
+  val value = plain_mesh_value(mesh);
+  value.set("uv0", road_point_array(mesh.surface));
+  return value;
+}
+
 // Road pieces already handed to the page. An unchanged piece comes back as the
 // same object, which is how the page tells what to draw again.
 class TerrainStateBinding {
@@ -2385,8 +2391,8 @@ public:
       } else {
         const city::roadside::FenceMesh fence = make();
         value = val::object();
-        value.set("block", plain_mesh_value(fence.block));
-        value.set("mesh", plain_mesh_value(fence.mesh));
+        value.set("block", fence_mesh_value(fence.block));
+        value.set("mesh", fence_mesh_value(fence.mesh));
       }
       list.call<void>("push", value);
       drawn.push_back({id, kind, std::move(points), std::move(plot_z), value});

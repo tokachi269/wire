@@ -4,6 +4,7 @@ export interface GroundMeshData {
   vertices: Float64Array;
   normals: Float64Array;
   indices: Uint32Array;
+  uv0?: Float64Array;
 }
 
 export interface GroundTileData {

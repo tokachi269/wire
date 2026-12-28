@@ -23,6 +23,9 @@ import {
   modelAssetCache
 } from "./modelAssets";
 import { materializeWirePattern } from "./wirePatternAssets";
+import { Overcast } from "./overcast";
+import { setViewScale, setWireRadius, THIN_LAYER, thinWire } from "./thinWire";
+import { weathered } from "./weathering";
 
 function colorFromRgba(rgba: number): { color: THREE.Color; opacity: number } {
   const red = (rgba >>> 24) & 0xff;
@@ -75,6 +78,8 @@ export interface GroundAccess {
 const GROUND_RING_POINTS = 64;
 // Bare ground reaches this many tiles from the origin on every side.
 const BARE_GROUND_TILES = 3;
+// Past where haze has hidden the ground.
+const HORIZON_M = 1900;
 
 const BACKBONE_NODE_SNAP_PX = 24;
 const BACKBONE_ENDPOINT_SNAP_PX = 40;
@@ -213,6 +218,7 @@ export function makeRoadMeshGeometry(data: {
   }
   if (data.uv0 !== undefined && data.uv0.length === vertexCount * 2) {
     geometry.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(data.uv0), 2));
+    geometry.setAttribute("uv0", geometry.getAttribute("uv"));
   }
   if (data.materialGroups !== undefined && data.materialGroups.length > 0) {
     geometry.clearGroups();
@@ -227,8 +233,8 @@ export function makeRoadMeshGeometry(data: {
 }
 
 export function roadSurfaceColor(material: string): number {
-  if (material === "sidewalk") return 0x858b87;
-  if (material === "curb") return 0xadb1ad;
+  if (material === "sidewalk") return 0x8a8884;
+  if (material === "curb") return 0xa9a8a3;
   if (material === "median") return 0x747b72;
   if (material === "road_marking") return 0xf7f4e8;
   if (material === "road_marking_center") return 0xf2efe8;
@@ -283,8 +289,10 @@ function configureRoadTexture(
 ): THREE.Texture {
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  texture.magFilter = THREE.NearestFilter;
-  texture.minFilter = THREE.NearestMipmapNearestFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.anisotropy = 8;
+  texture.generateMipmaps = true;
   texture.colorSpace = colorSpace;
   return texture;
 }
@@ -366,27 +374,31 @@ function usesRoadSurfaceTexture(material: string): boolean {
   return material === "asphalt";
 }
 
+// The scan is of new asphalt; streets have faded.
+const ASPHALT_FADED = 2.0;
+
 export function makeRoadSurfaceMaterial(material: string): THREE.MeshPhysicalMaterial {
   if (!usesRoadSurfaceTexture(material)) {
-    return new THREE.MeshPhysicalMaterial({
+    const marking = material.startsWith("road_marking");
+    return weathered(new THREE.MeshPhysicalMaterial({
       color: roadSurfaceColor(material),
-      roughness: material.startsWith("road_marking") ? 0.72 : 0.88,
+      roughness: marking ? 0.72 : 0.88,
       metalness: 0,
-      specularIntensity: material.startsWith("road_marking") ? 0.28 : 0.12
-    });
+      specularIntensity: marking ? 0.28 : 0.3
+    }), marking ? "marking" : "paving");
   }
   const textures = makeRoadTextureSet(material);
-  return new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
+  return weathered(new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color().setScalar(ASPHALT_FADED),
     map: textures.albedo,
     normalMap: textures.normal,
-    normalScale: new THREE.Vector2(0.18, 0.18),
+    normalScale: new THREE.Vector2(0.6, 0.6),
     roughnessMap: textures.roughness,
-    roughness: material === "asphalt" ? 0.96 : 0.88,
+    roughness: 0.9,
     metalness: 0,
-    specularIntensity: material.startsWith("road_marking") ? 0.28 : 0.12,
+    specularIntensity: 1,
     specularIntensityMap: textures.specular
-  });
+  }), "asphalt");
 }
 
 export function roadGuideHalfWidth(
@@ -423,7 +435,7 @@ export function roadGuidePoints(request: RoadSegmentInput, sampleCount = 32): TH
 export class WireScene {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(48, 1, 0.05, 2000);
-  private readonly renderer = new THREE.WebGLRenderer({ antialias: true });
+  private readonly renderer = new THREE.WebGLRenderer({ antialias: false });
   private readonly cameraTarget = new THREE.Vector3(16, 0, 5);
   private readonly content = new THREE.Group();
   private readonly backbone = new THREE.Group();
@@ -442,20 +454,21 @@ export class WireScene {
   );
   private readonly groundGrid = new THREE.Group();
   private readonly ground = new THREE.Group();
-  private readonly bareGround = new THREE.Mesh(
-    new THREE.BufferGeometry(),
-    new THREE.ShadowMaterial({ color: 0x45515a, opacity: 0.24 })
-  );
   private readonly fences = new THREE.Group();
-  private readonly fenceBlockMaterial = new THREE.MeshStandardMaterial({ color: 0xa9a7a0, roughness: 0.95 });
-  private readonly fenceMeshMaterial = new THREE.MeshStandardMaterial({
-    color: 0x5f7a66, roughness: 0.6, transparent: true, opacity: 0.45, depthWrite: false
-  });
+  private readonly fenceBlockMaterial = weathered(
+    new THREE.MeshStandardMaterial({ color: 0xa5a49e, roughness: 0.95 }), "block");
+  private readonly fenceMeshMaterial = weathered(new THREE.MeshStandardMaterial({
+    color: 0xa9aeab, roughness: 0.5, metalness: 0.3, transparent: true, depthWrite: false
+  }), "wire_mesh");
   private drawnFences: FenceData[] | null = null;
   private fenceDrawn = new Map<FenceData, THREE.Mesh[]>();
-  private readonly wallMaterial = new THREE.MeshStandardMaterial({ color: 0xb4b1a8, roughness: 0.95 });
-  private readonly groundMaterial = new THREE.MeshStandardMaterial({ color: 0x8c9a72, roughness: 1 });
-  private readonly gridMaterial = new THREE.LineBasicMaterial({ color: 0x72889a });
+  private readonly wallMaterial = weathered(
+    new THREE.MeshStandardMaterial({ color: 0xa3a29a, roughness: 0.95 }), "concrete");
+  private readonly groundMaterial = weathered(new THREE.MeshStandardMaterial({ roughness: 1 }), "grass");
+  private readonly gridMaterial = new THREE.LineBasicMaterial({
+    color: 0xdfe6d8, transparent: true, opacity: 0.09, depthWrite: false
+  });
+  private readonly bareGround = new THREE.Mesh(new THREE.BufferGeometry(), this.groundMaterial);
   private readonly groundRing = new THREE.LineLoop(
     new THREE.BufferGeometry().setAttribute(
       "position", new THREE.BufferAttribute(new Float32Array(GROUND_RING_POINTS * 3), 3)),
@@ -464,6 +477,7 @@ export class WireScene {
   private groundTiles: GroundTileData[] | null = null;
   private bareGrid: THREE.LineSegments | null = null;
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
+  private readonly overcast: Overcast;
   private readonly unsubscribe: () => void;
   private frame = 0;
   private resizeObserver: ResizeObserver | null = null;
@@ -532,7 +546,6 @@ export class WireScene {
     private readonly onRoadEditCommit?: () => void,
     private readonly groundAccess?: GroundAccess
   ) {
-    this.scene.background = new THREE.Color(0xc8d6e4);
     this.scene.add(this.backbone);
     this.scene.add(this.content);
     this.scene.add(this.guide);
@@ -543,22 +556,7 @@ export class WireScene {
     this.snapPreviewRing.renderOrder = 60;
     this.snapPreview.add(this.snapPreviewRing);
     this.snapPreview.visible = false;
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x6f776f, 1.45));
-
-    const sun = new THREE.DirectionalLight(0xfff5e4, 3.1);
-    sun.position.set(-18, -24, 42);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.near = 1;
-    sun.shadow.camera.far = 120;
-    sun.shadow.camera.left = -42;
-    sun.shadow.camera.right = 42;
-    sun.shadow.camera.top = 42;
-    sun.shadow.camera.bottom = -42;
-    this.scene.add(sun);
+    this.overcast = new Overcast(this.renderer, this.scene, this.camera);
 
     this.bareGround.position.z = -0.01;
     this.bareGround.receiveShadow = true;
@@ -789,6 +787,7 @@ export class WireScene {
     this.disposeGroup(this.groundGrid);
     this.bareGround.geometry.dispose();
     this.groundRing.geometry.dispose();
+    this.overcast.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -799,6 +798,8 @@ export class WireScene {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.overcast.setSize(width, height);
+    setViewScale(this.camera, height * this.renderer.getPixelRatio());
   }
 
   private addGroundPoint(event: PointerEvent): void {
@@ -1152,7 +1153,7 @@ export class WireScene {
       this.onFrame(time - this.lastFrameTime);
     }
     this.lastFrameTime = time;
-    this.renderer.render(this.scene, this.camera);
+    this.overcast.render(this.cameraTarget);
     this.frame = requestAnimationFrame(this.animate);
   };
 
@@ -1415,6 +1416,16 @@ export class WireScene {
           lines.push(x + along, y, 0, x + along, y + GROUND_TILE_M, 0);
           lines.push(x, y + along, 0, x + GROUND_TILE_M, y + along, 0);
         }
+      }
+    }
+    const inner = BARE_GROUND_TILES * GROUND_TILE_M;
+    for (const [x0, y0, x1, y1] of [
+      [-HORIZON_M, -HORIZON_M, HORIZON_M, -inner], [-HORIZON_M, inner, HORIZON_M, HORIZON_M],
+      [-HORIZON_M, -inner, -inner, inner], [inner, -inner, HORIZON_M, inner]
+    ]) {
+      for (const [x, y] of [[x0, y0], [x1, y0], [x1, y1], [x0, y0], [x1, y1], [x0, y1]]) {
+        corners.push(x, y, 0);
+        normals.push(0, 0, 1);
       }
     }
     this.bareGround.geometry.dispose();
@@ -1738,9 +1749,10 @@ export class WireScene {
       if (previous !== undefined && this.updateSampledTubeGeometry(previous.mesh.geometry, renderedSamples, radius)) {
         if (previous.materialKey !== materialKey) {
           this.disposeMeshMaterial(previous.mesh);
-          previous.mesh.material = this.makePartMaterial(part);
+          previous.mesh.material = this.makePartMaterial(part, radius);
           previous.materialKey = materialKey;
         }
+        setWireRadius(previous.mesh.material, radius);
         previous.drawn = part;
         rebuilt += 1;
         changed = true;
@@ -1751,9 +1763,9 @@ export class WireScene {
         this.partMeshes.delete(key);
       }
       const geometry = makeSampledTubeGeometry(renderedSamples, radius);
-      const material = this.makePartMaterial(part);
+      const material = this.makePartMaterial(part, radius);
       const mesh = new THREE.Mesh(geometry, material);
-      mesh.castShadow = true;
+      mesh.layers.set(THIN_LAYER);
       mesh.receiveShadow = true;
       this.content.add(mesh);
       this.partMeshes.set(key, { mesh, drawn: part, materialKey });
@@ -1919,8 +1931,8 @@ export class WireScene {
     return changed;
   }
 
-  private makePartMaterial(part: ViewerSnapshot["parts"][number]): THREE.Material {
-    return this.makeWireMaterial(part.info.colorRgba);
+  private makePartMaterial(part: ViewerSnapshot["parts"][number], radiusM: number): THREE.Material {
+    return thinWire(this.makeWireMaterial(part.info.colorRgba), radiusM);
   }
 
   private updateSampledTubeGeometry(geometry: THREE.BufferGeometry, samples: Float64Array, radius: number): boolean {

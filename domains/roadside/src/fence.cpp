@@ -82,7 +82,8 @@ std::vector<Station> stations_of(const std::vector<Point>& line,
 }
 
 // Seen from the side `toward` points to.
-void add_face(Mesh& mesh, const std::array<Point, 4>& corners, const Point& toward) {
+void add_face(Mesh& mesh, const std::array<Point, 4>& corners,
+              const std::array<SurfacePoint, 4>& surface, const Point& toward) {
   const Point u{corners[2].x - corners[0].x, corners[2].y - corners[0].y,
                 corners[2].z - corners[0].z};
   const Point v{corners[3].x - corners[1].x, corners[3].y - corners[1].y,
@@ -95,9 +96,10 @@ void add_face(Mesh& mesh, const std::array<Point, 4>& corners, const Point& towa
   const double by = (faces ? 1.0 : -1.0) / length;
   normal = {normal.x * by, normal.y * by, normal.z * by};
   const auto first = static_cast<unsigned>(mesh.vertices.size());
-  for (const Point& corner : corners) {
-    mesh.vertices.push_back(corner);
+  for (std::size_t index = 0; index < corners.size(); ++index) {
+    mesh.vertices.push_back(corners[index]);
     mesh.normals.push_back(normal);
+    mesh.surface.push_back(surface[index]);
   }
   for (const unsigned index : faces ? std::array<unsigned, 6>{0, 1, 2, 0, 2, 3}
                                     : std::array<unsigned, 6>{0, 2, 1, 0, 3, 2})
@@ -112,6 +114,9 @@ struct Slab {
   double top_b = 0.0;
   double foot_a = 0.0;
   double foot_b = 0.0;
+  double surface_a_m = 0.0;
+  double surface_b_m = 0.0;
+  double block_top = 0.0;
 };
 
 void add_slab(Mesh& mesh, const Station& a, const Station& b, const Slab& slab,
@@ -127,11 +132,25 @@ void add_slab(Mesh& mesh, const Station& a, const Station& b, const Slab& slab,
                                    place(a, slab.far_m, slab.top_a), place(a, slab.far_m, slab.foot_a)};
   const std::array<Point, 4> end{place(b, slab.near_m, slab.foot_b), place(b, slab.near_m, slab.top_b),
                                  place(b, slab.far_m, slab.top_b), place(b, slab.far_m, slab.foot_b)};
-  add_face(mesh, {start[0], end[0], end[1], start[1]}, back);
-  add_face(mesh, {start[1], end[1], end[2], start[2]}, {0.0, 0.0, 1.0});
-  add_face(mesh, {start[3], end[3], end[2], start[2]}, out);
-  if (open_a) add_face(mesh, start, {-along.x, -along.y, 0.0});
-  if (open_b) add_face(mesh, end, along);
+  const double ua = slab.surface_a_m;
+  const double ub = slab.surface_b_m;
+  const double thick = slab.far_m - slab.near_m;
+  const SurfacePoint foot_a{ua, slab.foot_a - slab.block_top};
+  const SurfacePoint foot_b{ub, slab.foot_b - slab.block_top};
+  const SurfacePoint top_a{ua, slab.top_a - slab.block_top};
+  const SurfacePoint top_b{ub, slab.top_b - slab.block_top};
+  const auto across = [thick](SurfacePoint point) {
+    return SurfacePoint{point.along_m + thick, point.up_m};
+  };
+  add_face(mesh, {start[0], end[0], end[1], start[1]}, {foot_a, foot_b, top_b, top_a}, back);
+  add_face(mesh, {start[1], end[1], end[2], start[2]}, {top_a, top_b, top_b, top_a},
+           {0.0, 0.0, 1.0});
+  add_face(mesh, {start[3], end[3], end[2], start[2]}, {foot_a, foot_b, top_b, top_a}, out);
+  if (open_a)
+    add_face(mesh, start, {foot_a, top_a, across(top_a), across(foot_a)},
+             {-along.x, -along.y, 0.0});
+  if (open_b)
+    add_face(mesh, end, {foot_b, top_b, across(top_b), across(foot_b)}, along);
 }
 
 FenceMesh build(const std::vector<Station>& stations, FenceKind kind) {
@@ -157,6 +176,9 @@ FenceMesh build(const std::vector<Station>& stations, FenceKind kind) {
   for (int panel = 0; panel < panels; ++panel) {
     const double from = length * panel / panels;
     const double to = length * (panel + 1) / panels;
+    const auto on_surface = [&](const Station& station) {
+      return kPanelM * (panel + (station.along_m - from) / (to - from));
+    };
     std::vector<Station> part{station_at(from)};
     for (const Station& station : stations) {
       if (station.along_m > from + 1e-6 && station.along_m < to - 1e-6)
@@ -174,18 +196,20 @@ FenceMesh build(const std::vector<Station>& stations, FenceKind kind) {
       const bool last = index + 2 == part.size();
       add_slab(fence.block, a, b,
                {0.0, kBlockThicknessM, top, top, a.at.z - kInGroundM,
-                b.at.z - kInGroundM},
+                b.at.z - kInGroundM, on_surface(a), on_surface(b), top},
                first, last);
       if (kind != FenceKind::kBlockAndMesh) continue;
       add_slab(fence.mesh, a, b,
-               {kMiddleM - 0.01, kMiddleM + 0.01, top + kMeshHeightM, top + kMeshHeightM, top, top},
+               {kMiddleM - 0.01, kMiddleM + 0.01, top + kMeshHeightM, top + kMeshHeightM, top, top,
+                on_surface(a), on_surface(b), top},
                first, last);
     }
     if (kind == FenceKind::kBlockAndMesh) {
       const Station post_end = station_at(std::min(from + kPostM, to));
       add_slab(fence.block, part.front(), post_end,
                {kMiddleM - 0.5 * kPostM, kMiddleM + 0.5 * kPostM, top + kMeshHeightM + 0.02,
-                top + kMeshHeightM + 0.02, top, top},
+                top + kMeshHeightM + 0.02, top, top, on_surface(part.front()),
+                on_surface(post_end), top},
                true, true);
     }
   }

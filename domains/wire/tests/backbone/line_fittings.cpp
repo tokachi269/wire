@@ -1273,8 +1273,95 @@ bool C936_carried_poles_take_their_lines_and_join_the_last_step() {
                           "the undo kept part of the step");
   WIRE_TEST_EXPECT_ORACLE(state.take_visual_part_update().whole_cache, "the viewer is not told to draw it all again");
   WIRE_TEST_EXPECT(state.CarryPoles({{poles[1], {30, 5, 2}}}).ok, "carry after an undo");
+  (void)state.take_visual_part_update();
+  const auto redone = state.RedoLastEdit();
+  WIRE_TEST_EXPECT(redone.ok, redone.error);
+  WIRE_TEST_EXPECT_ORACLE(state.view().poles().find(poles[1])->tilt_magnitude_deg != 0.0, "the redo lost the tilt");
+  WIRE_TEST_EXPECT_ORACLE(state.take_visual_part_update().whole_cache,
+                          "the viewer keeps the lines of the carried pole");
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+  WIRE_TEST_EXPECT(state.UndoLastEdit().ok, "undo the tilt again");
   WIRE_TEST_EXPECT(state.UndoLastEdit().ok, "undo the route");
   WIRE_TEST_EXPECT_ORACLE(state.view().poles().empty(), "the route outlives its own undo");
+  return true;
+}
+
+bool C937_a_moved_pole_takes_its_node_and_the_branches_of_its_lines() {
+  std::string why{};
+  CoreState state;
+  const BundleTemplateId low_voltage = kDefaultLowVoltageBundleTemplateId;
+  auto route = hv_poly3_req(state);
+  route.path.polyline = {{0, 0, 0}, {30, 0, 0}, {60, 0, 0}};
+  route.bundles.clear();
+  BackboneBundleSpec bundle{};
+  bundle.bundle_template_id = low_voltage;
+  bundle.layer = state.view().bundle_templates().at(low_voltage).default_layer;
+  route.bundles.push_back(bundle);
+  const auto main = state.GenerateFromBackboneSpec(route);
+  WIRE_TEST_EXPECT(main.ok, main.error);
+
+  PickResult pick{};
+  pick.hit_kind = PickHitKind::kSegment;
+  pick.hit_id = main.value.generated_span_ids.front();
+  pick.hit_pos_world = {12.0, 0.0, 0.0};
+  ResolveBranchPickOptions resolve{};
+  resolve.selected_bundle_template_ids = {low_voltage};
+  const auto picked = state.ResolveBranchPick(pick, resolve);
+  WIRE_TEST_EXPECT(picked.ok, picked.error);
+  auto branch = route;
+  branch.path.polyline = {picked.value.position, {12.0, 20.0, 0.0}};
+  BackboneInputSpec::NodeSpec source{};
+  source.point_index = 0;
+  source.support_kind = picked.value.support_kind;
+  source.node_id = picked.value.resolved_node_id;
+  branch.path.node_specs = {source};
+  const auto branched = state.GenerateFromBackboneSpec(branch);
+  WIRE_TEST_EXPECT(branched.ok, branched.error);
+
+  const auto carried = state.CarryPoles({{main.value.generated_pole_ids[0], {0, 5, 1}},
+                                         {main.value.generated_pole_ids[1], {30, 10, 1}}});
+  WIRE_TEST_EXPECT(carried.ok && carried.value.size() == 2, "carry two poles: " + carried.error);
+  std::size_t branches = 0;
+  for (const SavedBackboneNode& node : state.view().backbone().nodes) {
+    if (node.pole_id != kInvalidObjectId) {
+      const Vec3d pole = state.view().poles().find(node.pole_id)->world_transform.position;
+      WIRE_TEST_EXPECT_ORACLE(Length(node.position - pole) < 1e-9, "a node stayed where its pole was");
+      continue;
+    }
+    ++branches;
+    WIRE_TEST_EXPECT_ORACLE(std::abs(node.position.y - 7.0) < 1e-6 &&
+                                std::abs(node.position.z - picked.value.position.z - 1.0) < 1e-6,
+                            "a branch left the line it comes off");
+  }
+  WIRE_TEST_EXPECT_PRESENCE(branches == 1, "the branch has no node on the line");
+  for (const SavedBackboneEdge& edge : state.view().backbone().edges) {
+    Vec3d run = state.view().backbone_node(edge.node_b)->position - state.view().backbone_node(edge.node_a)->position;
+    Vec3d kept = edge.dir;
+    WIRE_TEST_EXPECT(NormalizeXY(&run) && NormalizeXY(&kept), "an edge has no length");
+    WIRE_TEST_EXPECT_ORACLE(Length(run - kept) < 1e-9, "an edge kept the direction it had");
+  }
+  std::size_t leads = 0;
+  for (const auto& part : state.view().visual_curve_parts().parts) {
+    if (part.kind != VisualCurvePartKind::kLead ||
+        std::ranges::find(branched.value.generated_span_ids, part.source_span_id) ==
+            branched.value.generated_span_ids.end()) continue;
+    ++leads;
+    WIRE_TEST_EXPECT_ORACLE(std::abs(part.boundary_a.y - 7.0) < 1.0, "a drawn branch left the line it comes off");
+  }
+  WIRE_TEST_EXPECT_PRESENCE(leads > 0, "the branch is not drawn");
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+
+  auto onward = route;
+  onward.path.polyline = {{0, 5, 1}, {-30, 5, 1}};
+  BackboneInputSpec::NodeSpec from{};
+  from.point_index = 0;
+  from.support_kind = SupportKind::kPole;
+  from.node_id = state.view().backbone_node_for_pole(main.value.generated_pole_ids[0])->node_id;
+  onward.path.node_specs = {from};
+  const auto extended = state.GenerateFromBackboneSpec(onward);
+  WIRE_TEST_EXPECT(extended.ok, extended.error);
+  WIRE_TEST_EXPECT_ORACLE(extended.value.generated_pole_ids.size() == 1,
+                          "going on from a moved pole put up another where it was");
   return true;
 }
 

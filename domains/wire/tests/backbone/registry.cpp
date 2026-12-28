@@ -1604,6 +1604,10 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "Carried poles take their lines along and join the last undo step",
                          "Invariant", false,
                          C936_carried_poles_take_their_lines_and_join_the_last_step);
+  test_registry::AddTest(tests, "C937_a_moved_pole_takes_its_node_and_the_branches_of_its_lines",
+                         "A moved pole takes its backbone node and the branches of its lines along",
+                         "Invariant", false,
+                         C937_a_moved_pole_takes_its_node_and_the_branches_of_its_lines);
   test_registry::AddTest(tests, "C856_route_bundle_variation_is_seed_stable_and_seed_sensitive",
                          "route bundle variation is stable for one seed and differs for representative seeds",
                          "Invariant", false, C856_route_bundle_variation_is_seed_stable_and_seed_sensitive);

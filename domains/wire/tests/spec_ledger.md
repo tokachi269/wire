@@ -638,6 +638,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C934 | Behavior | Invariant | 線を狙って選ぶ操作とルートの延長は、世界が大きくなっても複製する記録の数が増えない | `oracle` | 書き込み用の参照で全記録を読み、触れていないページまで複製する再発を防ぐ |
 | C935 | Behavior | Invariant | 線を電柱のどちら側に寄せても、柱上機材は線のある側を向く | `oracle` `presence` | 線は必ず右側にある前提で向きを固定し、機材だけが反対へ張り出す再発を防ぐ |
 | C936 | Behavior | Invariant | 道路に運ばれた電柱は線ごと動き、直前の取り消し単位に入り、立てない場所へは動かない | `oracle` `presence` `derived_equality` | 道路を動かした後の取り消しで電柱だけが元の場所へ残る再発を防ぐ |
+| C937 | Behavior | Invariant | 電柱を動かすと、backbone nodeの位置、区間の向き、線の途中から出る支線の付け根も一緒に動く | `oracle` `presence` `derived_equality` | 線の続きや支線が、電柱の元の場所から引かれる再発を防ぐ |
 | C909 | Behavior | Invariant | 触れた範囲だけ描き直しても、保持しているvisual curve partが全Spanを描き直した結果と一致する。分岐・移動・傾き・Span削除のいずれの後でも一致し、離れた電柱のpartは描き直されない | `derived_equality` `differential` `presence` | 範囲外に古いpartが残る、または範囲の取り違えでpartが消える回帰を検出する |
 | C910 | Behavior | Invariant | 却下された編集が派生キャッシュと索引を一切変えない。layout・curve・bounds・visual・render・visual part・モデルインスタンス・support groupが元のままで、索引3つを作り直した結果が編集で積み上げたものと一致する | `oracle` `presence` `derived_equality` | 試行コピーをやめた分の巻き戻し漏れと、索引の作り直し漏れを検出する |
 | C911 | Behavior | Invariant | 可変本数の経路を含め、設置・傾き・Layoutの間をUndoとRedoで1件ずつ移動する。履歴は直近100件を保持し、記録開始・復元時に共有ページを複製しない。30本と300本で10回の追加時の保持量を比較する。undoが、取っておいた時点のauthoritativeと派生出力の両方へ正確に戻る。取っていない分まで戻ろうとすると拒否され状態は変わらない。状態の複製は履歴を持たない。試行状態を丸ごと受け取る経路でも履歴は残る | `oracle` `presence` `derived_equality` | テキスト化をやめた履歴が、戻り先を取り違える回帰を検出する |

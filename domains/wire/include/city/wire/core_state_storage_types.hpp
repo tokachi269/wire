@@ -81,6 +81,8 @@ struct EditHistory {
   std::deque<EditVersion> undo;
   std::deque<EditVersion> redo;
   std::unique_ptr<EditVersion> preview;
+  // Steps let go at the old end of `undo`.
+  std::size_t dropped = 0;
   bool enabled = false;
   bool pending = false;
 };

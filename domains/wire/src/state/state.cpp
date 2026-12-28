@@ -594,12 +594,13 @@ EditResult<std::vector<ObjectId>> CoreState::CarryPoles(const std::vector<PoleMo
     trial.runtime_.visual_part_update.whole_cache = trial.runtime_.visual_part_update.whole_models = true;
   }
   if (!history_.preview) {
-    if (!history_.undo.empty()) {
-      auto& forward = history_.undo.back().runtime_.visual_part_update;
+    // The versions either side were drawn against the poles where they were.
+    for (auto* versions : {&history_.undo, &history_.redo}) {
+      if (versions->empty()) continue;
+      auto& forward = versions->back().runtime_.visual_part_update;
       forward = {};
       forward.whole_cache = forward.whole_models = true;
     }
-    history_.redo.clear();
   }
   publish_trial_state(trial);
   return result;
@@ -1304,6 +1305,10 @@ void CoreState::finalize_pole_transform_update(ObjectId pole_id, const Pole& old
     add_unique_id(change_set->updated_ids, pole_id);
   }
   refresh_owned_endpoints_from_pole(pole_id, change_set, &old_pole);
+  if (const SavedBackboneNode* node = view().backbone_node_for_pole(pole_id); node != nullptr) {
+    const Vec3d by = view().poles().find(pole_id)->world_transform.position - node->position;
+    if (Length(by) > kStrictLengthToleranceM) shift_backbone_node(node->node_id, by);
+  }
 }
 
 EditResult<bool> CoreState::refresh_backbone_rows_for_incident_edges(

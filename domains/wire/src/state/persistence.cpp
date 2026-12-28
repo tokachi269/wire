@@ -1721,7 +1721,10 @@ void CoreState::keep_version(EditVersion version) {
   version.runtime_.visual_part_update = {};
   version.runtime_.redrawn_spans.clear();
   history_.undo.push_back(std::move(version));
-  if (history_.undo.size() > EditHistory::limit) history_.undo.pop_front();
+  if (history_.undo.size() > EditHistory::limit) {
+    history_.undo.pop_front();
+    ++history_.dropped;
+  }
 }
 
 EditResult<bool> CoreState::PushUndoSnapshot() {

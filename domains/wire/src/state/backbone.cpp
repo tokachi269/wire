@@ -196,6 +196,44 @@ EditResult<bool> CoreState::bind_backbone_node_path_point_index(ObjectId node_id
   return out;
 }
 
+void CoreState::shift_backbone_node(ObjectId node_id, const Vec3d& by) {
+  std::vector<std::pair<ObjectId, Vec3d>> open{{node_id, by}};
+  std::unordered_set<ObjectId> moved{};
+  while (!open.empty()) {
+    const auto [id, shift] = open.back();
+    open.pop_back();
+    if (!moved.insert(id).second) continue;
+    SavedBackboneNode* node = saved_backbone_node(id);
+    if (node == nullptr) continue;
+    BackboneIndex& index = runtime_.backbone_index;
+    std::erase(index.nodes_by_cell[BackboneNodeCellKey(node->position)], id);
+    node->position = node->position + shift;
+    index.nodes_by_cell[BackboneNodeCellKey(node->position)].push_back(id);
+
+    const auto held = std::as_const(index.node_edges).find(id);
+    if (held == std::as_const(index.node_edges).end()) continue;
+    for (const ObjectId edge_id : held->second) {
+      const SavedBackboneEdge* edge = view().backbone_edge(edge_id);
+      if (edge == nullptr) continue;
+      Vec3d dir = view().backbone_node(edge->node_b)->position - view().backbone_node(edge->node_a)->position;
+      if (!NormalizeXY(&dir)) continue;
+      authoritative_.backbone.edges[std::as_const(index.edge_positions).at(edge_id)].dir = dir;
+      if (const auto bundles = std::as_const(index.edge_bundles).find(edge_id);
+          bundles != std::as_const(index.edge_bundles).end()) {
+        for (const ObjectId bundle_id : bundles->second) {
+          SavedBackboneEdgeBundle& bundle =
+              authoritative_.backbone.edge_bundles[std::as_const(index.edge_bundle_positions).at(bundle_id)];
+          bundle.dir = bundle.edge_forward ? dir : ScaleVec(dir, -1.0);
+        }
+      }
+      for (const SavedBackboneNode* branch : view().backbone_nodes_on_source_edge(edge->node_a, edge->node_b)) {
+        const double share = branch->source_edge_node_b == id ? branch->source_edge_t : 1.0 - branch->source_edge_t;
+        open.push_back({branch->node_id, ScaleVec(shift, share)});
+      }
+    }
+  }
+}
+
 void CoreState::rebuild_indexes() {
   // Nothing recorded one write at a time can stand in for reading it all back.
   instrumentation::count_index_rebuild();

@@ -161,6 +161,8 @@ public:
   void CancelPreview();
   // Cancel a pending checkpoint after a rejected edit.
   void DropUndoSnapshot();
+  [[nodiscard]] std::size_t dropped_steps() const { return history_.dropped; }
+  [[nodiscard]] bool previewing() const { return history_.preview != nullptr; }
   [[nodiscard]] std::size_t undo_depth() const { return history_.undo.size() + history_.pending; }
   [[nodiscard]] const CurveCacheEntry* find_curve_cache(ObjectId span_id) const;
   [[nodiscard]] const BoundsCacheEntry* find_bounds_cache(ObjectId span_id) const;
@@ -356,6 +358,8 @@ private:
   [[nodiscard]] Vec3d apply_pole_clearance_to_local(const Pole& pole, const Vec3d& local, SlotSide side) const;
   EditResult<bool> apply_pole_tilt_from_pull(ObjectId pole_id, double max_tilt_deg, const Vec3d& pull_world_dir,
                                              std::size_t incident_span_count, ChangeSet* change_set);
+  // Takes along the branches that come off the lines of the node.
+  void shift_backbone_node(ObjectId node_id, const Vec3d& by);
   void finalize_pole_transform_update(ObjectId pole_id, const Pole& old_pole, ChangeSet* change_set);
   EditResult<bool> refresh_backbone_rows_for_incident_edges(ObjectId pole_id,
                                                              ChangeSet* change_set);

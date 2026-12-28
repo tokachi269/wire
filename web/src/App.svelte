@@ -16,7 +16,7 @@
     Mountain,
     PenLine,
     Pencil,
-    Route,
+    Road,
     Spline,
     SquareDashed,
     Grid2x2,
@@ -370,7 +370,7 @@
           aria-label="Road tool"
           title="Road tool"
           onclick={() => actions.setActiveTool("road")}
-        ><Route size={20} aria-hidden="true" /></button>
+        ><Road size={20} aria-hidden="true" /></button>
         <button
           class:active={snapshot.activeTool === "ground"}
           type="button"

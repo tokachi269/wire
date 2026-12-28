@@ -8,4 +8,6 @@ Road検証はリポジトリ共通方針[`../testing.md`](../testing.md)に従�
 
 検証方法の代表例は、並べ替え時の識別情報の保存を確認する`lane_endpoint_identity_ignores_template_order`、無関係な状態への非干渉を確認する`add_lane_leaves_unrelated_corridors_bit_identical`、状態を持つ操作列の不変条件を確認する`seeded_operation_sequences_preserve_contracts`である。
 
+状態の表を持つ振る舞いは、表の条件を掛け合わせて検証する。テストは結果を状態に分け、表の全てのセルに着いたことを確かめる。着かないセルがあれば失敗とする。期待値はテスト側の独立した式で計算する。例は[交差点の角の状態](operation_semantics.md#交差点の角の状態)を検証する`every_corner_state_keeps_its_shape`である。
+
 これらのテスト名は、参照先を見つけるための手掛かりである。汎用的な検証方針や必須メタデータとしては扱わない。

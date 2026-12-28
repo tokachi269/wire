@@ -90,6 +90,8 @@ RoadLayoutTemplateId endpoint_template_id(const SavedRoadGraph &graph,
 struct endpoint_side_reaches {
   double left_m = 0.0;
   double right_m = 0.0;
+  double left_walkway_m = 0.0;
+  double right_walkway_m = 0.0;
 };
 
 endpoint_side_reaches endpoint_reaches(const SavedRoadGraph &graph,
@@ -101,20 +103,31 @@ endpoint_side_reaches endpoint_reaches(const SavedRoadGraph &graph,
     return {};
   const double width = internal::layout_width_m(*section);
   const double offset = section->alignment_offset_from_left_m;
-  const endpoint_side_reaches along_segment{offset, width - offset};
+  // A layout lists its strips from the right of the way it is drawn.
+  const endpoint_side_reaches along_segment{
+      width - offset, offset, internal::walkway_width_m(*section, RoadSide::kLeft),
+      internal::walkway_width_m(*section, RoadSide::kRight)};
   if (key.endpoint_role == EndpointRole::kStart)
     return along_segment;
-  return endpoint_side_reaches{along_segment.right_m, along_segment.left_m};
+  return endpoint_side_reaches{along_segment.right_m, along_segment.left_m,
+                               along_segment.right_walkway_m,
+                               along_segment.left_walkway_m};
 }
 
-double signed_endpoint_reach_toward(const SavedRoadGraph &graph,
-                                    const RoadSegment &segment,
-                                    const ordered_approach &from,
-                                    const ordered_approach &toward) {
+struct signed_reach {
+  double outer_m = 0.0;
+  double kerb_m = 0.0;
+};
+
+signed_reach signed_endpoint_reach_toward(const SavedRoadGraph &graph,
+                                          const RoadSegment &segment,
+                                          const ordered_approach &from,
+                                          const ordered_approach &toward) {
   const endpoint_side_reaches reaches =
       endpoint_reaches(graph, segment, from.key);
-  return cross(from.tangent, toward.tangent) > 0.0 ? reaches.left_m
-                                                   : -reaches.right_m;
+  if (cross(from.tangent, toward.tangent) > 0.0)
+    return {reaches.left_m, reaches.left_m - reaches.left_walkway_m};
+  return {-reaches.right_m, reaches.right_walkway_m - reaches.right_m};
 }
 
 bool takes_corner_cut(const SavedRoadGraph &graph, const RoadSegment &segment,
@@ -279,15 +292,19 @@ Result<junction_corner_resolution> resolve_junction_corner(
 
   const Vec2d first_lateral{-first.tangent.y, first.tangent.x};
   const Vec2d second_lateral{-second.tangent.y, second.tangent.x};
-  const double first_reach =
+  const signed_reach first_reach =
       signed_endpoint_reach_toward(graph, *first_segment, first, second);
-  const double second_reach =
+  const signed_reach second_reach =
       signed_endpoint_reach_toward(graph, *second_segment, second, first);
-  const Vec2d first_origin = scale(first_lateral, first_reach);
-  const Vec2d second_origin = scale(second_lateral, second_reach);
-  const Vec2d delta = subtract(second_origin, first_origin);
-  const double first_sharp_m = cross(delta, second.tangent) / sine;
-  const double second_sharp_m = cross(delta, first.tangent) / sine;
+  // How far along each road its line meets the other's.
+  const auto meeting_m = [&](double first_reach_m, double second_reach_m) {
+    const Vec2d delta = subtract(scale(second_lateral, second_reach_m),
+                                 scale(first_lateral, first_reach_m));
+    return std::pair{cross(delta, second.tangent) / sine,
+                     cross(delta, first.tangent) / sine};
+  };
+  const auto [first_sharp_m, second_sharp_m] =
+      meeting_m(first_reach.outer_m, second_reach.outer_m);
   if (!is_finite(first_sharp_m) || !is_finite(second_sharp_m)) {
     return Out::Fail(CommitFailureCategory::kNotImplemented,
                      "road junction side-line intersection is not finite");
@@ -327,6 +344,24 @@ Result<junction_corner_resolution> resolve_junction_corner(
       cut ? tangent_extension_m * 2.0 * half_angle_sine : 0.0;
   resolved.first_setback_m = first_sharp_setback_m + tangent_extension_m;
   resolved.second_setback_m = second_sharp_setback_m + tangent_extension_m;
+  // Behind walkways of unlike widths the kerbs meet farther out on one road,
+  // and need room for the same radius there. Between nearly straight roads that
+  // place runs off to infinity, so the kerb then turns with what room there is.
+  const auto [first_kerb_m, second_kerb_m] =
+      meeting_m(first_reach.kerb_m, second_reach.kerb_m);
+  const double farthest_m =
+      2.0 * std::max(std::abs(first_reach.outer_m - first_reach.kerb_m),
+                     std::abs(second_reach.outer_m - second_reach.kerb_m));
+  const auto with_kerb = [&](double setback_m, double outer_m, double kerb_m,
+                             double length_m) {
+    const double wanted_m =
+        setback_m + std::clamp(kerb_m - std::max(0.0, outer_m), 0.0, farthest_m);
+    return std::max(setback_m, std::min(wanted_m, 0.5 * length_m));
+  };
+  resolved.first_setback_m = with_kerb(resolved.first_setback_m, first_sharp_m,
+                                       first_kerb_m, first_derived->length_m);
+  resolved.second_setback_m = with_kerb(resolved.second_setback_m, second_sharp_m,
+                                        second_kerb_m, second_derived->length_m);
   return Out::Ok(resolved);
 }
 

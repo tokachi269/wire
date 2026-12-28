@@ -10,6 +10,7 @@ namespace city::road::generation {
 namespace {
 
 using internal::cross;
+using internal::flat;
 using internal::subtract;
 
 // Neighbouring parts overlap by this much, so that no ground shows between
@@ -18,8 +19,6 @@ constexpr double kOverlapM = 0.05;
 constexpr double kGateToleranceM = 0.03;
 constexpr double kThinnestM2 = 1e-8;
 constexpr double kOuterCornerM = 0.1;
-
-Vec2d flat(const Vec3d &point) { return {point.x, point.y}; }
 
 bool is_convex(const std::vector<Vec2d> &points) {
   for (std::size_t index = 0; index < points.size(); ++index) {

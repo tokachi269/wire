@@ -8,6 +8,7 @@ namespace city::road::internal {
 // ignoring the catalog identity. Template IDs select definitions; they do not
 // decide whether two connected endpoints carry the same section.
 [[nodiscard]] double layout_width_m(const RoadLayoutTemplate &section);
+[[nodiscard]] double walkway_width_m(const RoadLayoutTemplate &section, RoadSide side);
 
 [[nodiscard]] bool equivalent_section_definition(
     const RoadLayoutTemplate &a, const RoadLayoutTemplate &b);

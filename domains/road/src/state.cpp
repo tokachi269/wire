@@ -91,14 +91,7 @@ double RoadState::WalkwayWidthM(RoadSegmentId segment_id, RoadSide side, double 
   if (segment == graph_.segments.end()) return 0.0;
   const auto section = internal::template_at(graph_, *segment, distance_m, segment_length_m);
   if (!section.ok) return 0.0;
-  auto strips = section.value.strips;
-  if (side == RoadSide::kRight) std::reverse(strips.begin(), strips.end());
-  double width_m = 0.0;
-  for (const RoadLayoutStrip& strip : strips) {
-    if (strip.function != StripFunction::kSidewalk) break;
-    width_m += strip.width_m;
-  }
-  return width_m;
+  return internal::walkway_width_m(section.value, side);
 }
 
 void RoadState::UseGround(Ground ground) { ground_ = std::move(ground); }

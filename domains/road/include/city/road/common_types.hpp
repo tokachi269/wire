@@ -336,8 +336,8 @@ struct RoadLayoutTemplate {
   // One per gap between strips, the two outer ends included, so there is always
   // one more boundary than strips.
   std::vector<BoundaryProfile> boundaries{};
-  // Measured from the layout's left outer end, looking along the segment. NaN
-  // so a layout that never set it is rejected rather than silently centred.
+  // Measured from the outer end of the first strip, which stands on the right
+  // of the way the segment is drawn. NaN so a layout that never set it is rejected rather than silently centred.
   double alignment_offset_from_left_m =
       std::numeric_limits<double>::quiet_NaN();
 

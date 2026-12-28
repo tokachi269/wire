@@ -498,6 +498,19 @@ double layout_width_m(const RoadLayoutTemplate &section) {
   return width;
 }
 
+double walkway_width_m(const RoadLayoutTemplate &section, RoadSide side) {
+  double width = 0.0;
+  for (std::size_t index = 0; index < section.strips.size(); ++index) {
+    const RoadLayoutStrip &strip =
+        section.strips[side == RoadSide::kRight ? index
+                                                : section.strips.size() - 1 - index];
+    if (strip.function != StripFunction::kSidewalk)
+      break;
+    width += strip.width_m;
+  }
+  return width;
+}
+
 bool equivalent_section_definition(const RoadLayoutTemplate &a,
                                    const RoadLayoutTemplate &b) {
   return a.road_class == b.road_class &&

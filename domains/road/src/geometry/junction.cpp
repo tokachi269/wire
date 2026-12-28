@@ -602,8 +602,6 @@ struct corner_cut {
   Vec2d road_side{};
 };
 
-Vec2d flat(Vec3d value) { return {value.x, value.y}; }
-
 std::optional<corner_cut> resolve_corner_cut(Vec3d first_outer,
                                              Vec3d second_outer,
                                              Vec3d first_tangent,
@@ -675,6 +673,120 @@ corner_rail cut_corner_rail(const corner_cut &cut, Vec3d start, Vec3d end) {
   }
   return rail;
 }
+
+// The kerb runs straight on from each gate and only the corner itself is
+// rounded, so a gate set back for the sake of another corner stretches nothing.
+class rounded_corner {
+public:
+  rounded_corner(Vec3d first_outer, Vec3d second_outer, Vec3d first_tangent,
+                 Vec3d second_tangent, double radius_m)
+      : first_(normalize(flat(first_tangent))),
+        second_(normalize(flat(second_tangent))) {
+    const double angle = std::acos(std::clamp(dot(first_, second_), -1.0, 1.0));
+    const double half_tangent = std::tan(0.5 * angle);
+    const std::optional<meeting> outer = meet(flat(first_outer), flat(second_outer));
+    if (!outer.has_value() || half_tangent <= 1e-9 ||
+        outer->first_room_m < -distance_epsilon ||
+        outer->second_room_m < -distance_epsilon)
+      return;
+    const double round_m = std::min({radius_m / half_tangent,
+                                     outer->first_room_m, outer->second_room_m});
+    handle_ = (4.0 / 3.0) * half_tangent *
+              std::tan(0.25 * (std::numbers::pi - angle));
+    outer_round_m_ = round_m;
+    first_turn_m_ = dot(outer->tip, first_) + round_m;
+    second_turn_m_ = dot(outer->tip, second_) + round_m;
+    turns_ = true;
+  }
+
+  // Nothing where neither line meets the other ahead of its gate.
+  std::optional<corner_rail> rail(Vec3d start, Vec3d end) const {
+    if (!turns_)
+      return std::nullopt;
+    const std::optional<meeting> met = meet(flat(start), flat(end));
+    if (!met.has_value())
+      return std::nullopt;
+    const bool first_passes = met->first_room_m < -distance_epsilon;
+    const bool second_passes = met->second_room_m < -distance_epsilon;
+    if (first_passes && second_passes)
+      return std::nullopt;
+    const double beside_outer_m =
+        std::min(first_turn_m_ - dot(met->tip, first_),
+                 second_turn_m_ - dot(met->tip, second_));
+    const double round_m = std::max(
+        0.0, std::min({std::max(outer_round_m_, beside_outer_m),
+                       met->first_room_m, met->second_room_m}));
+    // Unlike kerbs at a sharp angle may meet behind one of the gates. The line
+    // then leaves that gate straight for the other road's kerb.
+    const Vec2d tip = first_passes ? flat(start) : second_passes ? flat(end) : met->tip;
+    const Vec2d turn_in = add(tip, scale(first_, round_m));
+    const Vec2d turn_out = add(tip, scale(second_, round_m));
+    const Vec2d first_handle = subtract(turn_in, scale(first_, round_m * handle_));
+    const Vec2d second_handle = subtract(turn_out, scale(second_, round_m * handle_));
+    // Each road keeps its height up to the turn. A sharp corner has no length
+    // to change over, so the higher road comes down to it.
+    double in_z = start.z;
+    double out_z = end.z;
+    if (round_m <= distance_epsilon) {
+      in_z = met->first_room_m <= distance_epsilon    ? start.z
+             : met->second_room_m <= distance_epsilon ? end.z
+                                                      : std::min(start.z, end.z);
+      out_z = in_z;
+    }
+    corner_rail out{};
+    out.start_tangent = {-first_.x, -first_.y, 0.0};
+    out.end_tangent = {second_.x, second_.y, 0.0};
+    out.points.push_back(start);
+    // The outer line turns here. Where a side ends in one line, the others lie
+    // on it and must pass through the same place.
+    const auto beside = [&](Vec3d gate, double turn_z, Vec2d away, double room_m,
+                            double turn_m) {
+      const double run_m = std::max(round_m, turn_m - dot(met->tip, away));
+      if (run_m >= room_m)
+        return gate;
+      const Vec2d at = add(met->tip, scale(away, run_m));
+      const double t = (run_m - round_m) / (room_m - round_m);
+      return Vec3d{at.x, at.y, turn_z + (gate.z - turn_z) * t};
+    };
+    out.points.push_back(beside(start, in_z, first_, met->first_room_m, first_turn_m_));
+    for (int step = 0; step <= kJunctionCurveSamples; ++step) {
+      out.points.push_back(cubic_point(
+          {turn_in.x, turn_in.y, in_z}, {first_handle.x, first_handle.y, in_z},
+          {second_handle.x, second_handle.y, out_z}, {turn_out.x, turn_out.y, out_z},
+          static_cast<double>(step) / kJunctionCurveSamples));
+    }
+    out.points.push_back(beside(end, out_z, second_, met->second_room_m, second_turn_m_));
+    out.points.push_back(end);
+    return out;
+  }
+
+private:
+  struct meeting {
+    Vec2d tip{};
+    double first_room_m = 0.0;
+    double second_room_m = 0.0;
+  };
+
+  std::optional<meeting> meet(Vec2d start, Vec2d end) const {
+    const double sine = cross(first_, second_);
+    if (std::abs(sine) <= 1e-9)
+      return std::nullopt;
+    const Vec2d between = subtract(end, start);
+    meeting met{};
+    met.first_room_m = -cross(between, second_) / sine;
+    met.second_room_m = -cross(between, first_) / sine;
+    met.tip = subtract(start, scale(first_, met.first_room_m));
+    return met;
+  }
+
+  Vec2d first_{};
+  Vec2d second_{};
+  double handle_ = 0.0;
+  double outer_round_m_ = 0.0;
+  double first_turn_m_ = 0.0;
+  double second_turn_m_ = 0.0;
+  bool turns_ = false;
+};
 
 struct side {
   ApproachKey approach{};
@@ -845,14 +957,16 @@ generate_junction_geometry(RoadNodeId node_id,
     const std::optional<corner_cut> cut =
         resolve_corner_cut(a.chain.back(), b.chain.back(), a.tangent,
                            b.tangent, corner->cut_m);
+    const rounded_corner rounded(a.chain.back(), b.chain.back(), a.tangent,
+                                 b.tangent, corner->radius_m);
     const auto rail_between = [&](Vec3d start, Vec3d end) {
       if (cut.has_value())
         return cut_corner_rail(*cut, start, end);
-      const auto controls =
-          controls_from_tangent_intersection(start, end, a.tangent, b.tangent);
+      if (std::optional<corner_rail> rail = rounded.rail(start, end))
+        return *std::move(rail);
       const std::vector<curve_frame> frames = resolved_curve_frames(
-          start, end, a.tangent, b.tangent, controls.first, controls.second,
-          kJunctionCurveSamples);
+          start, end, a.tangent, b.tangent, 0.0, 0.0,
+          kJunctionCurveSamples + 4);
       corner_rail rail{};
       if (frames.empty())
         return rail;
@@ -872,6 +986,21 @@ generate_junction_geometry(RoadNodeId node_id,
             "road junction boundary curve is degenerate");
       }
     }
+    // Where nothing runs straight and nothing turns, every rail stands still.
+    const auto repeats = [&swept](std::size_t point) {
+      return std::ranges::all_of(swept, [point](const corner_rail &rail) {
+        return magnitude(subtract(flat(rail.points[point]),
+                                  flat(rail.points[point + 1]))) <= distance_epsilon;
+      });
+    };
+    for (std::size_t point = swept.front().points.size() - 1; point-- > 0;) {
+      const std::size_t count = swept.front().points.size();
+      if (count <= 2 || !repeats(point))
+        continue;
+      const auto gone = static_cast<std::ptrdiff_t>(point + 2 == count ? point : point + 1);
+      for (corner_rail &rail : swept)
+        rail.points.erase(rail.points.begin() + gone);
+    }
     for (std::size_t point = 1; point + 1 < swept.front().points.size();
          ++point) {
       const Vec3d &next = swept.front().points[point];
@@ -880,8 +1009,14 @@ generate_junction_geometry(RoadNodeId node_id,
           magnitude(subtract(flat(next), flat(b.chain.front()))) > distance_epsilon)
         asphalt_perimeter.push_back(next);
     }
-    const std::vector<Vec3d> painted =
+    std::vector<Vec3d> painted =
         rail_between(a.painted_edge, b.painted_edge).points;
+    painted.erase(std::unique(painted.begin(), painted.end(),
+                              [](const Vec3d &left, const Vec3d &right) {
+                                return magnitude(subtract(flat(left), flat(right))) <=
+                                       distance_epsilon;
+                              }),
+                  painted.end());
     geometry.perimeter_curves.push_back(
         ResolvedBoundaryCurve{a.carriageway_boundary_id,
                               b.carriageway_boundary_id,

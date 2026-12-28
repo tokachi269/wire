@@ -24,6 +24,7 @@
 #include <sstream>
 #include <set>
 #include <string>
+#include <tuple>
 
 namespace {
 
@@ -279,11 +280,16 @@ overlapping_face_pair(const Mesh& mesh) {
     const Vec3d& c = mesh.vertices[mesh.indices[first + 2]];
     if (std::abs(orient_2d(a, b, c)) <= 1e-9)
       continue;
+    const auto [left, right] = std::minmax({a.x, b.x, c.x});
+    const auto [bottom, top] = std::minmax({a.y, b.y, c.y});
     for (std::size_t second = first + 3; second + 2 < mesh.indices.size();
          second += 3) {
       const Vec3d& d = mesh.vertices[mesh.indices[second]];
       const Vec3d& e = mesh.vertices[mesh.indices[second + 1]];
       const Vec3d& f = mesh.vertices[mesh.indices[second + 2]];
+      if (std::max({d.x, e.x, f.x}) < left || std::min({d.x, e.x, f.x}) > right ||
+          std::max({d.y, e.y, f.y}) < bottom || std::min({d.y, e.y, f.y}) > top)
+        continue;
       if (std::abs(orient_2d(d, e, f)) <= 1e-9)
         continue;
       if (triangles_overlap_2d(a, b, c, d, e, f))
@@ -2211,10 +2217,16 @@ bool P1_junction_setback_uses_the_facing_section_side(std::string& failure) {
       });
   ROAD_TEST_EXPECT(approach != junctions.front()->approaches.end(),
                    "asymmetric T branch approach is missing");
-  // The horizontal approaches present their 2m side to this branch. At 90
-  // degrees the required clearance is 2/sin(90) + 4/tan(45) = 6m.
+  // The branch leaves on the side where the road reaches 8 m from its
+  // alignment. At 90 degrees it needs 8/sin(90) + 4/tan(45) = 12 m.
+  double facing_reach_m = 0.0;
+  for (const auto& edge : state.derived().edges) {
+    if (edge.segment_id == branch.value) continue;
+    for (const Vec3d& point : edge.points) facing_reach_m = std::max(facing_reach_m, point.y);
+  }
+  ROAD_TEST_EXPECT(std::abs(facing_reach_m - 8.0) < 1e-6, "the road does not reach where this test expects");
   ROAD_TEST_EXPECT(
-      std::abs(approach->resolved_setback_m - 6.0) <= 1e-6,
+      std::abs(approach->resolved_setback_m - 12.0) <= 1e-6,
       "junction used the far section side; resolved setback=" +
           std::to_string(approach->resolved_setback_m));
   ROAD_TEST_EXPECT(
@@ -2281,7 +2293,7 @@ bool P1_junction_setback_uses_the_facing_section_side(std::string& failure) {
     // Intersect the actual side lines. The branch carries a 5m half-width, so
     // its own offset contributes when the approach is not perpendicular.
     const double side_clearance =
-        (2.0 + 5.0 * std::cos(radians)) / std::sin(radians);
+        (8.0 + 5.0 * std::cos(radians)) / std::sin(radians);
     const double radius_clearance = 4.0 / std::tan(radians * 0.5);
     const double expected = side_clearance + radius_clearance;
     ROAD_TEST_EXPECT(
@@ -6929,6 +6941,315 @@ bool l_gutter_keeps_its_faces_through_a_junction(std::string& failure) {
   return true;
 }
 
+// Splits every corner the inputs make into the states of the corner table in
+// docs/road/operation_semantics.md, and expects each cell to be reached.
+enum class CornerState { kNoTurn, kArcOnly, kOneRun, kTwoRuns, kSharp, kCut };
+constexpr std::size_t kCornerStateCount = 6;
+
+double point_line_distance(const Vec3d& point, const Vec3d& origin, const Vec3d& along) {
+  return std::abs((point.x - origin.x) * along.y - (point.y - origin.y) * along.x);
+}
+
+bool corner_has_no_length(const city::road::ResolvedConnection& junction,
+                          const city::road::ResolvedJunctionCorner& corner) {
+  if (corner.radius_m > 0.0 || corner.cut_m > 0.0) return false;
+  std::array<std::vector<Vec2d>, 2> ends{};
+  for (const auto& approach : junction.approaches) {
+    if (!(approach.key == corner.first_approach) && !(approach.key == corner.second_approach)) continue;
+    const auto& gate = approach.gate;
+    for (const auto* outer : {&gate.boundaries.front(), &gate.boundaries.back()})
+      ends[approach.key == corner.first_approach ? 0 : 1].push_back(
+          {gate.position.x + gate.lateral.x * outer->lateral_m,
+           gate.position.y + gate.lateral.y * outer->lateral_m});
+  }
+  for (const Vec2d& first : ends[0])
+    for (const Vec2d& second : ends[1])
+      if (std::hypot(first.x - second.x, first.y - second.y) < 1e-3) return true;
+  return false;
+}
+
+// On a slope the road stands square to the junction's plane, so what stands
+// above the plane leans. The corner is drawn before that.
+void stand_upright(const city::road::ResolvedConnection& junction, std::vector<Vec3d>& points) {
+  if (!junction.plane.has_value()) return;
+  const auto& plane = *junction.plane;
+  const double steep = 1.0 + plane.gradient.x * plane.gradient.x + plane.gradient.y * plane.gradient.y;
+  const double at_node = plane.origin.z - plane.gradient.x * plane.origin.x -
+                         plane.gradient.y * plane.origin.y;
+  for (Vec3d& point : points) {
+    const double above = (point.z - at_node - plane.gradient.x * point.x - plane.gradient.y * point.y) / steep;
+    point = {point.x + plane.gradient.x * above, point.y + plane.gradient.y * above, above};
+  }
+}
+
+Vec3d away_from(const city::road::ResolvedConnection& junction, const city::road::ApproachKey& key) {
+  for (const auto& approach : junction.approaches) {
+    if (approach.key == key) {
+      const Vec3d t = approach.gate.tangent;
+      const double length = std::hypot(t.x, t.y);
+      return {t.x / length, t.y / length, 0.0};
+    }
+  }
+  return {};
+}
+
+bool corner_keeps_its_shape(const city::road::ResolvedConnection& junction,
+                            const city::road::RoadCornerEdge& edge,
+                            double asked_radius_m, bool rooms_are_long,
+                            CornerState& state, std::string& failure) {
+  const auto corner = std::find_if(
+      junction.junction_corners.begin(), junction.junction_corners.end(),
+      [&edge](const city::road::ResolvedJunctionCorner& value) {
+        return (value.first_approach == edge.from && value.second_approach == edge.to) ||
+               (value.first_approach == edge.to && value.second_approach == edge.from);
+      });
+  ROAD_TEST_EXPECT(corner != junction.junction_corners.end(), "a corner was not resolved");
+  std::vector<Vec3d> points = edge.points;
+  stand_upright(junction, points);
+  const Vec3d a = points.front();
+  const Vec3d b = points.back();
+  const Vec3d ta = away_from(junction, edge.from);
+  const Vec3d tb = away_from(junction, edge.to);
+  const double sine = ta.x * tb.y - ta.y * tb.x;
+  const Vec3d ab{b.x - a.x, b.y - a.y, 0.0};
+  const double span = std::hypot(ab.x, ab.y);
+  const double room_a = std::abs(sine) < 1e-6 ? -1.0 : -(ab.x * tb.y - ab.y * tb.x) / sine;
+  const double room_b = std::abs(sine) < 1e-6 ? -1.0 : -(ab.x * ta.y - ab.y * ta.x) / sine;
+  if (room_a < -1e-6 || room_b < -1e-6) {
+    state = CornerState::kNoTurn;
+    for (const Vec3d& point : points) {
+      ROAD_TEST_EXPECT(point_line_distance(point, a, {ab.x / span, ab.y / span, 0.0}) < 1e-6,
+                       "an edge that does not turn is not straight");
+    }
+    return true;
+  }
+  const Vec3d tip{a.x - ta.x * room_a, a.y - ta.y * room_a, 0.0};
+  const double half = 0.5 * std::acos(std::clamp(ta.x * tb.x + ta.y * tb.y, -1.0, 1.0));
+  const bool cut = corner->cut_m > 0.0;
+  const double leg = cut ? corner->cut_m / (2.0 * std::sin(half)) : corner->radius_m / std::tan(half);
+  ROAD_TEST_EXPECT(leg <= std::min(room_a, room_b) + 1e-6, "a corner starts before its gate");
+  ROAD_TEST_EXPECT(!rooms_are_long || cut || std::abs(corner->radius_m - asked_radius_m) < 1e-9,
+                   "a corner with room lost its radius");
+  const bool runs_a = room_a > leg + 1e-3;
+  const bool runs_b = room_b > leg + 1e-3;
+  state = cut                       ? CornerState::kCut
+          : corner->radius_m < 1e-9 ? CornerState::kSharp
+          : runs_a && runs_b        ? CornerState::kTwoRuns
+          : runs_a || runs_b        ? CornerState::kOneRun
+                                    : CornerState::kArcOnly;
+  const double middle_m = corner->radius_m / std::sin(half);
+  const double bisector = std::hypot(ta.x + tb.x, ta.y + tb.y);
+  const Vec3d centre{tip.x + (ta.x + tb.x) / bisector * middle_m,
+                     tip.y + (ta.y + tb.y) / bisector * middle_m, 0.0};
+  double last_on_a = room_a;
+  double last_on_b = room_b;
+  std::size_t between = 0;
+  for (const Vec3d& point : points) {
+    const Vec3d from_tip{point.x - tip.x, point.y - tip.y, 0.0};
+    const double along_a = from_tip.x * ta.x + from_tip.y * ta.y;
+    const double along_b = from_tip.x * tb.x + from_tip.y * tb.y;
+    const bool on_a = point_line_distance(point, a, ta) < 1e-6 && along_a >= leg - 1e-6;
+    const bool on_b = point_line_distance(point, b, tb) < 1e-6 && along_b >= leg - 1e-6;
+    if (on_a) last_on_a = std::min(last_on_a, along_a);
+    if (on_b) last_on_b = std::min(last_on_b, along_b);
+    if (!on_a && !on_b) {
+      ++between;
+      ROAD_TEST_EXPECT(!cut && corner->radius_m > 0.0, "a point left both edges of a straight corner");
+      const double reach = std::hypot(point.x - centre.x, point.y - centre.y);
+      ROAD_TEST_EXPECT(std::abs(reach - corner->radius_m) < 0.02 * corner->radius_m,
+                       "a corner is not round: radius " + std::to_string(corner->radius_m) +
+                           " m, point at " + std::to_string(reach) + " m");
+    }
+  }
+  ROAD_TEST_EXPECT(std::abs(last_on_a - leg) < 1e-5 && std::abs(last_on_b - leg) < 1e-5,
+                   "a corner turns over unequal lengths: " + std::to_string(last_on_a) + " m and " +
+                       std::to_string(last_on_b) + " m, expected " + std::to_string(leg) + " m");
+  ROAD_TEST_EXPECT(cut || corner->radius_m == 0.0 || between >= 3, "a round corner has too few points");
+  return true;
+}
+
+bool kerb_turns_with_room(const city::road::ResolvedConnection& junction,
+                          const city::road::ResolvedBoundaryCurve& kerb,
+                          std::string& failure) {
+  for (const auto& corner : junction.junction_corners) {
+    if (!(corner.first_approach == kerb.source_approach && corner.second_approach == kerb.target_approach) &&
+        !(corner.second_approach == kerb.source_approach && corner.first_approach == kerb.target_approach))
+      continue;
+    std::vector<Vec3d> points = kerb.points;
+    stand_upright(junction, points);
+    const Vec3d a = points.front();
+    const Vec3d b = points.back();
+    const Vec3d ta = away_from(junction, kerb.source_approach);
+    const Vec3d tb = away_from(junction, kerb.target_approach);
+    const double sine = ta.x * tb.y - ta.y * tb.x;
+    if (corner.cut_m > 0.0 || corner.radius_m == 0.0 || std::abs(sine) < 1e-6) return true;
+    double shortest_m = 1e9;
+    for (const auto& [end, along] : {std::pair{a, ta}, std::pair{b, tb}}) {
+      const double tip_m = end.x == a.x && end.y == a.y
+                               ? -((b.x - a.x) * tb.y - (b.y - a.y) * tb.x) / sine
+                               : -((b.x - a.x) * ta.y - (b.y - a.y) * ta.x) / sine;
+      const Vec3d tip{end.x - along.x * tip_m, end.y - along.y * tip_m, 0.0};
+      double leg_m = tip_m;
+      for (const Vec3d& point : points) {
+        const double reach_m = (point.x - tip.x) * along.x + (point.y - tip.y) * along.y;
+        if (point_line_distance(point, end, along) < 1e-6 && reach_m > -1e-6) leg_m = std::min(leg_m, reach_m);
+      }
+      shortest_m = std::min(shortest_m, leg_m);
+    }
+    const double wanted_m = corner.radius_m / std::tan(0.5 * std::acos(std::clamp(ta.x * tb.x + ta.y * tb.y, -1.0, 1.0)));
+    ROAD_TEST_EXPECT(shortest_m > wanted_m - 1e-5,
+                     "a kerb turns over " + std::to_string(shortest_m) + " m where its corner takes " +
+                         std::to_string(wanted_m) + " m");
+  }
+  return true;
+}
+
+bool a_walkway_is_measured_on_the_side_it_stands(std::string& failure) {
+  for (const bool backwards : {false, true}) {
+    RoadState state{};
+    const auto layout = road_fixture::AddLayout(state, road_fixture::AsymmetricLayout(0));
+    const double x = backwards ? -40.0 : 40.0;
+    const auto road = state.AddSegment(city::road::AddSegmentRequest{
+        MakePath({MakeLine({-x, 0.0}, {x, 0.0})}), layout});
+    ROAD_TEST_EXPECT(road.ok, road.error);
+    double lowest = 0.0;
+    double highest = 0.0;
+    for (const Mesh& mesh : state.derived().segment_meshes) {
+      if (mesh.style != RenderStyleFromSurface(builtin_surface_styles::kSidewalk)) continue;
+      for (const std::uint32_t index : mesh.indices) {
+        lowest = std::min(lowest, mesh.vertices[index].y);
+        highest = std::max(highest, mesh.vertices[index].y);
+      }
+    }
+    ROAD_TEST_EXPECT((lowest < 0.0) != (highest > 0.0),
+                     "expected a walkway on one side, found " + std::to_string(lowest) + " to " +
+                         std::to_string(highest));
+    const auto walked = (highest > 0.0) != backwards ? city::road::RoadSide::kLeft : city::road::RoadSide::kRight;
+    const auto bare = walked == city::road::RoadSide::kLeft ? city::road::RoadSide::kRight : city::road::RoadSide::kLeft;
+    ROAD_TEST_EXPECT(std::abs(state.WalkwayWidthM(road.value, walked, 10.0, 80.0) - 2.0) < 1e-9 &&
+                         state.WalkwayWidthM(road.value, bare, 10.0, 80.0) == 0.0,
+                     "a walkway was measured on the other side");
+  }
+  return true;
+}
+
+bool every_corner_state_keeps_its_shape(std::string& failure) {
+  using road_fixture::AsymmetricLayout;
+  using road_fixture::BidirectionalLayout;
+  using road_fixture::ExtraLaneLayout;
+  using road_fixture::GutteredLayout;
+  using road_fixture::LocalStreetLayout;
+  using road_fixture::ShoulderedLayout;
+  struct Pair {
+    const char* name;
+    city::road::RoadLayoutTemplate main;
+    city::road::RoadLayoutTemplate side;
+  };
+  const std::array pairs{
+      Pair{"same", BidirectionalLayout(0), BidirectionalLayout(0)},
+      Pair{"wide and narrow", ExtraLaneLayout(0), LocalStreetLayout(0)},
+      Pair{"narrow and wide", LocalStreetLayout(0), ExtraLaneLayout(0)},
+      Pair{"one walkway", BidirectionalLayout(0), AsymmetricLayout(0)},
+      Pair{"shoulder and gutter", ShoulderedLayout(0), GutteredLayout(0)},
+      Pair{"lanes", LocalStreetLayout(0), LocalStreetLayout(0)},
+  };
+  std::array<std::array<std::size_t, kCornerStateCount>, 2> reached{};
+  std::vector<std::string> wrong{};
+  std::size_t refused = 0;
+  std::size_t drawn = 0;
+  for (const Pair& pair : pairs)
+    for (const double degrees : {90.0, 60.0, 40.0, 130.0})
+      for (const double radius_m : {0.0, 4.0, 12.0})
+        for (const bool crossing : {false, true})
+          // Every two of the last three conditions meet with all of the others.
+          for (const auto& [toward_node, sloped, length_m] :
+               {std::tuple{false, false, 60.0}, std::tuple{true, true, 60.0},
+                std::tuple{false, true, 14.0}, std::tuple{true, false, 14.0}}) {
+                const std::string label =
+                    std::string(pair.name) + ", " + std::to_string(static_cast<int>(degrees)) + " deg, radius " +
+                    std::to_string(static_cast<int>(radius_m)) + (crossing ? ", crossing" : ", T") +
+                    (toward_node ? ", drawn in" : ", drawn out") + (sloped ? ", sloped" : ", flat") + ", " +
+                    std::to_string(static_cast<int>(length_m)) + " m: ";
+                RoadState state{};
+                const auto main = road_fixture::AddLayout(state, pair.main);
+                const auto side = road_fixture::AddLayout(state, pair.side);
+                city::road::AddSegmentRequest base{
+                    MakePath({MakeLine({-length_m, 0.0}, {length_m, 0.0})}), main};
+                base.corner_radius_m = radius_m;
+                base.start_elevation_m = 0.0;
+                base.end_elevation_m = sloped ? 0.08 * length_m : 0.0;
+                const auto through = state.AddSegment(base);
+                ROAD_TEST_EXPECT(through.ok, label + through.error);
+                const double turn = degrees * std::numbers::pi / 180.0;
+                const auto branch_path = [&](double sign) {
+                  const Vec2d far{sign * length_m * std::cos(turn), sign * length_m * std::sin(turn)};
+                  return toward_node ? MakePath({MakeLine(far, {0.0, 0.0})}) : MakePath({MakeLine({0.0, 0.0}, far)});
+                };
+                const auto endpoint = toward_node ? city::road::EndpointRole::kEnd : city::road::EndpointRole::kStart;
+                const auto before = state.Save();
+                const auto branch = state.AddSegmentConnectedToSegment(
+                    {branch_path(1.0), side, through.value, length_m, endpoint, radius_m});
+                if (!branch.ok) {
+                  ROAD_TEST_EXPECT(length_m < 60.0 &&
+                                       branch.failure_category == city::road::CommitFailureCategory::kNotImplemented,
+                                   label + "refused: " + branch.error);
+                  ROAD_TEST_EXPECT(state.Save().value == before.value, label + "a refused road changed the state");
+                  ++refused;
+                  continue;
+                }
+                if (crossing) {
+                  const auto node = road_test_view::junctions(state.derived()).front()->node_id;
+                  const auto opposite =
+                      state.AddSegmentConnectedTo({branch_path(-1.0), side, node, endpoint, radius_m});
+                  if (!opposite.ok) {
+                    ROAD_TEST_EXPECT(length_m < 60.0 &&
+                                         opposite.failure_category == city::road::CommitFailureCategory::kNotImplemented,
+                                     label + "refused: " + opposite.error);
+                    ++refused;
+                    continue;
+                  }
+                }
+                ++drawn;
+                const auto& junction = *road_test_view::junctions(state.derived()).front();
+                if (!junction_fan_is_valid(state, label, failure)) wrong.push_back(failure);
+                for (Mesh mesh : state.derived().junction_meshes) {
+                  stand_upright(junction, mesh.vertices);
+                  if (const auto pair = overlapping_face_pair(mesh))
+                    wrong.push_back(label + "faces overlap in style " + std::to_string(mesh.style.value) + ": " +
+                                    face_points(mesh, pair->first) + " and " + face_points(mesh, pair->second));
+                }
+                std::size_t with_length = 0;
+                for (const auto& corner : junction.junction_corners)
+                  with_length += corner_has_no_length(junction, corner) ? 0 : 1;
+                if (state.derived().corner_edges.size() != with_length)
+                  wrong.push_back(label + std::to_string(with_length) + " corners have " +
+                                  std::to_string(state.derived().corner_edges.size()) + " edges");
+                for (const auto& kerb : junction.junction_geometry.perimeter_curves) {
+                  if (length_m >= 60.0 && !kerb_turns_with_room(junction, kerb, failure)) wrong.push_back(label + failure);
+                }
+                for (const city::road::RoadCornerEdge& edge : state.derived().corner_edges) {
+                  CornerState corner_state{};
+                  if (!corner_keeps_its_shape(junction, edge, radius_m, length_m >= 60.0, corner_state, failure))
+                    wrong.push_back(label + failure);
+                  ++reached[sloped ? 1 : 0][static_cast<std::size_t>(corner_state)];
+                }
+              }
+  if (!wrong.empty()) {
+    failure = std::to_string(wrong.size()) + " wrong in " + std::to_string(drawn) + " junctions";
+    for (const std::string& each : wrong) failure += "\n    " + each;
+    return false;
+  }
+  for (std::size_t row = 0; row < reached.size(); ++row) {
+    for (std::size_t column = 0; column < kCornerStateCount; ++column) {
+      ROAD_TEST_EXPECT(reached[row][column] > 0,
+                       "no " + std::string(row == 0 ? "flat" : "sloped") + " corner reached R" +
+                           std::to_string(column));
+    }
+  }
+  ROAD_TEST_EXPECT(drawn > refused, "most of the corners were refused");
+  return true;
+}
+
 bool resolved_strip_winding_is_not_reinterpreted_as_world_up(
     std::string& failure) {
   city::road::ConnectionGeometry geometry{};
@@ -8073,6 +8394,8 @@ int main(int argc, char** argv) {
       {"stop_lines_stand_back_from_the_crosswalk", stop_lines_stand_back_from_the_crosswalk},
       {"narrow_local_streets_cut_their_corners", narrow_local_streets_cut_their_corners},
       {"a_junction_surface_meets_the_crown_of_each_road", a_junction_surface_meets_the_crown_of_each_road},
+      {"every_corner_state_keeps_its_shape", every_corner_state_keeps_its_shape},
+      {"a_walkway_is_measured_on_the_side_it_stands", a_walkway_is_measured_on_the_side_it_stands},
       {"unlike_layouts_join_at_a_corner", unlike_layouts_join_at_a_corner},
   };
   return road_fixture::RunTests<Test>(tests, "road tests", argc, argv);

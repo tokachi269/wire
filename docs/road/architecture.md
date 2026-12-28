@@ -323,7 +323,7 @@ planar surfaceはpatchが分かれてもmeter単位のscaleを維持する。Add
 
 marking line/ribbonはgutter用のsafe seam方式へ合わせない。Uはribbon長手方向の局所距離m、Vはribbon幅方向mで、点線phase同期やshader dash生成はviewer/material側の将来課題とする。面markingとjunction interiorはworld XYのmeter座標を使い、junction/corridorの前後関係を読まない。
 
-junction interiorは解決済みperimeterを境界頂点として保持し、追加した中心点からfan状に三角形を張る。corner subdivision由来のperimeter頂点をinterior mesh側でも使うため、corner tessellationとinterior triangulationは境界で一致する。
+junction interiorは解決済みperimeterを境界頂点として保持し、追加した中心点からfan状に三角形を張る。中心は外周の全部の辺を見通せる場所から選び、その場所がない形は`kNotImplemented`とする。中心の高さは外周の高さから求める。corner subdivision由来のperimeter頂点をinterior mesh側でも使うため、corner tessellationとinterior triangulationは境界で一致する。
 
 UVのためにroad topologyを追加しない。
 
@@ -383,7 +383,13 @@ Junction gateのauto setbackは、角度順で両隣にあるapproachだけか�
 
 corner radiusは隣接pairの保存値の小さい方を希望上限として解決し、connection全体へaverage・作成順・固定fallbackで畳み込まない。0mはgateをradius分だけ押し広げないという意味であり、road outerのsharp cornerを許す。
 
-gate確定後の各断面境界は、その境界自身の端点とapproach tangentの交点からG1 controlを導出する。したがってroad outerに接線余地がなくても、内側のcarriageway/sidewalk境界に余地があれば曲線を維持する。全境界をconnection共通controlで直線化または丸めない。
+gate確定後の各断面境界は、gateから自分の道路の縁をまっすぐ延ばし、角だけを丸める。角の丸みは、道路の外端どうしの交点から両側へ同じ長さを取った円弧(cubic Bézier)とし、長さは解決済みのcorner radiusで決める。gateは両隣の角のうち遠い方で決まるので、もう一方の角ではgateまでが余る。余りを曲線に含めると、太い道路と細い道路、斜めの道路の角が片側だけ細長く伸びるため、必ず直線にする。
+
+外端より内側の境界は、外端の円弧が始まる位置と終わる位置を両側の道路から読み、短い方の長さで両側を等しく丸める。ただし外端より小さい半径にはしない。左右の歩道幅が違う角では縁石どうしの交点が外端より遠くなるので、gateも縁石が同じ半径で曲がれる所まで下げる。左右の歩道幅が同じなら同心の円弧になり、違えば幅の差は直線の部分で変わる。縁の延長がgateより先で交わらない角(直進側の辺)は、gateどうしを直線で結ぶ。内側の線だけが片方のgateより外で交わる鋭角では、そのgateから相手の道路の縁へ直線でつなぐ。
+
+高さは、直線の部分では自分の道路の高さを保ち、丸みの中だけで相手の高さへ変える。半径が0の角では、低い方の高さに合わせて高い方が直線の部分で下がる。歩道のない側へ回り込む歩道は、丸みの終わりで車道の縁と同じ高さになって終わる。
+
+道路の幅は縁石の道路側の垂直面まで測る。縁石の上面と歩道はその外側にある。
 
 鋭角ではradiusが0でもside line交点自体が遠方になり得るため、90度T字のmixed-radius問題とは分けて扱う。`DerivedLanePath`と`DerivedBoundaryPath`は保存せず、authoritative connection IDから毎回生成する。
 
@@ -514,9 +520,9 @@ stripに挟まれた境界では、contourのlateral 0がedge datumであり、�
 
 ## Layout alignment origin
 
-`RoadLayoutTemplate`は`alignment_offset_from_left_m`を持つ。segmentの進行方向へ断面を見たときの左外端からRoadSegment alignmentまでの横方向距離であり、`0 <= offset <= total layout width`を満たす。
+`RoadLayoutTemplate`は`alignment_offset_from_left_m`を持つ。断面の最初のstripの外端からRoadSegment alignmentまでの横方向距離であり、`0 <= offset <= total layout width`を満たす。
 
-断面内の位置はすべて左外端から積み上げ、alignmentを0とする横座標で報告する。alignmentが断面の中央にあるとは限らない。この値は総幅から毎回推定せず、境界roleからもmesh bboxからも推測せず、交差点で外端2点の中点から再計算もしない。交差点はsegment側で確定したframeをconnection gate経由で受け取り、その位置に対するlateral sampleとして断面を置く。
+断面のstripと境界は、道路を引いた向きに見て右側から順に並べる。名前の`left`は断面を描いた図での左を指し、道路の左ではない。道路の左右は`RoadSide`で表す。断面内の位置はすべて最初のstripの外端から積み上げ、alignmentを0とする横座標で報告する。alignmentが断面の中央にあるとは限らない。この値は総幅から毎回推定せず、境界roleからもmesh bboxからも推測せず、交差点で外端2点の中点から再計算もしない。交差点はsegment側で確定したframeをconnection gate経由で受け取り、その位置に対するlateral sampleとして断面を置く。
 
 gate上の断面外端が偶然どこにあっても、それがalignmentの定義になることはない。
 

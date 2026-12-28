@@ -300,6 +300,60 @@ double polygon_area_2d(const std::vector<Vec3d> &points) {
   return twice_area * 0.5;
 }
 
+// The middle of where every side of the counterclockwise polygon is seen from
+// its front. Nothing where no such place exists.
+std::optional<Vec2d> fan_centre(const std::vector<Vec3d>& polygon) {
+  std::vector<Vec2d> seen{};
+  {
+    const auto [left, right] = std::ranges::minmax(polygon, {}, &Vec3d::x);
+    const auto [bottom, top] = std::ranges::minmax(polygon, {}, &Vec3d::y);
+    seen = {{left.x, bottom.y}, {right.x, bottom.y}, {right.x, top.y}, {left.x, top.y}};
+  }
+  for (std::size_t index = 0; index < polygon.size(); ++index) {
+    const Vec2d from = internal::flat(polygon[index]);
+    const Vec2d along = internal::subtract(internal::flat(polygon[(index + 1) % polygon.size()]), from);
+    std::vector<Vec2d> kept{};
+    for (std::size_t corner = 0; corner < seen.size(); ++corner) {
+      const Vec2d a = seen[corner];
+      const Vec2d b = seen[(corner + 1) % seen.size()];
+      const double a_side = internal::cross(along, internal::subtract(a, from));
+      const double b_side = internal::cross(along, internal::subtract(b, from));
+      if (a_side >= 0.0)
+        kept.push_back(a);
+      if ((a_side > 0.0 && b_side < 0.0) || (a_side < 0.0 && b_side > 0.0))
+        kept.push_back(internal::add(a, internal::scale(internal::subtract(b, a), a_side / (a_side - b_side))));
+    }
+    seen = std::move(kept);
+  }
+  if (seen.size() < 3)
+    return std::nullopt;
+  Vec2d centre{};
+  for (const Vec2d& corner : seen)
+    centre = internal::add(centre, internal::scale(corner, 1.0 / static_cast<double>(seen.size())));
+  return centre;
+}
+
+// Mean value coordinates: exact on a plane, wherever `at` lies.
+double height_within(const std::vector<Vec3d>& polygon, Vec2d at) {
+  double heights = 0.0;
+  double weights = 0.0;
+  const std::size_t count = polygon.size();
+  const auto half_angle_tangent = [&](std::size_t from, std::size_t to) {
+    const Vec2d a = internal::subtract(internal::flat(polygon[from]), at);
+    const Vec2d b = internal::subtract(internal::flat(polygon[to]), at);
+    return std::tan(0.5 * std::atan2(internal::cross(a, b), internal::dot(a, b)));
+  };
+  for (std::size_t index = 0; index < count; ++index) {
+    const double weight =
+        (half_angle_tangent((index + count - 1) % count, index) +
+         half_angle_tangent(index, (index + 1) % count)) /
+        internal::magnitude(internal::subtract(internal::flat(polygon[index]), at));
+    heights += weight * polygon[index].z;
+    weights += weight;
+  }
+  return heights / weights;
+}
+
 Result<bool> append_fan_polygon(Mesh& mesh,
                                 const std::vector<Vec3d>& perimeter) {
   constexpr double epsilon = 1e-9;
@@ -311,15 +365,12 @@ Result<bool> append_fan_polygon(Mesh& mesh,
   std::vector<Vec3d> ordered = perimeter;
   if (area < 0.0)
     std::reverse(ordered.begin(), ordered.end());
-  Vec3d center{};
-  for (const Vec3d& point : ordered) {
-    center.x += point.x;
-    center.y += point.y;
-    center.z += point.z;
+  const std::optional<Vec2d> middle = fan_centre(ordered);
+  if (!middle.has_value()) {
+    return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
+                              "junction surface has no place that sees all of its edge");
   }
-  center.x /= static_cast<double>(ordered.size());
-  center.y /= static_cast<double>(ordered.size());
-  center.z /= static_cast<double>(ordered.size());
+  const Vec3d center{middle->x, middle->y, height_within(ordered, *middle)};
 
   const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices.size());
   append_vertex(mesh, center, world_uv(center));

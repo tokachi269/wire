@@ -141,6 +141,7 @@ Result<RoadLayoutTemplate> interpolate_section(const RoadLayoutTemplate &from,
   RoadLayoutTemplate out{};
   out.id = t < 1.0 ? from.id : to.id;
   out.road_class = t < 1.0 ? from.road_class : to.road_class;
+  out.junction_paint = t < 1.0 ? from.junction_paint : to.junction_paint;
   out.alignment_offset_from_left_m =
       from.alignment_offset_from_left_m +
       (to.alignment_offset_from_left_m - from.alignment_offset_from_left_m) * t;
@@ -448,7 +449,7 @@ derive_boundaries(const RoadLayoutTemplate &section,
                               ? sample.carriageway_side
                               : -sample.carriageway_side;
     sample.marking_lateral_m +=
-        toward * marking_width_m(sample.marking.style_id) * 0.5;
+        toward * sample.marking.paint.SpanM() * 0.5;
   }
   if (is_finite(carriageway_floor)) {
     for (SectionBoundarySample &sample : samples) {
@@ -481,16 +482,6 @@ derive_surface_styles(const RoadLayoutTemplate &section) {
 
 } // namespace
 
-double marking_width_m(MarkingStyleId style_id) {
-  if (style_id == builtin_marking_styles::kCenterLine)
-    return 0.20;
-  if (style_id == builtin_marking_styles::kStopLine)
-    return 0.16;
-  if (style_id == builtin_marking_styles::kCrosswalk)
-    return 0.35;
-  return 0.15;
-}
-
 double layout_width_m(const RoadLayoutTemplate &section) {
   double width = 0.0;
   for (const RoadLayoutStrip &strip : section.strips)
@@ -514,6 +505,7 @@ double walkway_width_m(const RoadLayoutTemplate &section, RoadSide side) {
 bool equivalent_section_definition(const RoadLayoutTemplate &a,
                                    const RoadLayoutTemplate &b) {
   return a.road_class == b.road_class &&
+         a.junction_paint == b.junction_paint &&
          a.alignment_offset_from_left_m == b.alignment_offset_from_left_m &&
          a.strips.size() == b.strips.size() &&
          a.lane_bands.size() == b.lane_bands.size() &&

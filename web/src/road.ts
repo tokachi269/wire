@@ -47,7 +47,7 @@ export interface RoadSegmentInput extends RoadSpanInput {
 export interface RoadMeshData {
   ownerSegmentId: number;
   material: string;
-  uvMapping: "world" | "patch_quantized";
+  uvMapping: "world" | "along_profile";
   vertices: Float64Array;
   indices: Uint32Array;
   normals: Float64Array;
@@ -180,7 +180,7 @@ export interface RoadLayoutTemplateData {
   laneCount: number;
   hasCenterLine: boolean;
   hasOuterLines: boolean;
-  lanes: Array<{ id: number; direction: 0 | 1 }>;
+  lanes: Array<{ id: number; stripId: number; direction: 0 | 1 }>;
   boundaries: Array<{ id: number; role: number }>;
 }
 

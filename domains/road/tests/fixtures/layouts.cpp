@@ -18,10 +18,10 @@ namespace builtin_surface_styles = city::road::builtin_surface_styles;
 
 const AutoMarkingPolicy outer_line{
     true, MarkingRole::kCarriagewayEdge, builtin_marking_styles::kWhiteSolid,
-    MarkingPlacement::kInside};
+    MarkingPlacement::kInside, {0.15}};
 const AutoMarkingPolicy center_line{
     true, MarkingRole::kCenterLine, builtin_marking_styles::kCenterLine,
-    MarkingPlacement::kCenter};
+    MarkingPlacement::kCenter, {0.20}};
 
 // `outward_m` is where the top face reaches: negative on the section's left.
 [[nodiscard]] city::road::BoundaryProfile Curb(city::road::BoundaryId id,
@@ -86,8 +86,14 @@ city::road::BoundaryProfile PaintedLine(city::road::BoundaryId id,
 
 } // namespace
 
+city::road::JunctionPaint PaintAtJunctions() {
+  return {builtin_marking_styles::kStopLine, builtin_marking_styles::kCrosswalk,
+          0.45, 0.27, 2.0, 0.6, 2.8, 0.45, 0.45};
+}
+
 RoadLayoutTemplate BidirectionalLayout(RoadLayoutTemplateId id) {
   RoadLayoutTemplate layout{};
+  layout.junction_paint = PaintAtJunctions();
   layout.id = id;
   layout.road_class = city::road::RoadClass::kCollector;
   layout.strips = {
@@ -158,6 +164,7 @@ RoadLayoutTemplate MedianLayout(RoadLayoutTemplateId id) {
 
 RoadLayoutTemplate ShoulderedLayout(RoadLayoutTemplateId id) {
   RoadLayoutTemplate layout{};
+  layout.junction_paint = PaintAtJunctions();
   layout.id = id;
   layout.road_class = city::road::RoadClass::kCollector;
   layout.strips = {
@@ -203,6 +210,7 @@ RoadLayoutTemplate GutteredLayout(RoadLayoutTemplateId id) {
 RoadLayoutTemplate LocalStreetLayout(RoadLayoutTemplateId id, double width_m) {
   const double half = width_m * 0.5;
   RoadLayoutTemplate layout{};
+  layout.junction_paint = PaintAtJunctions();
   layout.id = id;
   layout.road_class = city::road::RoadClass::kLocal;
   layout.strips = {{20, StripFunction::kCarriageway, half, 0.02,

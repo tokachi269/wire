@@ -24,32 +24,16 @@ using internal::find_template;
 using internal::find_transition;
 using internal::scale;
 using internal::distance_epsilon;
-using internal::marking_width_m;
 using internal::tangent_at;
 
 constexpr double kMarkingElevationM = 0.025;
-constexpr double kStopLineCenterM = 0.35;
-constexpr double kStopLineBeforeCrosswalkM = 2.0;
 constexpr double kLeastStopLineBeforeCrosswalkM = 0.3;
-constexpr double kCrosswalkCenterM = 2.0;
-constexpr double kCrosswalkStripeHalfWidthM = 0.175;
-constexpr double kCrosswalkStripeStepM = 0.7;
 constexpr std::size_t kSignalledApproaches = 3;
 constexpr double kThroughRoadBendRad = std::numbers::pi / 4.0;
 constexpr double kStraighterByRad = std::numbers::pi / 36.0;
 // No boundary line is emitted where an adjacent strip is at most this wide.
 // This is the single decision value for degenerate runs.
 constexpr double kDegenerateStripWidthM = 0.05;
-
-MarkingStyleId style_for_role(MarkingRole role) {
-  if (role == MarkingRole::kCenterLine)
-    return builtin_marking_styles::kCenterLine;
-  if (role == MarkingRole::kStopLine)
-    return builtin_marking_styles::kStopLine;
-  if (role == MarkingRole::kCrosswalk)
-    return builtin_marking_styles::kCrosswalk;
-  return builtin_marking_styles::kWhiteSolid;
-}
 
 bool suppressed(const SavedRoadGraph &graph, const AutoMarkingKey &key) {
   return std::any_of(graph.auto_marking_overrides.begin(),
@@ -145,18 +129,23 @@ MarkingRole role_from_boundary(BoundaryRole role,
   return MarkingRole::kCarriagewayEdge;
 }
 
-struct line_track {
+struct line_run {
   MarkingStyleId style_id{};
+  LinePaint paint{};
+  std::vector<Vec3d> points{};
+};
+
+struct line_track {
   MarkingRole role = MarkingRole::kLaneSeparator;
-  std::vector<Vec3d> active_run{};
-  std::vector<std::vector<Vec3d>> completed_runs{};
+  line_run active{};
+  std::vector<line_run> completed_runs{};
 };
 
 void finish_run(line_track &track) {
-  if (track.active_run.size() >= 2) {
-    track.completed_runs.push_back(std::move(track.active_run));
+  if (track.active.points.size() >= 2) {
+    track.completed_runs.push_back(track.active);
   }
-  track.active_run.clear();
+  track.active.points.clear();
 }
 
 const SectionBoundarySample *find_gate_boundary(const ConnectionGate &gate,
@@ -357,7 +346,9 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
               approach->stop_line_distance_m.has_value()
                   ? std::abs(*approach->stop_line_distance_m -
                              approach->gate_segment_distance_m)
-                  : kCrosswalkCenterM + crosswalk_half_length_m;
+                  : std::abs(*approach->crosswalk_distance_m -
+                             approach->gate_segment_distance_m) +
+                        approach->crosswalk_half_length_m;
           return from_gate < line_end - distance_epsilon &&
                  !is_joined_at_gate(graph, approach->key, boundary_id, role);
         });
@@ -386,13 +377,8 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
       }
       const auto group = std::pair{boundary.boundary_id, role};
       auto [it, inserted] = tracks.emplace(group, line_track{});
-      if (inserted) {
-        it->second.style_id = boundary.marking.style_id;
+      if (inserted)
         it->second.role = role;
-      } else if (it->second.style_id != boundary.marking.style_id) {
-        return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
-                                  "conflicting marking policy on boundary");
-      }
       const bool degenerate_adjacent_strip =
           std::min(boundary.left_strip_width_m, boundary.right_strip_width_m) <=
           kDegenerateStripWidthM;
@@ -408,7 +394,16 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
           segment_point(segment, distance, boundary.marking_lateral_m);
       if (!point.ok)
         return Result<bool>::Fail(point.failure_category, point.error);
-      it->second.active_run.push_back(point.value);
+      line_run &run = it->second.active;
+      if (run.style_id != boundary.marking.style_id ||
+          run.paint != boundary.marking.paint) {
+        if (!run.points.empty())
+          run.points.push_back(point.value);
+        finish_run(it->second);
+        run.style_id = boundary.marking.style_id;
+        run.paint = boundary.marking.paint;
+      }
+      run.points.push_back(point.value);
       active_groups.insert(group);
     }
     for (auto &[group, track] : tracks) {
@@ -419,15 +414,15 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
   }
   for (auto &[group, track] : tracks) {
     finish_run(track);
-    for (std::vector<Vec3d> &run : track.completed_runs) {
+    for (line_run &run : track.completed_runs) {
       DerivedMarking marking{};
       marking.owner =
           MarkingOwner{MarkingOwner::Kind::kRoadSegment, segment.id, 0, 0};
       marking.boundary_id = group.first;
       marking.role = track.role;
-      marking.style_id = track.style_id;
-      marking.width_m = marking_width_m(track.style_id);
-      marking.points = std::move(run);
+      marking.style_id = run.style_id;
+      marking.paint = run.paint;
+      marking.points = std::move(run.points);
       markings.push_back(std::move(marking));
     }
   }
@@ -444,7 +439,7 @@ Result<bool> derive_manual_markings(const SavedRoadGraph &graph,
     marking.owner = MarkingOwner{MarkingOwner::Kind::kManual, 0, 0, source.id};
     marking.role = MarkingRole::kFree;
     marking.style_id = source.style_id;
-    marking.width_m = marking_width_m(source.style_id);
+    marking.paint = source.paint;
     for (const Vec2d local : FlattenPath(source.path)) {
       Result<Vec3d> point = segment_point(segment, local.x, local.y);
       if (!point.ok)
@@ -477,7 +472,6 @@ Result<bool> derive_manual_markings(const SavedRoadGraph &graph,
     marking.owner = MarkingOwner{MarkingOwner::Kind::kManual, 0, 0, source.id};
     marking.role = MarkingRole::kFree;
     marking.style_id = source.style_id;
-    marking.width_m = marking_width_m(source.style_id);
     for (const Vec2d local : locals) {
       Result<Vec3d> point = segment_point(segment, local.x, local.y);
       if (!point.ok)
@@ -572,7 +566,7 @@ derive_connection_boundary_markings(const SavedRoadGraph &graph,
     marking.boundary_id = curve.source_boundary_id;
     marking.role = source_role;
     marking.style_id = source_boundary->marking.style_id;
-    marking.width_m = marking_width_m(marking.style_id);
+    marking.paint = source_boundary->marking.paint;
     marking.points = curve.marking_points;
     for (Vec3d &point : marking.points)
       point.z += kMarkingElevationM;
@@ -692,7 +686,7 @@ Result<bool> derive_boundary_continuation_markings(
     marking.boundary_id = continuation.source.boundary_id;
     marking.role = role;
     marking.style_id = policy_boundary.marking.style_id;
-    marking.width_m = marking_width_m(marking.style_id);
+    marking.paint = policy_boundary.marking.paint;
     marking.points.reserve(points.size());
     for (std::size_t index = 0; index < points.size(); ++index) {
       const double t = static_cast<double>(index) /
@@ -739,8 +733,8 @@ Result<bool> derive_junction_markings(const SavedRoadGraph &graph,
         DerivedMarking stop{};
         stop.owner = owner;
         stop.role = MarkingRole::kStopLine;
-        stop.style_id = builtin_marking_styles::kStopLine;
-        stop.width_m = marking_width_m(stop.style_id);
+        stop.style_id = layout->junction_paint.stop_line_style;
+        stop.paint.width_m = layout->junction_paint.stop_line_width_m;
         Result<std::vector<Vec3d>> points = cross_section_line(
             *segment, distance_m, *section, extent.left_m, extent.right_m);
         if (!points.ok)
@@ -752,25 +746,29 @@ Result<bool> derive_junction_markings(const SavedRoadGraph &graph,
     if (!approach->crosswalk_distance_m.has_value())
       continue;
     const double near_m =
-        *approach->crosswalk_distance_m - crosswalk_half_length_m;
+        *approach->crosswalk_distance_m - approach->crosswalk_half_length_m;
     const double far_m =
-        *approach->crosswalk_distance_m + crosswalk_half_length_m;
+        *approach->crosswalk_distance_m + approach->crosswalk_half_length_m;
     const SectionEvaluation *section = FindSectionAt(*segment, near_m);
     if (section == nullptr) {
       return Result<bool>::Fail(CommitFailureCategory::kInternalError,
                                 "crosswalk section is missing");
     }
     const lateral_extent extent = carriageway_extent(*section);
-    for (double lateral = extent.left_m + kCrosswalkStripeHalfWidthM;
-         lateral + kCrosswalkStripeHalfWidthM <= extent.right_m;
-         lateral += kCrosswalkStripeStepM) {
+    const JunctionPaint &paint = layout->junction_paint;
+    const double step_m = paint.stripe_width_m + paint.stripe_gap_m;
+    const double room_m = extent.right_m - extent.left_m + paint.stripe_gap_m;
+    const int stripes =
+        room_m < step_m ? 0 : static_cast<int>(room_m / step_m + distance_epsilon);
+    const double first_left_m =
+        extent.left_m + (room_m - stripes * step_m) * 0.5;
+    for (int index = 0; index < stripes; ++index) {
       DerivedMarking stripe{};
       stripe.owner = owner;
       stripe.role = MarkingRole::kCrosswalk;
-      stripe.style_id = builtin_marking_styles::kCrosswalk;
-      stripe.width_m = marking_width_m(stripe.style_id);
-      const double left_m = lateral - kCrosswalkStripeHalfWidthM;
-      const double right_m = lateral + kCrosswalkStripeHalfWidthM;
+      stripe.style_id = paint.crosswalk_style;
+      const double left_m = first_left_m + index * step_m;
+      const double right_m = left_m + paint.stripe_width_m;
       for (const Vec2d corner :
            {Vec2d{near_m, left_m}, Vec2d{far_m, left_m}, Vec2d{far_m, right_m},
             Vec2d{near_m, right_m}}) {
@@ -827,8 +825,8 @@ derive_junction_override_markings(const SavedRoadGraph &graph,
         MarkingOwner{MarkingOwner::Kind::kJunction, 0, override.node_id, 0};
     marking.boundary_id = override.source.boundary_id;
     marking.role = override.source.role;
-    marking.style_id = style_for_role(override.source.role);
-    marking.width_m = marking_width_m(marking.style_id);
+    marking.style_id = source_boundary->marking.style_id;
+    marking.paint = source_boundary->marking.paint;
     marking.points = {
         gate_point(source->gate, 0.0, source_boundary->marking_lateral_m),
         gate_point(target->gate, 0.0, target_boundary->marking_lateral_m)};
@@ -841,11 +839,13 @@ Result<bool>
 validate_marking_styles(const std::vector<DerivedMarking> &markings) {
   return std::all_of(markings.begin(), markings.end(),
                      [](const DerivedMarking &marking) {
-                       return IsKnownMarkingStyle(marking.style_id);
+                       return IsMarkingStyle(marking.style_id) &&
+                              (marking.points.empty() ||
+                               IsLinePaint(marking.paint));
                      })
              ? Result<bool>::Ok(true)
              : Result<bool>::Fail(CommitFailureCategory::kInternalError,
-                                  "derived marking style is unknown");
+                                  "derived marking has no paint");
 }
 
 } // namespace
@@ -857,6 +857,7 @@ resolve_approach_marks(const SavedRoadGraph &graph,
   struct marked_approach {
     ResolvedApproach *approach = nullptr;
     approach_marks marks{};
+    const JunctionPaint *paint = nullptr;
   };
   std::vector<marked_approach> marked{};
   std::unordered_map<RoadSegmentId, std::pair<double, double>> surfaces{};
@@ -907,17 +908,18 @@ resolve_approach_marks(const SavedRoadGraph &graph,
                                       [&key](const ResolvedApproach &approach) {
                                         return approach.key == key;
                                       });
-      marked.push_back({&*found, marks});
+      marked.push_back({&*found, marks, &layouts[index]->junction_paint});
     }
   }
-  const double stop_half_m =
-      0.5 * marking_width_m(builtin_marking_styles::kStopLine);
-  const double crosswalk_end_m = kCrosswalkCenterM + crosswalk_half_length_m;
   std::unordered_map<RoadSegmentId, int> marked_ends{};
   for (const marked_approach &item : marked)
     ++marked_ends[item.approach->key.segment_id];
   for (const marked_approach &item : marked) {
     ResolvedApproach &approach = *item.approach;
+    const JunctionPaint &paint = *item.paint;
+    const double stop_half_m = 0.5 * paint.stop_line_width_m;
+    const double crosswalk_end_m =
+        paint.crosswalk_from_mouth_m + paint.crosswalk_depth_m;
     const RoadSegmentId id = approach.key.segment_id;
     const double room_m =
         (surfaces[id].second - surfaces[id].first) / marked_ends[id];
@@ -931,13 +933,16 @@ resolve_approach_marks(const SavedRoadGraph &graph,
     const bool crosswalk = item.marks.crosswalk && room_m >= least_m;
     if (crosswalk) {
       approach.crosswalk_distance_m =
-          approach.gate_segment_distance_m + inward * kCrosswalkCenterM;
+          approach.gate_segment_distance_m +
+          inward * (crosswalk_end_m - 0.5 * paint.crosswalk_depth_m);
+      approach.crosswalk_half_length_m = 0.5 * paint.crosswalk_depth_m;
     }
     const double stop_m =
-        crosswalk ? std::min(crosswalk_end_m + kStopLineBeforeCrosswalkM +
+        crosswalk ? std::min(crosswalk_end_m +
+                                 paint.stop_line_before_crosswalk_m +
                                  stop_half_m,
                              room_m - stop_half_m)
-                  : kStopLineCenterM;
+                  : paint.stop_line_from_mouth_m + stop_half_m;
     if (item.marks.stop_line && stop_m + stop_half_m <= room_m) {
       approach.stop_line_distance_m =
           approach.gate_segment_distance_m + inward * stop_m;

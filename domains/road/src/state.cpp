@@ -313,8 +313,8 @@ Result<bool> validate_invariants(const SavedRoadGraph& graph, const DerivedRoad&
             : (marking.owner.kind == MarkingOwner::Kind::kJunction
                    ? find_node(graph, marking.owner.node_id) != nullptr
                    : marking.owner.manual_id != 0);
-    if (!owner_exists || !IsKnownMarkingStyle(marking.style_id) ||
-        !is_finite(marking.width_m) || marking.width_m <= 0.0 ||
+    if (!owner_exists || !IsMarkingStyle(marking.style_id) ||
+        (!marking.points.empty() && !IsLinePaint(marking.paint)) ||
         (marking.points.empty() && marking.polygon.empty())) {
       return Result<bool>::Fail(CommitFailureCategory::kInternalError, "road derived marking invariant failed");
     }

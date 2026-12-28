@@ -9,7 +9,6 @@
 #include <cmath>
 #include <cstdint>
 #include <iterator>
-#include <map>
 #include <optional>
 
 namespace city::road::generation {
@@ -44,18 +43,6 @@ Vec3d normalize(Vec3d value) {
   if (length <= 1e-9)
     return {0.0, 0.0, 1.0};
   return {value.x / length, value.y / length, value.z / length};
-}
-
-constexpr PatchUvSettings kDefaultPatchUvSettings{};
-
-double quantized_patch_u_end(double length_m) {
-  const double seam_length_m =
-      kDefaultPatchUvSettings.reference_length_m /
-      static_cast<double>(kDefaultPatchUvSettings.seam_divisions);
-  const auto seam_count = static_cast<int>(
-      std::max(1.0, std::round(std::max(0.0, length_m) / seam_length_m)));
-  return static_cast<double>(seam_count) /
-         static_cast<double>(kDefaultPatchUvSettings.seam_divisions);
 }
 
 Vec2d world_uv(Vec3d point) {
@@ -141,7 +128,7 @@ bool planar_surface_style(RenderStyleRef style) {
 
 MeshUvMapping uv_mapping_for_style(RenderStyleRef style) {
   return planar_surface_style(style) ? MeshUvMapping::kWorld
-                                     : MeshUvMapping::kPatchQuantized;
+                                     : MeshUvMapping::kAlongProfile;
 }
 
 std::optional<std::size_t> carriageway_crown_face(
@@ -233,31 +220,13 @@ segment_render_grid make_segment_render_grid(
 
 void append_strip(Mesh &mesh, const std::vector<Vec3d> &a,
                   const std::vector<Vec3d> &b,
-                  const std::vector<double>* shared_distances = nullptr,
-                  MeshUvMapping mapping = MeshUvMapping::kPatchQuantized) {
-  if (a.size() != b.size() || a.size() < 2)
+                  const std::vector<double> &distances) {
+  if (a.size() != b.size() || a.size() != distances.size() || a.size() < 2)
     return;
   const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices.size());
-  std::vector<double> distances(a.size(), 0.0);
-  if (shared_distances != nullptr && shared_distances->size() == a.size()) {
-    distances = *shared_distances;
-  } else {
-    for (std::size_t i = 1; i < a.size(); ++i) {
-      distances[i] =
-          distances[i - 1] +
-          (distance(a[i - 1], a[i]) + distance(b[i - 1], b[i])) * 0.5;
-    }
-  }
-  const double u_end = mapping == MeshUvMapping::kPatchQuantized
-                           ? quantized_patch_u_end(distances.back())
-                           : distances.back();
   for (std::size_t i = 0; i < a.size(); ++i) {
-    const double u =
-        distances.back() > 1e-9 ? (distances[i] / distances.back()) * u_end
-                                : 0.0;
-    const double v = distance(a[i], b[i]);
-    append_vertex(mesh, a[i], Vec2d{u, 0.0});
-    append_vertex(mesh, b[i], Vec2d{u, v});
+    append_vertex(mesh, a[i], Vec2d{distances[i], 0.0});
+    append_vertex(mesh, b[i], Vec2d{distances[i], distance(a[i], b[i])});
   }
   for (std::uint32_t i = 0; i + 1 < a.size(); ++i) {
     const std::uint32_t p = base + i * 2;
@@ -266,28 +235,122 @@ void append_strip(Mesh &mesh, const std::vector<Vec3d> &a,
   }
 }
 
-std::vector<double> shared_strip_distances(
-    const std::vector<const ResolvedSurfaceStrip*>& strips,
-    std::size_t point_count) {
-  std::vector<double> distances(point_count, 0.0);
-  if (point_count < 2 || strips.empty())
-    return distances;
-  for (std::size_t i = 1; i < point_count; ++i) {
-    double length = 0.0;
-    std::size_t samples = 0;
-    for (const ResolvedSurfaceStrip* strip : strips) {
-      if (strip == nullptr || strip->left.size() != point_count ||
-          strip->right.size() != point_count)
-        continue;
-      length += distance(strip->left[i - 1], strip->left[i]);
-      length += distance(strip->right[i - 1], strip->right[i]);
-      samples += 2;
+// How far along each strip its points lie. Faces of one profile share the
+// distances, so a block joint crosses all of them in line.
+std::vector<std::vector<double>>
+strip_distances(const std::vector<ResolvedSurfaceStrip> &strips) {
+  std::vector<std::vector<double>> distances(strips.size());
+  std::size_t first = 0;
+  while (first < strips.size()) {
+    std::size_t end = first + 1;
+    while (end < strips.size() && !planar_surface_style(strips[first].style) &&
+           !planar_surface_style(strips[end].style) &&
+           strips[end - 1].right == strips[end].left)
+      ++end;
+    const std::vector<Vec3d> &left = strips[first + (end - first - 1) / 2].left;
+    const std::vector<Vec3d> &right = strips[first + (end - first) / 2].right;
+    std::vector<double> along(left.size(), 0.0);
+    for (std::size_t i = 1; i < left.size() && i < right.size(); ++i) {
+      along[i] = along[i - 1] + (distance(left[i - 1], left[i]) +
+                                 distance(right[i - 1], right[i])) *
+                                    0.5;
     }
-    distances[i] = distances[i - 1] +
-                   (samples == 0 ? 0.0
-                                 : length / static_cast<double>(samples));
+    for (std::size_t index = first; index < end; ++index)
+      distances[index] = along;
+    first = end;
   }
   return distances;
+}
+
+struct painted_stretch {
+  double from_m = 0.0;
+  double to_m = 0.0;
+};
+
+// Breaks end half a gap from either end, so a line that goes on in the next
+// segment keeps its rhythm without either segment reading the other.
+std::vector<painted_stretch> painted_stretches(double length_m,
+                                               const LinePaint &paint) {
+  if (paint.dash_m <= 0.0)
+    return {{0.0, length_m}};
+  const double period_m = paint.dash_m + paint.gap_m;
+  const double count =
+      std::max(1.0, std::floor(length_m / period_m + internal::distance_epsilon));
+  const double step_m = length_m / count;
+  const double dash_m = std::min(paint.dash_m, step_m * paint.dash_m / period_m);
+  std::vector<painted_stretch> stretches{};
+  for (double index = 0.0; index < count; index += 1.0) {
+    const double middle_m = (index + 0.5) * step_m;
+    stretches.push_back({middle_m - dash_m * 0.5, middle_m + dash_m * 0.5});
+  }
+  return stretches;
+}
+
+void append_line(Mesh &mesh, const std::vector<Vec3d> &points,
+                 const LinePaint &paint) {
+  struct line_point {
+    Vec3d at{};
+    Vec2d lateral{};
+    double along_m = 0.0;
+  };
+  std::vector<line_point> line{};
+  for (std::size_t index = 0; index < points.size(); ++index) {
+    const Vec3d &next = points[std::min(index + 1, points.size() - 1)];
+    const Vec3d &previous = points[index == 0 ? 0 : index - 1];
+    const Vec2d direction =
+        normalize(Vec2d{next.x - previous.x, next.y - previous.y});
+    line.push_back({points[index],
+                    {-direction.y, direction.x},
+                    index == 0 ? 0.0
+                               : line.back().along_m +
+                                     distance(points[index - 1], points[index])});
+  }
+  const auto mix = [](const line_point &a, const line_point &b, double along_m) {
+    const double t = (along_m - a.along_m) / (b.along_m - a.along_m);
+    const auto between = [t](double from, double to) {
+      return from + (to - from) * t;
+    };
+    return line_point{{between(a.at.x, b.at.x), between(a.at.y, b.at.y),
+                       between(a.at.z, b.at.z)},
+                      {between(a.lateral.x, b.lateral.x),
+                       between(a.lateral.y, b.lateral.y)},
+                      along_m};
+  };
+  const double half_m = paint.width_m * 0.5;
+  const double beside_m = (paint.width_m + paint.pair_gap_m) * 0.5;
+  const std::vector<double> centres =
+      paint.pair_gap_m > 0.0 ? std::vector<double>{-beside_m, beside_m}
+                             : std::vector<double>{0.0};
+  for (const painted_stretch &stretch :
+       painted_stretches(line.back().along_m, paint)) {
+    std::vector<line_point> painted{};
+    for (std::size_t index = 0; index + 1 < line.size(); ++index) {
+      const line_point &a = line[index];
+      const line_point &b = line[index + 1];
+      if (b.along_m <= stretch.from_m || a.along_m >= stretch.to_m ||
+          b.along_m <= a.along_m)
+        continue;
+      if (painted.empty())
+        painted.push_back(a.along_m >= stretch.from_m ? a
+                                                      : mix(a, b, stretch.from_m));
+      painted.push_back(b.along_m <= stretch.to_m ? b : mix(a, b, stretch.to_m));
+    }
+    std::vector<double> distances{};
+    for (const line_point &point : painted)
+      distances.push_back(point.along_m);
+    for (const double centre_m : centres) {
+      const auto side = [&](double lateral_m) {
+        std::vector<Vec3d> rail{};
+        for (const line_point &point : painted) {
+          rail.push_back({point.at.x + point.lateral.x * lateral_m,
+                          point.at.y + point.lateral.y * lateral_m, point.at.z});
+        }
+        return rail;
+      };
+      append_strip(mesh, side(centre_m - half_m), side(centre_m + half_m),
+                   distances);
+    }
+  }
 }
 
 double polygon_area_2d(const std::vector<Vec3d> &points) {
@@ -414,99 +477,103 @@ Result<segment_output> emit_segment(const segment_input &input) {
     output.surface_meshes.push_back(std::move(mesh));
   }
 
-  std::size_t patch_begin = 0;
-  while (patch_begin + 1 < input.samples.size()) {
-    std::size_t patch_end = patch_begin + 1;
-    while (patch_end + 1 < input.samples.size() &&
-           !input.samples[patch_end].uv_patch_boundary) {
-      ++patch_end;
+  std::vector<Vec3d> vertices{};
+  std::vector<Vec2d> planar_uv0{};
+  std::vector<double> profile_v{};
+  for (const segment_sample &sample : input.samples) {
+    if (sample.boundaries.size() != width || sample.surface_styles != styles) {
+      return Result<segment_output>::Fail(
+          CommitFailureCategory::kNotImplemented,
+          "road draw section topology changes between samples");
     }
-    const double patch_start_m = input.samples[patch_begin].segment_distance_m;
-    const double patch_length_m = std::max(
-        0.0, input.samples[patch_end].segment_distance_m - patch_start_m);
-    const double patch_u_end = quantized_patch_u_end(patch_length_m);
-    std::vector<Vec3d> vertices{};
-    std::vector<Vec2d> planar_uv0{};
-    std::vector<Vec2d> sweep_uv0{};
-    for (std::size_t sample_index = patch_begin; sample_index <= patch_end;
-         ++sample_index) {
-      const segment_sample &sample = input.samples[sample_index];
-      if (sample.boundaries.size() != width ||
-          sample.surface_styles != styles) {
-        return Result<segment_output>::Fail(
-            CommitFailureCategory::kNotImplemented,
-            "road draw section topology changes between samples");
+    for (std::size_t index = 0; index < grid.columns.size(); ++index) {
+      const render_column &column = grid.columns[index];
+      const SectionBoundarySample &boundary =
+          sample.boundaries[column.source_index];
+      double lateral = boundary.lateral_m;
+      double height = boundary.height_m;
+      double v = boundary.profile_v_m;
+      if (column.generated_crown) {
+        const SectionBoundarySample &next =
+            sample.boundaries[column.source_index + 1];
+        lateral = (lateral + next.lateral_m) * 0.5;
+        height = crown_height(sample, column.source_index);
+        v = (v + next.profile_v_m) * 0.5;
       }
-      const double u = patch_length_m > 1e-9
-                           ? ((sample.segment_distance_m - patch_start_m) /
-                              patch_length_m) *
-                                 patch_u_end
-                           : 0.0;
-      for (const render_column &column : grid.columns) {
-        const SectionBoundarySample &boundary =
-            sample.boundaries[column.source_index];
-        const double lateral =
-            column.generated_crown
-                ? (sample.boundaries[column.source_index].lateral_m +
-                   sample.boundaries[column.source_index + 1].lateral_m) *
-                      0.5
-                : boundary.lateral_m;
-        const double height =
-            column.generated_crown ? crown_height(sample, column.source_index)
-                                   : boundary.height_m;
-        const Vec3d vertex{
-            sample.center.x + sample.lateral.x * lateral +
-                sample.normal.x * height,
-            sample.center.y + sample.lateral.y * lateral +
-                sample.normal.y * height,
-            sample.center.z + sample.lateral.z * lateral +
-                sample.normal.z * height};
+      const Vec3d vertex{sample.center.x + sample.lateral.x * lateral +
+                             sample.normal.x * height,
+                         sample.center.y + sample.lateral.y * lateral +
+                             sample.normal.y * height,
+                         sample.center.z + sample.lateral.z * lateral +
+                             sample.normal.z * height};
+      for (std::uint32_t slot = grid.left_of[index];
+           slot <= grid.right_of[index]; ++slot) {
         vertices.push_back(vertex);
-        const double v =
-            column.generated_crown
-                ? (sample.boundaries[column.source_index].profile_v_m +
-                   sample.boundaries[column.source_index + 1].profile_v_m) *
-                      0.5
-                : boundary.profile_v_m;
-        planar_uv0.push_back(
-            Vec2d{sample.segment_distance_m - patch_start_m, lateral});
-        sweep_uv0.push_back(Vec2d{u, v});
-        if (!column.generated_crown &&
-            input.samples.front().boundaries[column.source_index].hard_edge) {
-          vertices.push_back(vertex);
-          planar_uv0.push_back(
-              Vec2d{sample.segment_distance_m - patch_start_m, lateral});
-          sweep_uv0.push_back(Vec2d{u, v});
-        }
+        planar_uv0.push_back(Vec2d{sample.segment_distance_m -
+                                       input.samples.front().segment_distance_m,
+                                   lateral});
+        profile_v.push_back(v);
       }
     }
+  }
 
-    const std::uint32_t patch_rows =
-        static_cast<std::uint32_t>(patch_end - patch_begin + 1);
-    for (Mesh &mesh : output.surface_meshes) {
-      const std::uint32_t base =
-          static_cast<std::uint32_t>(mesh.vertices.size());
-      mesh.vertices.insert(mesh.vertices.end(), vertices.begin(), vertices.end());
-      const std::vector<Vec2d>& patch_uv0 =
-          mesh.uv_mapping == MeshUvMapping::kWorld ? planar_uv0 : sweep_uv0;
-      mesh.uv0.insert(mesh.uv0.end(), patch_uv0.begin(), patch_uv0.end());
-      for (std::uint32_t row = 0; row + 1 < patch_rows; ++row) {
-        for (std::uint32_t col = 0; col < grid.face_styles.size(); ++col) {
-          if (grid.face_styles[col] != mesh.style)
-            continue;
-          const std::uint32_t a =
-              base + row * grid.row_width + grid.right_of[col];
-          const std::uint32_t b =
-              base + row * grid.row_width + grid.left_of[col + 1];
-          const std::uint32_t c =
-              base + (row + 1) * grid.row_width + grid.right_of[col];
-          const std::uint32_t d =
-              base + (row + 1) * grid.row_width + grid.left_of[col + 1];
-          mesh.indices.insert(mesh.indices.end(), {a, c, b, b, c, d});
-        }
+  const std::size_t rows = input.samples.size();
+  std::vector<std::vector<double>> along(grid.face_styles.size());
+  for (std::size_t first = 0; first < grid.face_styles.size();) {
+    std::size_t end = first + 1;
+    if (!planar_surface_style(grid.face_styles[first])) {
+      while (end < grid.face_styles.size() &&
+             !planar_surface_style(grid.face_styles[end]))
+        ++end;
+      const std::uint32_t middle = grid.left_of[(first + end) / 2];
+      std::vector<double> distances(rows, 0.0);
+      for (std::size_t row = 1; row < rows; ++row) {
+        distances[row] =
+            distances[row - 1] +
+            distance(vertices[(row - 1) * grid.row_width + middle],
+                     vertices[row * grid.row_width + middle]);
+      }
+      for (std::size_t face = first; face < end; ++face)
+        along[face] = distances;
+    }
+    first = end;
+  }
+
+  for (Mesh &mesh : output.surface_meshes) {
+    std::vector<std::optional<std::size_t>> face_of(grid.row_width);
+    for (std::size_t face = 0; face < grid.face_styles.size(); ++face) {
+      if (grid.face_styles[face] != mesh.style)
+        continue;
+      face_of[grid.right_of[face]] = face;
+      face_of[grid.left_of[face + 1]] = face;
+    }
+    std::vector<std::uint32_t> place(grid.row_width, 0);
+    std::uint32_t used = 0;
+    for (std::uint32_t slot = 0; slot < grid.row_width; ++slot) {
+      if (face_of[slot].has_value())
+        place[slot] = used++;
+    }
+    for (std::size_t row = 0; row < rows; ++row) {
+      for (std::uint32_t slot = 0; slot < grid.row_width; ++slot) {
+        if (!face_of[slot].has_value())
+          continue;
+        const std::size_t vertex = row * grid.row_width + slot;
+        append_vertex(mesh, vertices[vertex],
+                      mesh.uv_mapping == MeshUvMapping::kWorld
+                          ? planar_uv0[vertex]
+                          : Vec2d{along[*face_of[slot]][row], profile_v[vertex]});
       }
     }
-    patch_begin = patch_end;
+    for (std::uint32_t row = 0; row + 1 < rows; ++row) {
+      for (std::size_t face = 0; face < grid.face_styles.size(); ++face) {
+        if (grid.face_styles[face] != mesh.style)
+          continue;
+        const std::uint32_t a = row * used + place[grid.right_of[face]];
+        const std::uint32_t b = row * used + place[grid.left_of[face + 1]];
+        mesh.indices.insert(mesh.indices.end(),
+                            {a, a + used, b, b, a + used, b + used});
+      }
+    }
   }
   for (Mesh &mesh : output.surface_meshes) {
     finalize_mesh(mesh, mesh.uv_mapping);
@@ -522,13 +589,10 @@ Result<std::vector<Mesh>> emit_connection(const ConnectionGeometry &input) {
         "connection resolved geometry has no surface strips");
   }
   std::vector<Mesh> meshes{};
-  std::map<std::size_t, std::vector<const ResolvedSurfaceStrip*>> groups{};
-  for (const ResolvedSurfaceStrip& strip : input.surface_strips)
-    groups[strip.left.size()].push_back(&strip);
-  std::map<std::size_t, std::vector<double>> shared_distances{};
-  for (const auto& [count, strips] : groups)
-    shared_distances[count] = shared_strip_distances(strips, count);
-  for (const ResolvedSurfaceStrip &strip : input.surface_strips) {
+  const std::vector<std::vector<double>> distances =
+      strip_distances(input.surface_strips);
+  for (std::size_t index = 0; index < input.surface_strips.size(); ++index) {
+    const ResolvedSurfaceStrip &strip = input.surface_strips[index];
     if (strip.left.size() < 2 || strip.left.size() != strip.right.size()) {
       return Result<std::vector<Mesh>>::Fail(
           CommitFailureCategory::kInternalError, "connection resolved strip is invalid");
@@ -543,13 +607,10 @@ Result<std::vector<Mesh>> emit_connection(const ConnectionGeometry &input) {
       found->style = strip.style;
       found->uv_mapping = uv_mapping_for_style(strip.style);
     }
-    const MeshUvMapping mapping = uv_mapping_for_style(strip.style);
     if (strip.winding == SurfaceWinding::kLeftToRight)
-      append_strip(*found, strip.left, strip.right,
-                   &shared_distances[strip.left.size()], mapping);
+      append_strip(*found, strip.left, strip.right, distances[index]);
     else
-      append_strip(*found, strip.right, strip.left,
-                   &shared_distances[strip.left.size()], mapping);
+      append_strip(*found, strip.right, strip.left, distances[index]);
   }
   for (Mesh& mesh : meshes)
     finalize_mesh(mesh, mesh.uv_mapping);
@@ -573,13 +634,10 @@ Result<junction_output> emit_junction(const JunctionGeometry &input) {
     finalize_mesh(mesh, MeshUvMapping::kWorld);
     output.surface_meshes.push_back(std::move(mesh));
   }
-  std::map<std::size_t, std::vector<const ResolvedSurfaceStrip*>> groups{};
-  for (const ResolvedSurfaceStrip& strip : input.surface_strips)
-    groups[strip.left.size()].push_back(&strip);
-  std::map<std::size_t, std::vector<double>> shared_distances{};
-  for (const auto& [count, strips] : groups)
-    shared_distances[count] = shared_strip_distances(strips, count);
-  for (const ResolvedSurfaceStrip &strip : input.surface_strips) {
+  const std::vector<std::vector<double>> distances =
+      strip_distances(input.surface_strips);
+  for (std::size_t index = 0; index < input.surface_strips.size(); ++index) {
+    const ResolvedSurfaceStrip &strip = input.surface_strips[index];
     if (strip.left.size() < 2 || strip.left.size() != strip.right.size()) {
       return Result<junction_output>::Fail(
           CommitFailureCategory::kInternalError, "junction resolved surface strip is invalid");
@@ -588,7 +646,7 @@ Result<junction_output> emit_junction(const JunctionGeometry &input) {
         output.surface_meshes.begin(), output.surface_meshes.end(),
         [&strip](const Mesh &mesh) {
           return mesh.style == strip.style &&
-                 mesh.uv_mapping == MeshUvMapping::kPatchQuantized;
+                 mesh.uv_mapping == MeshUvMapping::kAlongProfile;
         });
     if (found == output.surface_meshes.end()) {
       output.surface_meshes.push_back(Mesh{});
@@ -596,13 +654,10 @@ Result<junction_output> emit_junction(const JunctionGeometry &input) {
       found->style = strip.style;
       found->uv_mapping = uv_mapping_for_style(strip.style);
     }
-    const MeshUvMapping mapping = uv_mapping_for_style(strip.style);
     if (strip.winding == SurfaceWinding::kLeftToRight)
-      append_strip(*found, strip.left, strip.right,
-                   &shared_distances[strip.left.size()], mapping);
+      append_strip(*found, strip.left, strip.right, distances[index]);
     else
-      append_strip(*found, strip.right, strip.left,
-                   &shared_distances[strip.left.size()], mapping);
+      append_strip(*found, strip.right, strip.left, distances[index]);
   }
   for (Mesh& mesh : output.surface_meshes)
     finalize_mesh(mesh, mesh.uv_mapping);
@@ -611,58 +666,41 @@ Result<junction_output> emit_junction(const JunctionGeometry &input) {
 
 Result<std::vector<Mesh>>
 emit_markings(const std::vector<DerivedMarking> &markings) {
+  using Out = Result<std::vector<Mesh>>;
   std::vector<Mesh> output{};
+  const MarkingOwner *owner = nullptr;
   for (const DerivedMarking &marking : markings) {
+    const RenderStyleRef style = RenderStyleFromMarking(marking.style_id);
+    if (owner == nullptr || !(*owner == marking.owner) ||
+        output.back().style != style) {
+      output.push_back(Mesh{});
+      output.back().owner_segment_id = marking.owner.segment_id;
+      output.back().style = style;
+    }
+    owner = &marking.owner;
+    Mesh &mesh = output.back();
     if (!marking.points.empty()) {
-      if (marking.points.size() < 2 || marking.width_m <= 0.0) {
-        return Result<std::vector<Mesh>>::Fail(CommitFailureCategory::kInternalError,
-                                               "derived marking line is invalid");
+      if (marking.points.size() < 2 || !IsLinePaint(marking.paint)) {
+        return Out::Fail(CommitFailureCategory::kInternalError,
+                         "derived marking line is invalid");
       }
-      Mesh mesh{};
-      mesh.owner_segment_id = marking.owner.segment_id;
-      mesh.style = RenderStyleFromMarking(marking.style_id);
-      mesh.uv_mapping = MeshUvMapping::kWorld;
-      std::vector<Vec3d> left{};
-      std::vector<Vec3d> right{};
-      const double half_width = marking.width_m * 0.5;
-      for (std::size_t index = 0; index < marking.points.size(); ++index) {
-        const Vec3d &current = marking.points[index];
-        const Vec3d &next = index + 1 < marking.points.size()
-                                ? marking.points[index + 1]
-                                : marking.points[index];
-        const Vec3d &prev =
-            index == 0 ? marking.points[index] : marking.points[index - 1];
-        const Vec2d direction =
-            normalize(Vec2d{next.x - prev.x, next.y - prev.y});
-        const Vec2d lateral{-direction.y, direction.x};
-        left.push_back(Vec3d{current.x + lateral.x * half_width,
-                             current.y + lateral.y * half_width, current.z});
-        right.push_back(Vec3d{current.x - lateral.x * half_width,
-                              current.y - lateral.y * half_width, current.z});
-      }
-      append_strip(mesh, right, left, nullptr, MeshUvMapping::kWorld);
-      finalize_mesh(mesh, MeshUvMapping::kWorld);
-      output.push_back(std::move(mesh));
+      append_line(mesh, marking.points, marking.paint);
     }
     if (!marking.polygon.empty()) {
       if (marking.polygon.size() < 3) {
-        return Result<std::vector<Mesh>>::Fail(CommitFailureCategory::kInternalError,
-                                               "derived marking area is invalid");
+        return Out::Fail(CommitFailureCategory::kInternalError,
+                         "derived marking area is invalid");
       }
-      Mesh mesh{};
-      mesh.owner_segment_id = marking.owner.segment_id;
-      mesh.style = RenderStyleFromMarking(marking.style_id);
-      mesh.uv_mapping = MeshUvMapping::kWorld;
-      for (const Vec3d& point : marking.polygon)
+      const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
+      for (const Vec3d &point : marking.polygon)
         append_vertex(mesh, point, world_uv(point));
-      for (std::uint32_t index = 1; index + 1 < marking.polygon.size(); ++index) {
-        append_triangle(mesh, 0, index, index + 1);
-      }
-      finalize_mesh(mesh, MeshUvMapping::kWorld);
-      output.push_back(std::move(mesh));
+      for (std::uint32_t index = 1; index + 1 < marking.polygon.size(); ++index)
+        append_triangle(mesh, base, base + index, base + index + 1);
     }
   }
-  return Result<std::vector<Mesh>>::Ok(std::move(output));
+  for (Mesh &mesh : output)
+    finalize_mesh(mesh, MeshUvMapping::kWorld);
+  return Out::Ok(std::move(output));
 }
 
 // Emission never decides connection kinds, setbacks, marking extents,
@@ -684,15 +722,9 @@ Result<segment_output> emit_segment_geometry(const DerivedSegment &segment) {
       return Result<segment_output>::Fail(CommitFailureCategory::kInternalError,
                                           "road surface sample is missing");
     }
-    const bool uv_patch_boundary =
-        std::any_of(segment.semantic_segment_distances_m.begin(),
-                    segment.semantic_segment_distances_m.end(),
-                    [distance](double semantic) {
-                      return std::abs(semantic - distance) <= 1e-6;
-                    });
     input.samples.push_back(segment_sample{
         frame.value.position, frame.value.lateral, frame.value.normal, distance,
-        uv_patch_boundary, section->boundaries, section->surface_styles});
+        section->boundaries, section->surface_styles});
   }
   return emit_segment(input);
 }

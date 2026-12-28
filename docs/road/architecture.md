@@ -107,22 +107,14 @@ banking、bridge/tunnel幾何は別課題である。
 | 値 | 場所 | 分類 | Coreに残す理由 |
 |---|---|---|---|
 | `builtin_surface_styles` / `builtin_marking_styles` | `common_types.hpp` | 意味語彙 | archiveが保存するのはstyle IDであり、これが路面と線の同一性そのもの。表示上のmaterialはWebが`road_material_key`で解決する |
-| 白線幅 外側線・車線境界線 0.15 / 中央線 0.20 / 停止線 0.16 / 横断歩道 0.35 m (`marking_width_m`) | `generation/markings.cpp` | 保留 | style IDから物理幅を導いている。archiveに幅がないため、移すとスキーマ変更が必要。下記「保留」参照 |
-| 停止線・横断歩道の寸法 | `generation/markings.cpp` | 保留 | 同上 |
+| 停止線と横断歩道の間の最小の空き 0.3 m | `generation/markings.cpp` | 成立条件 | これより近いと2つの線が1つに見える。標準の空きは断面が持つ |
+| 寸法を持たない保存の線の寸法 | `persistence/archive.cpp` | 移行 | 線の寸法を保存する前のworkspaceを、描かれていたとおりに開くためだけに使う |
 | `distance_epsilon` 1e-9、`kDegenerateStripWidthM` 0.05 | `geometry/geometry.hpp` / `generation/markings.cpp` | アルゴリズム定数 | 数値安定性と退化判定。workspaceごとに変える意味がない |
 | `kCurveSamples` 24、`kConnectionCurveSamples` 8、`kJunctionCurveSamples` 6 | `geometry/alignment.hpp` / `geometry/junction.cpp` | アルゴリズム定数 | 派生幾何を決めるため、変更するとlocalityテストのbit一致契約が壊れる。表示品質設定ではない |
 | `kMarkingElevationM` 0.025 | `generation/markings.cpp` | アルゴリズム定数 | z-fighting回避。生成結果の一部として保存互換に関わる |
 接続segmentに一律の最小長は置かない。`resolve_connections`が断面幅・角度・接続種別から必要setbackを導出し、segment長を超えるapproachまたは両端gateが重なるsegmentだけを`kNotImplemented`として拒否する。
 | `kSnapDistancePointToleranceM` 0.6 | `operations/create.cpp` | 製品規則 | 明示snap距離と入力endpointの一致許容。UIのsnap半径ではなく、Coreが受け取った2値の整合検査 |
 | 保存された断面・車線幅・境界寸法 | `SavedRoadGraph` | 保存された具体値 | workspaceを再現するために必要。Webが作った値でも確定後はCoreが保存する |
-
-#### 保留: style IDから導く物理寸法
-
-`marking_width_m`はstyle IDから白線幅を返す。幅はarchiveに保存されていないため、Webへ移すと過去のworkspaceが同じ線幅で再現できない。選択肢は次の3つで、いずれもarchiveスキーマ変更かrequest契約変更を伴うため、今回は実施しない。
-
-- `AutoMarkingPolicy`へ幅を保存する (スキーマ変更。保存互換を保証する段階ならversioningが必要)
-- 新規workspace作成時にWebがstyle表をCoreへ登録する (断面テンプレートと同じ方式、スキーマ変更必要)
-- Core固定のまま、日本の道路標示規格に由来する値として文書化する (現状)
 
 ### Derived
 
@@ -266,6 +258,8 @@ carriagewayとshoulderは同じAsphalt surface regionとしてcurb innerまで�
 
 ### derive_markings
 
+線の形は`LinePaint`(幅、破線の長さと間隔、2本線の空き)が持ち、断面の境界ごとに保存する。Coreは線の種類から寸法を決めない。`MarkingStyleId`は塗料の材質だけを表す。破線の割り付けと線の終わり方は[線の状態](operation_semantics.md#線の状態)に従う。
+
 線は所有元segmentと境界IDで識別する。断面遷移では同じ境界IDが続く限り線を継続し、現れた位置で開始、消えた位置で終了する。隣接車線が退化している区間には線を出さない。配列indexや位置近接で別境界へつなぎ替えない。
 
 CenterLineとLaneSeparatorは交差点内でdefault gate終了とし、`JunctionMarkingOverride`が明示したsource / targetだけが接続線を作る。CarriagewayEdgeは隣接sideのrole/styleが一致する場合、解決済みjunction perimeter curveへ自動接続する。
@@ -281,7 +275,7 @@ CenterLineとLaneSeparatorは交差点内でdefault gate終了とし、`Junction
 
 T字で突き当たる道は、最もまっすぐ向かい合う2方向を除いた残りとする。向かい合う2方向の折れが45度を超えるY字と、まっすぐさの差が5度未満で突き当たる道を選べない分かれ道では決めず、停止線を出さない。`AutoMarkingOverride`の抑制は、この結果にかける。
 
-停止線は横断歩道から2 m手前に置く。中央線か中央分離帯がある道では、交差点へ向かう車線にだけ引く。中央線と車線境界線は停止線で終わる。明示した接続でその先へ続く線は、gateまで引く。
+停止線と横断歩道の寸法と、その間の空きは、その道の断面(`JunctionPaint`)が持つ。横断歩道の縞は、車道の中央から左右対称に並べる。中央線か中央分離帯がある道では、交差点へ向かう車線にだけ引く。中央線と車線境界線は停止線で終わる。明示した接続でその先へ続く線は、gateまで引く。
 
 停止線と横断歩道の位置は`resolve_approach_marks`がgateの直後に決め、`ResolvedApproach`が持つ。形は区間の断面から作るので、曲がった道や坂でも路面に沿う。両端の交差点が近い道では、区間を半分ずつ分ける。横断歩道が収まらなければ省き、停止線も収まらなければ省く。
 
@@ -301,27 +295,17 @@ normalは完成したtriangleから積算して派生し、normalの都合で幾
 
 roadのUVはnetwork/corridorの累積距離を使わない。上流segmentの長さを次segmentのUV originへ渡す依存鎖を作らず、branchやjunctionの先までUV continuityのために探索しない。Coreが決めるのは幾何をどの2次元座標へparameterizeするかまでで、texture file、repeat scale、normal / roughness / overlayの使い方はviewer material側が決める。
 
-asphalt、sidewalk、median等の面的surfaceは`MeshUvMapping::kWorld`を使い、UVを0..1へ道路幅・道路長で正規化しない。segment surfaceではUをそのsegment上のpatch-local距離m、Vを断面横方向mとして出す。
+asphalt、sidewalk、median等の面的surfaceは`MeshUvMapping::kWorld`を使い、UVを0..1へ道路幅・道路長で正規化しない。segment surfaceではUをそのsegment上の距離m、Vを断面横方向mとして出す。
 
-transitionでDerived上のpatchが分かれても、各patch内のU/Vはmeter単位であり、幅が6mから12mへ変わっただけで同じV spanへ正規化しない。junction interiorのように単一の道路方向がない面はworld XYのmeter座標を使う。
+transitionの途中でもU/Vはmeter単位であり、幅が6mから12mへ変わっただけで同じV spanへ正規化しない。junction interiorのように単一の道路方向がない面はworld XYのmeter座標を使う。
 
-方向を持つsweep surface、つまりgutter、curb、将来のparapet、高架側面、retaining wall等は`MeshUvMapping::kPatchQuantized`を使う。設定は`PatchUvSettings`で表し、現在の既定値は`reference_length_m=64.0`、`seam_divisions=4`である。
+方向を持つsweep surface、つまりgutter、curb、将来のparapet、高架側面、retaining wall等は`MeshUvMapping::kAlongProfile`を使う。Uは面に沿って測った長さ、Vは断面のcontourに沿って測った長さで、どちらもmとする。縁石を高くするとVの範囲が広がるだけで、素材は伸びない。L-gutterのように同じlateralで高さだけが違う立面も、Vの幅を持つ。
 
-safe seamの長さは`reference_length_m / seam_divisions`で、patch lengthを最も近いsafe seam数へ丸める。短いpatchでも最低1 intervalを割り当て、Uは1を超えてよい。現在のprocedural sectionではUをpatch長手方向、Vを評価済み断面profileのcontour累積距離から生成する。
+Uは、隣り合って続くsweepの面を1組として、その組の真ん中の線で測る。上面、立面、水路のUがそろうので、ブロックの継ぎ目が断面を通る。曲がった道では内側と外側で長さが違うため、左右の組は別々に測り、道路の中心線の長さを使わない。
 
-L-gutterのように同じlateralで高さだけが違う立面も、Vの幅を持つ。これは将来のauthored profile/reference mesh UVを保存スキーマなしで置き換えられる派生defaultである。
+Uは区間、角ごとに0から始める。長さをブロックや画像の整数倍へ丸めない。端のブロックは、実物と同じく切った長さになる。
 
-一つのsweep幾何patchは一つのlongitudinal U mappingを共有する。同じsample indexに属するtop / wall / channel等のprofile faceは同じUを持ち、faceごとにarc lengthやsafe seam量子化をやり直さない。
-
-sweepを含むsegment境界surfaceでは`surface_segment_distances_m`のsegment-local距離を共通U基準に使う。corner / junction境界stripでは、同じ点数のresolved strip群から局所的な代表距離列を作り、各stripへ共有する。
-
-これはconnectionまたはjunction内のresolved幾何だけを見る処理で、corridorやnetworkを辿らない。
-
-`RoadLayoutTransition`を持つsegmentでは、segment start、transition start、transition completion、segment endをDerived UV patch境界にする。sweep patchは各patchでU=0から始まり、前patchのU_endを次patchへ引き継がない。
-
-planar surfaceはpatchが分かれてもmeter単位のscaleを維持する。Add Laneも同じsection transitionなので、transition前、taper、completion後のDerived patchへ分かれる。UV patch分割はDerived/emit上の分割であり、RoadSegmentやcorridorをsplitしない。
-
-marking line/ribbonはgutter用のsafe seam方式へ合わせない。Uはribbon長手方向の局所距離m、Vはribbon幅方向mで、点線phase同期やshader dash生成はviewer/material側の将来課題とする。面markingとjunction interiorはworld XYのmeter座標を使い、junction/corridorの前後関係を読まない。
+marking lineのUは線の始まりからの距離m、Vは線の幅方向mとする。破線は塗った部分だけを面にし、shaderで切り抜かない。面markingとjunction interiorはworld XYのmeter座標を使い、junction/corridorの前後関係を読まない。
 
 junction interiorは解決済みperimeterを境界頂点として保持し、追加した中心点からfan状に三角形を張る。中心は外周の全部の辺を見通せる場所から選び、その場所がない形は`kNotImplemented`とする。中心の高さは外周の高さから求める。corner subdivision由来のperimeter頂点をinterior mesh側でも使うため、corner tessellationとinterior triangulationは境界で一致する。
 
@@ -496,7 +480,7 @@ curb幅や段差の代わりには使わない。車道外側線はcarriageway�
 
 現行スキーマは局所segment、corridor、directed ref、section strip、lane allocation、lane connection、境界continuation、layoutのalignment offset、境界profile、segment corner radius、RoadNode elevationを名前付きのフィールドで保存する。
 
-欠落フィールドやバージョンフィールドを含むarchiveは現行スキーマではないため拒否する。保存互換を保証する段階になった時点でversioningとmigrationを改めて導入する。corridor長、累積distance、connection幾何、evaluated elevation、3D frameは派生なので保存しない。
+欠落フィールドやバージョンフィールドを含むarchiveは現行スキーマではないため拒否する。例外は線の寸法だけで、それを保存する前のarchiveは、当時の寸法で開く。保存互換を保証する段階になった時点でversioningとmigrationを改めて導入する。corridor長、累積distance、connection幾何、evaluated elevation、3D frameは派生なので保存しない。
 
 ## Road class
 

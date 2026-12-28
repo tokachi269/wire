@@ -49,6 +49,7 @@ import {
   decodeVisualParts
 } from "./visual_scene";
 
+import type { RoadSectionEditInput } from "./wasm";
 import type { RoadSectionInput } from "../road_templates";
 
 export interface VisualPartData {
@@ -753,7 +754,7 @@ export class WireBridge {
     return this.roadState.addRoadLayoutTemplate(input);
   }
 
-  roadUpdateRoadLayoutTemplate(input: Record<string, number | boolean | string>): OperationResult {
+  roadUpdateRoadLayoutTemplate(input: RoadSectionEditInput): OperationResult {
     return this.roadState.updateRoadLayoutTemplate(input);
   }
 

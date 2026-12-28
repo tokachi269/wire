@@ -36,6 +36,5 @@ struct LaneSectionPosition {
 lane_position(const RoadLayoutTemplate &section, const LaneBand &lane,
               const SectionEvaluation &evaluation);
 
-[[nodiscard]] double marking_width_m(MarkingStyleId style_id);
 
 } // namespace city::road::internal

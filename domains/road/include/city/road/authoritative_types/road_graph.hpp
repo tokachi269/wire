@@ -95,6 +95,7 @@ struct ManualLineMarking {
   RoadSegmentId owner_segment_id = 0;
   Path path{};
   MarkingStyleId style_id{};
+  LinePaint paint{};
 
   bool operator==(const ManualLineMarking&) const = default;
 };

@@ -11,6 +11,9 @@ import type { FenceChoice } from "../roadside";
 import { CommitFailureCategory } from "../model";
 import {
   composeRoadSection,
+  LANE_LINE,
+  roadSectionLines,
+  type RoadSectionMarkingInput,
   roadCarriagewayCornerRadiusM,
   roadSectionParts,
   seedRoadSections,
@@ -179,10 +182,24 @@ export class RoadActions {
             ? input.medianWidthM
             : strip.widthM
     );
+    const { hasCenterLine, hasOuterLines, ...sizes } = input;
+    const boundaries = new Map<number, RoadSectionMarkingInput | null>();
+    // Only a changed switch repaints; a width edit leaves an edge that was
+    // drawn without a line as it is.
+    for (const switched of [
+      hasCenterLine === template.hasCenterLine ? null : { between: true, outer: false },
+      hasOuterLines === template.hasOuterLines ? null : { between: false, outer: true }
+    ]) {
+      if (switched === null) continue;
+      const on = switched.between ? hasCenterLine : hasOuterLines;
+      for (const [id, marking] of roadSectionLines(template, switched))
+        boundaries.set(id, on ? marking : null);
+    }
     this.finish(
       this.ctx.bridge.roadUpdateRoadLayoutTemplate({
         id: template.id,
-        ...input,
+        ...sizes,
+        lines: [...boundaries].map(([boundaryId, marking]) => ({ boundaryId, marking })),
         alignmentOffsetFromLeftM:
           (template.alignmentOffsetFromLeftM * nextWidthM) / width((strip) => strip.widthM)
       }),
@@ -822,7 +839,8 @@ function laneTransitionInput(road: RoadToolState) {
     startT: road.laneTransitionStartT,
     completeSegmentId: road.laneTransitionCompleteSegmentId,
     completeT: road.laneTransitionCompleteT,
-    laneWidthM: road.laneWidthM
+    laneWidthM: road.laneWidthM,
+    divider: LANE_LINE
   };
 }
 function segmentPositionForSnap(

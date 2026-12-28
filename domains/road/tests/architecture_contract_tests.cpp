@@ -153,7 +153,7 @@ std::string derived_observation(const DerivedRoad& derived) {
   for (const DerivedMarking& marking : derived.markings) {
     append_owner(out, marking.owner);
     out << ':' << marking.boundary_id << ',' << static_cast<int>(marking.role) << ','
-        << marking.style_id.value << ',' << marking.width_m << ':';
+        << marking.style_id.value << ',' << marking.paint.width_m << ',' << marking.paint.dash_m << ':';
     for (const Vec3d& point : marking.points) {
       out << point.x << ',' << point.y << ',' << point.z << ';';
     }
@@ -877,6 +877,7 @@ bool approach_override_resolves_and_persists_manual_fields(std::string& failure)
 bool add_segment_build_failure_is_atomic(std::string& failure) {
   RoadState state{};
   RoadLayoutTemplate unusable{};
+  unusable.junction_paint = road_fixture::PaintAtJunctions();
   unusable.road_class = city::road::RoadClass::kCollector;
   unusable.strips = {
       RoadLayoutStrip{10, StripFunction::kSidewalk, 1.0e308, 0.0, builtin_surface_styles::kSidewalk},
@@ -1832,6 +1833,7 @@ bool unsupported_connection_section_is_atomic(std::string& failure) {
   RoadState state{};
   const auto section = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
   RoadLayoutTemplate walkway_only{};
+  walkway_only.junction_paint = road_fixture::PaintAtJunctions();
   walkway_only.road_class = city::road::RoadClass::kCollector;
   walkway_only.strips = {
       RoadLayoutStrip{10, StripFunction::kSidewalk, 2.0, 0.01,
@@ -2414,7 +2416,7 @@ bool marking_invalid_interval_splits_polyline_runs(std::string& failure) {
     boundary.role = BoundaryRole::kLaneDivider;
     boundary.marking = AutoMarkingPolicy{
         true, MarkingRole::kCenterLine,
-        builtin_marking_styles::kCenterLine, MarkingPlacement::kCenter};
+        builtin_marking_styles::kCenterLine, MarkingPlacement::kCenter, {0.20}};
     boundary.left_strip_id = 20;
     boundary.right_strip_id = 30;
     boundary.left_strip_width_m = distance == 20.0 ? 0.0 : 3.0;

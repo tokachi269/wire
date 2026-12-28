@@ -13,9 +13,11 @@ const savedText = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
   a.length === b.length && a.every((value, index) => value === b[index]);
 import { WireBridge, type SceneData } from "../src/bridge/wire";
-import type { RoadSectionInput } from "../src/road_templates";
+import type { RoadClass, RoadSectionInput } from "../src/road_templates";
 import {
   composeRoadSection,
+  LANE_LINE,
+  roadSectionLines,
   ROAD_SIDES,
   ROAD_TEMPLATE_PRESETS,
   roadSectionParts,
@@ -3169,6 +3171,42 @@ describe("road wasm smoke", () => {
     }
   });
 
+  it("paints each line for the lanes it lies between", () => {
+    const kinds = (parts: Parameters<typeof composeRoadSection>[0]) =>
+      composeRoadSection(parts).boundaries
+        .filter((boundary) => boundary.role === "lane_divider")
+        .map(({ marking }) => {
+          if (marking === undefined) return "none";
+          const { dashM, pairGapM } = marking.paint;
+          return `${marking.role} ${dashM > 0 ? "dashed" : pairGapM > 0 ? "pair" : "solid"}`;
+        });
+    const walkways = { left: "sidewalk", right: "sidewalk" } as const;
+    expect(kinds({ carriageway: "local-street", left: "gutter", right: "gutter" })).toEqual(["none"]);
+    expect(kinds({ carriageway: "two-lane", ...walkways })).toEqual(["center_line dashed"]);
+    expect(kinds({ carriageway: "three-lane", ...walkways }))
+      .toEqual(["center_line solid", "lane_separator dashed"]);
+    expect(kinds({ carriageway: "four-lane", ...walkways }))
+      .toEqual(["lane_separator dashed", "center_line pair", "lane_separator dashed"]);
+
+    const section = composeRoadSection({ carriageway: "four-lane", ...walkways });
+    const mirrored = section.laneBands.map((lane) =>
+      ({ ...lane, direction: lane.direction === 0 ? 1 as const : 0 as const }));
+    const wanted = { between: true, outer: true };
+    expect(roadSectionLines({ ...section, lanes: mirrored }, wanted))
+      .toEqual(roadSectionLines({ ...section, lanes: section.laneBands }, wanted));
+  });
+
+  it("raises a walkway kerb 15 cm and leaves a street gutter at 10 cm", () => {
+    const faceOf = (left: "sidewalk" | "gutter") => {
+      const profile = composeRoadSection({ carriageway: "two-lane", left, right: "none" })
+        .boundaries.find((boundary) => boundary.role === "curb")!.profile;
+      const heights = profile.map((point) => point.heightM);
+      return Math.max(...heights) - Math.min(...heights);
+    };
+    expect(faceOf("sidewalk")).toBeCloseTo(0.15, 9);
+    expect(faceOf("gutter")).toBeCloseTo(0.1, 9);
+  });
+
   it("repaints edge lines only when the switch changes", () => {
     const road = createEmptyRoadState();
     try {
@@ -3184,14 +3222,19 @@ describe("road wasm smoke", () => {
         startNodeId: 0, startSegmentId: 0, startSegmentDistanceM: 0,
         extensionCorridorId: 0, connectToFirstNode: false
       }).ok).toBe(true);
-      const lines = () => road.scene().markingMeshes.length;
-      const edit = (roadClass: string, laneWidthM: number, hasOuterLines: boolean) =>
+      // The road runs along x, so each edge line keeps to its own side of y = 0.
+      const lines = () => new Set(road.scene().markingMeshes.flatMap((mesh) =>
+        Array.from(mesh.vertices).filter((_, index) => index % 3 === 1).map(Math.sign))).size;
+      const edit = (roadClass: string, laneWidthM: number, outer?: boolean) =>
         road.updateRoadLayoutTemplate({
-          id, roadClass, laneWidthM, sidewalkWidthM: 0, medianWidthM: 0,
-          alignmentOffsetFromLeftM: laneWidthM, hasCenterLine: false, hasOuterLines
+          id, roadClass: roadClass as RoadClass, laneWidthM, sidewalkWidthM: 0, medianWidthM: 0,
+          alignmentOffsetFromLeftM: laneWidthM,
+          lines: outer === undefined ? undefined : [
+            ...roadSectionLines(road.scene().roadLayoutTemplates[0], { between: false, outer: true })
+          ].map(([boundaryId, marking]) => ({ boundaryId, marking: outer ? marking : null }))
         });
       expect(lines()).toBe(1);
-      expect(edit("collector", 2.5, true).ok).toBe(true);
+      expect(edit("collector", 2.5).ok).toBe(true);
       expect(lines()).toBe(1);
       expect(road.scene().roadLayoutTemplates[0].roadClass).toBe("collector");
       expect(edit("collector", 2.5, false).ok).toBe(true);
@@ -3355,9 +3398,7 @@ describe("road wasm smoke", () => {
         sidewalkWidthM: 2.5,
         laneWidthM: 3.5,
         medianWidthM: 2,
-        alignmentOffsetFromLeftM: 6.0,
-        hasCenterLine: true,
-        hasOuterLines: true
+        alignmentOffsetFromLeftM: 6.0
       });
       expect(edited.ok, edited.error).toBe(true);
       expect(widthOf(sectionId)).toBeCloseTo(3.5, 9);
@@ -3472,7 +3513,8 @@ describe("road wasm smoke", () => {
       startT: 0.25,
       completeSegmentId: added.segmentId!,
       completeT: 1,
-      laneWidthM: 3
+      laneWidthM: 3,
+      divider: LANE_LINE
     };
     expect(state.scene().transitionCount).toBe(0);
 
@@ -3534,7 +3576,8 @@ describe("road wasm smoke", () => {
       startT: 0.5,
       completeSegmentId: second.segmentId!,
       completeT: 0.5,
-      laneWidthM: 3
+      laneWidthM: 3,
+      divider: LANE_LINE
     });
     expect(committed.ok).toBe(false);
     expect(committed.failureCategory).toBe(3);

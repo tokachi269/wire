@@ -52,11 +52,7 @@ struct RenderStyleRef {
 }
 enum class MeshUvMapping {
   kWorld,
-  kPatchQuantized,
-};
-struct PatchUvSettings {
-  double reference_length_m = 64.0;
-  int seam_divisions = 4;
+  kAlongProfile,
 };
 struct MeshMaterialGroup {
   RenderStyleRef style{};
@@ -291,6 +287,7 @@ struct ResolvedApproach {
   // Along the segment, at the centre of the paint.
   std::optional<double> stop_line_distance_m{};
   std::optional<double> crosswalk_distance_m{};
+  double crosswalk_half_length_m = 0.0;
   ConnectionGate gate{};
 
   bool operator==(const ResolvedApproach&) const = default;
@@ -377,7 +374,7 @@ struct DerivedMarking {
   std::uint64_t boundary_id = 0;
   MarkingRole role = MarkingRole::kLaneSeparator;
   MarkingStyleId style_id{};
-  double width_m = 0.05;
+  LinePaint paint{};
   std::vector<Vec3d> points{};
   std::vector<Vec3d> polygon{};
 

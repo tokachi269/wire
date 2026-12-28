@@ -105,8 +105,7 @@ Coreの公開APIから玉碍子の着脱、ジャンパーの曲げ設定、光�
 
 | 箇所 | 今の状態 | 直し方 |
 |---|---|---|
-| 道路の材質 | 路面4種、区画線5種を`common_types.hpp`の`IsKnownSurfaceStyle`と`IsKnownMarkingStyle`が固定する。`emit.cpp`は番号から平らな面かを読む | 種類を登録データにし、性質はstripと境界の役割から決める |
-| 区画線の寸法 | 幅を`section.cpp`の`marking_width_m`、横断歩道と停止線を`markings.cpp`が定数で持つ | 線の種類と一緒に登録データで渡す |
+| 道路の材質 | 路面4種を`common_types.hpp`の`IsKnownSurfaceStyle`が固定する。`emit.cpp`は番号から平らな面かを読む | 種類を登録データにし、性質はstripと境界の役割から決める |
 | 切土、盛土、擁壁、塀の寸法 | terrainとroadsideの定数 | 街の型を作る段階で登録データへ移す |
 | 線の種類ごとの分岐 | wireの`support_policy.hpp`、`ports.cpp`、`registry.cpp`、`curve_parts.cpp`にある | 種類の定義に値を持たせる。電柱の作業で触る単位ごとに移す |
 | 質感 | 路面だけが画像。コンクリート、草、区画線の汚れ、空は`web/src/render`のshaderの式 | 画像に置き換える。空と霧は描画先ごとに作る |

@@ -258,9 +258,9 @@ derive_segment_sections(const SavedRoadGraph &graph,
       mark_distances.push_back(*approach.stop_line_distance_m);
     if (approach.crosswalk_distance_m.has_value()) {
       mark_distances.push_back(*approach.crosswalk_distance_m -
-                               crosswalk_half_length_m);
+                               approach.crosswalk_half_length_m);
       mark_distances.push_back(*approach.crosswalk_distance_m +
-                               crosswalk_half_length_m);
+                               approach.crosswalk_half_length_m);
     }
   }
   if (surface_end < surface_start - distance_epsilon) {

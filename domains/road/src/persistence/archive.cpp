@@ -7,6 +7,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <initializer_list>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -143,6 +144,8 @@ public:
     consumed_.insert(key);
     return Result<std::string>::Ok(found->second);
   }
+
+  bool Has(const std::string& key) const { return fields_.contains(key); }
 
   Result<std::uint64_t> RequireU64(const std::string& key) {
     Result<std::string> text = RequireString(key);
@@ -303,6 +306,96 @@ Result<BoundaryEndpointKey> read_boundary_endpoint_key(
       BoundaryEndpointKey{segment_id.value, boundary_id.value, endpoint_role.value});
 }
 
+void write_line_paint(ArchiveWriter& writer, const std::string& prefix,
+                      const LinePaint& paint) {
+  writer.Double(prefix + ".width_m", paint.width_m);
+  writer.Double(prefix + ".dash_m", paint.dash_m);
+  writer.Double(prefix + ".gap_m", paint.gap_m);
+  writer.Double(prefix + ".pair_gap_m", paint.pair_gap_m);
+}
+
+// Lines were once saved without their size. Such an archive opens with the
+// sizes it was drawn with.
+LinePaint paint_before_sizes(MarkingStyleId style) {
+  if (style == builtin_marking_styles::kCenterLine) return {0.20};
+  if (style == builtin_marking_styles::kStopLine) return {0.16};
+  if (style == builtin_marking_styles::kCrosswalk) return {0.35};
+  return {0.15};
+}
+
+JunctionPaint junction_paint_before_sizes() {
+  return {builtin_marking_styles::kStopLine, builtin_marking_styles::kCrosswalk,
+          0.16, 0.27, 2.0, 0.6, 2.8, 0.35, 0.35};
+}
+
+Result<bool> read_doubles(
+    ArchiveReader& reader, const std::string& prefix,
+    std::initializer_list<std::pair<const char*, double*>> fields) {
+  for (const auto& [key, target] : fields) {
+    const Result<double> value = reader.RequireDouble(prefix + key);
+    if (!value.ok)
+      return Result<bool>::Fail(value.failure_category, value.error);
+    *target = value.value;
+  }
+  return Result<bool>::Ok(true);
+}
+
+Result<LinePaint> read_line_paint(ArchiveReader& reader,
+                                  const std::string& prefix, bool drawn,
+                                  MarkingStyleId style) {
+  if (!reader.Has(prefix + ".width_m"))
+    return Result<LinePaint>::Ok(drawn ? paint_before_sizes(style) : LinePaint{});
+  LinePaint paint{};
+  const Result<bool> read =
+      read_doubles(reader, prefix,
+                   {{".width_m", &paint.width_m},
+                    {".dash_m", &paint.dash_m},
+                    {".gap_m", &paint.gap_m},
+                    {".pair_gap_m", &paint.pair_gap_m}});
+  if (!read.ok) return Result<LinePaint>::Fail(read.failure_category, read.error);
+  return Result<LinePaint>::Ok(paint);
+}
+
+void write_junction_paint(ArchiveWriter& writer, const std::string& prefix,
+                          const JunctionPaint& paint) {
+  writer.UInt(prefix + ".stop_line_style_id", paint.stop_line_style.value);
+  writer.UInt(prefix + ".crosswalk_style_id", paint.crosswalk_style.value);
+  writer.Double(prefix + ".stop_line_width_m", paint.stop_line_width_m);
+  writer.Double(prefix + ".stop_line_from_mouth_m", paint.stop_line_from_mouth_m);
+  writer.Double(prefix + ".stop_line_before_crosswalk_m",
+                paint.stop_line_before_crosswalk_m);
+  writer.Double(prefix + ".crosswalk_from_mouth_m", paint.crosswalk_from_mouth_m);
+  writer.Double(prefix + ".crosswalk_depth_m", paint.crosswalk_depth_m);
+  writer.Double(prefix + ".stripe_width_m", paint.stripe_width_m);
+  writer.Double(prefix + ".stripe_gap_m", paint.stripe_gap_m);
+}
+
+Result<JunctionPaint> read_junction_paint(ArchiveReader& reader,
+                                          const std::string& prefix) {
+  using Out = Result<JunctionPaint>;
+  if (!reader.Has(prefix + ".stop_line_style_id"))
+    return Out::Ok(junction_paint_before_sizes());
+  JunctionPaint paint{};
+  for (const auto& [key, style] :
+       {std::pair{".stop_line_style_id", &paint.stop_line_style},
+        std::pair{".crosswalk_style_id", &paint.crosswalk_style}}) {
+    const Result<std::uint64_t> value = reader.RequireU64(prefix + key);
+    if (!value.ok) return Out::Fail(value.failure_category, value.error);
+    style->value = value.value;
+  }
+  const Result<bool> read = read_doubles(
+      reader, prefix,
+      {{".stop_line_width_m", &paint.stop_line_width_m},
+       {".stop_line_from_mouth_m", &paint.stop_line_from_mouth_m},
+       {".stop_line_before_crosswalk_m", &paint.stop_line_before_crosswalk_m},
+       {".crosswalk_from_mouth_m", &paint.crosswalk_from_mouth_m},
+       {".crosswalk_depth_m", &paint.crosswalk_depth_m},
+       {".stripe_width_m", &paint.stripe_width_m},
+       {".stripe_gap_m", &paint.stripe_gap_m}});
+  if (!read.ok) return Out::Fail(read.failure_category, read.error);
+  return Out::Ok(paint);
+}
+
 void write_marking_owner(ArchiveWriter& writer, const std::string& prefix,
                          MarkingOwner owner) {
   writer.Int(prefix + ".kind", static_cast<int>(owner.kind));
@@ -429,7 +522,8 @@ Result<bool> ValidateAuthoritativeGraph(const SavedRoadGraph& graph,
       for (const AutoMarkingPolicy& side :
            {strip.side_marking.left, strip.side_marking.right}) {
         if (static_cast<int>(side.role) < 0 || static_cast<int>(side.role) > 5 ||
-            (side.enabled && !IsKnownMarkingStyle(side.style_id))) {
+            (side.enabled && (!IsMarkingStyle(side.style_id) ||
+                              !IsLinePaint(side.paint)))) {
           return Result<bool>::Fail(
               CommitFailureCategory::kInvalidInput,
               "section template lane side marking is invalid");
@@ -470,6 +564,10 @@ Result<bool> ValidateAuthoritativeGraph(const SavedRoadGraph& graph,
         }
       }
     }
+    if (!IsJunctionPaint(section.junction_paint)) {
+      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                                "section template junction paint is incomplete");
+    }
     std::set<std::uint64_t> boundaries{};
     for (const BoundaryProfile& boundary : section.boundaries) {
       if (boundary.boundary_id == 0 ||
@@ -481,7 +579,8 @@ Result<bool> ValidateAuthoritativeGraph(const SavedRoadGraph& graph,
           static_cast<int>(boundary.marking.role) < 0 ||
           static_cast<int>(boundary.marking.role) > 5 ||
           (boundary.marking.enabled &&
-           !IsKnownMarkingStyle(boundary.marking.style_id))) {
+           (!IsMarkingStyle(boundary.marking.style_id) ||
+            !IsLinePaint(boundary.marking.paint)))) {
         return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
                                   "section template boundary is invalid");
       }
@@ -850,7 +949,8 @@ Result<bool> ValidateAuthoritativeGraph(const SavedRoadGraph& graph,
     Result<bool> id = add_id(marking.id, &marking_ids, "manual_line");
     if (!id.ok) return id;
     if (!contains_id(segment_ids, marking.owner_segment_id) ||
-        !IsKnownMarkingStyle(marking.style_id) || marking.path.spans.empty() ||
+        !IsMarkingStyle(marking.style_id) || !IsLinePaint(marking.paint) ||
+        marking.path.spans.empty() ||
         !std::all_of(marking.path.spans.begin(), marking.path.spans.end(),
                      [](const BezierSpan& span) { return finite(span); })) {
       return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
@@ -861,7 +961,7 @@ Result<bool> ValidateAuthoritativeGraph(const SavedRoadGraph& graph,
     Result<bool> id = add_id(marking.id, &marking_ids, "manual_area");
     if (!id.ok) return id;
     if (!contains_id(segment_ids, marking.owner_segment_id) ||
-        !IsKnownMarkingStyle(marking.style_id) ||
+        !IsMarkingStyle(marking.style_id) ||
         !finite(marking.frame_origin) || !finite(marking.rotation_rad) ||
         !finite(marking.width_m) ||
         !finite(marking.length_m) || marking.width_m <= 0.0 ||
@@ -893,6 +993,8 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     writer.Int(prefix + ".road_class", static_cast<int>(section.road_class));
     writer.Double(prefix + ".alignment_offset_from_left_m",
                   section.alignment_offset_from_left_m);
+    write_junction_paint(writer, prefix + ".junction_paint",
+                         section.junction_paint);
     writer.UInt(prefix + ".strip.count", section.strips.size());
     for (std::size_t j = 0; j < section.strips.size(); ++j) {
       const RoadLayoutStrip& strip = section.strips[j];
@@ -913,6 +1015,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
         writer.Int(side_prefix + ".role", static_cast<int>(side.role));
         writer.UInt(side_prefix + ".style_id", side.style_id.value);
         writer.Int(side_prefix + ".placement", static_cast<int>(side.placement));
+        write_line_paint(writer, side_prefix, side.paint);
       }
     }
     writer.UInt(prefix + ".lane_band.count", section.lane_bands.size());
@@ -954,6 +1057,8 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
                   boundary.marking.style_id.value);
       writer.Int(boundary_prefix + ".marking.placement",
                  static_cast<int>(boundary.marking.placement));
+      write_line_paint(writer, boundary_prefix + ".marking",
+                       boundary.marking.paint);
     }
   }
 
@@ -1149,6 +1254,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     writer.UInt(prefix + ".id", marking.id);
     writer.UInt(prefix + ".owner_segment_id", marking.owner_segment_id);
     writer.UInt(prefix + ".style_id", marking.style_id.value);
+    write_line_paint(writer, prefix, marking.paint);
     writer.UInt(prefix + ".path.span.count", marking.path.spans.size());
     for (std::size_t j = 0; j < marking.path.spans.size(); ++j) {
       write_span(writer, prefix + ".path.span." + std::to_string(j),
@@ -1231,10 +1337,15 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
           return Result<LoadedRoad>::Fail(CommitFailureCategory::kInvalidInput,
                                           "lane side marking enabled flag is invalid");
         }
+        const Result<LinePaint> side_paint =
+            read_line_paint(reader, side_prefix, enabled.value == 1,
+                            MarkingStyleId{side_style.value});
+        if (!side_paint.ok)
+          return Result<LoadedRoad>::Fail(side_paint.failure_category, side_paint.error);
         AutoMarkingPolicy policy{enabled.value == 1, side_role.value,
                                  MarkingStyleId{side_style.value},
-                                 side_placement.value};
-        if (policy.enabled && !IsKnownMarkingStyle(policy.style_id)) {
+                                 side_placement.value, side_paint.value};
+        if (policy.enabled && !IsMarkingStyle(policy.style_id)) {
           return Result<LoadedRoad>::Fail(CommitFailureCategory::kInvalidInput,
                                           "lane side marking style is unknown");
         }
@@ -1301,9 +1412,16 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
       BoundaryProfile boundary{};
       boundary.boundary_id = boundary_id.value;
       boundary.role = role.value;
+      const Result<LinePaint> marking_paint =
+          read_line_paint(reader, boundary_prefix + ".marking",
+                          marking_enabled.value == 1,
+                          MarkingStyleId{marking_style.value});
+      if (!marking_paint.ok)
+        return Result<LoadedRoad>::Fail(marking_paint.failure_category, marking_paint.error);
       boundary.marking = AutoMarkingPolicy{marking_enabled.value == 1, marking_role.value,
                                            MarkingStyleId{marking_style.value},
-                                           marking_placement.value};
+                                           marking_placement.value,
+                                           marking_paint.value};
       Result<std::size_t> point_count = require_count(boundary_prefix + ".point.count");
       if (!point_count.ok) return Result<LoadedRoad>::Fail(point_count.failure_category, point_count.error);
       for (std::size_t k = 0; k < point_count.value; ++k) {
@@ -1337,6 +1455,11 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
         reader.RequireDouble(prefix + ".alignment_offset_from_left_m");
     if (!offset.ok) return Result<LoadedRoad>::Fail(offset.failure_category, offset.error);
     section.alignment_offset_from_left_m = offset.value;
+    const Result<JunctionPaint> junction_paint =
+        read_junction_paint(reader, prefix + ".junction_paint");
+    if (!junction_paint.ok)
+      return Result<LoadedRoad>::Fail(junction_paint.failure_category, junction_paint.error);
+    section.junction_paint = junction_paint.value;
     loaded.graph.layout_templates.push_back(std::move(section));
   }
 
@@ -1691,7 +1814,11 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
     if (!id.ok) return Result<LoadedRoad>::Fail(id.failure_category, id.error);
     if (!owner.ok) return Result<LoadedRoad>::Fail(owner.failure_category, owner.error);
     if (!style.ok) return Result<LoadedRoad>::Fail(style.failure_category, style.error);
-    ManualLineMarking marking{id.value, owner.value, {}, MarkingStyleId{style.value}};
+    const Result<LinePaint> paint =
+        read_line_paint(reader, prefix, true, MarkingStyleId{style.value});
+    if (!paint.ok) return Result<LoadedRoad>::Fail(paint.failure_category, paint.error);
+    ManualLineMarking marking{id.value, owner.value, {}, MarkingStyleId{style.value},
+                              paint.value};
     Result<std::size_t> span_count = require_count(prefix + ".path.span.count");
     if (!span_count.ok) return Result<LoadedRoad>::Fail(span_count.failure_category, span_count.error);
     for (std::size_t j = 0; j < span_count.value; ++j) {

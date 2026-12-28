@@ -14,6 +14,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -108,6 +109,9 @@ void attach_transition(SavedRoadGraph& graph, RoadSegmentId segment_id,
 
 bool SetAddLaneRange(RoadState& state, city::road::AddLaneRequest& request,
                      double start_distance_m, double complete_distance_m) {
+  request.divider = {true, MarkingRole::kLaneSeparator,
+                     builtin_marking_styles::kWhiteDashed,
+                     MarkingPlacement::kCenter, {0.15, 6.0, 9.0}};
   const auto start = city::road::ResolveCorridorDistance(
       state.graph(), state.derived(),
       city::road::CorridorDistanceRef{request.corridor_id, start_distance_m});
@@ -400,11 +404,12 @@ city::road::RoadLayoutTemplate OneWayLaneTemplate(
         city::road::LaneTravelDirection::kAlongSegment) {
   const AutoMarkingPolicy edge{
       true, MarkingRole::kCarriagewayEdge,
-      builtin_marking_styles::kWhiteSolid, MarkingPlacement::kInside};
+      builtin_marking_styles::kWhiteSolid, MarkingPlacement::kInside, {0.15}};
   const AutoMarkingPolicy divider{
       true, MarkingRole::kLaneSeparator,
-      builtin_marking_styles::kWhiteDashed, MarkingPlacement::kCenter};
+      builtin_marking_styles::kWhiteDashed, MarkingPlacement::kCenter, {0.15, 6.0, 9.0}};
   city::road::RoadLayoutTemplate section{};
+  section.junction_paint = road_fixture::PaintAtJunctions();
   section.id = id;
   section.road_class = city::road::RoadClass::kCollector;
   section.strips.push_back({10, StripFunction::kShoulder, 0.75, 0.0,
@@ -438,6 +443,7 @@ city::road::RoadLayoutTemplate OneWayLaneTemplate(
 city::road::RoadLayoutTemplate SharedCarriagewayLaneTemplate(
     city::road::RoadLayoutTemplateId id) {
   city::road::RoadLayoutTemplate section{};
+  section.junction_paint = road_fixture::PaintAtJunctions();
   section.id = id;
   section.road_class = city::road::RoadClass::kCollector;
   section.strips = {
@@ -467,11 +473,12 @@ city::road::RoadLayoutTemplate OpposingFourLaneTemplate(
     city::road::RoadLayoutTemplateId id) {
   const AutoMarkingPolicy edge{
       true, MarkingRole::kCarriagewayEdge,
-      builtin_marking_styles::kWhiteSolid, MarkingPlacement::kInside};
+      builtin_marking_styles::kWhiteSolid, MarkingPlacement::kInside, {0.15}};
   const AutoMarkingPolicy divider{
       true, MarkingRole::kLaneSeparator,
-      builtin_marking_styles::kWhiteDashed, MarkingPlacement::kCenter};
+      builtin_marking_styles::kWhiteDashed, MarkingPlacement::kCenter, {0.15, 6.0, 9.0}};
   city::road::RoadLayoutTemplate section{};
+  section.junction_paint = road_fixture::PaintAtJunctions();
   section.id = id;
   section.road_class = city::road::RoadClass::kCollector;
   section.strips = {
@@ -868,7 +875,65 @@ bool junction_fan_uv_covers_basic_and_asymmetric_cases(
   return true;
 }
 
-bool gutter_profile_uv_uses_contour_v_and_patch_u(std::string& failure) {
+// How much picture one square metre of face carries, least and most.
+std::pair<double, double> picture_scale(const Mesh& mesh) {
+  std::pair<double, double> scale{std::numeric_limits<double>::max(), 0.0};
+  for (std::size_t index = 0; index + 2 < mesh.indices.size(); index += 3) {
+    const auto a = mesh.indices[index];
+    const auto b = mesh.indices[index + 1];
+    const auto c = mesh.indices[index + 2];
+    const Vec3d& p = mesh.vertices[a];
+    const Vec3d ab{mesh.vertices[b].x - p.x, mesh.vertices[b].y - p.y, mesh.vertices[b].z - p.z};
+    const Vec3d ac{mesh.vertices[c].x - p.x, mesh.vertices[c].y - p.y, mesh.vertices[c].z - p.z};
+    const double area = std::hypot(ab.y * ac.z - ab.z * ac.y, ab.z * ac.x - ab.x * ac.z,
+                                   ab.x * ac.y - ab.y * ac.x);
+    if (area < 1e-6) continue;
+    const Vec2d ub{mesh.uv0[b].x - mesh.uv0[a].x, mesh.uv0[b].y - mesh.uv0[a].y};
+    const Vec2d uc{mesh.uv0[c].x - mesh.uv0[a].x, mesh.uv0[c].y - mesh.uv0[a].y};
+    const double ratio = std::abs(ub.x * uc.y - ub.y * uc.x) / area;
+    scale.first = std::min(scale.first, ratio);
+    scale.second = std::max(scale.second, ratio);
+  }
+  return scale;
+}
+
+bool a_kerb_of_any_height_carries_its_picture_unstretched(std::string& failure) {
+  for (const double height_m : {0.02, 0.05, 0.15, 0.25}) {
+    RoadState state{};
+    auto section = road_fixture::BidirectionalLayout(0);
+    for (auto& boundary : section.boundaries) {
+      if (boundary.role != BoundaryRole::kCurb) continue;
+      for (auto& point : boundary.contour) {
+        if (point.height_m > 0.0) point.height_m = height_m;
+      }
+    }
+    const auto layout = road_fixture::AddLayout(state, section);
+    const auto base = state.AddSegment(city::road::AddSegmentRequest{
+        MakePath({MakeLine({-40.0, 0.0}, {40.0, 0.0})}), layout});
+    ROAD_TEST_EXPECT(base.ok, base.error);
+    const auto branch = state.AddSegmentConnectedToSegment(
+        city::road::AddSegmentConnectedToSegmentRequest{
+            MakePath({MakeLine({0.0, 0.0}, {0.0, 40.0})}), layout, base.value, 40.0});
+    ROAD_TEST_EXPECT(branch.ok, branch.error);
+    std::size_t kerbs = 0;
+    for (const auto* meshes : {&state.derived().segment_meshes, &state.derived().junction_meshes}) {
+      // Round a corner the outside is longer than the middle the joints follow.
+      const double slack = meshes == &state.derived().segment_meshes ? 1e-6 : 0.15;
+      for (const Mesh& mesh : *meshes) {
+        if (mesh.uv_mapping != MeshUvMapping::kAlongProfile) continue;
+        ++kerbs;
+        const auto [least, most] = picture_scale(mesh);
+        ROAD_TEST_EXPECT(least > 1.0 - slack && most < 1.0 + slack,
+                         "a kerb " + std::to_string(height_m) + " m high stretches its picture " +
+                             std::to_string(least) + " to " + std::to_string(most));
+      }
+    }
+    ROAD_TEST_EXPECT(kerbs >= 4, "the kerbs of the segments and the junction were not checked");
+  }
+  return true;
+}
+
+bool gutter_uv_runs_along_the_road_and_the_contour(std::string& failure) {
   RoadState state{};
   const auto layout = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
   const auto segment = state.AddSegment(city::road::AddSegmentRequest{
@@ -889,10 +954,10 @@ bool gutter_profile_uv_uses_contour_v_and_patch_u(std::string& failure) {
       });
   ROAD_TEST_EXPECT(curb_mesh != state.derived().segment_meshes.end(),
                    "gutter UV fixture has no curb mesh");
-  ROAD_TEST_EXPECT(curb_mesh->uv_mapping == MeshUvMapping::kPatchQuantized,
-                   "gutter sweep does not use patch-quantized UV");
-  ROAD_TEST_EXPECT(std::abs(max_u(*curb_mesh) - 1.25) < 1e-9,
-                   "long gutter sweep did not quantize past U=1 for repeating texture");
+  ROAD_TEST_EXPECT(curb_mesh->uv_mapping == MeshUvMapping::kAlongProfile,
+                   "gutter sweep is not measured along its profile");
+  ROAD_TEST_EXPECT(std::abs(max_u(*curb_mesh) - 80.0) < 1e-9,
+                   "gutter U is not the length of the road in metres");
   const std::vector<Vec2d> top =
       uvs_at_yz(*curb_mesh, boundaries[2].lateral_m, boundaries[2].height_m);
   const std::vector<Vec2d> bottom =
@@ -927,11 +992,11 @@ bool gutter_profile_uv_uses_contour_v_and_patch_u(std::string& failure) {
   ROAD_TEST_EXPECT(asphalt->uv_mapping == MeshUvMapping::kWorld,
                    "transition asphalt did not keep metric planar UV");
   ROAD_TEST_EXPECT(has_u_at_x(*asphalt, 20.0, 20.0) &&
-                       has_u_at_x(*asphalt, 20.0, 0.0),
-                   "transition start did not keep metric U while splitting the derived patch");
-  ROAD_TEST_EXPECT(has_u_at_x(*asphalt, 60.0, 40.0) &&
-                       has_u_at_x(*asphalt, 60.0, 0.0),
-                   "transition completion did not keep metric U while splitting the derived patch: " +
+                       !has_u_at_x(*asphalt, 20.0, 0.0),
+                   "U starts again where the transition starts");
+  ROAD_TEST_EXPECT(has_u_at_x(*asphalt, 60.0, 60.0) &&
+                       !has_u_at_x(*asphalt, 60.0, 0.0),
+                   "U starts again where the transition ends: " +
                        u_values_at_x(*asphalt, 60.0));
 
   RoadState short_state{};
@@ -957,8 +1022,7 @@ bool gutter_profile_uv_uses_contour_v_and_patch_u(std::string& failure) {
       first_asphalt_mesh_for_segment(short_state, short_segment.value);
   ROAD_TEST_EXPECT(short_asphalt != nullptr, "short transition UV fixture has no asphalt mesh");
   ROAD_TEST_EXPECT(has_u_at_x(*short_asphalt, 2.0, 2.0) &&
-                       has_u_at_x(*short_asphalt, 2.0, 0.0) &&
-                       has_u_at_x(*short_asphalt, 4.0, 2.0),
+                       has_u_at_x(*short_asphalt, 4.0, 4.0),
                    "short transition asphalt did not keep meter-scaled local U");
 
   RoadState curve_state{};
@@ -985,7 +1049,7 @@ bool gutter_profile_uv_uses_contour_v_and_patch_u(std::string& failure) {
       first_asphalt_mesh_for_segment(curve_state, curve_segment.value);
   ROAD_TEST_EXPECT(curve_asphalt != nullptr, "curve transition UV fixture has no asphalt mesh");
   ROAD_TEST_EXPECT(has_u_near_segment_distance(*curve_asphalt, curve_path, 20.0, 20.0) &&
-                       has_u_near_segment_distance(*curve_asphalt, curve_path, 40.0, 20.0),
+                       has_u_near_segment_distance(*curve_asphalt, curve_path, 40.0, 40.0),
                    "curve transition asphalt did not keep meter-scaled local U");
 
   const auto saved = short_state.Save();
@@ -1004,7 +1068,7 @@ bool gutter_profile_uv_uses_contour_v_and_patch_u(std::string& failure) {
   ROAD_TEST_EXPECT(reversed_asphalt != nullptr,
                    "reversed transition UV fixture has no asphalt mesh");
   ROAD_TEST_EXPECT(has_u_at_x(*reversed_asphalt, 2.0, 2.0) &&
-                       has_u_at_x(*reversed_asphalt, 4.0, 2.0),
+                       has_u_at_x(*reversed_asphalt, 4.0, 4.0),
                    "reversed corridor changed segment-local metric UV lengths");
   return true;
 }
@@ -2183,8 +2247,8 @@ bool P1_segment_snap_splits_straight_road_for_t_junction(std::string& failure) {
   ROAD_TEST_EXPECT(tangent_extent > lateral_extent, "T junction zebra stripes are rotated by 90 degrees");
   const auto [min_z, max_z] = std::minmax_element(
       zebra.begin(), zebra.end(), [](const auto& a, const auto& b) { return a.z < b.z; });
-  // 0.35 wide at the carriageway's 2%.
-  ROAD_TEST_EXPECT(std::abs((max_z->z - min_z->z) - 0.35 * 0.02) < 1e-6,
+  // 0.45 wide at the carriageway's 2%.
+  ROAD_TEST_EXPECT(std::abs((max_z->z - min_z->z) - 0.45 * 0.02) < 1e-6,
                    "T junction zebra does not follow the road cross slope");
   ROAD_TEST_EXPECT(ValidateGraphInvariants(state.graph(), state.derived()).ok, "T junction invariants failed");
   return true;
@@ -2869,6 +2933,7 @@ bool section_transition_widens_one_side_from_its_anchor(std::string& failure) {
 bool lane_allocation_transition_uses_lane_identity(std::string& failure) {
   RoadState state{};
   city::road::RoadLayoutTemplate from{};
+  from.junction_paint = road_fixture::PaintAtJunctions();
   from.road_class = city::road::RoadClass::kCollector;
   from.alignment_offset_from_left_m = 2.0;
   from.strips = {
@@ -2962,7 +3027,7 @@ bool lane_allocation_transition_uses_lane_identity(std::string& failure) {
   auto changed_marking = from;
   changed_marking.boundaries[1].marking = {
       true, MarkingRole::kCarriagewayEdge,
-      builtin_marking_styles::kCrosswalk, MarkingPlacement::kInside};
+      builtin_marking_styles::kCrosswalk, MarkingPlacement::kInside, {0.35}};
   const auto base_center = city::road::internal::lane_template_lateral(
       from, from.lane_bands.front());
   const auto marked_center = city::road::internal::lane_template_lateral(
@@ -2995,6 +3060,301 @@ bool lane_allocation_transition_uses_lane_identity(std::string& failure) {
   return true;
 }
 
+struct PaintedLine {
+  // Where paint lies along the line, joined where it touches.
+  std::vector<std::pair<double, double>> along{};
+  double area_m2 = 0.0;
+  double length_m = 0.0;
+};
+
+std::optional<PaintedLine> painted_line(const city::road::DerivedMarking& marking) {
+  const auto meshes = city::road::generation::emit_markings({marking});
+  if (!meshes.ok || meshes.value.size() != 1) return std::nullopt;
+  const Mesh& mesh = meshes.value.front();
+  PaintedLine line{};
+  for (std::size_t index = 1; index < marking.points.size(); ++index) {
+    const Vec3d& a = marking.points[index - 1];
+    const Vec3d& b = marking.points[index];
+    line.length_m += std::hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+  }
+  for (std::size_t index = 0; index + 2 < mesh.indices.size(); index += 3) {
+    const auto a = mesh.indices[index];
+    const auto b = mesh.indices[index + 1];
+    const auto c = mesh.indices[index + 2];
+    line.along.push_back(std::minmax({mesh.uv0[a].x, mesh.uv0[b].x, mesh.uv0[c].x}));
+    line.area_m2 += 0.5 * std::abs((mesh.vertices[b].x - mesh.vertices[a].x) *
+                                       (mesh.vertices[c].y - mesh.vertices[a].y) -
+                                   (mesh.vertices[b].y - mesh.vertices[a].y) *
+                                       (mesh.vertices[c].x - mesh.vertices[a].x));
+  }
+  std::sort(line.along.begin(), line.along.end());
+  std::vector<std::pair<double, double>> joined{};
+  for (const auto& stretch : line.along) {
+    if (joined.empty() || stretch.first > joined.back().second + 1e-6)
+      joined.push_back(stretch);
+    else
+      joined.back().second = std::max(joined.back().second, stretch.second);
+  }
+  line.along = std::move(joined);
+  return line;
+}
+
+bool every_line_state_is_painted(std::string& failure) {
+  using city::road::LinePaint;
+  const LinePaint solid{0.20};
+  const LinePaint pair{0.15, 0.0, 0.0, 0.15};
+  const LinePaint dashed{0.15, 5.0, 5.0};
+  const LinePaint paints[] = {{}, solid, pair, dashed};
+
+  const auto line = [](Vec2d from, Vec2d to) { return MakePath({MakeLine(from, to)}); };
+  using Build = std::function<bool(RoadState&, RoadLayoutTemplateId)>;
+  const auto drawn = [&line](double length_m) -> Build {
+    return [&line, length_m](RoadState& state, RoadLayoutTemplateId layout) {
+      return state.AddSegment(city::road::AddSegmentRequest{
+          line({0.0, 0.0}, {length_m, 0.0}), layout}).ok;
+    };
+  };
+  const auto then_saved = [&drawn](RoadState& state, RoadLayoutTemplateId layout) {
+    if (!drawn(34.0)(state, layout)) return false;
+    const auto text = state.Save();
+    auto loaded = text.ok ? RoadState::Load(text.value)
+                          : city::road::Result<RoadState>::Fail(text.failure_category, text.error);
+    if (!loaded.ok) return false;
+    state = std::move(loaded.value);
+    return true;
+  };
+  const std::pair<const char*, Build> roads[] = {
+      {"shorter than a dash and a gap", drawn(6.0)},
+      {"exactly a dash and a gap", drawn(10.0)},
+      {"just short of two", drawn(19.9)},
+      {"long", drawn(80.0)},
+      {"curved", [](RoadState& state, RoadLayoutTemplateId layout) {
+         return state.AddSegment(city::road::AddSegmentRequest{
+             MakePath({MakeBezier({0.0, 0.0}, {30.0, 0.0}, {30.0, 40.0}, {60.0, 40.0})}),
+             layout}).ok;
+       }},
+      {"bending into the next road", [&line](RoadState& state, RoadLayoutTemplateId layout) {
+         const auto first = state.AddSegment(city::road::AddSegmentRequest{
+             line({0.0, 0.0}, {40.0, 0.0}), layout});
+         return first.ok && state.AddSegmentConnectedTo(city::road::AddSegmentConnectedToRequest{
+             line({40.0, 0.0}, {70.0, 30.0}), layout,
+             state.graph().segments.front().node_b}).ok;
+       }},
+      {"split by a junction", [&line](RoadState& state, RoadLayoutTemplateId layout) {
+         const auto base = state.AddSegment(city::road::AddSegmentRequest{
+             line({0.0, 0.0}, {90.0, 0.0}), layout});
+         return base.ok && state.AddSegmentConnectedToSegment(
+             city::road::AddSegmentConnectedToSegmentRequest{
+                 line({45.0, 0.0}, {45.0, 40.0}), layout, base.value, 45.0}).ok;
+       }},
+      {"saved and opened", then_saved},
+  };
+
+  std::set<std::string> reached{};
+  for (std::size_t kind = 0; kind < std::size(paints); ++kind) {
+    const LinePaint& paint = paints[kind];
+    for (const auto& [name, build] : roads) {
+      const std::string where = "line kind " + std::to_string(kind) + ", " + name + ": ";
+      RoadState state{};
+      auto section = road_fixture::BidirectionalLayout(0);
+      for (auto& boundary : section.boundaries) {
+        if (boundary.role != BoundaryRole::kLaneDivider) continue;
+        boundary.marking = kind == 0
+            ? AutoMarkingPolicy{}
+            : AutoMarkingPolicy{true, MarkingRole::kCenterLine,
+                                builtin_marking_styles::kWhiteSolid,
+                                MarkingPlacement::kCenter, paint};
+      }
+      ROAD_TEST_EXPECT(build(state, road_fixture::AddLayout(state, section)),
+                       where + "the road was not built");
+      std::size_t lines = 0;
+      for (const auto& marking : state.derived().markings) {
+        if (marking.role != MarkingRole::kCenterLine) continue;
+        ++lines;
+        ROAD_TEST_EXPECT(marking.paint == paint, where + "the shape of the line changed");
+        const auto painted = painted_line(marking);
+        ROAD_TEST_EXPECT(painted.has_value() && !painted->along.empty(),
+                         where + "nothing was painted");
+        const double length_m = painted->length_m;
+        double painted_m = 0.0;
+        for (const auto& [from, to] : painted->along) painted_m += to - from;
+        const double across_m = paint.pair_gap_m > 0.0 ? 2.0 * paint.width_m : paint.width_m;
+        ROAD_TEST_EXPECT(std::abs(painted->area_m2 - painted_m * across_m) <
+                             0.01 * painted_m * across_m,
+                         where + "the painted width is wrong");
+        const double before_m = painted->along.front().first;
+        const double after_m = length_m - painted->along.back().second;
+        if (paint.dash_m == 0.0) {
+          ROAD_TEST_EXPECT(painted->along.size() == 1 && before_m < 1e-6 && after_m < 1e-6,
+                           where + "an unbroken line has a break");
+          reached.insert("L" + std::to_string(kind) + " " + name);
+          continue;
+        }
+        const double period_m = paint.dash_m + paint.gap_m;
+        const bool too_short = length_m < period_m - 1e-6;
+        const double step_m = length_m / static_cast<double>(painted->along.size());
+        ROAD_TEST_EXPECT(too_short ? painted->along.size() == 1
+                                   : step_m >= period_m - 1e-6 && step_m < 2.0 * period_m,
+                         where + "the dashes are not spaced as asked");
+        for (std::size_t index = 0; index < painted->along.size(); ++index) {
+          const auto [from, to] = painted->along[index];
+          ROAD_TEST_EXPECT(std::abs((from + to) * 0.5 - (index + 0.5) * step_m) < 1e-6,
+                           where + "a dash is off its place");
+          ROAD_TEST_EXPECT(std::abs(to - from - (too_short ? length_m * paint.dash_m / period_m
+                                                           : paint.dash_m)) < 1e-6,
+                           where + "a dash changed its length");
+        }
+        ROAD_TEST_EXPECT(std::abs(before_m - after_m) < 1e-6, where + "the ends are uneven");
+        reached.insert((too_short ? "L4 " : "L3 ") + std::string(name));
+      }
+      ROAD_TEST_EXPECT((lines == 0) == (kind == 0), where + "the wrong lines were painted");
+      if (kind == 0) reached.insert("L0 " + std::string(name));
+    }
+  }
+  for (const auto& [name, build] : roads) {
+    for (const char* state : {"L0 ", "L1 ", "L2 "}) {
+      ROAD_TEST_EXPECT(reached.contains(state + std::string(name)),
+                       std::string("not checked: ") + state + name);
+    }
+    ROAD_TEST_EXPECT(reached.contains("L3 " + std::string(name)) ||
+                         reached.contains("L4 " + std::string(name)),
+                     std::string("no broken line was checked: ") + name);
+  }
+  ROAD_TEST_EXPECT(reached.contains("L4 shorter than a dash and a gap") &&
+                       reached.contains("L3 exactly a dash and a gap"),
+                   "the change from one shortened dash to whole dashes was not checked");
+  return true;
+}
+
+bool traffic_on_either_side_stops_on_its_own_half(std::string& failure) {
+  using city::road::LaneTravelDirection;
+  const std::pair<const char*, city::road::RoadLayoutTemplate> sections[] = {
+      {"two lanes", road_fixture::BidirectionalLayout(0)},
+      {"two lanes one way and one the other", road_fixture::ExtraLaneLayout(0)},
+      {"shoulders", road_fixture::ShoulderedLayout(0)},
+      {"median", road_fixture::MedianLayout(0)}};
+  for (const auto& [name, keep_left] : sections) {
+    for (const bool left : {true, false}) {
+      const std::string where = std::string(name) + (left ? ", keep left: " : ", keep right: ");
+      auto section = keep_left;
+      if (!left) {
+        for (auto& lane : section.lane_bands) {
+          lane.direction = lane.direction == LaneTravelDirection::kAlongSegment
+                               ? LaneTravelDirection::kAgainstSegment
+                               : LaneTravelDirection::kAlongSegment;
+        }
+      }
+      // The line between the two directions, which the lanes keep to one side of.
+      double divide_m = 0.0;
+      double at_m = -section.alignment_offset_from_left_m;
+      double last_against_m = 0.0;
+      double first_along_m = 0.0;
+      bool along_seen = false;
+      for (const auto& strip : section.strips) {
+        for (const auto& lane : keep_left.lane_bands) {
+          if (lane.surface_strip_id != strip.id) continue;
+          if (lane.direction == LaneTravelDirection::kAgainstSegment) {
+            last_against_m = at_m + strip.width_m;
+          } else if (!along_seen) {
+            first_along_m = at_m;
+            along_seen = true;
+          }
+        }
+        at_m += strip.width_m;
+      }
+      divide_m = (last_against_m + first_along_m) * 0.5;
+
+      RoadState state{};
+      const auto layout = road_fixture::AddLayout(state, section);
+      const auto base = state.AddSegment(city::road::AddSegmentRequest{
+          MakePath({MakeLine({-60.0, 0.0}, {60.0, 0.0})}), layout});
+      ROAD_TEST_EXPECT(base.ok, where + base.error);
+      const auto branch = state.AddSegmentConnectedToSegment(
+          city::road::AddSegmentConnectedToSegmentRequest{
+              MakePath({MakeLine({0.0, 0.0}, {0.0, 60.0})}), layout, base.value, 60.0});
+      ROAD_TEST_EXPECT(branch.ok, where + branch.error);
+      std::size_t stops = 0;
+      for (const auto& marking : state.derived().markings) {
+        if (marking.role != MarkingRole::kStopLine) continue;
+        ++stops;
+        const Vec3d& from = marking.points.front();
+        const Vec3d& to = marking.points.back();
+        const Vec2d middle{(from.x + to.x) * 0.5, (from.y + to.y) * 0.5};
+        const bool on_base = std::abs(middle.x) > std::abs(middle.y);
+        const Vec2d drawn = on_base ? Vec2d{1.0, 0.0} : Vec2d{0.0, 1.0};
+        const double outwards = middle.x * drawn.x + middle.y * drawn.y > 0.0 ? -1.0 : 1.0;
+        for (const Vec3d& point : {from, to}) {
+          const double lateral = drawn.x * point.y - drawn.y * point.x - divide_m;
+          const double to_the_left = lateral * outwards;
+          ROAD_TEST_EXPECT(left ? to_the_left > -1e-6 : to_the_left < 1e-6,
+                           where + "a stop line crosses to the other direction");
+        }
+      }
+      ROAD_TEST_EXPECT(stops > 0, where + "no stop line was painted");
+      const auto centres = std::count_if(
+          state.derived().markings.begin(), state.derived().markings.end(),
+          [](const auto& marking) { return marking.role == MarkingRole::kCenterLine; });
+      ROAD_TEST_EXPECT((centres > 0) == (std::string(name) != "median"),
+                       where + "the centre line depends on the side of traffic");
+    }
+  }
+  return true;
+}
+
+bool lines_saved_without_sizes_open_as_drawn(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  const auto added = state.AddSegment(city::road::AddSegmentRequest{
+      MakePath({MakeLine({0.0, 0.0}, {60.0, 0.0})}), layout});
+  ROAD_TEST_EXPECT(added.ok, added.error);
+  SavedRoadGraph graph = state.graph();
+  graph.manual_lines.push_back(city::road::ManualLineMarking{
+      9001, added.value, MakePath({MakeLine({5.0, 0.5}, {20.0, 0.5})}),
+      builtin_marking_styles::kWhiteSolid, {0.45}});
+  const auto text = city::road::persistence::SaveRoad(graph, kFixtureNextId);
+  ROAD_TEST_EXPECT(text.ok, text.error);
+
+  const auto key_of = [](const std::string& row) { return row.substr(0, row.find('=')); };
+  const auto without = [&](const std::function<bool(const std::string&)>& dropped) {
+    std::istringstream rows(text.value);
+    std::string kept{};
+    for (std::string row; std::getline(rows, row);) {
+      if (!dropped(key_of(row))) kept += row + "\n";
+    }
+    return kept;
+  };
+  const auto sizes = [&](const std::string& key) {
+    const auto dot = key.rfind('.');
+    return key.find(".junction_paint.") != std::string::npos ||
+           (dot != std::string::npos &&
+            (text.value.find("\n" + key.substr(0, dot) + ".dash_m=") != std::string::npos) &&
+            (key.ends_with(".width_m") || key.ends_with(".dash_m") ||
+             key.ends_with(".gap_m") || key.ends_with(".pair_gap_m")));
+  };
+  const auto opened = RoadState::Load(without(sizes));
+  ROAD_TEST_EXPECT(opened.ok, "a road saved before line sizes does not open: " + opened.error);
+  const auto& section = opened.value.graph().layout_templates.front();
+  for (const auto& boundary : section.boundaries) {
+    if (!boundary.marking.enabled) continue;
+    const double drawn_m = boundary.marking.role == MarkingRole::kCenterLine ? 0.20 : 0.15;
+    ROAD_TEST_EXPECT(boundary.marking.paint == city::road::LinePaint{drawn_m},
+                     "an old line opened with another size");
+  }
+  ROAD_TEST_EXPECT(section.junction_paint.stop_line_width_m == 0.16 &&
+                       section.junction_paint.stripe_width_m == 0.35,
+                   "old junction paint opened with another size");
+  ROAD_TEST_EXPECT(opened.value.graph().manual_lines.front().paint ==
+                       city::road::LinePaint{0.15},
+                   "an old line drawn by hand opened with another size");
+
+  for (const char* part : {".marking.dash_m", ".junction_paint.stripe_gap_m"}) {
+    const auto damaged = RoadState::Load(
+        without([part](const std::string& key) { return key.ends_with(part); }));
+    ROAD_TEST_EXPECT(!damaged.ok, std::string("a size missing on its own was guessed: ") + part);
+  }
+  return true;
+}
+
 bool saved_manual_markings_load_and_draw(std::string& failure) {
   RoadState state{};
   const auto section = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
@@ -3004,7 +3364,7 @@ bool saved_manual_markings_load_and_draw(std::string& failure) {
   SavedRoadGraph graph = state.graph();
   graph.manual_lines.push_back(city::road::ManualLineMarking{
       9001, added.value, MakePath({MakeLine({5.0, 0.5}, {20.0, 0.5})}),
-      builtin_marking_styles::kWhiteSolid});
+      builtin_marking_styles::kWhiteSolid, {0.15}});
   graph.manual_areas.push_back(city::road::ManualAreaMarking{
       9002, added.value, {30.0, 0.0}, rotation, 4.0, 8.0,
       builtin_marking_styles::kCrosswalk});
@@ -3060,11 +3420,15 @@ bool saved_manual_markings_load_and_draw(std::string& failure) {
   ROAD_TEST_EXPECT((*manual_line_it)->style_id != builtin_marking_styles::kCrosswalk,
                    "distinct manual marking styles collapsed to one mesh style");
 
-  SavedRoadGraph unknown_style = graph;
-  unknown_style.manual_lines.front().style_id = city::road::MarkingStyleId{999};
-  const auto rejected = city::road::persistence::SaveRoad(unknown_style, kFixtureNextId);
-  ROAD_TEST_EXPECT(!rejected.ok && rejected.failure_category == CommitFailureCategory::kInvalidInput,
-                   "an unknown manual line style was accepted as authoritative data");
+  SavedRoadGraph no_paint = graph;
+  no_paint.manual_lines.front().style_id = city::road::MarkingStyleId{};
+  SavedRoadGraph no_size = graph;
+  no_size.manual_lines.front().paint = {};
+  for (const SavedRoadGraph& incomplete : {no_paint, no_size}) {
+    const auto rejected = city::road::persistence::SaveRoad(incomplete, kFixtureNextId);
+    ROAD_TEST_EXPECT(!rejected.ok && rejected.failure_category == CommitFailureCategory::kInvalidInput,
+                     "a manual line without paint or size was accepted as authoritative data");
+  }
   return true;
 }
 
@@ -3380,7 +3744,7 @@ bool add_lane_preserves_unrelated_corridor_geometry(std::string& failure) {
                          before.boundary_id == after.boundary_id &&
                          before.role == after.role &&
                          before.style_id == after.style_id &&
-                         before.width_m == after.width_m &&
+                         before.paint == after.paint &&
                          before.points.size() == after.points.size(),
                      "ADD LANE changed unrelated marking semantics");
     for (std::size_t point = 0; point < before.points.size(); ++point) {
@@ -3828,10 +4192,10 @@ city::road::Result<SplitSemanticsFixture> make_split_semantics_fixture(
                                          : Vec2d{5.0, 0.4},
                          crossing_owner ? Vec2d{45.0, 0.4}
                                          : Vec2d{15.0, 0.4})}),
-      builtin_marking_styles::kWhiteSolid});
+      builtin_marking_styles::kWhiteSolid, {0.15}});
   graph.manual_lines.push_back(city::road::ManualLineMarking{
       9002, source.value, MakePath({MakeLine({60.0, 0.6}, {70.0, 0.6})}),
-      builtin_marking_styles::kWhiteSolid});
+      builtin_marking_styles::kWhiteSolid, {0.15}});
   graph.manual_areas.push_back(city::road::ManualAreaMarking{
       9003, source.value, {20.0, 0.0}, 0.0, 2.0, 5.0,
       builtin_marking_styles::kCrosswalk});
@@ -5246,6 +5610,7 @@ bool add_lane_supports_every_section_outer_side(
 
   RoadState single_strip_state{};
   city::road::RoadLayoutTemplate single_strip{};
+  single_strip.junction_paint = road_fixture::PaintAtJunctions();
   single_strip.road_class = city::road::RoadClass::kLocal;
   single_strip.boundaries = road_fixture::WithPlainEnds({});
   single_strip.strips = {
@@ -5536,7 +5901,7 @@ bool P2_supports_taper_lane_reduction_and_median_end(std::string& failure) {
     auto median = road_fixture::BidirectionalLayout(0);
     const city::road::AutoMarkingPolicy outer_line{
         true, MarkingRole::kCarriagewayEdge, builtin_marking_styles::kWhiteSolid,
-        MarkingPlacement::kInside};
+        MarkingPlacement::kInside, {0.15}};
     median.strips.insert(median.strips.begin() + 2,
                         {25, StripFunction::kMedian, 2.0, 0.0, builtin_surface_styles::kMedian});
     median.boundaries = road_fixture::WithPlainEnds({
@@ -5771,7 +6136,7 @@ bool P2_marking_policy_suppression_and_junction_override(std::string& failure) {
   unknown_style_template.boundaries[2].marking =
       AutoMarkingPolicy{true, MarkingRole::kCenterLine,
                         city::road::MarkingStyleId{9999},
-                        MarkingPlacement::kCenter};
+                        MarkingPlacement::kCenter, {}};
   const auto unknown_style = state.EditRoadLayoutTemplate(
       city::road::EditRoadLayoutTemplateRequest{unknown_style_template});
   ROAD_TEST_EXPECT(!unknown_style.ok && unknown_style.failure_category == CommitFailureCategory::kInvalidInput,
@@ -5802,7 +6167,7 @@ bool M1_lane_side_requests_share_one_boundary_line(std::string& failure) {
   const std::size_t baseline = road_test_view::marking_lines(state.derived()).size();
   const AutoMarkingPolicy center{true, MarkingRole::kCenterLine,
                                  builtin_marking_styles::kCenterLine,
-                                 MarkingPlacement::kCenter};
+                                 MarkingPlacement::kCenter, {0.20}};
   // Both lanes request the same line on the boundary they share.
   auto shared_request = road_fixture::BidirectionalLayout(section);
   shared_request.strips[1].side_marking.right = center;
@@ -5819,7 +6184,7 @@ bool M1_lane_side_requests_share_one_boundary_line(std::string& failure) {
   conflicting_request.strips[2].side_marking.left =
       AutoMarkingPolicy{true, MarkingRole::kLaneSeparator,
                         builtin_marking_styles::kWhiteDashed,
-                        MarkingPlacement::kCenter};
+                        MarkingPlacement::kCenter, {0.15, 6.0, 9.0}};
   const auto conflict = state.EditRoadLayoutTemplate(
       city::road::EditRoadLayoutTemplateRequest{conflicting_request});
   ROAD_TEST_EXPECT(!conflict.ok && conflict.failure_category == CommitFailureCategory::kNotImplemented,
@@ -5846,7 +6211,7 @@ bool M1_outer_lane_side_request_paints_the_road_end(std::string& failure) {
                    "the road end carried a line nobody asked for");
   const AutoMarkingPolicy edge{true, MarkingRole::kCarriagewayEdge,
                                builtin_marking_styles::kWhiteSolid,
-                               MarkingPlacement::kInside};
+                               MarkingPlacement::kInside, {0.15}};
   auto outermost = road_fixture::AsymmetricLayout(no_left_sidewalk);
   outermost.strips.front().side_marking.left = edge;
   const auto request =
@@ -6004,6 +6369,7 @@ bool RSL_section_axes_and_shoulder_are_independent(std::string& failure) {
                    "curb boundaries are still used as shoulder spacing");
 
   city::road::RoadLayoutTemplate continuous{};
+  continuous.junction_paint = road_fixture::PaintAtJunctions();
   continuous.road_class = city::road::RoadClass::kLocal;
   continuous.boundaries = road_fixture::WithPlainEnds({});
   continuous.strips = {
@@ -7501,7 +7867,7 @@ bool a_carriageway_edge_line_is_painted_on_the_road(std::string& failure) {
     if (marking.role != city::road::MarkingRole::kCarriagewayEdge) continue;
     ROAD_TEST_EXPECT(!marking.points.empty(), "an edge line has no geometry");
     ++checked;
-    const double half = marking.width_m * 0.5;
+    const double half = marking.paint.width_m * 0.5;
     for (const Vec3d& point : marking.points) {
       ROAD_TEST_EXPECT(std::abs(point.y) + half <= 2.65 + 1e-9,
                        "an edge line reaches onto the gutter: centre y=" +
@@ -8214,8 +8580,15 @@ int main(int argc, char** argv) {
        mesh_uv_normals_and_material_groups_are_local},
       {"junction_fan_uv_covers_basic_and_asymmetric_cases",
        junction_fan_uv_covers_basic_and_asymmetric_cases},
-      {"gutter_profile_uv_uses_contour_v_and_patch_u",
-       gutter_profile_uv_uses_contour_v_and_patch_u},
+      {"gutter_uv_runs_along_the_road_and_the_contour",
+       gutter_uv_runs_along_the_road_and_the_contour},
+      {"a_kerb_of_any_height_carries_its_picture_unstretched",
+       a_kerb_of_any_height_carries_its_picture_unstretched},
+      {"every_line_state_is_painted", every_line_state_is_painted},
+      {"traffic_on_either_side_stops_on_its_own_half",
+       traffic_on_either_side_stops_on_its_own_half},
+      {"lines_saved_without_sizes_open_as_drawn",
+       lines_saved_without_sizes_open_as_drawn},
       {"road_elevation_profile_drives_derived_geometry",
        road_elevation_profile_drives_derived_geometry},
       {"P0_odd_lane_carriageway_mesh_has_drainage_crown",

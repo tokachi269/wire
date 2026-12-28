@@ -51,7 +51,8 @@ using internal::subtract;
 
 [[nodiscard]] Result<bool> validate_marking_policy(const AutoMarkingPolicy& policy) {
   if (!valid_marking_role(policy.role) ||
-      (policy.enabled && !IsKnownMarkingStyle(policy.style_id))) {
+      (policy.enabled && (!IsMarkingStyle(policy.style_id) ||
+                          !IsLinePaint(policy.paint)))) {
     return Result<bool>::Fail(CommitFailureCategory::kInvalidInput, "marking policy is invalid");
   }
   if (policy.enabled && policy.placement == MarkingPlacement::kUnspecified) {
@@ -74,6 +75,10 @@ using internal::subtract;
       section.road_class != RoadClass::kArterial) {
     return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
                               "section template road class is not specified");
+  }
+  if (!IsJunctionPaint(section.junction_paint)) {
+    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                              "section template junction paint is incomplete");
   }
   std::unordered_set<RoadLayoutStripId> ids{};
   for (const RoadLayoutStrip& strip : section.strips) {

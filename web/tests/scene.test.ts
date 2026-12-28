@@ -91,7 +91,7 @@ describe("road rendering", () => {
     snapshot.road.scene.surfaceMeshes = [{
       ownerSegmentId: 7,
       material: "asphalt",
-      uvMapping: "patch_quantized",
+      uvMapping: "along_profile",
       vertices: new Float64Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
       indices: new Uint32Array([0, 1, 2]),
       normals: new Float64Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),

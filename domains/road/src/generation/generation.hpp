@@ -44,10 +44,6 @@ resolve_approach_marks(const SavedRoadGraph &graph,
                        const SegmentIndex &segments,
                        std::vector<ResolvedConnection> &connections);
 
-// How far the crosswalk painted at an approach reaches either side of its
-// centre.
-inline constexpr double crosswalk_half_length_m = 1.4;
-
 [[nodiscard]] Result<bool>
 validate_transition_strip_actions(const SavedRoadGraph &graph);
 

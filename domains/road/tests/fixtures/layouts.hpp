@@ -36,6 +36,9 @@ using city::road::RoadState;
 [[nodiscard]] RoadLayoutTemplate LocalStreetLayout(RoadLayoutTemplateId id,
                                                    double width_m = 4.0);
 
+// What every layout above paints at a junction.
+[[nodiscard]] city::road::JunctionPaint PaintAtJunctions();
+
 // Puts the alignment on the middle of the layout's own total width. The layouts
 // above use it because they are symmetric; a test that wants the alignment
 // somewhere else sets `alignment_offset_from_left_m` itself.

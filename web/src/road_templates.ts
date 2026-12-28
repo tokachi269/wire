@@ -45,10 +45,32 @@ export interface RoadSectionLaneInput {
 /** `inside` and `outside` are toward and away from the carriageway. */
 export type RoadMarkingPlacement = "center" | "inside" | "outside";
 
+/** `dashM` and `gapM` are 0 for an unbroken line, `pairGapM` for a single one. */
+export interface RoadLinePaintInput {
+  widthM: number;
+  dashM: number;
+  gapM: number;
+  pairGapM: number;
+}
+
 export interface RoadSectionMarkingInput {
   role: RoadMarkingRole;
   style: RoadMarkingStyle;
   placement: RoadMarkingPlacement;
+  paint: RoadLinePaintInput;
+}
+
+/** What the road paints where it enters a junction, measured from its mouth. */
+export interface RoadJunctionPaintInput {
+  stopLineStyle: RoadMarkingStyle;
+  crosswalkStyle: RoadMarkingStyle;
+  stopLineWidthM: number;
+  stopLineFromMouthM: number;
+  stopLineBeforeCrosswalkM: number;
+  crosswalkFromMouthM: number;
+  crosswalkDepthM: number;
+  stripeWidthM: number;
+  stripeGapM: number;
 }
 
 /**
@@ -87,38 +109,51 @@ function curb(
     : [{ lateralM: 0, heightM: 0, faceStyle: "curb" }, { lateralM: widthM, heightM }];
 }
 
+interface GutterShape {
+  /** Width of the top, which lies in the walkway. */
+  topM: number;
+  faceM: number;
+  /** How far the foot of the face stands out from its top. */
+  batterM: number;
+  /** Width and grade of each part of the channel, from the face outwards. */
+  channel: ReadonlyArray<readonly [widthM: number, grade: number]>;
+}
+
 /**
  * L型側溝, 三和コンクリート工業 鉄筋コンクリート L 250B
  * (JIS A 5371 推奨仕様 C-1 / JIS A 5372 推奨仕様 E-4), w=450mm.
- *
- * Reading the product table: w = b + a + c, the wall stands f above the
- * channel, the channel climbs 10% across a and the road-side lip 5% across c.
- * That reproduces the table's own h and i (55 + 0.10x250 = 80, +0.05x100 = 85).
- *
- * The wall top lands in the walkway and the channel and lip in the roadway, so
- * neither declared width grows. e and g describe the buried block, which the
- * visible section does not carry.
  */
-const lsGutter = {
-  wallTopM: 0.1, // b
-  wallFaceM: 0.1, // f
-  channelM: 0.25, // a
-  channelGrade: 0.1, // 10%
-  lipM: 0.1, // c
-  lipGrade: 0.05 // 5%
+const streetGutter: GutterShape = {
+  topM: 0.1,
+  faceM: 0.1,
+  batterM: 0,
+  channel: [
+    [0.25, 0.1],
+    [0.1, 0.05]
+  ]
 };
 
-function lGutter(side: "left" | "right"): RoadProfilePointInput[] {
-  const channelDrop = -lsGutter.wallFaceM;
-  const channelEnd = channelDrop + lsGutter.channelM * lsGutter.channelGrade;
-  const lipEnd = channelEnd + lsGutter.lipM * lsGutter.lipGrade;
+/** L型側溝 PL3 B500-H150, 長野県 標準設計 第2編. A walkway kerb stands 15cm or more. */
+const walkwayGutter: GutterShape = {
+  topM: 0.15,
+  faceM: 0.15,
+  batterM: 0.015,
+  channel: [[0.5, 0.06]]
+};
+
+function lGutter(side: "left" | "right", shape: GutterShape): RoadProfilePointInput[] {
   const outward: RoadProfilePointInput[] = [
-    { lateralM: -lsGutter.wallTopM, heightM: 0, faceStyle: "curb" },
-    { lateralM: 0, heightM: 0, faceStyle: "curb" },
-    { lateralM: 0, heightM: channelDrop, faceStyle: "curb" },
-    { lateralM: lsGutter.channelM, heightM: channelEnd, faceStyle: "curb" },
-    { lateralM: lsGutter.channelM + lsGutter.lipM, heightM: lipEnd }
+    { lateralM: -shape.topM, heightM: 0, faceStyle: "curb" },
+    { lateralM: 0, heightM: 0, faceStyle: "curb" }
   ];
+  let lateralM = shape.batterM;
+  let heightM = -shape.faceM;
+  for (const [widthM, grade] of shape.channel) {
+    outward.push({ lateralM, heightM, faceStyle: "curb" });
+    lateralM += widthM;
+    heightM += widthM * grade;
+  }
+  outward.push({ lateralM, heightM });
   if (side === "left") return outward;
   return outward
     .map((point) => ({ lateralM: -point.lateralM, heightM: point.heightM }))
@@ -128,8 +163,8 @@ function lGutter(side: "left" | "right"): RoadProfilePointInput[] {
 
 /** The same gutter where the road ends: its back stands on the outer end. */
 function endGutter(side: "left" | "right"): RoadProfilePointInput[] {
-  const inward = side === "left" ? lsGutter.wallTopM : -lsGutter.wallTopM;
-  return lGutter(side).map((point) => ({ ...point, lateralM: point.lateralM + inward }));
+  const inward = side === "left" ? streetGutter.topM : -streetGutter.topM;
+  return lGutter(side, streetGutter).map((point) => ({ ...point, lateralM: point.lateralM + inward }));
 }
 
 export interface RoadSectionInput {
@@ -138,6 +173,7 @@ export interface RoadSectionInput {
   laneBands: RoadSectionLaneInput[];
   /** One per gap between strips, plus the road's two outer ends. */
   boundaries: RoadSectionBoundaryInput[];
+  junctionPaint: RoadJunctionPaintInput;
   /**
    * Where the segment alignment runs through the section, measured from the
    * left outer end looking along the segment. Every section here puts it on the
@@ -157,16 +193,75 @@ export interface RoadTemplatePreset {
   junctionCornerRadiusM: number;
 }
 
+const line = (widthM: number, dashM = 0, gapM = 0, pairGapM = 0): RoadLinePaintInput => ({
+  widthM,
+  dashM,
+  gapM,
+  pairGapM
+});
+
+// The sizes below and where they come from are in docs/road/street_design.md.
 const outerLine: RoadSectionMarkingInput = {
   role: "carriageway_edge",
   style: "white_solid",
-  placement: "inside"
+  placement: "inside",
+  paint: line(0.15)
 };
-const centerLine: RoadSectionMarkingInput = {
+/** Between two lanes running the same way. */
+export const LANE_LINE: RoadSectionMarkingInput = {
+  role: "lane_separator",
+  style: "white_dashed",
+  placement: "center",
+  paint: line(0.15, 6, 9)
+};
+const centerLine = (laneCount: number): RoadSectionMarkingInput => ({
   role: "center_line",
   style: "center_line",
-  placement: "center"
+  placement: "center",
+  paint: laneCount < 3 ? line(0.15, 5, 5) : laneCount === 3 ? line(0.2) : line(0.15, 0, 0, 0.15)
+});
+const LEAST_WIDTH_WITH_CENTER_LINE_M = 5.5;
+
+const junctionPaint: RoadJunctionPaintInput = {
+  stopLineStyle: "stop_line",
+  crosswalkStyle: "crosswalk",
+  stopLineWidthM: 0.45,
+  stopLineFromMouthM: 0.3,
+  stopLineBeforeCrosswalkM: 2,
+  crosswalkFromMouthM: 0.6,
+  crosswalkDepthM: 2.8,
+  stripeWidthM: 0.45,
+  stripeGapM: 0.45
 };
+
+/** The lines that belong between the strips of a section, by boundary. */
+export function roadSectionLines(
+  section: {
+    strips: ReadonlyArray<{ id: number; function: RoadStripFunction }>;
+    lanes: ReadonlyArray<{ stripId: number; direction: 0 | 1 }>;
+    boundaries: ReadonlyArray<{ id: number }>;
+  },
+  wanted: { between: boolean; outer: boolean }
+): Map<number, RoadSectionMarkingInput> {
+  const lines = new Map<number, RoadSectionMarkingInput>();
+  const directionAt = (index: number): 0 | 1 | undefined =>
+    section.lanes.find((lane) => lane.stripId === section.strips[index]?.id)?.direction;
+  const carriageway = (index: number): boolean =>
+    section.strips[index]?.function === "carriageway";
+  section.boundaries.forEach(({ id }, index) => {
+    const before = directionAt(index - 1);
+    const after = directionAt(index);
+    if (before !== undefined && after !== undefined) {
+      if (wanted.between)
+        lines.set(id, before === after ? LANE_LINE : centerLine(section.lanes.length));
+      return;
+    }
+    const beside = section.strips[carriageway(index - 1) ? index : index - 1];
+    if (carriageway(index - 1) !== carriageway(index) && beside?.function !== "median" && wanted.outer)
+      lines.set(id, outerLine);
+  });
+  return lines;
+}
 
 export type RoadCarriagewayKey =
   | "local-street"
@@ -245,7 +340,7 @@ function lanes(
 }
 
 const dividers = (...ids: number[]): RoadSectionBoundaryInput[] =>
-  ids.map((id) => ({ id, role: "lane_divider", profile: paintedLine, marking: centerLine }));
+  ids.map((id) => ({ id, role: "lane_divider", profile: paintedLine }));
 
 const twoLane = lanes("JP 2 lane", "collector", [20], [30], dividers(200));
 
@@ -273,7 +368,7 @@ const carriageways: Record<RoadCarriagewayKey, RoadCarriageway> = {
     "local",
     [21],
     [31],
-    [{ id: 200, role: "lane_divider", profile: paintedLine }],
+    dividers(200),
     2.0,
     3
   ),
@@ -329,13 +424,12 @@ function roadSide(
   const edgeLine: RoadSectionBoundaryInput = {
     id: ids.edge,
     role: "outer_edge",
-    profile: paintedLine,
-    marking: outerLine
+    profile: paintedLine
   };
   const gutter: RoadSectionBoundaryInput = {
     id: ids.curb,
     role: "curb",
-    profile: lGutter(side)
+    profile: lGutter(side, walkwayGutter)
   };
   switch (key) {
     case "none":
@@ -343,12 +437,12 @@ function roadSide(
     case "gutter":
       return {
         strips: [],
-        boundaries: [{ ...gutter, profile: endGutter(side), marking: outerLine }]
+        boundaries: [{ ...gutter, profile: endGutter(side) }]
       };
     case "shoulder":
       return { strips: [shoulder], boundaries: [plainEnd, edgeLine] };
     case "sidewalk":
-      return { strips: [sidewalk], boundaries: [plainEnd, { ...gutter, marking: outerLine }] };
+      return { strips: [sidewalk], boundaries: [plainEnd, gutter] };
     case "shoulder-sidewalk":
       return { strips: [sidewalk, shoulder], boundaries: [plainEnd, gutter, edgeLine] };
   }
@@ -380,15 +474,21 @@ export function composeRoadSection(
     ...left.boundaries,
     ...carriageway.boundaries,
     ...[...right.boundaries].reverse()
-  ].map((boundary) => {
-    if (adjusted === undefined) return boundary;
-    if (boundary.role === "lane_divider") {
-      return { ...boundary, marking: adjusted.hasCenterLine ? centerLine : undefined };
+  ];
+  const carriagewayWidthM = strips
+    .filter((strip) => strip.function === "carriageway")
+    .reduce((sum, strip) => sum + strip.widthM, 0);
+  // A road that simply ends beside its lanes has no edge to paint until asked.
+  const open = new Set(
+    [parts.left === "none" ? sideIds.left.end : 0, parts.right === "none" ? sideIds.right.end : 0]
+  );
+  const lines = roadSectionLines(
+    { strips, lanes: carriageway.lanes, boundaries },
+    {
+      between: adjusted?.hasCenterLine ?? carriagewayWidthM >= LEAST_WIDTH_WITH_CENTER_LINE_M,
+      outer: adjusted?.hasOuterLines ?? true
     }
-    return boundary.marking === outerLine && !adjusted.hasOuterLines
-      ? { ...boundary, marking: undefined }
-      : boundary;
-  });
+  );
   return {
     roadClass: adjusted?.roadClass ?? carriageway.roadClass,
     strips,
@@ -396,7 +496,11 @@ export function composeRoadSection(
       ...lane,
       lateralEndM: strips.find((strip) => strip.id === lane.stripId)!.widthM
     })),
-    boundaries,
+    boundaries: boundaries.map((boundary) => ({
+      ...boundary,
+      marking: open.has(boundary.id) ? undefined : lines.get(boundary.id)
+    })),
+    junctionPaint,
     // Only strips carry layout width; a boundary's structure reaches into them.
     alignmentOffsetFromLeftM: strips.reduce((sum, strip) => sum + strip.widthM, 0) / 2
   };

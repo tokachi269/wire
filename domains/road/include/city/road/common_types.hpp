@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -112,12 +113,8 @@ inline constexpr MarkingStyleId kWhiteDashed{5};
          id == builtin_surface_styles::kMedian;
 }
 
-[[nodiscard]] inline bool IsKnownMarkingStyle(MarkingStyleId id) {
-  return id == builtin_marking_styles::kWhiteSolid ||
-         id == builtin_marking_styles::kCenterLine ||
-         id == builtin_marking_styles::kStopLine ||
-         id == builtin_marking_styles::kCrosswalk ||
-         id == builtin_marking_styles::kWhiteDashed;
+[[nodiscard]] inline bool IsMarkingStyle(MarkingStyleId id) {
+  return id.value != 0;
 }
 
 enum class StripFunction { kCarriageway, kShoulder, kSidewalk, kMedian };
@@ -138,11 +135,57 @@ enum class MarkingPlacement {
   kInside,
   kOutside,
 };
+struct LinePaint {
+  double width_m = 0.0;
+  // Both zero for a line without breaks.
+  double dash_m = 0.0;
+  double gap_m = 0.0;
+  // Between the two lines of a pair, zero for one line.
+  double pair_gap_m = 0.0;
+
+  [[nodiscard]] double SpanM() const {
+    return pair_gap_m > 0.0 ? 2.0 * width_m + pair_gap_m : width_m;
+  }
+  bool operator==(const LinePaint&) const = default;
+};
+[[nodiscard]] inline bool IsLinePaint(const LinePaint& paint) {
+  return std::isfinite(paint.width_m) && std::isfinite(paint.dash_m) &&
+         std::isfinite(paint.gap_m) && std::isfinite(paint.pair_gap_m) &&
+         paint.width_m > 0.0 && paint.pair_gap_m >= 0.0 &&
+         (paint.dash_m > 0.0) == (paint.gap_m > 0.0) && paint.dash_m >= 0.0 &&
+         paint.gap_m >= 0.0;
+}
+// What a road paints where it enters a junction, measured from its mouth.
+struct JunctionPaint {
+  MarkingStyleId stop_line_style{};
+  MarkingStyleId crosswalk_style{};
+  double stop_line_width_m = 0.0;
+  // To the near side of the line, where there is no crosswalk.
+  double stop_line_from_mouth_m = 0.0;
+  double stop_line_before_crosswalk_m = 0.0;
+  double crosswalk_from_mouth_m = 0.0;
+  double crosswalk_depth_m = 0.0;
+  double stripe_width_m = 0.0;
+  double stripe_gap_m = 0.0;
+
+  bool operator==(const JunctionPaint&) const = default;
+};
+[[nodiscard]] inline bool IsJunctionPaint(const JunctionPaint& paint) {
+  const auto size = [](double value) { return std::isfinite(value) && value > 0.0; };
+  const auto offset = [](double value) { return std::isfinite(value) && value >= 0.0; };
+  return IsMarkingStyle(paint.stop_line_style) &&
+         IsMarkingStyle(paint.crosswalk_style) && size(paint.stop_line_width_m) &&
+         offset(paint.stop_line_from_mouth_m) &&
+         offset(paint.stop_line_before_crosswalk_m) &&
+         offset(paint.crosswalk_from_mouth_m) && size(paint.crosswalk_depth_m) &&
+         size(paint.stripe_width_m) && size(paint.stripe_gap_m);
+}
 struct AutoMarkingPolicy {
   bool enabled = false;
   MarkingRole role = MarkingRole::kLaneSeparator;
   MarkingStyleId style_id{};
   MarkingPlacement placement = MarkingPlacement::kUnspecified;
+  LinePaint paint{};
 
   bool operator==(const AutoMarkingPolicy&) const = default;
 };
@@ -336,6 +379,7 @@ struct RoadLayoutTemplate {
   // One per gap between strips, the two outer ends included, so there is always
   // one more boundary than strips.
   std::vector<BoundaryProfile> boundaries{};
+  JunctionPaint junction_paint{};
   // Measured from the outer end of the first strip, which stands on the right
   // of the way the segment is drawn. NaN so a layout that never set it is rejected rather than silently centred.
   double alignment_offset_from_left_m =

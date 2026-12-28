@@ -38,6 +38,11 @@ float jointLine(float at, float every, float halfWidth) {
   float line = 1.0 - smoothstep(halfWidth - 0.5 * width, halfWidth + 0.5 * width, off);
   return line * min(1.0, 2.0 * halfWidth / width);
 }
+// Dirt lies on the street, not on what the street is made of, so it runs
+// unbroken from one material into the next.
+float streetDirt() {
+  return mix(0.78, 1.14, layeredNoise(vSurfaceAt.xy * 0.45 + 53.0));
+}
 vec2 wallPlane(vec3 at, vec3 normal) {
   vec2 along = normalize(vec2(-normal.y, normal.x) + 1e-5);
   return vec2(dot(at.xy, along), at.z);
@@ -51,8 +56,8 @@ const SURFACES = {
     float grain = fineNoise(vSurfaceAt.xy * 90.0);
     diffuseColor.rgb = mix(vec3(dot(diffuseColor.rgb, vec3(0.333))), diffuseColor.rgb, 0.35);
     float speck = fineNoise(vSurfaceAt.xy * 23.0);
-    diffuseColor.rgb *= mix(0.66, 1.3, worn) * mix(0.86, 1.14, blotch) * mix(0.72, 1.28, grain)
-      * mix(0.9, 1.1, speck);
+    diffuseColor.rgb *= mix(0.74, 1.22, worn) * mix(0.9, 1.1, blotch) * mix(0.72, 1.28, grain)
+      * mix(0.9, 1.1, speck) * streetDirt();
   `,
   concrete: /* glsl */ `
     bool upright = abs(vSurfaceNormal.z) < 0.6;
@@ -67,10 +72,20 @@ const SURFACES = {
     diffuseColor.rgb *= tone * mix(vec3(0.97, 1.0, 0.98), vec3(1.02, 1.0, 0.97), blotch);
   `,
   paving: /* glsl */ `
-    float blotch = layeredNoise(vSurfaceAt.xy * 0.5);
     float stain = layeredNoise(vSurfaceAt.xy * 2.3 + 11.0);
     float grain = fineNoise(vSurfaceAt.xy * 70.0);
-    diffuseColor.rgb *= mix(0.74, 1.2, blotch) * mix(0.88, 1.12, stain) * mix(0.86, 1.14, grain);
+    diffuseColor.rgb *= streetDirt() * mix(0.86, 1.14, stain) * mix(0.86, 1.14, grain);
+  `,
+  // Precast blocks laid end to end, 0.6 m each. uv0 runs along the road and
+  // down the profile in metres, so a joint crosses every face in line.
+  precast: /* glsl */ `
+    float stain = layeredNoise(vSurfaceUv * vec2(1.7, 3.0) + 11.0);
+    float grain = fineNoise(vSurfaceUv * 80.0);
+    float tone = mix(0.9, 1.08, hash21(vec2(floor(vSurfaceUv.x / 0.6), 3.0)));
+    float joint = jointLine(vSurfaceUv.x, 0.6, 0.004);
+    if (abs(vSurfaceNormal.z) < 0.6) tone *= mix(1.02, 0.8, stain);
+    diffuseColor.rgb *= streetDirt() * tone * mix(0.86, 1.12, stain) * mix(0.88, 1.12, grain)
+      * mix(1.0, 0.42, joint);
   `,
   marking: /* glsl */ `
     float worn = layeredNoise(vSurfaceAt.xy * 5.0);
@@ -121,7 +136,7 @@ export type Surface = keyof typeof SURFACES;
 
 /** Gives a flat colour the unevenness of the real thing, placed by where it stands in the world. */
 export function weathered<T extends THREE.MeshStandardMaterial>(material: T, surface: Surface): T {
-  const hasUv = surface === "block" || surface === "wire_mesh";
+  const hasUv = surface === "block" || surface === "precast" || surface === "wire_mesh";
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>

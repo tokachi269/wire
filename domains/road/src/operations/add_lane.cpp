@@ -272,7 +272,8 @@ struct LaneSectionIds {
 
 [[nodiscard]] Result<RoadLayoutTemplate> make_extended_lane_section(
     const RoadLayoutTemplate& base, LaneTravelDirection direction,
-    RoadSide side, double lane_width_m, LaneSectionIds ids,
+    RoadSide side, double lane_width_m,
+    const AutoMarkingPolicy& divider_marking, LaneSectionIds ids,
     CommitFailureCategory empty_category, const char* empty_error,
     const char* missing_strip_error) {
   const Result<OuterLaneSelection> selected = select_outer_lane_strip(
@@ -293,9 +294,7 @@ struct LaneSectionIds {
       BoundaryRole::kLaneDivider,
       {ProfilePoint{0.0, 0.0}},
       {},
-      AutoMarkingPolicy{true, MarkingRole::kLaneSeparator,
-                        builtin_marking_styles::kWhiteDashed,
-                        MarkingPlacement::kCenter}};
+      divider_marking};
   // The alignment keeps its distance to the side that is not growing, so every
   // element beyond the insertion keeps its lateral position.
   if (side == RoadSide::kRight) {
@@ -324,7 +323,8 @@ struct LaneSectionExtension {
 
 [[nodiscard]] Result<RoadLayoutTemplateId> ensure_extended_lane_section(
     const RoadLayoutTemplate& base, LaneTravelDirection direction,
-    RoadSide side, double lane_width_m, LaneSectionIds ids,
+    RoadSide side, double lane_width_m,
+    const AutoMarkingPolicy& divider_marking, LaneSectionIds ids,
     std::vector<LaneSectionExtension>& extensions,
     operations::OperationPlan& plan, std::uint64_t& next_id) {
   const auto existing = std::find_if(
@@ -337,7 +337,7 @@ struct LaneSectionExtension {
     return Result<RoadLayoutTemplateId>::Ok(existing->target_id);
   }
   Result<RoadLayoutTemplate> extended = make_extended_lane_section(
-      base, direction, side, lane_width_m, ids,
+      base, direction, side, lane_width_m, divider_marking, ids,
       CommitFailureCategory::kNotImplemented,
       "later section has no lane in the selected direction",
       "lane extension source strip is missing");
@@ -368,6 +368,13 @@ struct LaneSectionExtension {
     return Result<bool>::Fail(
         CommitFailureCategory::kInvalidInput,
         "lane transition positions are invalid");
+  }
+  if (request.divider.enabled &&
+      (!IsMarkingStyle(request.divider.style_id) ||
+       !IsLinePaint(request.divider.paint) ||
+       request.divider.placement == MarkingPlacement::kUnspecified)) {
+    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                              "line beside the added lane has no paint");
   }
   if (!is_finite(request.lane_width_m) || request.lane_width_m <= 0.0) {
     return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
@@ -495,7 +502,8 @@ Result<LaneId> RoadState::AddLane(AddLaneRequest request) {
   const LaneSectionIds lane_ids{next_local_id++, next_local_id++,
                                 next_local_id++};
   Result<RoadLayoutTemplate> target_result = make_extended_lane_section(
-      *source, local_direction, local_side, request.lane_width_m, lane_ids,
+      *source, local_direction, local_side, request.lane_width_m,
+      request.divider, lane_ids,
       CommitFailureCategory::kInvalidInput,
       "selected direction has no lane to extend",
       "lane transition source lane strip is missing");
@@ -572,7 +580,7 @@ Result<LaneId> RoadState::AddLane(AddLaneRequest request) {
                                LaneTravelDirection direction,
                                RoadSide side) -> Result<RoadLayoutTemplateId> {
       return ensure_extended_lane_section(
-          base, direction, side, request.lane_width_m, lane_ids,
+          base, direction, side, request.lane_width_m, request.divider, lane_ids,
           section_extensions, plan, next_id);
     };
     auto section_at_fraction = [&](const RoadLayoutTemplate& base,
@@ -584,7 +592,8 @@ Result<LaneId> RoadState::AddLane(AddLaneRequest request) {
       if (fraction >= 1.0 - distance_epsilon)
         return full_section_id(base, direction, side);
       Result<RoadLayoutTemplate> partial = make_extended_lane_section(
-          base, direction, side, request.lane_width_m * fraction, lane_ids,
+          base, direction, side, request.lane_width_m * fraction,
+          request.divider, lane_ids,
           CommitFailureCategory::kNotImplemented,
           "later section has no lane in the selected direction",
           "lane extension source strip is missing");
@@ -772,7 +781,8 @@ Result<LaneId> RoadState::AddLane(AddLaneRequest request) {
         const Result<RoadLayoutTemplateId> mapped =
             ensure_extended_lane_section(
                 *following_section, following_direction, following_side,
-                request.lane_width_m, lane_ids, section_extensions, plan,
+                request.lane_width_m, request.divider, lane_ids,
+                section_extensions, plan,
                 next_id);
         if (!mapped.ok) {
           return Result<LaneId>::Fail(mapped.failure_category, mapped.error);

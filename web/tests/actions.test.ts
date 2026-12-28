@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { ViewerActions } from "../src/actions/viewer";
+import type { RoadSectionEditInput } from "../src/bridge/wasm";
 import type { SceneData, WireBridge } from "../src/bridge/wire";
 import { CommitFailureCategory, type OperationResult } from "../src/model";
 import {
@@ -2263,7 +2264,7 @@ describe("viewport tool routing", () => {
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
         hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
-        lanes: [{ id: 1010, direction: 1 as const }],
+        lanes: [{ id: 1010, stripId: 1010, direction: 1 as const }],
         boundaries: [
           { id: 100, role: 1 },
           { id: 200, role: 2 }
@@ -2321,7 +2322,7 @@ describe("viewport tool routing", () => {
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
         hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
-        lanes: [{ id: 1010, direction: 1 as const }], boundaries: []
+        lanes: [{ id: 1010, stripId: 1010, direction: 1 as const }], boundaries: []
       }]
     };
     const actions = new ViewerActions(actionBridge({ roadScene: () => scene }), store);
@@ -2366,7 +2367,7 @@ describe("viewport tool routing", () => {
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
         hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
-        lanes: [{ id: 1010, direction: 1 as const }], boundaries: []
+        lanes: [{ id: 1010, stripId: 1010, direction: 1 as const }], boundaries: []
       }]
     };
     const actions = new ViewerActions(actionBridge({
@@ -2405,7 +2406,7 @@ describe("viewport tool routing", () => {
           id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
           laneWidthM: 3, medianWidthM: 0, laneCount: 2,
           hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
-          lanes: [{ id: 1010, direction: 0 as const }], boundaries: []
+          lanes: [{ id: 1010, stripId: 1010, direction: 0 as const }], boundaries: []
         }]
       };
       const requests: unknown[] = [];
@@ -2471,7 +2472,7 @@ describe("viewport tool routing", () => {
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
         hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
-        lanes: [{ id: 1010, direction: 0 as const }], boundaries: []
+        lanes: [{ id: 1010, stripId: 1010, direction: 0 as const }], boundaries: []
       }]
     };
     const actions = new ViewerActions(actionBridge({
@@ -2504,7 +2505,7 @@ describe("viewport tool routing", () => {
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
         hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
-        lanes: [{ id: 1010, direction: 0 as const }],
+        lanes: [{ id: 1010, stripId: 1010, direction: 0 as const }],
         boundaries: [
           { id: 100, role: 1 },
           { id: 200, role: 2 }
@@ -2552,7 +2553,7 @@ describe("viewport tool routing", () => {
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
         hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
-        lanes: [{ id: 1010, direction: 0 as const }],
+        lanes: [{ id: 1010, stripId: 1010, direction: 0 as const }],
         boundaries: []
       }]
     };
@@ -2595,7 +2596,7 @@ describe("viewport tool routing", () => {
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
         hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
-        lanes: [{ id: 1010, direction: 0 as const }],
+        lanes: [{ id: 1010, stripId: 1010, direction: 0 as const }],
         boundaries: []
       }]
     };
@@ -2636,7 +2637,7 @@ describe("viewport tool routing", () => {
         id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
         laneWidthM: 3, medianWidthM: 0, laneCount: 2,
         hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
-        lanes: [{ id: 1010, direction: 0 as const }],
+        lanes: [{ id: 1010, stripId: 1010, direction: 0 as const }],
         boundaries: [{ id: 200, role: 2 }]
       }]
     };
@@ -2816,7 +2817,7 @@ describe("road section catalogue", () => {
   it("makes a section for a side choice once and leaves the original alone", () => {
     const registered: RoadSectionInput[] = [];
     const roleIndex = ["outer_edge", "curb", "lane_divider", "median_edge"];
-    const updated = vi.fn((_input: Record<string, unknown>) => ({ ok: true, error: "" }));
+    const updated = vi.fn((_input: RoadSectionEditInput) => ({ ok: true, error: "" }));
     const bridge: WireBridge = actionBridge({
       roadUpdateRoadLayoutTemplate: updated,
       roadAddRoadLayoutTemplate: (section: RoadSectionInput) => {
@@ -2869,8 +2870,15 @@ describe("road section catalogue", () => {
       hasCenterLine: false, hasOuterLines: true
     });
     expect(updated).toHaveBeenCalledWith(expect.objectContaining({
-      id: added, roadClass: "collector", alignmentOffsetFromLeftM: 2.5
+      id: added, roadClass: "collector", alignmentOffsetFromLeftM: 2.5, lines: []
     }));
+    actions.updateSelectedRoadLayoutTemplate({
+      roadClass: "local", sidewalkWidthM: 0, laneWidthM: 2, medianWidthM: 0,
+      hasCenterLine: true, hasOuterLines: true
+    });
+    expect(updated.mock.lastCall![0].lines).toEqual([
+      { boundaryId: 200, marking: expect.objectContaining({ role: "center_line" }) }
+    ]);
   });
 
   it("leaves the workspace unset when a section is rejected part way", () => {

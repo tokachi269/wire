@@ -81,5 +81,7 @@ struct AddLaneRequest {
   SegmentPosition transition_start{};
   SegmentPosition transition_complete{};
   double lane_width_m = 0.0;
+  // Painted between the new lane and the one beside it.
+  AutoMarkingPolicy divider{};
 };
 } // namespace city::road

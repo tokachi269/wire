@@ -951,7 +951,7 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
     }
     Result<RoadClass> road_class = enum_value<RoadClass>(
         reader, prefix + ".road_class", static_cast<int>(RoadClass::kLocal),
-        static_cast<int>(RoadClass::kArterial));
+        static_cast<int>(RoadClass::kMotorway));
     if (!road_class.ok) return Result<LoadedRoad>::Fail(road_class.failure_category, road_class.error);
     section.road_class = road_class.value;
     Result<double> offset =

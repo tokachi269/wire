@@ -13,12 +13,15 @@ import {
   composeRoadSection,
   DRIVEWAY,
   LANE_LINE,
+  ROAD_TEMPLATE_PRESETS,
   roadSectionLines,
   type RoadSectionMarkingInput,
   roadCarriagewayCornerRadiusM,
   roadSectionParts,
   seedRoadSections,
+  type RoadCarriagewayKey,
   type RoadSectionAdjustments,
+  type RoadSectionInput,
   type RoadSideKey
 } from "../road_templates";
 import type { DrawActionResult, WorldPoint } from "../store/viewer";
@@ -237,6 +240,15 @@ export class RoadActions {
       this.selectRoadLayoutTemplate(existing.id);
       return;
     }
+    this.addSection(section, parts.carriageway);
+  }
+
+  selectRoadPreset(key: string): void {
+    const preset = ROAD_TEMPLATE_PRESETS.find((item) => item.key === key);
+    if (preset !== undefined) this.addSection(preset.section, preset.parts.carriageway);
+  }
+
+  private addSection(section: RoadSectionInput, carriageway: RoadCarriagewayKey): void {
     const added = this.ctx.bridge.roadAddRoadLayoutTemplate(section);
     this.finish(added, "road add section template");
     const id = added.roadLayoutTemplateId;
@@ -247,7 +259,7 @@ export class RoadActions {
         ...snapshot.road,
         roadJunctionCornerRadiusDefaults: {
           ...snapshot.road.roadJunctionCornerRadiusDefaults,
-          [id]: roadCarriagewayCornerRadiusM(parts.carriageway)
+          [id]: roadCarriagewayCornerRadiusM(carriageway)
         }
       }
     }));

@@ -261,6 +261,10 @@ export class ViewerActions {
     this.road.updateSelectedRoadLayoutTemplate(input);
   }
 
+  selectRoadPreset(key: string): void {
+    this.road.selectRoadPreset(key);
+  }
+
   selectRoadSide(side: "left" | "right", key: RoadSideKey): void {
     this.road.selectRoadSide(side, key);
   }

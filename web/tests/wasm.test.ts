@@ -20,6 +20,7 @@ import {
   roadSectionLines,
   ROAD_SIDES,
   ROAD_TEMPLATE_PRESETS,
+  presetsNotIn,
   roadSectionParts,
   seedRoadSections,
   type RoadCarriagewayKey
@@ -3149,11 +3150,27 @@ describe("road wasm smoke", () => {
     }
   });
 
+  it("offers a workspace the sections it was seeded without", () => {
+    const road = createEmptyRoadState();
+    try {
+      const missing = () => presetsNotIn(road.scene().roadLayoutTemplates).map(({ key }) => key);
+      for (const { key, section } of ROAD_TEMPLATE_PRESETS) {
+        if (key !== "ramp" && key !== "motorway-two-lane") road.addRoadLayoutTemplate(section);
+      }
+      expect(missing()).toEqual(["motorway-two-lane", "ramp"]);
+      road.addRoadLayoutTemplate(ROAD_TEMPLATE_PRESETS.find(({ key }) => key === "ramp")!.section);
+      expect(missing()).toEqual(["motorway-two-lane"]);
+    } finally {
+      road.delete();
+    }
+  });
+
   it("builds every pair of road sides and reads the parts back", () => {
     const road = createEmptyRoadState();
     try {
       const carriageways: RoadCarriagewayKey[] = [
-        "local-street", "two-lane", "three-lane", "median-two-lane", "four-lane", "six-lane"
+        "local-street", "two-lane", "three-lane", "median-two-lane", "four-lane", "six-lane",
+        "motorway-two-lane", "ramp"
       ];
       const parts = carriageways.flatMap((carriageway) =>
         ROAD_SIDES.flatMap((left) =>
@@ -3241,7 +3258,7 @@ describe("road wasm smoke", () => {
       expect(lines()).toBe(0);
       expect(edit("collector", 2.5, true).ok).toBe(true);
       expect(lines()).toBe(2);
-      expect(edit("motorway", 2.5, true).ok).toBe(false);
+      expect(edit("railway", 2.5, true).ok).toBe(false);
     } finally {
       road.delete();
     }

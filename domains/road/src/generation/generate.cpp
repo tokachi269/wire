@@ -156,7 +156,7 @@ Result<bool> finish_connection(const SavedRoadGraph &graph,
                                ConnectionPart &part) {
   part.connection = part.decided;
   const Result<bool> geometry =
-      resolve_connection_geometry(part.connection, segments);
+      resolve_connection_geometry(graph, part.connection, segments);
   if (!geometry.ok)
     return geometry;
   Result<TopologyPaths> paths =

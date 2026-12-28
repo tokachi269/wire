@@ -707,6 +707,16 @@ void resolve_node_level(const SavedRoadGraph &graph,
 RoadLevel approach_level(const ResolvedConnection &connection,
                          const RoadNode &node, const ApproachKey &key,
                          const RoadFrame &flat, double setback_m) {
+  if (connection.nose.has_value()) {
+    const NoseLayout &nose = connection.nose->layout;
+    if (key == connection.nose->ramp)
+      return {nose.ramp_elevation_m, nose.ramp_grade, nose.ramp_cross_slope};
+    const double leaving = key == connection.nose->main
+                               ? connection.through_grade
+                               : -connection.through_grade;
+    return {node.elevation_m,
+            key.endpoint_role == EndpointRole::kStart ? leaving : -leaving, 0.0};
+  }
   if (connection.plane.has_value()) {
     const Vec2d gradient = connection.plane->gradient;
     const Vec2d lateral = normalize({flat.lateral.x, flat.lateral.y});
@@ -797,6 +807,80 @@ Result<ResolvedApproach> resolve_approach(const SavedRoadGraph &graph,
   approach.landing_m = landing_m;
   approach.gate = gate_at(key, shifted, tangent, lateral, frame.value.normal);
   return Result<ResolvedApproach>::Ok(std::move(approach));
+}
+
+// The through road of three that meet at a ramp: the pair of the highest class,
+// then the widest, then the straightest.
+Result<ResolvedNose>
+resolve_nose(const SavedRoadGraph &graph, const SegmentIndex &segments,
+             const RoadNode &node, const std::vector<ordered_approach> &ordered,
+             double &through_grade) {
+  using Out = Result<ResolvedNose>;
+  struct road {
+    const DerivedSegment *shape = nullptr;
+    SectionEvaluation section{};
+    ranked_approach rank{};
+  };
+  std::vector<road> roads{};
+  for (const ordered_approach &approach : ordered) {
+    const RoadSegment *segment = find_segment(graph, approach.key.segment_id);
+    const DerivedSegment *shape = segment_of(segments, approach.key.segment_id);
+    const RoadLayoutTemplate *layout = find_template(
+        graph, endpoint_template_id(graph, *segment, approach.key));
+    if (shape == nullptr || layout == nullptr)
+      return Out::Fail(CommitFailureCategory::kInternalError,
+                       "road ramp source is missing");
+    if (segment->transition.has_value() ||
+        std::ranges::any_of(graph.corridors.referring(segment->id),
+                            [&graph](const RoadCorridor *corridor) {
+                              return carries_section_anchor(graph, *corridor);
+                            }))
+      return Out::Fail(CommitFailureCategory::kNotImplemented,
+                       "a ramp beside a road that gains a lane is unsupported");
+    const bool starts = approach.key.endpoint_role == EndpointRole::kStart;
+    Result<SectionEvaluation> section = internal::section_at(
+        graph, *segment, starts ? 0.0 : shape->length_m, shape->length_m);
+    if (!section.ok)
+      return Out::Fail(section.failure_category, section.error);
+    const double grade = grade_at_end(*shape, approach.key.endpoint_role);
+    roads.push_back({shape,
+                     std::move(section.value),
+                     {layout->road_class, internal::layout_width_m(*layout),
+                      starts ? grade : -grade}});
+  }
+  std::size_t ramp = 0;
+  const auto rank_without = [&](std::size_t left_out) {
+    const std::size_t a = (left_out + 1) % 3;
+    const std::size_t b = (left_out + 2) % 3;
+    return std::make_tuple(
+        std::min(roads[a].rank.road_class, roads[b].rank.road_class),
+        std::min(roads[a].rank.width_m, roads[b].rank.width_m),
+        -dot(ordered[a].tangent, ordered[b].tangent));
+  };
+  for (const std::size_t index : {1u, 2u}) {
+    if (rank_without(index) > rank_without(ramp))
+      ramp = index;
+  }
+  std::size_t main = (ramp + 1) % 3;
+  std::size_t other = (ramp + 2) % 3;
+  if (dot(ordered[other].tangent, ordered[ramp].tangent) >
+      dot(ordered[main].tangent, ordered[ramp].tangent))
+    std::swap(main, other);
+  if (dot(ordered[main].tangent, ordered[other].tangent) >
+      -std::cos(rules.straight_tolerance_rad))
+    return Out::Fail(CommitFailureCategory::kNotImplemented,
+                     "the road has to run straight through where a ramp joins");
+  through_grade = 0.5 * (roads[main].rank.grade - roads[other].rank.grade);
+  ResolvedNose nose{ordered[main].key, ordered[ramp].key};
+  Result<NoseLayout> layout = lay_out_nose(
+      {roads[main].shape, ordered[main].key.endpoint_role,
+       std::move(roads[main].section), roads[ramp].shape,
+       ordered[ramp].key.endpoint_role, std::move(roads[ramp].section),
+       node.elevation_m, through_grade});
+  if (!layout.ok)
+    return Out::Fail(layout.failure_category, layout.error);
+  nose.layout = std::move(layout.value);
+  return Out::Ok(std::move(nose));
 }
 
 struct approach_location {
@@ -941,6 +1025,16 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
   for (const ordered_approach &approach : ordered) {
     connection.ordered_approaches.push_back(approach.key);
   }
+  std::size_t motorways = 0;
+  std::size_t ramps = 0;
+  for (const ordered_approach &approach : ordered) {
+    const RoadLayoutTemplate *section = find_template(
+        graph,
+        endpoint_template_id(graph, *find_segment(graph, approach.key.segment_id),
+                             approach.key));
+    motorways += section != nullptr && section->road_class == RoadClass::kMotorway;
+    ramps += section != nullptr && section->road_class == RoadClass::kRamp;
+  }
   if (policy_override != nullptr) {
     connection.applied_policy_override_id = policy_override->id;
     if (policy_override->policy == NodeConnectionPolicy::kForcePassThrough) {
@@ -961,6 +1055,13 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
                                : NodeConnectionKind::kCorner;
     connection.reason =
         straight ? "two aligned approaches" : "two turning approaches";
+  } else if (ordered.size() == 3 && ramps > 0 && motorways + ramps == 3) {
+    connection.kind = NodeConnectionKind::kNose;
+    connection.reason = "a ramp beside a through road";
+  } else if (motorways > 0 || ramps == ordered.size()) {
+    connection.reason = "a motorway outside a ramp";
+    return Out::Fail(CommitFailureCategory::kNotImplemented,
+                     "only one ramp can join a motorway or a ramp at a time");
   } else if (ordered.size() <= rules.maximum_approaches) {
     connection.kind = NodeConnectionKind::kJunction;
     connection.reason = "three or four approaches";
@@ -1001,7 +1102,16 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
     return Out::Fail(CommitFailureCategory::kInternalError,
                      "road connection node is missing");
   }
-  resolve_node_level(graph, segments, *node, ordered, connection, landings_m);
+  if (connection.kind == NodeConnectionKind::kNose) {
+    Result<ResolvedNose> nose = resolve_nose(graph, segments, *node, ordered,
+                                             connection.through_grade);
+    if (!nose.ok)
+      return Out::Fail(nose.failure_category, nose.error);
+    connection.nose = std::move(nose.value);
+    landings_m.assign(ordered.size(), 0.0);
+  } else {
+    resolve_node_level(graph, segments, *node, ordered, connection, landings_m);
+  }
 
   double minimum_setback = std::numeric_limits<double>::infinity();
   for (std::size_t index = 0; index < ordered.size(); ++index) {
@@ -1039,6 +1149,8 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
         }
       }
     }
+    if (connection.nose.has_value() && connection.nose->ramp == approach.key)
+      setback = connection.nose->layout.setback_m;
     if (!is_finite(setback) || setback < 0.0 ||
         setback > derived->length_m + distance_epsilon) {
       return Out::Fail(CommitFailureCategory::kNotImplemented,
@@ -1057,6 +1169,10 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
       return Out::Fail(resolved.failure_category, resolved.error);
     resolved.value.section_continues =
         ordered.size() > 1 && connection.kind != NodeConnectionKind::kJunction;
+    if (connection.nose.has_value() && connection.nose->main == approach.key) {
+      resolved.value.held_m = connection.nose->layout.main_held_m;
+      resolved.value.opening = connection.nose->layout.opening;
+    }
     connection.approaches.push_back(std::move(resolved.value));
     if (connection.kind == NodeConnectionKind::kCorner)
       minimum_setback = std::min(minimum_setback, setback);
@@ -1160,7 +1276,8 @@ fit_short_segment_gates(const SavedRoadGraph &graph,
   return Result<bool>::Ok(true);
 }
 
-Result<bool> resolve_connection_geometry(ResolvedConnection &connection,
+Result<bool> resolve_connection_geometry(const SavedRoadGraph &graph,
+                                         ResolvedConnection &connection,
                                          const SegmentIndex &segments) {
   for (ResolvedApproach &approach : connection.approaches) {
     const DerivedSegment *segment =
@@ -1216,6 +1333,22 @@ Result<bool> resolve_connection_geometry(ResolvedConnection &connection,
     if (!geometry.ok)
       return Result<bool>::Fail(geometry.failure_category, geometry.error);
     connection.connection_geometry = std::move(geometry.value);
+    return Result<bool>::Ok(true);
+  }
+  if (connection.nose.has_value()) {
+    ResolvedNose &nose = *connection.nose;
+    const DerivedSegment *main = segment_of(segments, nose.main.segment_id);
+    const DerivedSegment *ramp = segment_of(segments, nose.ramp.segment_id);
+    const RoadLayoutTemplate *layout = find_template(
+        graph, approach_of(connection, nose.main)->endpoint_template_id);
+    if (main == nullptr || ramp == nullptr || layout == nullptr)
+      return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                                "road ramp source is missing");
+    Result<NoseGeometry> built =
+        build_nose(nose.layout, *main, *ramp, layout->junction_paint);
+    if (!built.ok)
+      return Result<bool>::Fail(built.failure_category, built.error);
+    nose.geometry = std::move(built.value);
     return Result<bool>::Ok(true);
   }
   if (connection.kind != NodeConnectionKind::kJunction) {

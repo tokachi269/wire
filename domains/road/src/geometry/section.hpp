@@ -36,6 +36,14 @@ struct LaneSectionPosition {
 lane_position(const RoadLayoutTemplate &section, const LaneBand &lane,
               const SectionEvaluation &evaluation);
 
+// The faces from one outer end of the asphalt to the other.
+struct paved_span {
+  std::size_t first = 0;
+  std::size_t last = 0;
+};
+[[nodiscard]] std::optional<paved_span>
+find_paved_span(const std::vector<RenderStyleRef> &styles);
+
 // An odd number of lanes puts the highest line of the road inside a lane,
 // where the section has no boundary. Everything that draws the surface has to
 // ask here, or it leaves a gap against its neighbour.

@@ -418,6 +418,21 @@ derive_segment_sections(const SavedRoadGraph &graph,
     return Out::Fail(CommitFailureCategory::kNotImplemented,
                      "road segment connection gates overlap");
   }
+  for (const ResolvedApproach &approach : approaches) {
+    if (!approach.opening.has_value())
+      continue;
+    const SideOpening &opening = *approach.opening;
+    if (opening.from_m < surface_start - distance_epsilon ||
+        opening.to_m > surface_end + distance_epsilon ||
+        std::ranges::any_of(derived.openings, [&](const SideOpening &other) {
+          return opening.from_m < other.to_m && other.from_m < opening.to_m;
+        }))
+      return Out::Fail(CommitFailureCategory::kNotImplemented,
+                       "the road is too short for the ramps at its ends");
+    derived.openings.push_back(opening);
+    mark_distances.insert(mark_distances.end(), opening.stations_m.begin(),
+                          opening.stations_m.end());
+  }
   const RoadLayoutTemplate *section =
       find_template(graph, segment->layout_template);
   derived.vertical = derive_vertical_profile(

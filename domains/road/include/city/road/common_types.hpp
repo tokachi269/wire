@@ -367,6 +367,9 @@ enum class RoadClass {
   kLocal,
   kCollector,
   kArterial,
+  // These two never meet each other in a junction.
+  kRamp,
+  kMotorway,
 };
 struct RoadLayoutTemplate {
   RoadLayoutTemplateId id = 0;

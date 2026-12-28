@@ -364,6 +364,21 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
           role_from_boundary(boundary.role, boundary.marking);
       if (past_stop_line(distance, boundary.boundary_id, role))
         continue;
+      if (role == MarkingRole::kCarriagewayEdge &&
+          std::ranges::any_of(segment.openings, [&](const SideOpening &opening) {
+            const auto edge = [](const SectionBoundarySample &sample) {
+              return sample.carriageway_side != 0.0;
+            };
+            const auto &all = section->boundaries;
+            const SectionBoundarySample &outermost =
+                opening.side == RoadSide::kRight
+                    ? *std::ranges::find_if(all, edge)
+                    : *std::find_if(all.rbegin(), all.rend(), edge);
+            return boundary.boundary_id == outermost.boundary_id &&
+                   distance > opening.unlined_from_m + distance_epsilon &&
+                   distance < opening.unlined_to_m - distance_epsilon;
+          }))
+        continue;
       const MarkingOwner owner{MarkingOwner::Kind::kRoadSegment, segment.id, 0,
                                0};
       const MarkingTrackKey track_key{segment.id, boundary.boundary_id, role};
@@ -551,6 +566,52 @@ derive_connection_boundary_markings(const SavedRoadGraph &graph,
       point.z += kMarkingElevationM;
     if (marking.points.size() >= 2)
       markings.push_back(std::move(marking));
+  }
+  return Result<bool>::Ok(true);
+}
+
+Result<bool> derive_nose_markings(const SavedRoadGraph &graph,
+                                  const ResolvedConnection &connection,
+                                  std::vector<DerivedMarking> &markings) {
+  if (!connection.nose.has_value())
+    return Result<bool>::Ok(true);
+  const ResolvedNose &nose = *connection.nose;
+  const ResolvedApproach *ramp = find_connection_approach(connection, nose.ramp);
+  const ResolvedApproach *main = find_connection_approach(connection, nose.main);
+  const RoadLayoutTemplate *layout =
+      main == nullptr ? nullptr
+                      : find_template(graph, main->endpoint_template_id);
+  if (ramp == nullptr || layout == nullptr)
+    return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                              "ramp marking approach is missing");
+  const auto raised = [](std::vector<Vec3d> points) {
+    for (Vec3d &point : points)
+      point.z += kMarkingElevationM;
+    return points;
+  };
+  const MarkingOwner owner{MarkingOwner::Kind::kJunction, 0, connection.node_id,
+                           0};
+  for (const ResolvedNoseLine &line : nose.geometry.lines) {
+    const SectionBoundarySample *boundary =
+        find_gate_boundary(ramp->gate, line.boundary_id);
+    if (boundary == nullptr)
+      continue;
+    DerivedMarking marking{};
+    marking.owner = owner;
+    marking.boundary_id = line.boundary_id;
+    marking.role = role_from_boundary(boundary->role, boundary->marking);
+    marking.style_id = boundary->marking.style_id;
+    marking.paint = boundary->marking.paint;
+    marking.points = raised(line.points);
+    markings.push_back(std::move(marking));
+  }
+  for (const std::vector<Vec3d> &bar : nose.geometry.bars) {
+    DerivedMarking marking{};
+    marking.owner = owner;
+    marking.role = MarkingRole::kFree;
+    marking.style_id = layout->junction_paint.crosswalk_style;
+    marking.polygon = raised(bar);
+    markings.push_back(std::move(marking));
   }
   return Result<bool>::Ok(true);
 }
@@ -1011,6 +1072,8 @@ Result<std::vector<DerivedMarking>> derive_connection_markings(
   std::vector<DerivedMarking> markings{};
   Result<bool> step =
       derive_connection_boundary_markings(graph, connection, markings);
+  if (step.ok)
+    step = derive_nose_markings(graph, connection, markings);
   if (step.ok)
     step = derive_boundary_continuation_markings(graph, connection,
                                                  boundary_paths, markings);

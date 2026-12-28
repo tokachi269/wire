@@ -8,7 +8,16 @@
 // settled by the section contents Core compares.
 
 /** What a road is for. It decides stop lines, crosswalks and corner cuts. */
-export type RoadClass = "local" | "collector" | "arterial";
+export type RoadClass = "local" | "collector" | "arterial" | "ramp" | "motorway";
+
+export const ROAD_CLASSES: ReadonlyArray<{ key: RoadClass; label: string }> = [
+  { key: "local", label: "Local" },
+  { key: "collector", label: "Collector" },
+  { key: "arterial", label: "Arterial" },
+  { key: "ramp", label: "Ramp" },
+  { key: "motorway", label: "Motorway" }
+];
+
 export type RoadStripFunction = "sidewalk" | "shoulder" | "carriageway" | "median";
 export type RoadSurfaceStyle = "asphalt" | "sidewalk" | "curb" | "median";
 export type RoadBoundaryRole = "outer_edge" | "curb" | "lane_divider" | "median_edge";
@@ -301,7 +310,9 @@ export type RoadCarriagewayKey =
   | "three-lane"
   | "median-two-lane"
   | "four-lane"
-  | "six-lane";
+  | "six-lane"
+  | "motorway-two-lane"
+  | "ramp";
 
 export type RoadSideKey = "none" | "gutter" | "shoulder" | "sidewalk" | "shoulder-sidewalk";
 
@@ -320,6 +331,11 @@ export interface RoadSectionParts {
   right: RoadSideKey;
 }
 
+interface RoadShoulder {
+  widthM: number;
+  crossSlope: number;
+}
+
 interface RoadCarriageway {
   label: string;
   roadClass: RoadClass;
@@ -328,6 +344,7 @@ interface RoadCarriageway {
   lanes: RoadSectionLaneInput[];
   /** One per gap between the strips above. */
   boundaries: RoadSectionBoundaryInput[];
+  shoulders?: { left: RoadShoulder; right: RoadShoulder };
 }
 
 // Strip and boundary IDs are fixed per part, so a section that comes back from
@@ -394,6 +411,15 @@ const medianTwoLane: RoadCarriageway = {
   ]
 };
 
+/** All one way, so it falls to one side and its shoulders differ. */
+function oneWay(carriageway: RoadCarriageway, besideTrafficM: number, farM: number): RoadCarriageway {
+  const crossSlope = carriageway.strips[0].crossSlope;
+  return {
+    ...carriageway,
+    shoulders: { left: { widthM: farM, crossSlope }, right: { widthM: besideTrafficM, crossSlope } }
+  };
+}
+
 const carriageways: Record<RoadCarriagewayKey, RoadCarriageway> = {
   "local-street": lanes(
     "JP local street",
@@ -414,7 +440,13 @@ const carriageways: Record<RoadCarriagewayKey, RoadCarriageway> = {
     [20, 30, 40],
     [50, 60, 70],
     dividers(200, 210, 220, 230, 240)
-  )
+  ),
+  "motorway-two-lane": oneWay(
+    lanes("JP motorway 2 lane", "motorway", [], [22, 32], dividers(200), 3.5),
+    1.75,
+    0.75
+  ),
+  "ramp": oneWay(lanes("JP ramp", "ramp", [], [42], [], 3.5), 1.25, 0.75)
 };
 
 /** What a composed section takes from one the user has already adjusted. */
@@ -430,7 +462,8 @@ export interface RoadSectionAdjustments {
 /** One side, ordered from the road's outer end towards the carriageway. */
 function roadSide(
   side: "left" | "right",
-  key: RoadSideKey
+  key: RoadSideKey,
+  ownShoulder?: RoadShoulder
 ): { strips: RoadSectionStripInput[]; boundaries: RoadSectionBoundaryInput[] } {
   const ids = sideIds[side];
   const slope = side === "left" ? 1 : -1;
@@ -449,8 +482,8 @@ function roadSide(
   const shoulder: RoadSectionStripInput = {
     id: ids.shoulder,
     function: "shoulder",
-    widthM: 0.75,
-    crossSlope: 0.02 * slope,
+    widthM: ownShoulder?.widthM ?? 0.75,
+    crossSlope: ownShoulder?.crossSlope ?? 0.02 * slope,
     surfaceStyle: "asphalt"
   };
   const edgeLine: RoadSectionBoundaryInput = {
@@ -485,8 +518,8 @@ export function composeRoadSection(
   adjusted?: RoadSectionAdjustments
 ): RoadSectionInput {
   const carriageway = carriageways[parts.carriageway];
-  const left = roadSide("left", parts.left);
-  const right = roadSide("right", parts.right);
+  const left = roadSide("left", parts.left, carriageway.shoulders?.left);
+  const right = roadSide("right", parts.right, carriageway.shoulders?.right);
   const widthOf = (strip: RoadSectionStripInput): number => {
     if (adjusted === undefined) return strip.widthM;
     const width =
@@ -649,5 +682,16 @@ export const ROAD_TEMPLATE_PRESETS: readonly RoadTemplatePreset[] = [
   preset("shouldered-two-lane", "JP 2 lane / shoulder", "two-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
   preset("shouldered-four-lane", "JP 4 lane / shoulder", "four-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
   preset("shouldered-six-lane", "JP 6 lane / shoulder", "six-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
-  preset("local-street", "JP local street", "local-street", "gutter", "gutter")
+  preset("local-street", "JP local street", "local-street", "gutter", "gutter"),
+  preset("motorway-two-lane", "JP motorway 2 lane", "motorway-two-lane", "shoulder", "shoulder"),
+  preset("ramp", "JP ramp", "ramp", "shoulder", "shoulder")
 ];
+
+/** What the catalogue has gained since a workspace was seeded from it. */
+export function presetsNotIn(
+  registered: ReadonlyArray<Parameters<typeof roadSectionParts>[0]>
+): RoadTemplatePreset[] {
+  const known = registered.map(roadSectionParts);
+  return ROAD_TEMPLATE_PRESETS.filter(({ parts }) =>
+    !known.some((other) => other !== null && sameParts(other, parts)));
+}

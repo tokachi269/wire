@@ -133,6 +133,8 @@ using city::wire::Vec3d;
   if (key == "local") return city::road::RoadClass::kLocal;
   if (key == "collector") return city::road::RoadClass::kCollector;
   if (key == "arterial") return city::road::RoadClass::kArterial;
+  if (key == "ramp") return city::road::RoadClass::kRamp;
+  if (key == "motorway") return city::road::RoadClass::kMotorway;
   return std::nullopt;
 }
 
@@ -141,6 +143,8 @@ using city::wire::Vec3d;
     case city::road::RoadClass::kLocal: return "local";
     case city::road::RoadClass::kCollector: return "collector";
     case city::road::RoadClass::kArterial: return "arterial";
+    case city::road::RoadClass::kRamp: return "ramp";
+    case city::road::RoadClass::kMotorway: return "motorway";
     case city::road::RoadClass::kUnspecified: break;
   }
   return "";

@@ -72,7 +72,9 @@ using internal::subtract;
   }
   if (section.road_class != RoadClass::kLocal &&
       section.road_class != RoadClass::kCollector &&
-      section.road_class != RoadClass::kArterial) {
+      section.road_class != RoadClass::kArterial &&
+      section.road_class != RoadClass::kRamp &&
+      section.road_class != RoadClass::kMotorway) {
     return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
                               "section template road class is not specified");
   }

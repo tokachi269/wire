@@ -3,7 +3,9 @@
   import { drawIssueText } from "../labels";
   import { roadSectionName } from "../road";
   import {
+    ROAD_CLASSES,
     ROAD_SIDES,
+    presetsNotIn,
     roadSectionParts,
     type RoadClass,
     type RoadSectionAdjustments,
@@ -50,6 +52,12 @@
     return "";
   });
 
+  function chooseSection(value: string): void {
+    const id = Number(value);
+    if (Number.isNaN(id)) actions.selectRoadPreset(value);
+    else actions.selectRoadLayoutTemplate(id);
+  }
+
   function updateTemplate(patch: Partial<RoadSectionAdjustments>): void {
     if (selectedTemplate === undefined) return;
     actions.updateSelectedRoadLayoutTemplate({
@@ -73,9 +81,12 @@
   <label>
     <span>New road section</span>
     <select value={snapshot.road.selectedRoadLayoutTemplateId}
-      onchange={(event) => actions.selectRoadLayoutTemplate(Number(event.currentTarget.value))}>
+      onchange={(event) => chooseSection(event.currentTarget.value)}>
       {#each snapshot.road.scene.roadLayoutTemplates as template}
         <option value={template.id}>{sectionLabel(template.id)}</option>
+      {/each}
+      {#each presetsNotIn(snapshot.road.scene.roadLayoutTemplates) as preset}
+        <option value={preset.key}>{preset.label}</option>
       {/each}
     </select>
   </label>
@@ -105,9 +116,7 @@
     {/if}
     <label><span>Road class</span><select value={selectedTemplate.roadClass}
       onchange={(event) => updateTemplate({ roadClass: event.currentTarget.value as RoadClass })}>
-      <option value="local">Local</option>
-      <option value="collector">Collector</option>
-      <option value="arterial">Arterial</option>
+      {#each ROAD_CLASSES as roadClass}<option value={roadClass.key}>{roadClass.label}</option>{/each}
     </select></label>
     <label><span>Sidewalk width</span><input type="number" min="0.5" step="0.1"
       value={selectedTemplate.sidewalkWidthM}

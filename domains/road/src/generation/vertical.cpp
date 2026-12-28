@@ -168,13 +168,17 @@ void append_bent_grades(const std::vector<GradePoint>& between,
 
 } // namespace
 
-// Road Structure Ordinance, articles 20, 22 and 25, at 20, 40 and 60 km/h.
+// Road Structure Ordinance, articles 20, 22 and 25, at 20, 40, 60 and, for a
+// motorway, 80 km/h.
 GradePolicy grade_policy(RoadClass road_class) {
   switch (road_class) {
   case RoadClass::kLocal:
     return {0.09, 100.0, 100.0, 0.115};
   case RoadClass::kArterial:
     return {0.05, 1400.0, 1000.0, 0.105};
+  case RoadClass::kMotorway:
+    return {0.04, 3000.0, 2000.0, 0.105};
+  case RoadClass::kRamp:
   case RoadClass::kCollector:
   case RoadClass::kUnspecified:
     break;
@@ -196,16 +200,20 @@ VerticalProfile derive_vertical_profile(const DerivedSegment& shape,
                                         const ResolvedApproach* start,
                                         const ResolvedApproach* end) {
   const GradePolicy policy = grade_policy(road_class);
-  const double start_m =
-      start == nullptr ? 0.0 : start->gate_segment_distance_m;
-  const double end_m =
-      end == nullptr ? shape.length_m : end->gate_segment_distance_m;
-  const double start_z =
-      start == nullptr ? shape.start_elevation_m : start->gate_elevation_m;
-  const double end_z =
-      end == nullptr ? shape.end_elevation_m : end->gate_elevation_m;
   const double start_grade = start == nullptr ? 0.0 : start->gate_grade;
   const double end_grade = end == nullptr ? 0.0 : end->gate_grade;
+  // The first and last pieces run on over what a gate holds straight.
+  const double start_m =
+      start == nullptr ? 0.0 : start->gate_segment_distance_m + start->held_m;
+  const double end_m = end == nullptr
+                           ? shape.length_m
+                           : end->gate_segment_distance_m - end->held_m;
+  const double start_z =
+      start == nullptr ? shape.start_elevation_m
+                       : start->gate_elevation_m + start_grade * start->held_m;
+  const double end_z = end == nullptr
+                           ? shape.end_elevation_m
+                           : end->gate_elevation_m - end_grade * end->held_m;
   const double length_m = std::max(0.0, end_m - start_m);
 
   VerticalProfile profile{};

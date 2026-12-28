@@ -728,7 +728,7 @@ void append_meshes(std::vector<Mesh> &onto, std::vector<Mesh> meshes,
   }
 }
 
-// Between two distances where no island starts or stops.
+// Between two distances where no face of the section starts or stops.
 Result<segment_output> emit_stretch(const DerivedSegment &segment,
                                     double from_m, double to_m) {
   segment_input input{};
@@ -750,6 +750,24 @@ Result<segment_output> emit_stretch(const DerivedSegment &segment,
       if (stands_at(island, (from_m + to_m) * 0.5))
         continue;
       level_island(island, section);
+    }
+    for (const SideOpening &opening : segment.openings) {
+      const double middle_m = (from_m + to_m) * 0.5;
+      const auto paved = internal::find_paved_span(section.surface_styles);
+      if (middle_m < opening.from_m || middle_m > opening.to_m ||
+          !paved.has_value())
+        continue;
+      auto &at = section.boundaries;
+      auto &styles = section.surface_styles;
+      const auto offset = static_cast<std::ptrdiff_t>(
+          opening.side == RoadSide::kRight ? paved->first : paved->last + 1);
+      if (opening.side == RoadSide::kRight) {
+        at.erase(at.begin(), at.begin() + offset);
+        styles.erase(styles.begin(), styles.begin() + offset);
+      } else {
+        at.erase(at.begin() + offset + 1, at.end());
+        styles.erase(styles.begin() + offset, styles.end());
+      }
     }
     input.samples.push_back(segment_sample{
         frame.value.position, frame.value.lateral, frame.value.normal, distance,
@@ -773,6 +791,8 @@ Result<segment_output> emit_segment_geometry(const DerivedSegment &segment) {
     if (island.drawn)
       cuts.insert(cuts.end(), {island.from_m, island.to_m});
   }
+  for (const SideOpening &opening : segment.openings)
+    cuts.insert(cuts.end(), {opening.from_m, opening.to_m});
   cuts.push_back(segment.surface_segment_distances_m.back());
   internal::sort_unique_distances(cuts);
   if (cuts.size() == 1)
@@ -809,6 +829,11 @@ emit_connection_geometry(const ResolvedConnection &connection) {
   using Out = Result<std::vector<Mesh>>;
   if (connection.kind == NodeConnectionKind::kCorner)
     return emit_connection(connection.connection_geometry);
+  if (connection.nose.has_value()) {
+    ConnectionGeometry ramp{};
+    ramp.surface_strips = connection.nose->geometry.surface_strips;
+    return emit_connection(ramp);
+  }
   if (connection.kind != NodeConnectionKind::kJunction)
     return Out::Ok({});
   Result<junction_output> output = emit_junction(connection.junction_geometry);

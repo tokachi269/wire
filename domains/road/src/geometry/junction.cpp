@@ -942,7 +942,7 @@ generate_junction_geometry(RoadNodeId node_id,
         return dot3(subtract3(point, gate.position), gate.lateral);
       };
       const auto [low_m, high_m] =
-          std::minmax(across(a.chain.front()), across(b.chain.front()));
+          std::minmax({across(a.chain.front()), across(b.chain.front())});
       std::vector<Vec3d> crown{};
       for (const SectionBoundarySample &sample :
            sections[index / 2]->boundaries) {

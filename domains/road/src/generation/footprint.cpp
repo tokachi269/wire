@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 
+#include "../geometry/section.hpp"
 #include "vertical.hpp"
 
 namespace city::road::generation {
@@ -58,6 +60,36 @@ PlaceKey place_of(const Vec3d &point) {
   return {std::llround(point.x * kPerMetre), std::llround(point.y * kPerMetre)};
 }
 
+using Seams = std::set<std::pair<PlaceKey, PlaceKey>>;
+
+void add_seam(Seams &seams, const Vec3d &a, const Vec3d &b) {
+  seams.insert(std::minmax({place_of(a), place_of(b)}));
+}
+
+bool is_seam(const Seams &seams, const Vec3d &a, const Vec3d &b) {
+  return seams.contains(std::minmax({place_of(a), place_of(b)}));
+}
+
+std::vector<std::vector<Vec3d>>
+cut_at_seams(const std::vector<std::vector<Vec3d>> &rims, const Seams &seams) {
+  std::vector<std::vector<Vec3d>> kept{};
+  for (const std::vector<Vec3d> &rim : rims) {
+    std::vector<Vec3d> run{rim.front()};
+    for (std::size_t index = 1; index < rim.size(); ++index) {
+      if (is_seam(seams, rim[index - 1], rim[index])) {
+        if (run.size() > 1)
+          kept.push_back(std::move(run));
+        run = {rim[index]};
+        continue;
+      }
+      run.push_back(rim[index]);
+    }
+    if (run.size() > 1)
+      kept.push_back(std::move(run));
+  }
+  return kept;
+}
+
 } // namespace
 
 Result<SegmentOutline>
@@ -72,6 +104,8 @@ derive_segment_outline(const DerivedSegment &segment,
   };
   std::vector<std::vector<Vec3d>> rows{};
   std::vector<Vec2d> tangents{};
+  // Where a ramp lies against each row, the road stops at its asphalt.
+  std::vector<std::pair<Vec3d, Vec3d>> paved{};
   for (const double distance : segment.surface_segment_distances_m) {
     const Result<RoadFrame> frame = road_frame_at(segment, distance);
     const SectionEvaluation *section = FindSectionAt(segment, distance);
@@ -87,6 +121,9 @@ derive_segment_outline(const DerivedSegment &segment,
     // Right to left, whichever way the template lists its boundaries.
     if (section->boundaries.front().lateral_m > section->boundaries.back().lateral_m)
       std::reverse(row.begin(), row.end());
+    const auto span = internal::find_paved_span(section->surface_styles);
+    paved.push_back(span.has_value() ? std::pair{row[span->first], row[span->last + 1]}
+                                     : std::pair{row.front(), row.back()});
     rows.push_back(std::move(row));
     tangents.push_back(internal::normalize(flat(frame.value.tangent)));
   }
@@ -104,6 +141,16 @@ derive_segment_outline(const DerivedSegment &segment,
       by = kOverlapM;
     return internal::add(flat(point), internal::scale(tangents[row], by));
   };
+  const auto open = [&](RoadSide side, std::size_t row) {
+    const double middle_m = (segment.surface_segment_distances_m[row - 1] +
+                             segment.surface_segment_distances_m[row]) *
+                            0.5;
+    return std::ranges::any_of(segment.openings, [&](const SideOpening &opening) {
+      return opening.side == side && middle_m > opening.from_m &&
+             middle_m < opening.to_m;
+    });
+  };
+  Seams seams{};
   std::vector<Vec3d> right{};
   std::vector<Vec3d> left{};
   for (std::size_t row = 0; row < rows.size(); ++row) {
@@ -111,9 +158,20 @@ derive_segment_outline(const DerivedSegment &segment,
     left.push_back(rows[row].back());
     if (row == 0)
       continue;
-    const std::vector<Vec2d> piece{
-        outer(row - 1, rows[row - 1].front()), outer(row, rows[row].front()),
-        outer(row, rows[row].back()), outer(row - 1, rows[row - 1].back())};
+    const bool right_open = open(RoadSide::kRight, row);
+    const bool left_open = open(RoadSide::kLeft, row);
+    if (right_open)
+      add_seam(seams, rows[row - 1].front(), rows[row].front());
+    if (left_open)
+      add_seam(seams, rows[row - 1].back(), rows[row].back());
+    const auto first = [&](std::size_t at) {
+      return outer(at, right_open ? paved[at].first : rows[at].front());
+    };
+    const auto last = [&](std::size_t at) {
+      return outer(at, left_open ? paved[at].second : rows[at].back());
+    };
+    const std::vector<Vec2d> piece{first(row - 1), first(row), last(row),
+                                   last(row - 1)};
     if (is_convex(piece)) {
       footprint.pieces.push_back(piece);
       continue;
@@ -145,6 +203,8 @@ derive_segment_outline(const DerivedSegment &segment,
       footprint.rims.erase(footprint.rims.begin());
     }
   }
+  if (!seams.empty())
+    footprint.rims = cut_at_seams(footprint.rims, seams);
   return Out::Ok(std::move(outline));
 }
 
@@ -187,7 +247,15 @@ ConnectionOutline derive_connection_outline(const ResolvedConnection &connection
         internal::dot(subtract(flat(point), flat(approach.gate.position)),
                       internal::normalize(flat(approach.gate.tangent))));
   };
+  Seams seams{};
+  if (connection.nose.has_value()) {
+    const std::vector<Vec3d> &seam = connection.nose->geometry.seam;
+    for (std::size_t index = 1; index < seam.size(); ++index)
+      add_seam(seams, seam[index - 1], seam[index]);
+  }
   const auto on_gate = [&](const Side &side) {
+    if (is_seam(seams, side.from, side.to))
+      return true;
     return std::any_of(connection.approaches.begin(), connection.approaches.end(),
                        [&](const ResolvedApproach &approach) {
                          return off_gate(approach, side.from) < kGateToleranceM &&

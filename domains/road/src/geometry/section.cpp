@@ -663,13 +663,6 @@ lane_position(const RoadLayoutTemplate &section, const LaneBand &lane,
       left->height_m + strip->cross_slope * (lateral - left->lateral_m)});
 }
 
-namespace {
-
-struct paved_span {
-  std::size_t first = 0;
-  std::size_t last = 0;
-};
-
 std::optional<paved_span>
 find_paved_span(const std::vector<RenderStyleRef> &styles) {
   const RenderStyleRef asphalt =
@@ -684,8 +677,6 @@ find_paved_span(const std::vector<RenderStyleRef> &styles) {
   }
   return found;
 }
-
-} // namespace
 
 std::optional<std::size_t>
 crown_face(const std::vector<SectionBoundarySample> &boundaries,

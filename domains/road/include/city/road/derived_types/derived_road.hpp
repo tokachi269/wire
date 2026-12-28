@@ -137,6 +137,8 @@ enum class NodeConnectionKind {
   kPassThrough,
   kCorner,
   kJunction,
+  // A ramp that comes away from the side of a road, or runs into it.
+  kNose,
   kUnsupported,
 };
 
@@ -269,6 +271,19 @@ struct DerivedSideOverride {
 
   bool operator==(const DerivedSideOverride&) const = default;
 };
+// Where one side of a road is left open for a ramp.
+struct SideOpening {
+  RoadSide side = RoadSide::kRight;
+  double from_m = 0.0;
+  double to_m = 0.0;
+  // The line along that side stops in between.
+  double unlined_from_m = 0.0;
+  double unlined_to_m = 0.0;
+  // Where the ramp has points on the edge of the road.
+  std::vector<double> stations_m{};
+
+  bool operator==(const SideOpening&) const = default;
+};
 // A raised strip between carriageways. The samples run from the foot of one of
 // its edges to the foot of the other. docs/road/architecture.md has the rules
 // for its ends.
@@ -299,6 +314,7 @@ struct DerivedSegment {
   std::vector<SectionEvaluation> sections{};
   std::vector<DerivedSideOverride> side_overrides{};
   std::vector<DerivedIsland> islands{};
+  std::vector<SideOpening> openings{};
 
   bool operator==(const DerivedSegment&) const = default;
 };
@@ -330,6 +346,9 @@ struct ResolvedApproach {
   double crosswalk_half_length_m = 0.0;
   // Whether the road goes on through the node with the section it has here.
   bool section_continues = false;
+  // How far from the gate the road keeps the grade it has there.
+  double held_m = 0.0;
+  std::optional<SideOpening> opening{};
   ConnectionGate gate{};
 
   bool operator==(const ResolvedApproach&) const = default;
@@ -343,6 +362,66 @@ struct ResolvedJunctionCorner {
   double cut_m = 0.0;
 
   bool operator==(const ResolvedJunctionCorner&) const = default;
+};
+
+// One line across the ramp, by the distance along either road.
+struct NoseRow {
+  double ramp_m = 0.0;
+  double main_m = 0.0;
+  // From where on the ramp is not covered by the road.
+  double from_lateral_m = 0.0;
+  bool parted = false;
+
+  bool operator==(const NoseRow&) const = default;
+};
+struct NoseLine {
+  double lateral_m = 0.0;
+  // Where it leaves the line of the road, along the ramp and along the road.
+  double from_m = 0.0;
+  double main_from_m = 0.0;
+
+  bool operator==(const NoseLine&) const = default;
+};
+struct NoseLayout {
+  RoadSide main_side = RoadSide::kRight;
+  RoadSide ramp_outer = RoadSide::kRight;
+  // From where the ramp shows beside the road to where the two stand apart.
+  std::vector<NoseRow> rows{};
+  SideOpening opening{};
+  // Of the ramp, the outer one first. Empty where either road has none there.
+  std::vector<NoseLine> lines{};
+  double main_line_m = 0.0;
+  double setback_m = 0.0;
+  double main_held_m = 0.0;
+  double ramp_elevation_m = 0.0;
+  double ramp_grade = 0.0;
+  double ramp_cross_slope = 0.0;
+
+  bool operator==(const NoseLayout&) const = default;
+};
+struct ResolvedNoseLine {
+  BoundaryId boundary_id = 0;
+  std::vector<Vec3d> points{};
+
+  bool operator==(const ResolvedNoseLine&) const = default;
+};
+struct NoseGeometry {
+  std::vector<ResolvedSurfaceStrip> surface_strips{};
+  std::vector<ResolvedNoseLine> lines{};
+  std::vector<std::vector<Vec3d>> bars{};
+  // The edge of the road the ramp's surface is sewn to.
+  std::vector<Vec3d> seam{};
+
+  bool operator==(const NoseGeometry&) const = default;
+};
+struct ResolvedNose {
+  // The half of the through road the ramp runs beside.
+  ApproachKey main{};
+  ApproachKey ramp{};
+  NoseLayout layout{};
+  NoseGeometry geometry{};
+
+  bool operator==(const ResolvedNose&) const = default;
 };
 
 // One connected node: what it is, the approaches after override resolution and
@@ -365,6 +444,7 @@ struct ResolvedConnection {
   std::vector<ResolvedApproach> approaches{};
   ConnectionGeometry connection_geometry{};
   JunctionGeometry junction_geometry{};
+  std::optional<ResolvedNose> nose{};
 
   bool operator==(const ResolvedConnection&) const = default;
 };

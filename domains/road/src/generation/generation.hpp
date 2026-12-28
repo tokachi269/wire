@@ -97,6 +97,24 @@ void level_island(const DerivedIsland &island, SectionEvaluation &section);
 [[nodiscard]] Result<std::vector<ResolvedSurfaceStrip>>
 island_ends(const DerivedSegment &segment, const DerivedIsland &island);
 
+struct NoseRoads {
+  const DerivedSegment *main = nullptr;
+  EndpointRole main_role = EndpointRole::kStart;
+  SectionEvaluation main_section{};
+  const DerivedSegment *ramp = nullptr;
+  EndpointRole ramp_role = EndpointRole::kStart;
+  SectionEvaluation ramp_section{};
+  double node_elevation_m = 0.0;
+  double leaving_grade = 0.0;
+};
+// Read from the plan alone, so it can be decided before the heights are.
+[[nodiscard]] Result<NoseLayout> lay_out_nose(const NoseRoads &roads);
+
+[[nodiscard]] Result<NoseGeometry> build_nose(const NoseLayout &nose,
+                                              const DerivedSegment &main,
+                                              const DerivedSegment &ramp,
+                                              const JunctionPaint &paint);
+
 [[nodiscard]] bool carries_section_anchor(const SavedRoadGraph &graph,
                                           const RoadCorridor &corridor);
 
@@ -110,7 +128,8 @@ derive_segment_lane_paths(const SavedRoadGraph &graph,
                           const DerivedSegment &segment);
 
 [[nodiscard]] Result<bool>
-resolve_connection_geometry(ResolvedConnection &connection,
+resolve_connection_geometry(const SavedRoadGraph &graph,
+                            ResolvedConnection &connection,
                             const SegmentIndex &segments);
 
 // A point part way through a node, at the height of the surface there.

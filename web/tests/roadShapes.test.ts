@@ -69,12 +69,13 @@ describe("road shapes", () => {
 
   it("replaces the swept kerb of roads, corners and junctions and keeps its outer lines", async () => {
     const bridge = await WireBridge.create();
-    const sections: Array<{ id: number; divided: boolean }> = [];
+    const sections: Array<{ id: number; divided: boolean; kerbed: boolean }> = [];
     seedRoadSections((section) => {
       const added = bridge.roadAddRoadLayoutTemplate(section);
       sections.push({
         id: added.roadLayoutTemplateId ?? 0,
-        divided: section.boundaries.some(({ role }) => role === "median_edge")
+        divided: section.boundaries.some(({ role }) => role === "median_edge"),
+        kerbed: section.boundaries.some(({ role }) => role === "curb")
       });
       return added;
     });
@@ -88,7 +89,7 @@ describe("road shapes", () => {
       expect(added.ok, added.error).toBe(true);
       return added.endNodeId ?? 0;
     };
-    sections.forEach(({ id: section, divided }, index) => {
+    sections.filter(({ kerbed }) => kerbed).forEach(({ id: section, divided }, index) => {
       const row = index * 300;
       const junction = add(row, section, 0, 0, 80, 0);
       add(row, section, 80, 0, 160, 0, junction);
@@ -116,7 +117,8 @@ describe("junction mouths", () => {
   it.each(ROAD_TEMPLATE_PRESETS.map((preset) => [preset.key, preset.section] as const))(
     "%s meets the junction without a gap, whatever stands highest", async (_key, section) => {
       const bridge = await WireBridge.create();
-      const id = bridge.roadAddRoadLayoutTemplate(section).roadLayoutTemplateId!;
+      // A motorway and a ramp make no junction of their own class.
+      const id = bridge.roadAddRoadLayoutTemplate({ ...section, roadClass: "arterial" }).roadLayoutTemplateId!;
       const add = (x0: number, y0: number, x1: number, y1: number, startNodeId = 0) => {
         const added = bridge.roadAddSegment({
           kind: "line", startX: x0, startY: y0, endX: x1, endY: y1,
@@ -150,6 +152,32 @@ describe("junction mouths", () => {
       expect(open.map(({ at }) => at)).toEqual([]);
       bridge.dispose();
     });
+});
+
+describe("ramps", () => {
+  it.each([1, -1])("leave a motorway on side %i and give it back whole", async (side) => {
+    const bridge = await WireBridge.create();
+    const sectionOf = (key: string) => bridge.roadAddRoadLayoutTemplate(
+      ROAD_TEMPLATE_PRESETS.find((preset) => preset.key === key)!.section).roadLayoutTemplateId!;
+    const [motorway, ramp] = [sectionOf("motorway-two-lane"), sectionOf("ramp")];
+    const draw = (section: number, x1: number, y1: number, x0: number, startSegmentId = 0) => {
+      const added = bridge.roadAddSegment({
+        kind: "line", startX: x0, startY: 0, endX: x1, endY: y1,
+        handleAX: 0, handleAY: 0, handleBX: 0, handleBY: 0,
+        startNodeId: 0, startSegmentId, startSegmentDistanceM: startSegmentId === 0 ? 0 : 200,
+        connectToFirstNode: false, roadLayoutTemplateId: section
+      });
+      expect(added.ok, added.error).toBe(true);
+      return added.segmentId!;
+    };
+    const crosswalks = () => bridge.roadScene().markingMeshes.filter((mesh) => mesh.material === "road_marking_crosswalk").length;
+    const through = draw(motorway, 200, 0, -200);
+    const joined = draw(ramp, 200, side * 45, 0, through);
+    expect(crosswalks()).toBeGreaterThan(0);
+    expect(bridge.roadDeleteSegment(joined).ok).toBe(true);
+    expect(crosswalks()).toBe(0);
+    bridge.dispose();
+  });
 });
 
 describe("driveway", () => {

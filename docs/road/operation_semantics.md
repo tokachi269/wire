@@ -167,7 +167,8 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
 - degree 2の自動decisionはPassThroughまたはCorner。対向する2本は幅を増やさず連続し、屈曲する2本はgate接線へG1接続する中心曲線を一度だけ導出し、その移動frameへ同じ断面を掃引する。停止線・ゼブラは生成しない。
   Straight segmentの正本はcornerのために曲げず、丸みはnode所有のderived connectorだけに置く。
 - Corner内の境界markingは同じ掃引済み境界curveを使用して両segmentの線を接続する。境界配列順やworld位置で対応を推測しない。
-- degree 3/4の自動decisionは対応範囲ならJunction。自動junctionの存在は保存しない。
+- 自動車専用道路とランプだけが集まるdegree 3は分かれ目(`kNose`)とする(次の「分かれ目の状態」)。
+- それ以外のdegree 3/4の自動decisionは対応範囲ならJunction。自動junctionの存在は保存しない。
 - Junctionの断面側はテンプレートIDで分岐せず、各approachの左右についてroad outer、任意のcurb、
   任意のshoulder境界、carriageway edgeを境界roleとstrip adjacencyから一度だけ解決する。
   片側歩道なし、shoulderあり、curbなしも同じ規則で扱う。同じ側にcarriageway edge候補が複数あり
@@ -184,6 +185,34 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
 - 交差点cornerとdegree 2の屈曲connectorは、gate接線を共有するBezier形状として派生する。segment側とconnector側で接線を再解釈しない。
 - MoveNodeではStraight intentを持つincident segmentだけを新node位置からlinear handleへ再導出する。Curve intentのcontrol handlesは維持する。nodeに接続しない遠方segmentは変更しない。
 - 自動停止線・ゼブラは実交差点だけに、道路の格に従って生成する(`architecture.md`の「derive_markings」)。向きと高さはgate frameおよびSectionEvaluationの横断勾配から導出する。
+
+## 分かれ目の状態
+
+| 1点に集まる道路 | 接続 |
+|---|---|
+| `Motorway`と`Ramp`だけの3本で、`Ramp`を含む | 分かれ目 |
+| `Motorway`と`Ramp`だけの2本 | 直進か折れ |
+| `Ramp`とふつうの道路 | 交差点 |
+| `Motorway`とふつうの道路の3本以上 | 拒否する |
+| `Motorway`だけの3本以上、または`Motorway`と`Ramp`だけの4本以上 | 拒否する |
+
+| 条件 | 結果 |
+|---|---|
+| 入口と鼻先が、本線とランプの隣の区間に収まる | 描く |
+| 本線の2本が直進とみなす角度を超えて曲がる | 拒否する |
+| ランプが節点で既に本線の舗装からはみ出す | 拒否する |
+| ランプの線が、区間の中で鼻先の幅まで離れない | 拒否する |
+| 鼻先が本線の隣の区間の先にある、または反対側の端の接続と重なる | 拒否する |
+| ランプが30度を超えて本線から出る | 拒否する |
+
+拒否するときは道路を変えず、理由を返す。
+
+| 操作 | 結果 |
+|---|---|
+| MoveNode、EditSegmentShape、EditRoadLayoutTemplate | 入口と鼻先を計算し直す。収まらなければ操作を拒否する |
+| 本線の分割 | 開口の外なら位置を保つ。中なら拒否する |
+| ランプの削除 | 本線の道端が元に戻る |
+| AddLane | ランプがつながる本線では拒否する。車線を減らす操作と一緒に扱う |
 
 ## 交差点の角の状態
 

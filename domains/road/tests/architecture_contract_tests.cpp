@@ -2079,6 +2079,275 @@ bool an_island_is_closed_all_round(std::string& failure) {
   return true;
 }
 
+// Open edges with road at the same height on both sides of them: the surface is
+// torn there.
+std::vector<Vec3d> tears(const DerivedRoad& road, Vec2d around, double within_m) {
+  std::vector<std::array<Vec3d, 3>> faces{};
+  for (const auto* list : {&road.segment_meshes, &road.connection_meshes, &road.junction_meshes}) {
+    for (const Mesh& mesh : *list) {
+      for (std::size_t index = 0; index + 2 < mesh.indices.size(); index += 3)
+        faces.push_back({mesh.vertices[mesh.indices[index]], mesh.vertices[mesh.indices[index + 1]],
+                         mesh.vertices[mesh.indices[index + 2]]});
+    }
+  }
+  const auto covered = [&faces](Vec2d at, double z) {
+    return std::ranges::any_of(faces, [&](const std::array<Vec3d, 3>& face) {
+      const auto& [a, b, c] = face;
+      const double area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+      if (std::abs(area) < 1e-9) return false;
+      const double u = ((at.x - a.x) * (c.y - a.y) - (at.y - a.y) * (c.x - a.x)) / area;
+      const double v = ((b.x - a.x) * (at.y - a.y) - (b.y - a.y) * (at.x - a.x)) / area;
+      if (u < 0.0 || v < 0.0 || u + v > 1.0) return false;
+      return std::abs(a.z + (b.z - a.z) * u + (c.z - a.z) * v - z) < 0.03;
+    });
+  };
+  std::vector<Vec3d> torn{};
+  for (const auto& [a, b] : open_edges(road)) {
+    const Vec3d middle{(a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5};
+    const double length = std::hypot(b.x - a.x, b.y - a.y);
+    if (length < 0.02 || std::hypot(middle.x - around.x, middle.y - around.y) > within_m) continue;
+    const Vec2d off{-(b.y - a.y) / length * 0.004, (b.x - a.x) / length * 0.004};
+    if (covered({middle.x + off.x, middle.y + off.y}, middle.z) &&
+        covered({middle.x - off.x, middle.y - off.y}, middle.z))
+      torn.push_back(middle);
+  }
+  return torn;
+}
+
+RoadLayoutTemplate of_class(RoadLayoutTemplate layout, RoadClass road_class) {
+  layout.road_class = road_class;
+  return layout;
+}
+
+// A ramp drawn every way it can be against the road it joins.
+bool every_ramp_parts(const std::string& name, const RoadLayoutTemplate& main_layout,
+                      const RoadLayoutTemplate& ramp_layout, std::string& failure) {
+  int drawn = 0;
+  for (const bool main_reversed : {false, true}) {
+    for (const bool ramp_ends_here : {false, true}) {
+      for (const double side : {1.0, -1.0}) {
+        for (const bool curved : {false, true}) {
+          for (const double grade : {0.0, 0.03}) {
+            const std::string label = name + (main_reversed ? " reversed" : "") +
+                                      (ramp_ends_here ? " arriving" : " leaving") + (side > 0 ? " left" : " right") +
+                                      (curved ? " curved" : " straight") + (grade > 0 ? " graded" : " flat") + ": ";
+            const auto expect = [&](bool held, const std::string& why) {
+              if (!held) failure = label + why;
+              return held;
+            };
+            RoadState state{};
+            const auto main = road_fixture::AddLayout(state, of_class(main_layout, RoadClass::kMotorway));
+            const auto ramp = road_fixture::AddLayout(state, of_class(ramp_layout, RoadClass::kRamp));
+            const Vec2d west{-300.0, 0.0};
+            const Vec2d east{300.0, 0.0};
+            AddSegmentRequest road{MakePath({main_reversed ? MakeLine(east, west) : MakeLine(west, east)}), main};
+            road.start_elevation_m = 10.0 + (main_reversed ? 300.0 : -300.0) * grade;
+            road.end_elevation_m = 10.0 - (main_reversed ? 300.0 : -300.0) * grade;
+            const auto through = state.AddSegment(road);
+            ROAD_CONTRACT_EXPECT(through.ok, through.error);
+            const Vec2d away{200.0, side * 45.0};
+            BezierSpan line = curved ? MakeBezier({0.0, 0.0}, {60.0, 0.0}, {130.0, side * 20.0}, away)
+                                     : MakeLine({0.0, 0.0}, away);
+            if (ramp_ends_here) line = MakeBezier(line.p3, line.p2, line.p1, line.p0);
+            AddSegmentConnectedToSegmentRequest join{MakePath({line}), ramp, through.value, 300.0};
+            join.connected_endpoint = ramp_ends_here ? EndpointRole::kEnd : EndpointRole::kStart;
+            join.free_endpoint_elevation_m = 6.0;
+            const RoadState before = state;
+            const auto joined = state.AddSegmentConnectedToSegment(join);
+            if (!expect(joined.ok, joined.error)) return false;
+            const ResolvedConnection* nose = nullptr;
+            for (const ResolvedConnection& item : state.derived().connections)
+              if (item.kind == NodeConnectionKind::kNose) nose = &item;
+            if (!expect(nose != nullptr && nose->nose.has_value(), "no nose was made")) return false;
+            const NoseLayout& layout = nose->nose->layout;
+            for (const ResolvedApproach& item : nose->approaches) {
+              if (!expect(!item.stop_line_distance_m && !item.crosswalk_distance_m, "a ramp has a stop line"))
+                return false;
+            }
+            if (!expect((state.derived().markings.empty() || layout.lines.empty() || !nose->nose->geometry.bars.empty()),
+                        "the gore is not painted"))
+              return false;
+            for (const ResolvedNoseLine& line : nose->nose->geometry.lines) {
+              const auto starts_here = [&line](const Vec3d& at) {
+                return std::hypot(at.x - line.points.front().x, at.y - line.points.front().y) < 0.002;
+              };
+              if (!expect(std::any_of(state.derived().markings.begin(), state.derived().markings.end(),
+                                              [&](const DerivedMarking& marking) {
+                                                return marking.owner.kind == MarkingOwner::Kind::kRoadSegment &&
+                                                       !marking.points.empty() &&
+                                                       (starts_here(marking.points.front()) ||
+                                                        starts_here(marking.points.back()));
+                                              }),
+                          "a line of the ramp does not start on the line of the road"))
+                return false;
+            }
+            const auto torn = tears(state.derived(), {80.0, 0.0}, 130.0);
+            if (!expect(torn.empty(), torn.empty() ? "" : "the surface is torn at " + std::to_string(torn[0].x) + ", " +
+                                                             std::to_string(torn[0].y) + ", " + std::to_string(torn[0].z)))
+              return false;
+            for (const RoadFootprint& footprint : state.derived().footprints) {
+              for (const std::vector<Vec3d>& rim : footprint.rims) {
+                for (std::size_t index = 1; index < rim.size(); ++index) {
+                  const double x = (rim[index - 1].x + rim[index].x) * 0.5;
+                  const double y = (rim[index - 1].y + rim[index].y) * 0.5 * side;
+                  const bool on_ramp = curved ? x > 12.0 && x < 40.0 && y > 0.0 && y < 0.09 * x - 1.0
+                                              : x > 15.0 && y > 0.225 * x - 1.0 && y < 0.225 * x + 1.0;
+                  if (!expect(!on_ramp || x > 190.0, "the ground is told the ramp has an edge at " +
+                                                         std::to_string(x) + ", " + std::to_string(y)))
+                    return false;
+                }
+              }
+            }
+            const auto whole = generation::generate_road(state.graph());
+            if (!expect(whole.ok && whole.value == state.derived(), "partial generation differs from the whole"))
+              return false;
+            const auto kept = RoadState::Load(state.Save().value);
+            if (!expect(kept.ok && kept.value.derived() == state.derived(), "a saved ramp does not open")) return false;
+            if (!expect(state.DeleteSegment({joined.value}).ok, "the ramp does not go")) return false;
+            for (const DerivedSegment& segment : state.derived().segments)
+              if (!expect(segment.openings.empty(), "the side stays open without the ramp")) return false;
+            ++drawn;
+          }
+        }
+      }
+    }
+  }
+  ROAD_CONTRACT_EXPECT(drawn == 32, "not every ramp was drawn");
+  return true;
+}
+
+bool a_ramp_parts_from_a_road_with_shoulders(std::string& failure) {
+  // Narrow enough to lie inside the road where it starts.
+  RoadLayoutTemplate walked = road_fixture::AsymmetricLayout(0);
+  walked.strips[0].width_m = walked.strips[1].width_m = 2.4;
+  walked.lane_bands[0].lateral_end_m = walked.lane_bands[1].lateral_end_m = 2.4;
+  walked.alignment_offset_from_left_m = 3.4;
+  walked.boundaries.front().marking = walked.boundaries[walked.boundaries.size() - 2].marking;
+  return every_ramp_parts("shouldered", road_fixture::ShoulderedLayout(0), walked, failure);
+}
+
+bool a_ramp_parts_from_a_plain_road(std::string& failure) {
+  return every_ramp_parts("plain", road_fixture::BidirectionalLayout(0), road_fixture::LocalStreetLayout(0, 4.0),
+                          failure);
+}
+
+bool a_ramp_parts_from_a_divided_road(std::string& failure) {
+  return every_ramp_parts("divided", road_fixture::MedianLayout(0), road_fixture::LocalStreetLayout(0, 4.0), failure);
+}
+
+bool a_ramp_parts_from_a_bend(std::string& failure) {
+  const BezierSpan into = MakeBezier({-250.0, -50.0}, {-160.0, -10.0}, {-80.0, 0.0}, {0.0, 0.0});
+  const BezierSpan out = MakeBezier({0.0, 0.0}, {80.0, 0.0}, {160.0, -10.0}, {250.0, -50.0});
+  for (const double side : {1.0, -1.0}) {
+    RoadState state{};
+    const auto main = road_fixture::AddLayout(state, of_class(road_fixture::ShoulderedLayout(0), RoadClass::kMotorway));
+    const auto ramp =
+        road_fixture::AddLayout(state, of_class(road_fixture::LocalStreetLayout(0, 4.0), RoadClass::kRamp));
+    const auto through = state.AddSegment({MakePath({into, out}), main});
+    ROAD_CONTRACT_EXPECT(through.ok, through.error);
+    const auto joined = state.AddSegmentConnectedToSegment(
+        {MakePath({MakeBezier({0.0, 0.0}, {60.0, 0.0}, {130.0, side * 30.0}, {200.0, side * 90.0})}), ramp,
+         through.value, PathLength(MakePath({into})).value});
+    ROAD_CONTRACT_EXPECT(joined.ok, joined.error);
+    ROAD_CONTRACT_EXPECT(tears(state.derived(), {80.0, 0.0}, 130.0).empty(), "the surface is torn beside a bend");
+    ROAD_CONTRACT_EXPECT(generation::generate_road(state.graph()).value == state.derived(),
+                         "partial generation differs from the whole");
+  }
+  return true;
+}
+
+bool a_ramp_follows_edits_of_its_road(std::string& failure) {
+  RoadState state{};
+  const auto main = road_fixture::AddLayout(state, of_class(road_fixture::ShoulderedLayout(0), RoadClass::kMotorway));
+  const auto ramp = road_fixture::AddLayout(state, of_class(road_fixture::LocalStreetLayout(0, 4.0), RoadClass::kRamp));
+  const auto through = state.AddSegment({MakePath({MakeLine({-300.0, 0.0}, {300.0, 0.0})}), main});
+  ROAD_CONTRACT_EXPECT(through.ok, through.error);
+  ROAD_CONTRACT_EXPECT(
+      state.AddSegmentConnectedToSegment({MakePath({MakeLine({0.0, 0.0}, {200.0, 45.0})}), ramp, through.value, 300.0})
+          .ok,
+      "no ramp");
+  const auto nose_of = [](const RoadState& of) -> const ResolvedConnection* {
+    for (const ResolvedConnection& item : of.derived().connections)
+      if (item.nose.has_value()) return &item;
+    return nullptr;
+  };
+  const ResolvedConnection* nose = nose_of(state);
+  ROAD_CONTRACT_EXPECT(nose != nullptr, "no nose");
+  const NoseLayout before = nose->nose->layout;
+  const RoadSegmentId beside = nose->nose->main.segment_id;
+  const RoadNodeId at = nose->node_id;
+  const auto matches_whole = [](const RoadState& of) {
+    const auto whole = generation::generate_road(of.graph());
+    return whole.ok && whole.value == of.derived();
+  };
+
+  RoadState parted = state;
+  ROAD_CONTRACT_EXPECT(!parted.SplitSegmentAtDistance({beside, before.opening.to_m - 5.0}).ok,
+                       "a road was split where its side is open");
+  ROAD_CONTRACT_EXPECT(parted.SplitSegmentAtDistance({beside, before.opening.to_m + 20.0}).ok,
+                       "a road does not split past its ramp");
+  ROAD_CONTRACT_EXPECT(nose_of(parted) != nullptr && matches_whole(parted), "a split past the ramp took it away");
+  const NoseLayout& after = nose_of(parted)->nose->layout;
+  ROAD_CONTRACT_EXPECT(after.rows.size() == before.rows.size() &&
+                           std::abs(after.setback_m - before.setback_m) < 1e-7 &&
+                           std::abs(after.opening.from_m - before.opening.from_m) < 1e-7 &&
+                           std::abs(after.opening.to_m - before.opening.to_m) < 1e-7,
+                       "a split past the ramp moved it");
+
+  RoadState moved = state;
+  const auto step = moved.MoveNode({at, {-20.0, 0.0}});
+  ROAD_CONTRACT_EXPECT(step.ok, step.error);
+  ROAD_CONTRACT_EXPECT(nose_of(moved) != nullptr && !(nose_of(moved)->nose->layout == before) && matches_whole(moved),
+                       "the nose stayed behind its node");
+  ROAD_CONTRACT_EXPECT(!moved.MoveNode({at, {-20.0, 120.0}}).ok, "a road bends where a ramp joins");
+
+  AddLaneRequest lane{};
+  for (const RoadCorridor& corridor : state.graph().corridors)
+    for (const auto& part : corridor.segments)
+      if (part.segment_id == beside) lane.corridor_id = corridor.id;
+  lane.transition_start = {beside, 0.5};
+  lane.transition_complete = {beside, 0.6};
+  lane.lane_width_m = 3.0;
+  const std::string saved = state.Save().value;
+  const auto widened = state.AddLane(lane);
+  ROAD_CONTRACT_EXPECT(!widened.ok && widened.error.find("gains a lane") != std::string::npos, widened.error);
+  ROAD_CONTRACT_EXPECT(state.Save().value == saved, "a refused lane changed the road");
+  return true;
+}
+
+bool a_ramp_that_does_not_fit_is_refused(std::string& failure) {
+  struct Refused {
+    const char* why;
+    Vec2d to;
+    double road_half_m;
+    RoadClass main;
+    RoadClass branch;
+    bool ok;
+  };
+  for (const Refused& row :
+       {Refused{"too steep", {100.0, 100.0}, 300.0, RoadClass::kMotorway, RoadClass::kRamp, false},
+        Refused{"too short to come clear", {20.0, 4.0}, 300.0, RoadClass::kMotorway, RoadClass::kRamp, false},
+        Refused{"beside a short road", {200.0, 45.0}, 30.0, RoadClass::kMotorway, RoadClass::kRamp, false},
+        Refused{"an ordinary road on a motorway", {0.0, 80.0}, 300.0, RoadClass::kMotorway, RoadClass::kLocal, false},
+        Refused{"a motorway on a motorway", {0.0, 80.0}, 300.0, RoadClass::kMotorway, RoadClass::kMotorway, false},
+        Refused{"a ramp off a ramp", {200.0, 45.0}, 300.0, RoadClass::kRamp, RoadClass::kRamp, true},
+        Refused{"a ramp on an ordinary road", {0.0, 80.0}, 300.0, RoadClass::kArterial, RoadClass::kRamp, true}}) {
+    RoadState state{};
+    const auto main = road_fixture::AddLayout(state, of_class(road_fixture::ShoulderedLayout(0), row.main));
+    const auto branch = road_fixture::AddLayout(state, of_class(road_fixture::LocalStreetLayout(0, 4.0), row.branch));
+    const auto through =
+        state.AddSegment({MakePath({MakeLine({-row.road_half_m, 0.0}, {row.road_half_m, 0.0})}), main});
+    ROAD_CONTRACT_EXPECT(through.ok, through.error);
+    const std::string saved = state.Save().value;
+    const auto joined = state.AddSegmentConnectedToSegment(
+        {MakePath({MakeLine({0.0, 0.0}, row.to)}), branch, through.value, row.road_half_m});
+    ROAD_CONTRACT_EXPECT(joined.ok == row.ok, std::string(row.why) + ": " + joined.error);
+    ROAD_CONTRACT_EXPECT(row.ok || (!joined.error.empty() && state.Save().value == saved),
+                         std::string(row.why) + ": a refusal changed the road");
+  }
+  return true;
+}
+
 // Ladders of crossing streets, far enough apart that rungs meet no others.
 bool lay_ladder(RoadState& state, RoadLayoutTemplateId layout, int rungs, std::vector<RoadNodeId>& nodes,
                 std::string& failure) {
@@ -3232,6 +3501,12 @@ int main(int argc, char** argv) {
       {"the_lower_of_two_openings_shows", the_lower_of_two_openings_shows},
       {"a_side_override_stays_with_its_road", a_side_override_stays_with_its_road},
       {"an_island_is_closed_all_round", an_island_is_closed_all_round},
+      {"a_ramp_parts_from_a_road_with_shoulders", a_ramp_parts_from_a_road_with_shoulders},
+      {"a_ramp_parts_from_a_plain_road", a_ramp_parts_from_a_plain_road},
+      {"a_ramp_parts_from_a_divided_road", a_ramp_parts_from_a_divided_road},
+      {"a_ramp_parts_from_a_bend", a_ramp_parts_from_a_bend},
+      {"a_ramp_follows_edits_of_its_road", a_ramp_follows_edits_of_its_road},
+      {"a_ramp_that_does_not_fit_is_refused", a_ramp_that_does_not_fit_is_refused},
       {"partial_generation_carries_an_added_lane", partial_generation_carries_an_added_lane},
       {"partial_generation_lets_go_of_an_anchor", partial_generation_lets_go_of_an_anchor},
       {"row_tables_answer_as_a_map_does", row_tables_answer_as_a_map_does},

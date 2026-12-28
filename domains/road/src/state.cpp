@@ -48,7 +48,6 @@ using internal::span_start;
 using internal::split_path_at_distance;
 using internal::subtract;
 
-constexpr double kSnapDistancePointToleranceM = 0.6;
 
 // Items the previous road already holds were checked when they were made.
 template <typename T>

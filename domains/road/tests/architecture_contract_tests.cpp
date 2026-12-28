@@ -2380,6 +2380,79 @@ bool a_road_keeps_its_crown_as_lanes_come_and_go(std::string& failure) {
   return true;
 }
 
+// A lane that opens beside the centre line on the way to a junction. The lanes
+// that go straight on stay where they are.
+bool a_turning_lane_opens_beside_the_centre_line(std::string& failure) {
+  for (const bool crossing : {false, true}) {
+    for (const bool arrives_at_end : {false, true}) {
+      for (const bool keeps_left : {false, true}) {
+        const std::string label = std::string(crossing ? "crossing" : "tee") + (arrives_at_end ? " end" : " start") +
+                                  (keeps_left ? " left: " : " right: ");
+        RoadState state{};
+        RoadLayoutTemplate section = road_fixture::ShoulderedLayout(0);
+        const bool first_along = std::ranges::min(section.lane_bands, {}, &LaneBand::id).direction ==
+                                 LaneTravelDirection::kAlongSegment;
+        // The first lane lies on the right of the road.
+        if (first_along == keeps_left)
+          for (LaneBand& lane : section.lane_bands)
+            lane.direction = lane.direction == LaneTravelDirection::kAlongSegment
+                                 ? LaneTravelDirection::kAgainstSegment
+                                 : LaneTravelDirection::kAlongSegment;
+        const auto layout = road_fixture::AddLayout(state, section);
+        const auto through = state.AddSegment({MakePath({MakeLine({-100.0, 0.0}, {100.0, 0.0})}), layout});
+        ROAD_CONTRACT_EXPECT(through.ok, label + through.error);
+        const auto side_road =
+            state.AddSegmentConnectedToSegment({MakePath({MakeLine({0.0, 0.0}, {0.0, 60.0})}), layout, through.value, 100.0});
+        ROAD_CONTRACT_EXPECT(side_road.ok, label + side_road.error);
+        const RoadNodeId junction = state.graph().segments.find(side_road.value)->node_a;
+        if (crossing) {
+          const auto other = state.AddSegmentConnectedTo({MakePath({MakeLine({0.0, 0.0}, {0.0, -60.0})}), layout, junction});
+          ROAD_CONTRACT_EXPECT(other.ok, label + other.error);
+        }
+        RoadSegmentId arriving = 0;
+        for (const RoadSegment* segment : state.graph().segments.referring(junction))
+          if (segment->id != side_road.value && (segment->node_b == junction) == arrives_at_end &&
+              std::abs(state.graph().nodes.find(segment->node_a)->position.y) < 1e-9 &&
+              std::abs(state.graph().nodes.find(segment->node_b)->position.y) < 1e-9)
+            arriving = segment->id;
+        ROAD_CONTRACT_EXPECT(arriving != 0, label + "no road arrives");
+
+        const auto direction = arrives_at_end ? LaneTravelDirection::kAlongSegment : LaneTravelDirection::kAgainstSegment;
+        const LaneId straight_on = std::ranges::find(section.lane_bands, direction, &LaneBand::direction)->id;
+        const auto lane_y = [&](LaneId lane) {
+          const auto path = std::ranges::find_if(state.derived().segment_lane_paths, [&](const DerivedSegmentLanePath& item) {
+            return item.segment_id == arriving && item.lane_id == lane;
+          });
+          return path == state.derived().segment_lane_paths.end()
+                     ? std::pair{1e9, 1e9}
+                     : std::pair{path->points.front().y, path->points.back().y};
+        };
+        const auto before = lane_y(straight_on);
+        const auto to_centre = keeps_left == arrives_at_end ? RoadSide::kRight : RoadSide::kLeft;
+        const auto at = [&](double t) { return arrives_at_end ? t : 1.0 - t; };
+        const auto added = state.AddLane({FindCorridorForSegment(state.graph(), arriving)->id, direction, to_centre,
+                                          {arriving, at(0.3)}, {arriving, at(0.6)}, 3.0});
+        ROAD_CONTRACT_EXPECT(added.ok, label + added.error);
+        const auto after = lane_y(straight_on);
+        ROAD_CONTRACT_EXPECT(before.first < 1e8 && std::abs(after.first - before.first) < 1e-6 &&
+                                 std::abs(after.second - before.second) < 1e-6,
+                             label + "the lane that goes straight on moved");
+        const auto turning = lane_y(added.value);
+        const double near_junction = arrives_at_end ? turning.second : turning.first;
+        const double towards_centre = before.first > 0.0 ? -3.0 : 3.0;
+        ROAD_CONTRACT_EXPECT(std::abs(near_junction - before.first - towards_centre) < 1e-6,
+                             label + "the new lane is not beside the centre line");
+        ROAD_CONTRACT_EXPECT(tears(state.derived(), {0.0, 0.0}, 55.0).empty(), label + "the surface is torn");
+        const auto whole = generation::generate_road(state.graph());
+        ROAD_CONTRACT_EXPECT(whole.ok && whole.value == state.derived(), label + "partial generation differs from the whole");
+        const auto kept = RoadState::Load(state.Save().value);
+        ROAD_CONTRACT_EXPECT(kept.ok && kept.value.derived() == state.derived(), label + "a saved lane does not open");
+      }
+    }
+  }
+  return true;
+}
+
 // A lane that opens before a ramp and closes past it, both ways round.
 bool a_ramp_has_a_lane_of_its_own(std::string& failure) {
   for (const bool merges : {false, true}) {
@@ -3680,6 +3753,7 @@ int main(int argc, char** argv) {
       {"a_lane_is_added_on_the_side_asked_for", a_lane_is_added_on_the_side_asked_for},
       {"a_lane_ends_where_it_is_told_to", a_lane_ends_where_it_is_told_to},
       {"a_road_keeps_its_crown_as_lanes_come_and_go", a_road_keeps_its_crown_as_lanes_come_and_go},
+      {"a_turning_lane_opens_beside_the_centre_line", a_turning_lane_opens_beside_the_centre_line},
       {"a_ramp_has_a_lane_of_its_own", a_ramp_has_a_lane_of_its_own},
       {"a_ramp_follows_edits_of_its_road", a_ramp_follows_edits_of_its_road},
       {"a_ramp_that_does_not_fit_is_refused", a_ramp_that_does_not_fit_is_refused},

@@ -1600,6 +1600,10 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "Devices face the side of the pole the lines are on",
                          "Invariant", false,
                          C935_devices_face_the_side_the_lines_are_on);
+  test_registry::AddTest(tests, "C936_carried_poles_take_their_lines_and_join_the_last_step",
+                         "Carried poles take their lines along and join the last undo step",
+                         "Invariant", false,
+                         C936_carried_poles_take_their_lines_and_join_the_last_step);
   test_registry::AddTest(tests, "C856_route_bundle_variation_is_seed_stable_and_seed_sensitive",
                          "route bundle variation is stable for one seed and differs for representative seeds",
                          "Invariant", false, C856_route_bundle_variation_is_seed_stable_and_seed_sensitive);

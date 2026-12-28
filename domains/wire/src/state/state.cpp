@@ -563,6 +563,50 @@ EditResult<ObjectId> CoreState::MovePole(ObjectId pole_id, const Transformd& new
   if (history_.enabled && !history_.preview) {
     return commit_edit([&](CoreState& trial) { return trial.MovePole(pole_id, new_world_transform); });
   }
+  return reposition_pole(pole_id, new_world_transform, PlacementMode::kManual);
+}
+
+EditResult<std::vector<ObjectId>> CoreState::CarryPoles(const std::vector<PoleMove>& moves) {
+  EditResult<std::vector<ObjectId>> result{};
+  result.ok = true;
+  CoreState trial(*this);
+  const bool unread = !runtime_.visual_part_update.empty();
+  trial.runtime_.visual_part_update = {};
+  trial.runtime_.redrawn_spans.clear();
+  for (const PoleMove& move : moves) {
+    const Pole* pole = trial.view().poles().find(move.pole_id);
+    if (pole == nullptr ||
+        DistanceSquared(pole->world_transform.position, move.position) <= kLengthToleranceM * kLengthToleranceM) {
+      continue;
+    }
+    Transformd carried = pole->world_transform;
+    carried.position = move.position;
+    CoreState attempt(trial);
+    auto moved = attempt.reposition_pole(move.pole_id, carried, pole->placement_mode);
+    if (!moved.ok) continue;
+    trial = std::move(attempt);
+    result.value.push_back(move.pole_id);
+    for (ObjectId id : moved.change_set.updated_ids) add_unique_id(result.change_set.updated_ids, id);
+  }
+  if (result.value.empty()) return result;
+  if (unread) {
+    trial.runtime_.visual_part_update = {};
+    trial.runtime_.visual_part_update.whole_cache = trial.runtime_.visual_part_update.whole_models = true;
+  }
+  if (!history_.preview) {
+    if (!history_.undo.empty()) {
+      auto& forward = history_.undo.back().runtime_.visual_part_update;
+      forward = {};
+      forward.whole_cache = forward.whole_models = true;
+    }
+    history_.redo.clear();
+  }
+  publish_trial_state(trial);
+  return result;
+}
+
+EditResult<ObjectId> CoreState::reposition_pole(ObjectId pole_id, const Transformd& new_world_transform,
+                                                PlacementMode placement_mode) {
   EditResult<ObjectId> result;
   Pole* pole = authoritative_.edit_state.poles.find(pole_id);
   if (pole == nullptr) {
@@ -572,7 +616,7 @@ EditResult<ObjectId> CoreState::MovePole(ObjectId pole_id, const Transformd& new
 
   const Pole old_pole = *pole;
   pole->world_transform = new_world_transform;
-  apply_pole_placement_mode(*pole, PlacementMode::kManual);
+  apply_pole_placement_mode(*pole, placement_mode);
   finalize_pole_transform_update(pole_id, old_pole, &result.change_set);
   const EditResult<bool> refreshed =
       refresh_backbone_rows_for_incident_edges(pole_id, &result.change_set);

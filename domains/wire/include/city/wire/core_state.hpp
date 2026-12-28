@@ -29,6 +29,11 @@ struct PortLayoutYawOverride {
   double yaw_deg = 0.0;
 };
 
+struct PoleMove {
+  ObjectId pole_id = kInvalidObjectId;
+  Vec3d position{};
+};
+
 class CoreState : private EditVersion {
 public:
   CoreState();
@@ -65,6 +70,10 @@ public:
                                      double display_offset_m = 0.0,
                                      AttachmentTemplateId template_id = kInvalidAttachmentTemplateId);
   EditResult<ObjectId> MovePole(ObjectId pole_id, const Transformd& new_world_transform);
+  // Poles taken along by what they stand on. It joins the last step rather than
+  // making one, so an undo never leaves them behind. Those that cannot stand at
+  // their new place stay, and the value lists the ones that moved.
+  EditResult<std::vector<ObjectId>> CarryPoles(const std::vector<PoleMove>& moves);
   // Pole tilt is instance-owned. This command updates explicit target poles without touching templates.
   EditResult<bool> ApplyPoleTilt(const std::vector<ObjectId>& pole_ids, double max_tilt_deg);
   EditResult<ObjectId> SetPoleTilt(ObjectId pole_id, double max_tilt_deg);
@@ -373,6 +382,8 @@ private:
   CoreStateDebugStorage debug_{};
   EditHistory history_{};
   void keep_version(EditVersion version);
+  EditResult<ObjectId> reposition_pole(ObjectId pole_id, const Transformd& new_world_transform,
+                                       PlacementMode placement_mode);
   EditResult<bool> navigate_history(std::deque<EditVersion>& from, std::deque<EditVersion>& to);
   template<class Apply> auto commit_edit(Apply apply) {
     CoreState trial(*this);

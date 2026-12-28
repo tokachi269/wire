@@ -1235,4 +1235,47 @@ bool C935_devices_face_the_side_the_lines_are_on() {
   return true;
 }
 
+bool C936_carried_poles_take_their_lines_and_join_the_last_step() {
+  std::string why{};
+  CoreState state;
+  state.EnableHistory();
+  auto spec = hv_poly3_req(state);
+  spec.path.polyline = {{0, 0, 0}, {30, 0, 0}, {60, 0, 0}};
+  const auto generated = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(generated.ok, generated.error);
+  const std::vector<ObjectId> poles = generated.value.generated_pole_ids;
+  WIRE_TEST_EXPECT_PRESENCE(poles.size() == 3, "the route has three poles");
+  WIRE_TEST_EXPECT(state.SetPoleTilt(poles[1], 3.0).ok, "tilt a pole");
+  const auto place = [&](std::size_t index) {
+    return state.view().poles().find(poles[index])->world_transform.position;
+  };
+  const std::size_t depth = state.undo_depth();
+  const PlacementMode mode = state.view().poles().find(poles[0])->placement_mode;
+
+  const auto carried = state.CarryPoles(
+      {{poles[0], {0, 5, 1}}, {poles[1], {30, 5, 2}}, {poles[2], {30, 5, 2}}, {9999999, {0, 0, 0}}});
+  WIRE_TEST_EXPECT(carried.ok, carried.error);
+  WIRE_TEST_EXPECT_ORACLE((carried.value == std::vector<ObjectId>{poles[0], poles[1]}),
+                          "a pole was carried onto its neighbour, or one was left behind");
+  WIRE_TEST_EXPECT_ORACLE(place(1).y == 5.0 && place(1).z == 2.0 && place(2).x == 60.0,
+                          "a pole does not stand where it was carried");
+  WIRE_TEST_EXPECT_ORACLE(state.view().poles().find(poles[0])->placement_mode == mode,
+                          "carrying a pole changed who placed it");
+  for (const Port& port : state.view().ports().items()) {
+    if (port.owner_pole_id != poles[1]) continue;
+    WIRE_TEST_EXPECT_ORACLE(std::abs(port.world_position.y - 5.0) < 2.0, "a line stayed behind its pole");
+  }
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+  WIRE_TEST_EXPECT_ORACLE(state.undo_depth() == depth, "carrying poles made a step of its own");
+
+  WIRE_TEST_EXPECT(state.UndoLastEdit().ok, "undo the tilt");
+  WIRE_TEST_EXPECT_ORACLE(place(1).y == 0.0 && state.view().poles().find(poles[1])->tilt_magnitude_deg == 0.0,
+                          "the undo kept part of the step");
+  WIRE_TEST_EXPECT_ORACLE(state.take_visual_part_update().whole_cache, "the viewer is not told to draw it all again");
+  WIRE_TEST_EXPECT(state.CarryPoles({{poles[1], {30, 5, 2}}}).ok, "carry after an undo");
+  WIRE_TEST_EXPECT(state.UndoLastEdit().ok, "undo the route");
+  WIRE_TEST_EXPECT_ORACLE(state.view().poles().empty(), "the route outlives its own undo");
+  return true;
+}
+
 } // namespace backbone_tests

@@ -14,7 +14,10 @@ namespace city::road::internal {
 namespace {
 
 constexpr int kConnectionCurveSamples = 8;
-constexpr int kJunctionCurveSamples = 6;
+constexpr int kLeastCornerSteps = 6;
+constexpr double kCornerStepRad = std::numbers::pi / 24.0;
+// Shorter steps than this tell nobody anything.
+constexpr double kLeastCornerStepM = 0.2;
 
 Vec3d add3(Vec3d a, Vec3d b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 
@@ -694,10 +697,18 @@ public:
     handle_ = (4.0 / 3.0) * half_tangent *
               std::tan(0.25 * (std::numbers::pi - angle));
     outer_round_m_ = round_m;
+    const double turn_rad = std::numbers::pi - angle;
+    const double arc_m = round_m * half_tangent * turn_rad;
+    steps_ = std::max(kLeastCornerSteps,
+                      static_cast<int>(std::ceil(std::min(
+                          turn_rad / kCornerStepRad, arc_m / kLeastCornerStepM))));
     first_turn_m_ = dot(outer->tip, first_) + round_m;
     second_turn_m_ = dot(outer->tip, second_) + round_m;
     turns_ = true;
   }
+
+  // Every line round one corner has the same number of points.
+  int steps() const { return steps_; }
 
   // Nothing where neither line meets the other ahead of its gate.
   std::optional<corner_rail> rail(Vec3d start, Vec3d end) const {
@@ -749,11 +760,11 @@ public:
       return Vec3d{at.x, at.y, turn_z + (gate.z - turn_z) * t};
     };
     out.points.push_back(beside(start, in_z, first_, met->first_room_m, first_turn_m_));
-    for (int step = 0; step <= kJunctionCurveSamples; ++step) {
+    for (int step = 0; step <= steps_; ++step) {
       out.points.push_back(cubic_point(
           {turn_in.x, turn_in.y, in_z}, {first_handle.x, first_handle.y, in_z},
           {second_handle.x, second_handle.y, out_z}, {turn_out.x, turn_out.y, out_z},
-          static_cast<double>(step) / kJunctionCurveSamples));
+          static_cast<double>(step) / steps_));
     }
     out.points.push_back(beside(end, out_z, second_, met->second_room_m, second_turn_m_));
     out.points.push_back(end);
@@ -785,6 +796,7 @@ private:
   double outer_round_m_ = 0.0;
   double first_turn_m_ = 0.0;
   double second_turn_m_ = 0.0;
+  int steps_ = kLeastCornerSteps;
   bool turns_ = false;
 };
 
@@ -966,7 +978,7 @@ generate_junction_geometry(RoadNodeId node_id,
         return *std::move(rail);
       const std::vector<curve_frame> frames = resolved_curve_frames(
           start, end, a.tangent, b.tangent, 0.0, 0.0,
-          kJunctionCurveSamples + 4);
+          rounded.steps() + 4);
       corner_rail rail{};
       if (frames.empty())
         return rail;

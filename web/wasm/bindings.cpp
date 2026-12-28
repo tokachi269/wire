@@ -21,6 +21,7 @@
 #include "city/wire/core_view.hpp"
 #include "city/wire/model_descriptor.hpp"
 #include "city/road/road.hpp"
+#include "city/road/run_shape.hpp"
 #include "city/roadside/roadside.hpp"
 #include "city/terrain/earthwork.hpp"
 
@@ -2729,6 +2730,41 @@ public:
     return result;
   }
 
+  val set_run_shapes(const val& input) {
+    std::vector<StyledRunShape> shapes{};
+    const auto count = input["length"].as<unsigned>();
+    for (unsigned index = 0; index < count; ++index) {
+      const val item = input[index];
+      const auto style = road_surface_style_id(item["material"].as<std::string>());
+      StyledRunShape next{};
+      next.shape.length_m = item["lengthM"].as<double>();
+      next.shape.rounding_m = item["roundingM"].as<double>();
+      const val contour = item["contour"];
+      for (unsigned point = 0; point < contour["length"].as<unsigned>(); ++point)
+        next.shape.contour.push_back({contour[point]["lateralM"].as<double>(), contour[point]["heightM"].as<double>()});
+      const auto points = [&item](const char* key) {
+        const auto numbers = emscripten::convertJSArrayToNumberVector<double>(item[key]);
+        std::vector<city::road::Vec3d> list{};
+        for (std::size_t at = 0; at + 2 < numbers.size(); at += 3)
+          list.push_back({numbers[at], numbers[at + 1], numbers[at + 2]});
+        return list;
+      };
+      next.shape.vertices = points("vertices");
+      next.shape.normals = points("normals");
+      const auto uv0 = emscripten::convertJSArrayToNumberVector<double>(item["uv0"]);
+      for (std::size_t at = 0; at + 1 < uv0.size(); at += 2) next.shape.uv0.push_back({uv0[at], uv0[at + 1]});
+      next.shape.indices = emscripten::convertJSArrayToNumberVector<std::uint32_t>(item["indices"]);
+      if (!style.has_value() || !city::road::IsRunShape(next.shape))
+        return road_result_value(false, "road shape is not usable: " + item["name"].as<std::string>(),
+                                 city::road::CommitFailureCategory::kInvalidInput);
+      next.style = city::road::RenderStyleFromSurface(*style);
+      shapes.push_back(std::move(next));
+    }
+    run_shapes_ = std::move(shapes);
+    values_ = {};
+    return road_result_value(true, {});
+  }
+
   val scene() {
     const auto& graph = state_->graph();
     const auto& derived = state_->derived();
@@ -2943,9 +2979,12 @@ public:
     editable_segments = editable_segments.call<val>("flat", 2);
     editable_values_.keep_only_used();
     val surface_meshes = val::array();
-    values_.append(surface_meshes, derived.segment_meshes, road_mesh_value);
-    values_.append(surface_meshes, derived.connection_meshes, road_mesh_value);
-    values_.append(surface_meshes, derived.junction_meshes, road_mesh_value);
+    const auto shaped = [this](const city::road::Mesh& mesh) {
+      return road_mesh_value(with_run_shape(mesh).value_or(mesh));
+    };
+    values_.append(surface_meshes, derived.segment_meshes, shaped);
+    values_.append(surface_meshes, derived.connection_meshes, shaped);
+    values_.append(surface_meshes, derived.junction_meshes, shaped);
     surface_meshes = surface_meshes.call<val>("flat");
     val marking_meshes = val::array();
     values_.append(marking_meshes, derived.marking_meshes, road_mesh_value);
@@ -3356,6 +3395,30 @@ private:
           start_elevation_m, end_elevation_m, start_follows, end_follows});
   }
 
+  struct StyledRunShape {
+    city::road::RenderStyleRef style{};
+    city::road::RunShape shape{};
+  };
+
+  // Each run takes the first shape made for its profile. A mesh is replaced as
+  // a whole, so faces from two sources never meet inside one.
+  std::optional<city::road::Mesh> with_run_shape(const city::road::Mesh& mesh) const {
+    if (mesh.runs.empty()) return std::nullopt;
+    city::road::Mesh shaped = mesh;
+    shaped.vertices.clear();
+    shaped.normals.clear();
+    shaped.uv0.clear();
+    shaped.indices.clear();
+    for (const auto& run : mesh.runs) {
+      if (std::ranges::none_of(run_shapes_, [&](const StyledRunShape& item) {
+            return item.style == mesh.style && city::road::LayAlong(run, item.shape, shaped);
+          }))
+        return std::nullopt;
+    }
+    shaped.material_groups = {{mesh.style, 0, static_cast<std::uint32_t>(shaped.indices.size())}};
+    return shaped;
+  }
+
   void read_ground() {
     if (ground_ == nullptr) return;
     state_->UseGround([ground = ground_](city::road::Vec2d at) {
@@ -3476,6 +3539,7 @@ private:
   city::roadside::PostHistory posts_{};
   std::vector<DrawnFence> drawn_fences_{};
   std::shared_ptr<const city::terrain::HeightField> ground_{};
+  std::vector<StyledRunShape> run_shapes_{};
   RoadPieceValues values_{};
   RoadPieceValues editable_values_{};
   RoadPieceValues approach_values_{};
@@ -3494,6 +3558,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("addRoadLayoutTemplate", &RoadStateBinding::add_section_template)
       .function("addLane", &RoadStateBinding::add_lane)
       .function("scene", &RoadStateBinding::scene)
+      .function("setRunShapes", &RoadStateBinding::set_run_shapes)
       .function("deleteSegment", &RoadStateBinding::delete_segment)
       .function("splitSegmentAtDistance",
                 &RoadStateBinding::split_segment_at_distance)

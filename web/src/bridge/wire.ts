@@ -50,7 +50,7 @@ import {
 } from "./visual_scene";
 
 import type { RoadSectionEditInput } from "./wasm";
-import type { RoadSectionInput } from "../road_templates";
+import type { RoadRunShapeInput, RoadSectionInput } from "../road_templates";
 
 export interface VisualPartData {
   info: VisualPartInfo;
@@ -714,6 +714,11 @@ export class WireBridge {
 
   roadPreviewInterval(input: RoadSegmentInput): RoadIntervalPreview {
     return this.roadState.previewInterval(input);
+  }
+
+  /** Drawn from the next read of the road on. */
+  setRoadShapes(shapes: RoadRunShapeInput[]): OperationResult {
+    return this.roadState.setRunShapes(shapes);
   }
 
   roadScene(): RoadSceneData {

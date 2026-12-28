@@ -4,6 +4,7 @@ import { ViewerActions } from "./actions/viewer";
 import { WireBridge } from "./bridge/wire";
 import { startConsoleLogging } from "./consoleLog";
 import { loadDefaultModelBootstrap } from "./render/modelAssets";
+import { loadRoadShapes } from "./render/roadShapes";
 import { WireScene } from "./render/scene";
 import { wirePatternAssetCache } from "./render/wirePatternAssets";
 import { ViewerStore } from "./store/viewer";
@@ -20,11 +21,12 @@ const mountTarget = target;
 async function main(): Promise<void> {
   const store = new ViewerStore();
   const stopConsoleLogging = startConsoleLogging(store);
-  const [modelBootstrap, wirePatternFailures, bridge, runtimeBuildInfo] = await Promise.all([
+  const [modelBootstrap, wirePatternFailures, bridge, runtimeBuildInfo, roadShapes] = await Promise.all([
     loadDefaultModelBootstrap(),
     wirePatternAssetCache.loadAll(),
     WireBridge.create(),
-    loadRuntimeBuildInfo()
+    loadRuntimeBuildInfo(),
+    loadRoadShapes()
   ]);
   const wasmBuild = bridge.buildIdentity();
   // The baked build id is from when the dev server started, so it says nothing
@@ -56,6 +58,8 @@ async function main(): Promise<void> {
   if (!modelBootstrapResult.ok) {
     throw new Error(`Model bootstrap failed: ${modelBootstrapResult.error}`);
   }
+  const roadShapesResult = bridge.setRoadShapes(roadShapes);
+  if (!roadShapesResult.ok) console.warn("[road] shapes refused:", roadShapesResult.error);
   const workspaceStorage = new IndexedDbWorkspaceStorage();
   const actions = new ViewerActions(
     bridge,

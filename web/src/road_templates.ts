@@ -92,6 +92,19 @@ export interface RoadSectionBoundaryInput {
   marking?: RoadSectionMarkingInput;
 }
 
+/** One length of something modelled, standing in for the swept face of a profile. */
+export interface RoadRunShapeInput {
+  name: string;
+  material: RoadSurfaceStyle;
+  lengthM: number;
+  roundingM: number;
+  contour: Array<{ lateralM: number; heightM: number }>;
+  vertices: number[];
+  normals: number[];
+  uv0: number[];
+  indices: number[];
+}
+
 /** Nothing but a place to paint a line: no structure, no width taken. */
 const paintedLine: RoadProfilePointInput[] = [{ lateralM: 0, heightM: 0 }];
 
@@ -104,9 +117,18 @@ function curb(
   widthM: number,
   heightM: number
 ): RoadProfilePointInput[] {
+  const batterM = 0.02;
   return side === "left"
-    ? [{ lateralM: -widthM, heightM, faceStyle: "curb" }, { lateralM: 0, heightM: 0 }]
-    : [{ lateralM: 0, heightM: 0, faceStyle: "curb" }, { lateralM: widthM, heightM }];
+    ? [
+        { lateralM: -widthM, heightM, faceStyle: "curb" },
+        { lateralM: -batterM, heightM, faceStyle: "curb" },
+        { lateralM: 0, heightM: 0 }
+      ]
+    : [
+        { lateralM: 0, heightM: 0, faceStyle: "curb" },
+        { lateralM: batterM, heightM, faceStyle: "curb" },
+        { lateralM: widthM, heightM }
+      ];
 }
 
 interface GutterShape {

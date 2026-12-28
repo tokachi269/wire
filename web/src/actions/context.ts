@@ -17,6 +17,7 @@ export class ViewerActionContext {
   private suppressNextCommit = false;
   private factoryCoreState: Uint8Array = new Uint8Array();
   private factoryRoadState = "";
+  private factoryTerrainState = "";
   private workspaceSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private workspaceSubscription: (() => void) | null = null;
   private persistencePaused = true;
@@ -111,6 +112,7 @@ export class ViewerActionContext {
   saveFactoryCoreState(): void {
     this.factoryCoreState = this.bridge.saveStateBytes();
     this.factoryRoadState = this.bridge.roadSaveState();
+    this.factoryTerrainState = this.bridge.groundSaveState();
   }
 
   hasFactoryCoreState(): boolean {
@@ -120,7 +122,13 @@ export class ViewerActionContext {
   loadFactoryCoreState(): OperationResult {
     const wire = this.bridge.loadStateBytes(this.factoryCoreState);
     if (!wire.ok) return wire;
+    const terrain = this.loadFactoryTerrainState();
+    if (!terrain.ok) return terrain;
     return this.loadFactoryRoadState();
+  }
+
+  loadFactoryTerrainState(): OperationResult {
+    return this.bridge.groundLoadState(this.factoryTerrainState);
   }
 
   loadFactoryRoadState(): OperationResult {
@@ -133,6 +141,10 @@ export class ViewerActionContext {
 
   currentRoadState(): string {
     return this.bridge.roadSaveState();
+  }
+
+  currentTerrainState(): string {
+    return this.bridge.groundSaveState();
   }
 
   async readWorkspaceCache(): Promise<Awaited<ReturnType<WorkspaceCache["read"]>> | null> {
@@ -152,7 +164,8 @@ export class ViewerActionContext {
     await this.workspaceCache.write(
       this.currentCoreStateBytes(),
       this.readSnapshot(),
-      this.currentRoadState()
+      this.currentRoadState(),
+      this.currentTerrainState()
     );
   }
 

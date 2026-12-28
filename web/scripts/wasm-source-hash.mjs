@@ -11,12 +11,15 @@ const sourceRoots = [
   "domains/wire/src",
   "domains/road/include",
   "domains/road/src",
+  "domains/terrain/include",
+  "domains/terrain/src",
   "web/wasm"
 ];
 const sourceFiles = [
   "CMakeLists.txt",
   "domains/wire/CMakeLists.txt",
   "domains/road/CMakeLists.txt",
+  "domains/terrain/CMakeLists.txt",
   "web/scripts/wasm-nmake-build.cmd"
 ];
 const excludedDirectories = new Set(["build", "build-nmake"]);

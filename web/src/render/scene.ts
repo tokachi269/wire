@@ -10,6 +10,7 @@ import type {
 } from "../model";
 import type { ViewerSnapshot, ViewerStore, VisualPart } from "../store/viewer";
 import type { WorldPoint } from "../store/viewer";
+import { GROUND_TILE_CELLS, GROUND_TILE_M, type GroundTileData } from "../ground";
 import type { RoadSnapInfo } from "../road";
 import type { RoadMeshData, RoadSegmentInput, RoadLayoutTemplateData } from "../road";
 import roadAlbedoUrl from "../assets/road/materials/Asphalt025A_2K-JPG_Color.jpg";
@@ -62,6 +63,17 @@ interface ModelMeshSource {
   material: THREE.Material | THREE.Material[];
   localMatrix: THREE.Matrix4;
 }
+
+export interface GroundAccess {
+  pick(origin: WorldPoint, toward: WorldPoint, aboveM: number): WorldPoint | null;
+  heightAt(x: number, y: number): number | null;
+  continueStroke(point: WorldPoint): void;
+  endStroke(): void;
+}
+
+const GROUND_RING_POINTS = 64;
+// Bare ground reaches this many tiles from the origin on every side.
+const BARE_GROUND_TILES = 3;
 
 const BACKBONE_NODE_SNAP_PX = 24;
 const BACKBONE_ENDPOINT_SNAP_PX = 40;
@@ -170,6 +182,25 @@ export class SampledWireCurve extends THREE.Curve<THREE.Vector3> {
       : 0;
     return target.copy(start).lerp(end, segmentT);
   }
+}
+
+export function makeGroundGridGeometry(tile: GroundTileData): THREE.BufferGeometry {
+  const side = GROUND_TILE_CELLS + 1;
+  const points = new Float32Array(tile.grid.length);
+  for (let index = 0; index < points.length; index += 1) {
+    points[index] = tile.grid[index] + (index % 3 === 2 ? 0.02 : 0);
+  }
+  const lines: number[] = [];
+  for (let row = 0; row < side; row += 1) {
+    for (let column = 0; column < side; column += 1) {
+      const at = row * side + column;
+      if (column + 1 < side) lines.push(at, at + 1);
+      if (row + 1 < side) lines.push(at, at + side);
+    }
+  }
+  return new THREE.BufferGeometry()
+    .setAttribute("position", new THREE.BufferAttribute(points, 3))
+    .setIndex(lines);
 }
 
 export function makeRoadMeshGeometry(data: {
@@ -418,7 +449,22 @@ export class WireScene {
       depthWrite: false
     })
   );
-  private readonly groundGrid = new THREE.GridHelper(80, 40, 0x587288, 0x72889a);
+  private readonly groundGrid = new THREE.Group();
+  private readonly ground = new THREE.Group();
+  private readonly bareGround = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.ShadowMaterial({ color: 0x45515a, opacity: 0.24 })
+  );
+  private readonly groundMaterial = new THREE.MeshStandardMaterial({ color: 0x8c9a72, roughness: 1 });
+  private readonly gridMaterial = new THREE.LineBasicMaterial({ color: 0x72889a });
+  private readonly groundRing = new THREE.LineLoop(
+    new THREE.BufferGeometry().setAttribute(
+      "position", new THREE.BufferAttribute(new Float32Array(GROUND_RING_POINTS * 3), 3)),
+    new THREE.LineBasicMaterial({ color: 0xffb13b, depthTest: false })
+  );
+  private groundTiles: GroundTileData[] | null = null;
+  private bareGrid: THREE.LineSegments | null = null;
+  private groundDrawn = new Map<GroundTileData, { mesh: THREE.Mesh; grid: THREE.LineSegments }>();
   private readonly unsubscribe: () => void;
   private frame = 0;
   private resizeObserver: ResizeObserver | null = null;
@@ -484,7 +530,8 @@ export class WireScene {
     private readonly onFrame: (deltaMs: number) => void,
     private readonly onContentSync?: (stats: SceneContentSyncStats) => void,
     private readonly onRoadEditPreview?: (handleIndex: number, point: WorldPoint) => void,
-    private readonly onRoadEditCommit?: () => void
+    private readonly onRoadEditCommit?: () => void,
+    private readonly groundAccess?: GroundAccess
   ) {
     this.scene.background = new THREE.Color(0xc8d6e4);
     this.scene.add(this.backbone);
@@ -514,16 +561,15 @@ export class WireScene {
     sun.shadow.camera.bottom = -42;
     this.scene.add(sun);
 
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(90, 90),
-      new THREE.ShadowMaterial({ color: 0x45515a, opacity: 0.24 })
-    );
-    ground.position.z = -0.01;
-    ground.receiveShadow = true;
-    this.scene.add(ground);
-
-    this.groundGrid.rotateX(Math.PI / 2);
+    this.bareGround.position.z = -0.01;
+    this.bareGround.receiveShadow = true;
+    this.scene.add(this.bareGround);
     this.scene.add(this.groundGrid);
+    this.scene.add(this.ground);
+    this.groundRing.renderOrder = 61;
+    this.groundRing.frustumCulled = false;
+    this.groundRing.visible = false;
+    this.scene.add(this.groundRing);
 
     this.camera.up.set(0, 0, 1);
     this.camera.position.set(24, -30, 20);
@@ -552,6 +598,7 @@ export class WireScene {
       centerY: number;
     } | null = null;
     let roadHandleDrag: number | null = null;
+    let groundStroke = false;
     const canvas = this.renderer.domElement;
     canvas.style.touchAction = "none";
     const currentPinch = () => {
@@ -577,6 +624,10 @@ export class WireScene {
           return;
         }
         this.addGroundPoint(event);
+        if (this.snapshot?.activeTool === "ground" && !event.altKey) {
+          groundStroke = true;
+          this.renderer.domElement.setPointerCapture(event.pointerId);
+        }
         return;
       }
       activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -607,6 +658,13 @@ export class WireScene {
       if (roadHandleDrag !== null) {
         const point = this.roadEditWorldPoint(event.clientX, event.clientY);
         if (point !== null) this.onRoadEditPreview?.(roadHandleDrag, point);
+        event.preventDefault();
+        return;
+      }
+      if (groundStroke) {
+        const point = this.groundPoint(event.clientX, event.clientY, 0);
+        if (point !== null) this.groundAccess?.continueStroke(point);
+        this.showGroundRing(point);
         event.preventDefault();
         return;
       }
@@ -649,11 +707,17 @@ export class WireScene {
         this.onRoadEditCommit?.();
         return;
       }
+      if (groundStroke) {
+        groundStroke = false;
+        this.groundAccess?.endStroke();
+        return;
+      }
       const finished = pointerDown;
       activePointers.delete(event.pointerId);
       pinch = activePointers.size >= 2 ? currentPinch() : null;
       if (finished !== null && event.button === 0 && !finished.moved) {
         this.addGroundPoint(event);
+        if (this.snapshot?.activeTool === "ground") this.groundAccess?.endStroke();
       }
       pointerDown = null;
       roadHandleDrag = null;
@@ -662,6 +726,10 @@ export class WireScene {
       activePointers.clear();
       pinch = null;
       pointerDown = null;
+      if (groundStroke) {
+        groundStroke = false;
+        this.groundAccess?.endStroke();
+      }
       this.clearSnapPreview();
       this.onGroundPreviewCancel();
     };
@@ -715,6 +783,10 @@ export class WireScene {
     this.disposeGroup(this.road);
     this.disposeGroup(this.roadPreview);
     this.disposeGroup(this.roadEditHandles);
+    this.disposeGroup(this.ground);
+    this.disposeGroup(this.groundGrid);
+    this.bareGround.geometry.dispose();
+    this.groundRing.geometry.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -728,10 +800,6 @@ export class WireScene {
   }
 
   private addGroundPoint(event: PointerEvent): void {
-    const pointer = this.pointerFromClient(event.clientX, event.clientY);
-    const ray = new THREE.Raycaster();
-    ray.params.Line = { threshold: 0.35 };
-    ray.setFromCamera(pointer, this.camera);
     const backboneHit = this.snapshot?.activeTool === "wire"
       ? this.pickBackbonePoint(event.clientX, event.clientY)
       : null;
@@ -746,17 +814,48 @@ export class WireScene {
       this.onGroundClick(roadHit.point, roadHit.snap);
       return;
     }
-    const hit = new THREE.Vector3();
-    const planeZ = this.snapshot?.drawPlaneZ ?? 0;
-    if (!ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -planeZ), hit)) {
-      return;
-    }
+    const hit = this.drawPoint(event.clientX, event.clientY);
+    if (hit === null) return;
     if (event.altKey) {
-      this.cameraTarget.copy(hit);
+      this.cameraTarget.set(...hit);
       this.camera.lookAt(this.cameraTarget);
       return;
     }
-    this.onGroundClick([hit.x, hit.y, hit.z]);
+    this.onGroundClick(hit);
+  }
+
+  private drawPoint(clientX: number, clientY: number): WorldPoint | null {
+    const aboveM = this.snapshot?.activeTool === "ground" ? 0 : this.snapshot?.drawPlaneZ ?? 0;
+    return this.groundPoint(clientX, clientY, aboveM);
+  }
+
+  // Ground that has not been decided is drawn on as if it were level.
+  private groundPoint(clientX: number, clientY: number, aboveM: number): WorldPoint | null {
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(this.pointerFromClient(clientX, clientY), this.camera);
+    const { origin, direction } = ray.ray;
+    const ground = this.groundAccess?.pick(origin.toArray(), direction.toArray(), aboveM) ?? null;
+    const level = new THREE.Vector3();
+    if (!ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -aboveM), level)) return ground;
+    if (ground !== null &&
+        (this.groundAccess?.heightAt(level.x, level.y) !== null ||
+          origin.distanceTo(new THREE.Vector3(...ground)) <= origin.distanceTo(level))) {
+      return ground;
+    }
+    return [level.x, level.y, level.z];
+  }
+
+  private showGroundRing(centre: WorldPoint | null): void {
+    this.groundRing.visible = centre !== null && this.snapshot?.activeTool === "ground";
+    if (centre === null || this.snapshot === null) return;
+    const positions = this.groundRing.geometry.getAttribute("position") as THREE.BufferAttribute;
+    for (let index = 0; index < GROUND_RING_POINTS; index += 1) {
+      const angle = (index / GROUND_RING_POINTS) * Math.PI * 2;
+      const x = centre[0] + Math.cos(angle) * this.snapshot.ground.radiusM;
+      const y = centre[1] + Math.sin(angle) * this.snapshot.ground.radiusM;
+      positions.setXYZ(index, x, y, (this.groundAccess?.heightAt(x, y) ?? 0) + 0.05);
+    }
+    positions.needsUpdate = true;
   }
 
   private pointerFromClient(clientX: number, clientY: number): THREE.Vector2 {
@@ -1130,6 +1229,11 @@ export class WireScene {
       this.rebuildGuide(snapshot);
     }
 
+    if (this.groundTiles !== snapshot.ground.tiles) {
+      this.groundTiles = snapshot.ground.tiles;
+      this.syncGround(snapshot.ground.tiles);
+    }
+
     if (this.roadContentSourcesChanged(snapshot)) {
       this.syncRoadContent(snapshot);
     }
@@ -1201,6 +1305,65 @@ export class WireScene {
       `edit:${snapshot.road.operation}:${snapshot.road.selectedEditSegmentId}:` +
         snapshot.road.editPoints.map((point) => `${point.x}:${point.y}`).join("|")
     ].join("|");
+  }
+
+  private syncGround(tiles: GroundTileData[]): void {
+    const drawn: typeof this.groundDrawn = new Map();
+    for (const tile of tiles) {
+      let item = this.groundDrawn.get(tile);
+      if (item === undefined) {
+        const mesh = new THREE.Mesh(makeRoadMeshGeometry(tile), this.groundMaterial);
+        mesh.receiveShadow = true;
+        mesh.castShadow = true;
+        item = { mesh, grid: new THREE.LineSegments(makeGroundGridGeometry(tile), this.gridMaterial) };
+        this.ground.add(item.mesh);
+        this.groundGrid.add(item.grid);
+      }
+      drawn.set(tile, item);
+    }
+    for (const [tile, item] of this.groundDrawn) {
+      if (drawn.has(tile)) continue;
+      for (const object of [item.mesh, item.grid]) {
+        object.removeFromParent();
+        object.geometry.dispose();
+      }
+    }
+    this.groundDrawn = drawn;
+    this.rebuildBareGround(new Set(tiles.map((tile) => `${tile.column}:${tile.row}`)));
+  }
+
+  private rebuildBareGround(decided: ReadonlySet<string>): void {
+    const corners: number[] = [];
+    const normals: number[] = [];
+    const lines: number[] = [];
+    const cell = GROUND_TILE_M / GROUND_TILE_CELLS;
+    for (let row = -BARE_GROUND_TILES; row < BARE_GROUND_TILES; row += 1) {
+      for (let column = -BARE_GROUND_TILES; column < BARE_GROUND_TILES; column += 1) {
+        if (decided.has(`${column}:${row}`)) continue;
+        const x = column * GROUND_TILE_M;
+        const y = row * GROUND_TILE_M;
+        for (const [right, up] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]) {
+          corners.push(x + right * GROUND_TILE_M, y + up * GROUND_TILE_M, 0);
+          normals.push(0, 0, 1);
+        }
+        for (let index = 0; index <= GROUND_TILE_CELLS; index += 1) {
+          const along = index * cell;
+          lines.push(x + along, y, 0, x + along, y + GROUND_TILE_M, 0);
+          lines.push(x, y + along, 0, x + GROUND_TILE_M, y + along, 0);
+        }
+      }
+    }
+    this.bareGround.geometry.dispose();
+    this.bareGround.geometry = new THREE.BufferGeometry()
+      .setAttribute("position", new THREE.Float32BufferAttribute(corners, 3))
+      .setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+    if (this.bareGrid === null) {
+      this.bareGrid = new THREE.LineSegments(new THREE.BufferGeometry(), this.gridMaterial);
+      this.groundGrid.add(this.bareGrid);
+    }
+    this.bareGrid.geometry.dispose();
+    this.bareGrid.geometry = new THREE.BufferGeometry()
+      .setAttribute("position", new THREE.Float32BufferAttribute(lines, 3));
   }
 
   // Core hands back the same object for a mesh it did not make again.
@@ -1958,6 +2121,10 @@ export class WireScene {
 
   private updateSnapPreview(event: PointerEvent): void {
     this.clearSnapPreview();
+    if (this.snapshot?.activeTool === "ground") {
+      this.showGroundRing(this.groundPoint(event.clientX, event.clientY, 0));
+      return;
+    }
     if (this.snapshot?.activeTool === "road") {
       const roadHit = this.pickRoadPoint(event.clientX, event.clientY);
       if (roadHit !== null) {
@@ -1967,13 +2134,8 @@ export class WireScene {
         this.onGroundPreview(roadHit.point, roadHit.snap);
         return;
       }
-      const ray = new THREE.Raycaster();
-      ray.setFromCamera(this.pointerFromClient(event.clientX, event.clientY), this.camera);
-      const hit = new THREE.Vector3();
-      const planeZ = this.snapshot.drawPlaneZ;
-      if (ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -planeZ), hit)) {
-        this.onGroundPreview([hit.x, hit.y, hit.z]);
-      }
+      const hit = this.drawPoint(event.clientX, event.clientY);
+      if (hit !== null) this.onGroundPreview(hit);
       return;
     }
     const hit = this.pickBackbonePoint(event.clientX, event.clientY);
@@ -1984,17 +2146,13 @@ export class WireScene {
       this.onGroundPreview(hit.point, hit.pick);
       return;
     }
-    const ray = new THREE.Raycaster();
-    ray.setFromCamera(this.pointerFromClient(event.clientX, event.clientY), this.camera);
-    const point = new THREE.Vector3();
-    const planeZ = this.snapshot?.drawPlaneZ ?? 0;
-    if (ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -planeZ), point)) {
-      this.onGroundPreview([point.x, point.y, point.z]);
-    }
+    const point = this.drawPoint(event.clientX, event.clientY);
+    if (point !== null) this.onGroundPreview(point);
   }
 
   private clearSnapPreview(): void {
     this.snapPreview.visible = false;
+    this.groundRing.visible = false;
   }
 
   private syncBackboneOverlay(snapshot: ViewerSnapshot): void {

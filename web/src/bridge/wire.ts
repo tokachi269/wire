@@ -36,7 +36,8 @@ import type {
   WireIntervalResult
 } from "../model";
 import type { RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
-import type { PackedChanges, PackedList, RoadIntervalPreview } from "./wasm";
+import type { GroundEditInput, GroundTileData } from "../ground";
+import type { PackedChanges, PackedList, RoadIntervalPreview, TerrainStateHandle } from "./wasm";
 import {
   decodeBackboneEdges,
   decodePoles,
@@ -109,6 +110,7 @@ export class WireBridge {
   private constructor(
     private readonly state: WireStateHandle,
     private readonly roadState: RoadStateHandle,
+    private readonly terrainState: TerrainStateHandle,
     private readonly wasmBuildSourceHash: string,
     private readonly wasmBuildVersion: string
   ) {}
@@ -118,6 +120,7 @@ export class WireBridge {
     return new WireBridge(
       new module.WireState(),
       new module.RoadState(),
+      new module.TerrainState(),
       module.wireBuildSourceHash(),
       module.wireBuildVersion()
     );
@@ -766,7 +769,48 @@ export class WireBridge {
     return this.roadState.loadState(text);
   }
 
+  groundBeginStroke(): void {
+    this.terrainState.beginStroke();
+  }
+
+  groundEdit(input: GroundEditInput): OperationResult {
+    return this.terrainState.edit(input);
+  }
+
+  groundUndo(): boolean {
+    return this.terrainState.undo();
+  }
+
+  groundClear(): void {
+    this.terrainState.clear();
+  }
+
+  groundHeightAt(x: number, y: number): number | null {
+    return this.terrainState.heightAt(x, y);
+  }
+
+  groundPick(
+    origin: [number, number, number],
+    toward: [number, number, number],
+    aboveM: number
+  ): [number, number, number] | null {
+    return this.terrainState.pick(...origin, ...toward, aboveM);
+  }
+
+  groundTiles(): GroundTileData[] {
+    return this.terrainState.tiles();
+  }
+
+  groundSaveState(): string {
+    return this.terrainState.saveState();
+  }
+
+  groundLoadState(text: string): OperationResult {
+    return this.terrainState.loadState(text);
+  }
+
   dispose(): void {
+    this.terrainState.delete();
     this.roadState.delete();
     this.state.delete();
   }

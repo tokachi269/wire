@@ -1,7 +1,7 @@
 {
   "version": 1,
   "scan": {
-    "roots": ["domains/wire/include", "domains/wire/src", "domains/wire/tests", "domains/road/include", "domains/road/src", "domains/road/tests", "viewer/src", "viewer/tests", "web/src", "web/tests", "web/wasm", "tools"],
+    "roots": ["domains/wire/include", "domains/wire/src", "domains/wire/tests", "domains/road/include", "domains/road/src", "domains/road/tests", "domains/terrain/include", "domains/terrain/src", "domains/terrain/tests", "viewer/src", "viewer/tests", "web/src", "web/tests", "web/wasm", "tools"],
     "extensions": [".cpp", ".hpp", ".py", ".ts", ".svelte"],
     "exclude_patterns": [
       "web/wasm/build/**",
@@ -81,7 +81,12 @@
         "domains/road/src/**/*.cpp",
         "domains/road/src/**/*.hpp"
       ],
-      "forbidden_tokens": ["city/wire", "domains/wire"]
+      "forbidden_tokens": ["city/wire", "domains/wire", "city/terrain", "domains/terrain"]
+    },
+    {
+      "name": "terrain_domain",
+      "patterns": ["domains/terrain/include/city/terrain/*.hpp", "domains/terrain/src/*.cpp"],
+      "forbidden_tokens": ["city/wire", "domains/wire", "city/road", "domains/road"]
     },
     {
       "name": "viewer",
@@ -99,6 +104,7 @@
         "domains/road/tests/*.hpp",
         "domains/road/tests/**/*.cpp",
         "domains/road/tests/**/*.hpp",
+        "domains/terrain/tests/*.cpp",
         "viewer/tests/*.cpp",
         "viewer/tests/*.hpp"
       ],
@@ -111,7 +117,7 @@
     },
     {
       "name": "web_model",
-      "patterns": ["web/src/model.ts", "web/src/road.ts", "web/src/road_templates.ts"],
+      "patterns": ["web/src/model.ts", "web/src/road.ts", "web/src/ground.ts", "web/src/road_templates.ts"],
       "forbidden_tokens": ["./bridge/", "./actions/", "./render/", "city/wire", "viewer/"]
     },
     {

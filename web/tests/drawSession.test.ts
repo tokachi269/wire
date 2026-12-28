@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DrawSessionController, type DrawSessionDomain } from "../src/actions/draw_session";
+import { DrawSessionController, type DrawSessionDomain, type DrawTool } from "../src/actions/draw_session";
 
 function domain(): DrawSessionDomain {
   return {
@@ -15,10 +15,10 @@ function domain(): DrawSessionDomain {
 
 describe("shared draw session input", () => {
   it("dispatches pointer and keyboard events to exactly one active domain", () => {
-    let active: "wire" | "road" = "road";
+    let active: DrawTool = "road";
     const road = domain();
     const wire = domain();
-    const session = new DrawSessionController(() => active, { road, wire });
+    const session = new DrawSessionController(() => active, { road, wire, ground: domain() });
 
     session.primary([1, 2, 3]);
     session.preview([4, 5, 6]);
@@ -38,10 +38,10 @@ describe("shared draw session input", () => {
   });
 
   it("cancels only the previous transient session when switching tools", () => {
-    let active: "wire" | "road" = "road";
+    let active: DrawTool = "road";
     const road = domain();
     const wire = domain();
-    const session = new DrawSessionController(() => active, { road, wire });
+    const session = new DrawSessionController(() => active, { road, wire, ground: domain() });
 
     session.switchTool("wire", (next) => { active = next; });
     session.switchTool("wire", (next) => { active = next; });

@@ -40,7 +40,8 @@
 | Enable DrawPath Pick | draw store | toggle | UI | 操作中に反映 | 直して移植 | W3ではDraw Path toolの有効状態として扱う | P1 |
 | Show Backbone Overlay | renderer store | toggle | `kRedraw`相当 | 操作中に反映 | そのまま | store内の派生出力表示切替だけ | P1 |
 | Draw branch pick | scene raycast / `ResolveBranchPick` | scene pick | UI | 操作中に反映 | 直して移植 | sceneが公開hit kind/idを渡し、coreがbranch接続点を解決する。JSで近傍topologyを推測しない | P1 |
-| Draw Plane Z | draw store | number | UI | 操作中に反映 | そのまま | ray-plane交差だけに使う | P1 |
+| Draw Plane Z | draw store | number | UI | 操作中に反映 | 直して移植 | 地面からの高さとして使う。地面がない場所では高さ0からの高さとする | P1 |
+| Ground: Raise / Lower / Level / Smooth | `HeightField::Raise` / `Level` / `Smooth` | viewportの筆 | terrain | 操作中に反映 | 追加 | 1回のdragをUndoの1件とする。Levelは描き始めの高さへならす | P1 |
 | Path Interval | `GenerateFromBackboneSpec` | number | `kRegenerate` | release commit | そのまま | generation入力 | P1 |
 | Clicked Points Only | `GenerateFromBackboneSpec` | toggle | `kRegenerate` | release commit | そのまま | `interval_m`の有無へ変換する | P1 |
 | Show Preview | renderer store | toggle | `kRedraw`相当 | 操作中に反映 | そのまま | JSは点列を表示するだけでwire幾何を補完しない | P1 |

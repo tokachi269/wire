@@ -1,3 +1,4 @@
+import type { GroundEditInput, GroundTileData } from "../ground";
 import type {
   BundlePlacement,
   RandomBundleRule,
@@ -440,6 +441,23 @@ export interface RoadStateHandle {
   delete(): void;
 }
 
+export interface TerrainStateHandle {
+  beginStroke(): void;
+  edit(input: GroundEditInput): OperationResult;
+  undo(): boolean;
+  clear(): void;
+  heightAt(x: number, y: number): number | null;
+  pick(
+    x: number, y: number, z: number,
+    towardX: number, towardY: number, towardZ: number,
+    aboveM: number
+  ): [number, number, number] | null;
+  tiles(): GroundTileData[];
+  saveState(): string;
+  loadState(text: string): OperationResult;
+  delete(): void;
+}
+
 export interface RoadLaneEndpointInput {
   segmentId: number;
   laneId: number;
@@ -466,6 +484,7 @@ export interface RoadAddLaneInput {
 export interface WireModule {
   WireState: new () => WireStateHandle;
   RoadState: new () => RoadStateHandle;
+  TerrainState: new () => TerrainStateHandle;
   wireBuildSourceHash(): string;
   wireBuildVersion(): string;
 }

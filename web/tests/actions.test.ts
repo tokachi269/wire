@@ -66,6 +66,9 @@ describe("workspace cache", () => {
           firstCoreState = text;
           return { ok: true, error: "" };
         },
+        groundSaveState: () => "factory-ground",
+        groundLoadState: () => ({ ok: true, error: "" }),
+        groundTiles: () => [],
         roadSaveState: () => firstRoadState,
         roadLoadState: (text: string) => {
           firstRoadState = text;
@@ -98,6 +101,9 @@ describe("workspace cache", () => {
           secondCoreState = text;
           return { ok: true, error: "" };
         },
+        groundSaveState: () => "factory-ground",
+        groundLoadState: () => ({ ok: true, error: "" }),
+        groundTiles: () => [],
         roadSaveState: () => secondRoadState,
         roadLoadState: (text: string) => {
           secondRoadState = text;
@@ -225,6 +231,9 @@ describe("workspace cache", () => {
           coreState = text;
           return { ok: true, error: "" };
         },
+        groundSaveState: () => "factory-ground",
+        groundLoadState: () => ({ ok: true, error: "" }),
+        groundTiles: () => [],
         roadSaveState: () => roadState,
         roadLoadState: (text: string) => {
           if (text === "old-roads") return { ok: false, error: "missing key" };
@@ -438,6 +447,9 @@ describe("viewer actions", () => {
         }]
       }),
       saveStateBytes: () => new TextEncoder().encode("factory-state"),
+      groundSaveState: () => "factory-ground",
+      groundLoadState: () => ({ ok: true, error: "" }),
+      groundTiles: () => [],
       roadSaveState: () => "factory-road-state",
       roadScene: () => actionBridge().roadScene(),
       generateBundleVariation: () => ({
@@ -767,6 +779,9 @@ function actionBridge(overrides: BridgeOverrides = {}): WireBridge {
       roadLayoutTemplateId: nextRoadLayoutTemplateId++
     }),
     roadClear: () => ({ ok: true, error: "" }),
+    groundSaveState: () => "factory-ground",
+    groundLoadState: () => ({ ok: true, error: "" }),
+    groundTiles: () => [],
     roadSaveState: () => "factory-road-state",
     roadLoadState: () => ({ ok: true, error: "" }),
     beginPreviewEdit: () => undefined,

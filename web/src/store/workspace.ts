@@ -71,7 +71,7 @@ export interface WorkspacePreferences {
   showRightPanel: boolean;
   autoSaveWorkspace?: boolean;
   rightPanelMode?: "wire" | "road";
-  activeTool?: "wire" | "road";
+  activeTool?: "wire" | "road" | "ground";
   workspaceLeftWidth: number;
   workspaceWidth: number;
 }
@@ -80,18 +80,21 @@ export interface WorkspaceDocument {
   version: 1;
   coreState: Uint8Array;
   roadState?: string;
+  terrainState?: string;
   viewer: WorkspacePreferences;
 }
 
 export function createWorkspaceDocument(
   coreState: Uint8Array,
   snapshot: ViewerSnapshot,
-  roadState?: string
+  roadState?: string,
+  terrainState?: string
 ): WorkspaceDocument {
   return {
     version: WORKSPACE_VERSION,
     coreState,
     ...(roadState === undefined ? {} : { roadState }),
+    ...(terrainState === undefined ? {} : { terrainState }),
     viewer: captureWorkspacePreferences(snapshot)
   };
 }
@@ -184,9 +187,14 @@ export class WorkspaceCache {
     }
   }
 
-  write(coreState: Uint8Array, snapshot: ViewerSnapshot, roadState?: string): Promise<void> {
+  write(
+    coreState: Uint8Array,
+    snapshot: ViewerSnapshot,
+    roadState?: string,
+    terrainState?: string
+  ): Promise<void> {
     if (coreState.length === 0) return Promise.resolve();
-    const record = encodeWorkspaceRecord(createWorkspaceDocument(coreState, snapshot, roadState));
+    const record = encodeWorkspaceRecord(createWorkspaceDocument(coreState, snapshot, roadState, terrainState));
     return this.enqueue(() => this.storage.set(WORKSPACE_CACHE_KEY, record));
   }
 
@@ -237,6 +245,7 @@ function isWorkspaceDocument(value: unknown): value is WorkspaceDocument {
     candidate.coreState instanceof Uint8Array &&
     candidate.coreState.length > 0 &&
     (candidate.roadState === undefined || typeof candidate.roadState === "string") &&
+    (candidate.terrainState === undefined || typeof candidate.terrainState === "string") &&
     typeof candidate.viewer === "object" &&
     candidate.viewer !== null;
 }

@@ -117,6 +117,7 @@ wire_configure_compiler_launcher()
 
 add_subdirectory(domains/wire)
 add_subdirectory(domains/road)
+add_subdirectory(domains/terrain)
 
 if(WIRE_BUILD_VIEWER)
   add_subdirectory(viewer)

@@ -14,14 +14,16 @@ import type {
   VariationSettings,
   VisualSettings
 } from "../model";
-import type { DrawActionResult, SelectionKind, ViewerStore, WorldPoint } from "../store/viewer";
+import type { ActiveTool, DrawActionResult, SelectionKind, ViewerStore, WorldPoint } from "../store/viewer";
 import type { WorkspaceCache } from "../store/workspace";
 import { ViewerActionContext } from "./context";
 import { DrawActions } from "./draw_actions";
 import { DrawSessionController, type DrawPick } from "./draw_session";
 import { SelectionActions } from "./selection_actions";
+import type { GroundOperation, GroundToolState } from "../ground";
 import type { RoadSnapInfo } from "../road";
 import type { RoadSectionAdjustments, RoadSideKey } from "../road_templates";
+import { GroundActions } from "./ground_actions";
 import { RoadActions } from "./road_actions";
 import { SettingsActions } from "./settings_actions";
 import { TemplateActions } from "./template_actions";
@@ -33,6 +35,7 @@ export class ViewerActions {
   private readonly drawSession: DrawSessionController;
   private readonly selection: SelectionActions;
   private readonly road: RoadActions;
+  private readonly ground: GroundActions;
   private readonly settings: SettingsActions;
   private readonly templates: TemplateActions;
   private readonly workspace: WorkspaceActions;
@@ -46,6 +49,7 @@ export class ViewerActions {
     this.draw = new DrawActions(this.ctx);
     this.selection = new SelectionActions(this.ctx);
     this.road = new RoadActions(this.ctx);
+    this.ground = new GroundActions(this.ctx);
     this.drawSession = new DrawSessionController(
       () => this.ctx.readSnapshot().activeTool,
       {
@@ -57,6 +61,16 @@ export class ViewerActions {
           enter: () => this.road.commitPath(),
           escape: () => this.road.cancelSession(),
           undo: () => this.road.undoCommitted()
+        },
+        ground: {
+          primary: (point) => this.ground.beginStroke(point),
+          confirm: () => ({ kind: "ignored", reasonCode: "nothing-to-confirm" }),
+          // The scene draws the brush ring itself.
+          preview: () => {},
+          leave: () => {},
+          enter: () => this.ground.endStroke(),
+          escape: () => this.ground.endStroke(),
+          undo: () => this.ground.undo()
         },
         wire: {
           primary: (point, pick) => this.draw.primaryViewportPoint(point, wirePick(pick)),
@@ -86,7 +100,7 @@ export class ViewerActions {
     this.draw.addPathPoint(point, pick);
   }
 
-  setActiveTool(tool: "wire" | "road"): void {
+  setActiveTool(tool: ActiveTool): void {
     this.drawSession.switchTool(tool, (next) => this.settings.setDrawOption("activeTool", next));
   }
 
@@ -127,6 +141,10 @@ export class ViewerActions {
   clearActiveTool(): void {
     if (this.ctx.readSnapshot().activeTool === "road") {
       this.road.clear();
+      return;
+    }
+    if (this.ctx.readSnapshot().activeTool === "ground") {
+      this.ground.clear();
       return;
     }
     this.draw.clearPath();
@@ -194,6 +212,22 @@ export class ViewerActions {
 
   clearSelection(): void {
     this.selection.clearSelection();
+  }
+
+  setGroundOperation(operation: GroundOperation): void {
+    this.ground.setOperation(operation);
+  }
+
+  setGroundBrush(change: Partial<Pick<GroundToolState, "radiusM" | "stepM">>): void {
+    this.ground.setBrush(change);
+  }
+
+  continueGroundStroke(point: WorldPoint): void {
+    this.ground.continueStroke(point);
+  }
+
+  endGroundStroke(): void {
+    this.ground.endStroke();
   }
 
   setRoadMode(mode: "line" | "bezier"): void {

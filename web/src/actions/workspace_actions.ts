@@ -128,7 +128,7 @@ export class WorkspaceActions {
     if (cached !== null) {
       const result = this.ctx.bridge.loadStateBytes(cached.coreState);
       if (result.ok) {
-        const roadError = this.loadRoads(cached.roadState);
+        const roadError = this.loadGroundAndRoads(cached);
         if (roadError !== "") await this.ctx.setAsideWorkspaceCache();
         this.ctx.refreshCatalogs();
         this.restoreWorkspacePreferences(cached.viewer);
@@ -141,7 +141,7 @@ export class WorkspaceActions {
           error: roadError
         }));
         this.ctx.refreshScene();
-        this.refreshRoadScene();
+        this.refreshGroundAndRoads();
       } else {
         this.ctx.pausePersistence();
         this.ctx.store.setError(`Workspace restore failed: ${result.error}`);
@@ -150,6 +150,17 @@ export class WorkspaceActions {
     }
     this.ctx.resumePersistence();
     this.startWorkspacePersistence();
+  }
+
+  private loadGroundAndRoads(document: { roadState?: string; terrainState?: string }): string {
+    const ground = document.terrainState === undefined
+      ? this.ctx.loadFactoryTerrainState()
+      : this.ctx.bridge.groundLoadState(document.terrainState);
+    if (!ground.ok) this.ctx.loadFactoryTerrainState();
+    const roadError = this.loadRoads(document.roadState);
+    if (ground.ok) return roadError;
+    return [`Saved ground could not be opened: ${ground.error}`, roadError]
+      .filter((message) => message !== "").join(" / ");
   }
 
   // Roads carry no save compatibility, so roads this build cannot read must not
@@ -167,7 +178,8 @@ export class WorkspaceActions {
     return encodeWorkspaceRecord(createWorkspaceDocument(
       this.ctx.currentCoreStateBytes(),
       this.ctx.readSnapshot(),
-      this.ctx.currentRoadState()
+      this.ctx.currentRoadState(),
+      this.ctx.currentTerrainState()
     ));
   }
 
@@ -198,7 +210,7 @@ export class WorkspaceActions {
       this.ctx.store.setError(`Workspace import failed: ${result.error}`);
       return;
     }
-    const roadError = this.loadRoads(document.roadState);
+    const roadError = this.loadGroundAndRoads(document);
     this.ctx.refreshCatalogs();
     this.restoreWorkspacePreferences(document.viewer);
     this.ctx.store.update((current) => ({
@@ -210,7 +222,7 @@ export class WorkspaceActions {
       error: roadError
     }));
     this.ctx.refreshScene();
-    this.refreshRoadScene();
+    this.refreshGroundAndRoads();
     await this.flushWorkspaceCache();
   }
 
@@ -240,7 +252,7 @@ export class WorkspaceActions {
     this.applySeededRoadSections();
     this.initializeCatalogs();
     this.ctx.refreshScene();
-    this.refreshRoadScene();
+    this.refreshGroundAndRoads();
     this.ctx.resumePersistence();
     this.ctx.store.update((current) => ({
       ...current,
@@ -268,10 +280,12 @@ export class WorkspaceActions {
     }
   }
 
-  private refreshRoadScene(): void {
+  private refreshGroundAndRoads(): void {
     const scene = this.ctx.bridge.roadScene();
+    const tiles = this.ctx.bridge.groundTiles();
     this.ctx.store.update((current) => ({
       ...current,
+      ground: { ...current.ground, tiles },
       road: { ...current.road, scene, previewMeshes: [], phase: "start", lastError: "" }
     }));
   }

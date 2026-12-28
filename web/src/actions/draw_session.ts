@@ -2,7 +2,7 @@ import type { PathPickInfo } from "../model";
 import type { RoadSnapInfo } from "../road";
 import type { DrawActionResult, WorldPoint } from "../store/viewer";
 
-export type DrawTool = "wire" | "road";
+export type DrawTool = "wire" | "road" | "ground";
 export type DrawPick = PathPickInfo | RoadSnapInfo | undefined;
 
 export interface DrawSessionDomain {

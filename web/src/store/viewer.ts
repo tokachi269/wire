@@ -19,6 +19,7 @@ import type {
   WireIntervalRequest
 } from "../model";
 import { CommitFailureCategory, type CommitFailure, type OperationResult } from "../model";
+import { createGroundToolState, type GroundToolState } from "../ground";
 import { createRoadToolState, type RoadToolState } from "../road";
 
 export type WorldPoint = [number, number, number];
@@ -30,7 +31,7 @@ export type SelectionKind =
   | "road"
   | "roadSegment";
 export type RightPanelMode = "wire" | "road";
-export type ActiveTool = "wire" | "road";
+export type ActiveTool = "wire" | "road" | "ground";
 export type DrawActionResult =
   | { kind: "anchor-accepted" }
   | { kind: "commit-succeeded" }
@@ -134,6 +135,7 @@ export interface ViewerSnapshot {
     longFrameCount: number;
   } | null;
   road: RoadToolState;
+  ground: GroundToolState;
 }
 
 export function createViewerSnapshot(): ViewerSnapshot {
@@ -231,7 +233,8 @@ export function createViewerSnapshot(): ViewerSnapshot {
     workspaceLeftWidth: 220,
     workspaceWidth: 320,
     lastInteractionFrames: null,
-    road: createRoadToolState()
+    road: createRoadToolState(),
+    ground: createGroundToolState()
   };
 }
 

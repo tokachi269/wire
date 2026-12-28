@@ -22,6 +22,9 @@ const wasmWatchRoots = [
   path.join(repoRoot, "domains", "road", "CMakeLists.txt"),
   path.join(repoRoot, "domains", "road", "include"),
   path.join(repoRoot, "domains", "road", "src"),
+  path.join(repoRoot, "domains", "terrain", "CMakeLists.txt"),
+  path.join(repoRoot, "domains", "terrain", "include"),
+  path.join(repoRoot, "domains", "terrain", "src"),
   path.join(webRoot, "wasm"),
   path.join(webRoot, "scripts", "wasm-nmake-build.cmd")
 ];

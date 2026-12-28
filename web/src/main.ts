@@ -76,7 +76,13 @@ async function main(): Promise<void> {
     (deltaMs) => actions.recordFrame(deltaMs),
     (stats) => actions.recordSceneContentSync(stats),
     (handleIndex, point) => actions.previewRoadEditHandle(handleIndex, point),
-    () => actions.commitRoadEditHandle()
+    () => actions.commitRoadEditHandle(),
+    {
+      pick: (origin, toward, aboveM) => bridge.groundPick(origin, toward, aboveM),
+      heightAt: (x, y) => bridge.groundHeightAt(x, y),
+      continueStroke: (point) => actions.continueGroundStroke(point),
+      endStroke: () => actions.endGroundStroke()
+    }
   );
 
   mount(App, {

@@ -1,11 +1,15 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import {
+    ArrowDownToLine,
+    ArrowUpToLine,
     Cable,
     Check,
     CheckCheck,
+    Equal,
     ListPlus,
     Minus,
+    Mountain,
     PenLine,
     Pencil,
     Route,
@@ -13,6 +17,7 @@
     SquareDashed,
     Trash2,
     Undo2,
+    Waves,
     X
   } from "@lucide/svelte";
   import type { ViewerActions } from "./actions/viewer";
@@ -110,11 +115,13 @@
   }
 
   function hasSession(value: ViewerSnapshot): boolean {
+    if (value.activeTool === "ground") return false;
     if (value.activeTool === "wire") return value.pathPoints.length > 0;
     return value.road.phase !== "start" || value.road.laneEditStage !== "select";
   }
 
   function canConfirm(value: ViewerSnapshot): boolean {
+    if (value.activeTool === "ground") return false;
     if (value.activeTool === "wire") {
       return value.wirePreview.state === "guide" && value.wirePreview.request !== null;
     }
@@ -126,6 +133,14 @@
           value.road.laneTransitionStartT) > 1e-9;
     }
     return value.road.operation === "draw" && value.road.previewRequest !== null;
+  }
+
+  function setGroundNumber(event: Event, key: "radiusM" | "stepM", least: number, most: number): void {
+    const input = event.currentTarget as HTMLInputElement;
+    if (Number.isFinite(input.valueAsNumber)) {
+      actions.setGroundBrush({ [key]: Math.min(most, Math.max(least, input.valueAsNumber)) });
+    }
+    input.value = String(snapshot.ground[key]);
   }
 
   function beginResize(side: "left" | "right", event: PointerEvent): void {
@@ -351,7 +366,39 @@
           title="Road tool"
           onclick={() => actions.setActiveTool("road")}
         ><Route size={20} aria-hidden="true" /></button>
+        <button
+          class:active={snapshot.activeTool === "ground"}
+          type="button"
+          aria-label="Ground tool"
+          title="Ground tool"
+          onclick={() => actions.setActiveTool("ground")}
+        ><Mountain size={20} aria-hidden="true" /></button>
       </div>
+      {#if snapshot.activeTool === "ground"}
+        <div class="tool-group ground-operation-tools">
+          <button class:active={snapshot.ground.operation === "raise"} type="button"
+            aria-label="Raise ground" title="Raise ground" onclick={() => actions.setGroundOperation("raise")}
+          ><ArrowUpToLine size={19} aria-hidden="true" /></button>
+          <button class:active={snapshot.ground.operation === "lower"} type="button"
+            aria-label="Lower ground" title="Lower ground" onclick={() => actions.setGroundOperation("lower")}
+          ><ArrowDownToLine size={19} aria-hidden="true" /></button>
+          <button class:active={snapshot.ground.operation === "level"} type="button"
+            aria-label="Level ground" title="Level ground to where the stroke starts"
+            onclick={() => actions.setGroundOperation("level")}
+          ><Equal size={19} aria-hidden="true" /></button>
+          <button class:active={snapshot.ground.operation === "smooth"} type="button"
+            aria-label="Smooth ground" title="Smooth ground" onclick={() => actions.setGroundOperation("smooth")}
+          ><Waves size={19} aria-hidden="true" /></button>
+        </div>
+        <div class="tool-group ground-brush">
+          <label>Radius m
+            <input type="number" min="2" max="200" step="1" value={snapshot.ground.radiusM}
+              onchange={(event) => setGroundNumber(event, "radiusM", 2, 200)} /></label>
+          <label>Step m
+            <input type="number" min="0.05" max="10" step="0.05" value={snapshot.ground.stepM}
+              onchange={(event) => setGroundNumber(event, "stepM", 0.05, 10)} /></label>
+        </div>
+      {/if}
       {#if snapshot.activeTool === "road"}
         <div class="tool-group road-operation-tools">
           <button class:active={snapshot.road.operation === "draw"} type="button"

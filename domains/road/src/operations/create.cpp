@@ -74,13 +74,28 @@ void append_once(std::vector<Id>& values, Id value) {
   }
 }
 
+// The saved rows that name `id`, and those an earlier split of the same plan has
+// already moved, which may name it by now.
+template <typename Rows>
+std::vector<typename Rows::value_type> named_with_planned(
+    const Rows& rows, std::uint64_t id, const std::vector<typename Rows::value_type>& planned) {
+  std::vector<typename Rows::value_type> found{};
+  for (const auto* row : rows.referring(id)) found.push_back(*row);
+  for (const auto& moved : planned) {
+    const auto* row = rows.find(moved.id);
+    if (row != nullptr && std::find(found.begin(), found.end(), *row) == found.end()) found.push_back(*row);
+  }
+  std::ranges::sort(found, {}, [](const auto& row) { return row.id; });
+  return found;
+}
+
 void plan_split_endpoint_topology_remap(const SavedRoadGraph& graph,
                                         RoadSegmentId source_id,
                                         RoadSegmentId second_id,
                                         operations::OperationPlan& plan) {
   // A later split composes its endpoint substitution into the relation already
   // planned by an earlier split, while the saved row is removed only once.
-  for (const LaneConnection& connection : graph.lane_connections) {
+  for (const LaneConnection& connection : named_with_planned(graph.lane_connections, source_id, plan.add_lane_connections)) {
     const auto planned = std::find_if(
         plan.add_lane_connections.begin(), plan.add_lane_connections.end(),
         [&connection](const LaneConnection& candidate) {
@@ -111,7 +126,7 @@ void plan_split_endpoint_topology_remap(const SavedRoadGraph& graph,
     }
   }
   for (const BoundaryContinuation& continuation :
-       graph.boundary_continuations) {
+       named_with_planned(graph.boundary_continuations, source_id, plan.add_boundary_continuations)) {
     const auto planned = std::find_if(
         plan.add_boundary_continuations.begin(),
         plan.add_boundary_continuations.end(),
@@ -232,9 +247,8 @@ Result<PlannedSegmentSplit> plan_segment_split(
     }
   }
 
-  for (const ManualLineMarking& marking : graph.manual_lines) {
-    if (marking.owner_segment_id != source->id) continue;
-    const auto [minimum, maximum] = manual_line_distance_bounds(marking);
+  for (const ManualLineMarking* marking : graph.manual_lines.referring(source->id)) {
+    const auto [minimum, maximum] = manual_line_distance_bounds(*marking);
     if (minimum < segment_distance_m - distance_epsilon &&
         maximum > segment_distance_m + distance_epsilon) {
       return Result<PlannedSegmentSplit>::Fail(
@@ -242,9 +256,8 @@ Result<PlannedSegmentSplit> plan_segment_split(
           "road split crosses a manual line marking");
     }
   }
-  for (const ManualAreaMarking& marking : graph.manual_areas) {
-    if (marking.owner_segment_id != source->id) continue;
-    const auto [minimum, maximum] = manual_area_distance_bounds(marking);
+  for (const ManualAreaMarking* marking : graph.manual_areas.referring(source->id)) {
+    const auto [minimum, maximum] = manual_area_distance_bounds(*marking);
     if (minimum < segment_distance_m - distance_epsilon &&
         maximum > segment_distance_m + distance_epsilon) {
       return Result<PlannedSegmentSplit>::Fail(
@@ -366,9 +379,9 @@ Result<PlannedSegmentSplit> plan_segment_split(
     plan.remove_approach_geometry_overrides.push_back(old_end_key);
     plan.add_approach_geometry_overrides.push_back(std::move(mapped));
   }
-  for (const ManualLineMarking& marking : graph.manual_lines) {
-    if (marking.owner_segment_id != source->id ||
-        manual_line_distance_bounds(marking).first + distance_epsilon <
+  for (const ManualLineMarking* row : graph.manual_lines.referring(source->id)) {
+    const ManualLineMarking& marking = *row;
+    if (manual_line_distance_bounds(marking).first + distance_epsilon <
             segment_distance_m) {
       continue;
     }
@@ -378,9 +391,9 @@ Result<PlannedSegmentSplit> plan_segment_split(
     plan.remove_manual_lines.push_back(marking.id);
     plan.add_manual_lines.push_back(std::move(mapped));
   }
-  for (const ManualAreaMarking& marking : graph.manual_areas) {
-    if (marking.owner_segment_id != source->id ||
-        manual_area_distance_bounds(marking).first + distance_epsilon <
+  for (const ManualAreaMarking* row : graph.manual_areas.referring(source->id)) {
+    const ManualAreaMarking& marking = *row;
+    if (manual_area_distance_bounds(marking).first + distance_epsilon <
             segment_distance_m) {
       continue;
     }
@@ -390,7 +403,8 @@ Result<PlannedSegmentSplit> plan_segment_split(
     plan.remove_manual_areas.push_back(marking.id);
     plan.add_manual_areas.push_back(std::move(mapped));
   }
-  for (const AutoMarkingOverride& override : graph.auto_marking_overrides) {
+  for (const AutoMarkingOverride* row : graph.auto_marking_overrides.referring(source->id)) {
+    const AutoMarkingOverride& override = *row;
     if (override.key.owner.kind != MarkingOwner::Kind::kRoadSegment ||
         override.key.owner.segment_id != source->id ||
         !override.key.track.has_value()) {
@@ -402,7 +416,7 @@ Result<PlannedSegmentSplit> plan_segment_split(
     plan.add_auto_marking_overrides.push_back(std::move(mapped));
   }
   for (const JunctionMarkingOverride& override :
-       graph.junction_marking_overrides) {
+       named_with_planned(graph.junction_marking_overrides, source->id, plan.add_junction_marking_overrides)) {
     // The same override may name both split sources, so continue from its
     // planned mapping instead of rebuilding the other approach from the graph.
     const auto planned = std::find_if(

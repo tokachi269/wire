@@ -45,15 +45,12 @@ bool finite(const SegmentShape& shape) {
                      });
 }
 
-template <typename T>
-std::vector<const T*> sorted_by_id(const std::vector<T>& items) {
-  std::vector<const T*> sorted{};
-  sorted.reserve(items.size());
-  for (const T& item : items) sorted.push_back(&item);
-  std::sort(sorted.begin(), sorted.end(), [](const T* a, const T* b) {
-    return a->id < b->id;
-  });
-  return sorted;
+template <typename Rows>
+std::vector<const typename Rows::value_type*> pointers_to(const Rows& rows) {
+  std::vector<const typename Rows::value_type*> found{};
+  found.reserve(rows.size());
+  for (const auto& row : rows) found.push_back(&row);
+  return found;
 }
 
 std::string double_text(double value) {
@@ -240,10 +237,6 @@ Result<BezierSpan> read_span(ArchiveReader& reader, const std::string& prefix) {
   if (!p2.ok) return Result<BezierSpan>::Fail(p2.failure_category, p2.error);
   if (!p3.ok) return Result<BezierSpan>::Fail(p3.failure_category, p3.error);
   return Result<BezierSpan>::Ok(BezierSpan{p0.value, p1.value, p2.value, p3.value});
-}
-
-bool contains_id(const std::set<std::uint64_t>& ids, std::uint64_t id) {
-  return id != 0 && ids.contains(id);
 }
 
 void write_approach_key(ArchiveWriter& writer, const std::string& prefix,
@@ -473,510 +466,6 @@ Result<AutoMarkingKey> read_auto_marking_key(ArchiveReader& reader,
 
 } // namespace
 
-Result<bool> ValidateAuthoritativeGraph(const SavedRoadGraph& graph,
-                                        std::uint64_t next_id) {
-  if (next_id == 0) {
-    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput, "road next_id is invalid");
-  }
-  std::set<std::uint64_t> all_ids{};
-  std::set<std::uint64_t> node_ids{};
-  std::set<std::uint64_t> segment_ids{};
-  std::set<std::uint64_t> corridor_ids{};
-  std::set<std::uint64_t> template_ids{};
-  std::set<std::uint64_t> transition_ids{};
-  std::set<std::uint64_t> policy_ids{};
-  std::set<std::uint64_t> marking_ids{};
-  std::set<std::uint64_t> junction_marking_ids{};
-  std::set<std::uint64_t> lane_connection_ids{};
-  std::set<std::uint64_t> boundary_continuation_ids{};
-  std::uint64_t max_id = 0;
-  const auto add_id = [&](std::uint64_t id, std::set<std::uint64_t>* domain,
-                          std::string_view label) -> Result<bool> {
-    if (id == 0 || !all_ids.insert(id).second || !domain->insert(id).second) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                std::string("road duplicate or zero ID: ") +
-                                    std::string(label));
-    }
-    max_id = std::max(max_id, id);
-    return Result<bool>::Ok(true);
-  };
-  for (const RoadLayoutTemplate& section : graph.layout_templates) {
-    Result<bool> id = add_id(section.id, &template_ids, "section_template");
-    if (!id.ok) return id;
-    if (section.strips.empty() ||
-        section.boundaries.size() != section.strips.size() + 1) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "section template chain is incomplete");
-    }
-    std::set<RoadLayoutStripId> strips{};
-    for (const RoadLayoutStrip& strip : section.strips) {
-      if (strip.id == 0 || !strips.insert(strip.id).second ||
-          !finite(strip.width_m) || !finite(strip.cross_slope) ||
-          strip.width_m <= 0.0 ||
-          static_cast<int>(strip.function) < 0 ||
-          static_cast<int>(strip.function) > 3 ||
-          !IsSurfaceStyle(strip.style_id)) {
-        return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                  "section template strip is invalid");
-      }
-      for (const AutoMarkingPolicy& side :
-           {strip.side_marking.left, strip.side_marking.right}) {
-        if (static_cast<int>(side.role) < 0 || static_cast<int>(side.role) > 5 ||
-            (side.enabled && (!IsMarkingStyle(side.style_id) ||
-                              !IsLinePaint(side.paint)))) {
-          return Result<bool>::Fail(
-              CommitFailureCategory::kInvalidInput,
-              "section template lane side marking is invalid");
-        }
-      }
-    }
-    std::set<LaneId> lane_ids{};
-    for (const LaneBand& lane : section.lane_bands) {
-      const auto strip = std::find_if(
-          section.strips.begin(), section.strips.end(),
-          [&lane](const RoadLayoutStrip& candidate) {
-            return candidate.id == lane.surface_strip_id;
-          });
-      if (lane.id == 0 || !lane_ids.insert(lane.id).second ||
-          strip == section.strips.end() ||
-          strip->function != StripFunction::kCarriageway ||
-          !finite(lane.lateral_start_m) || !finite(lane.lateral_end_m) ||
-          static_cast<int>(lane.direction) < 0 ||
-          static_cast<int>(lane.direction) > 1 ||
-          lane.lateral_start_m < 0.0 ||
-          lane.lateral_end_m <= lane.lateral_start_m ||
-          lane.lateral_end_m > strip->width_m) {
-        return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                  "section template lane allocation is invalid");
-      }
-    }
-    for (std::size_t i = 0; i < section.lane_bands.size(); ++i) {
-      for (std::size_t j = i + 1; j < section.lane_bands.size(); ++j) {
-        const LaneBand& a = section.lane_bands[i];
-        const LaneBand& b = section.lane_bands[j];
-        if (a.surface_strip_id != b.surface_strip_id) continue;
-        const bool overlaps =
-            std::max(a.lateral_start_m, b.lateral_start_m) <
-            std::min(a.lateral_end_m, b.lateral_end_m);
-        if (overlaps) {
-          return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                    "section template lane allocations overlap");
-        }
-      }
-    }
-    if (!IsJunctionPaint(section.junction_paint)) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "section template junction paint is incomplete");
-    }
-    std::set<std::uint64_t> boundaries{};
-    for (const BoundaryProfile& boundary : section.boundaries) {
-      if (boundary.boundary_id == 0 ||
-          !boundaries.insert(boundary.boundary_id).second ||
-          boundary.contour.empty() ||
-          boundary.segment_styles.size() + 1 != boundary.contour.size() ||
-          static_cast<int>(boundary.role) < 0 ||
-          static_cast<int>(boundary.role) > 3 ||
-          static_cast<int>(boundary.marking.role) < 0 ||
-          static_cast<int>(boundary.marking.role) > 5 ||
-          (boundary.marking.enabled &&
-           (!IsMarkingStyle(boundary.marking.style_id) ||
-            !IsLinePaint(boundary.marking.paint)))) {
-        return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                  "section template boundary is invalid");
-      }
-      double previous_lateral = -std::numeric_limits<double>::infinity();
-      for (const ProfilePoint& point : boundary.contour) {
-        if (!finite(point.lateral_m) || !finite(point.height_m) ||
-            point.lateral_m < previous_lateral) {
-          return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                    "section template boundary profile is invalid");
-        }
-        previous_lateral = point.lateral_m;
-      }
-      for (const SurfaceStyleId& style : boundary.segment_styles) {
-        if (!IsSurfaceStyle(style)) {
-          return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                    "section template boundary surface style is unknown");
-        }
-      }
-    }
-    double total_width = 0.0;
-    for (const RoadLayoutStrip& strip : section.strips) total_width += strip.width_m;
-    if (!finite(section.alignment_offset_from_left_m) ||
-        section.alignment_offset_from_left_m < -internal::distance_epsilon ||
-        section.alignment_offset_from_left_m >
-            total_width + internal::distance_epsilon) {
-      return Result<bool>::Fail(
-          CommitFailureCategory::kInvalidInput,
-          "section template alignment offset is outside the layout width");
-    }
-  }
-  for (const RoadNode& node : graph.nodes) {
-    Result<bool> id = add_id(node.id, &node_ids, "node");
-    if (!id.ok) return id;
-    if (!finite(node.position) || !finite(node.elevation_m)) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "road node position is non-finite");
-    }
-  }
-  for (const RoadLayoutTransition& transition : graph.transitions) {
-    Result<bool> id = add_id(transition.id, &transition_ids, "transition");
-    if (!id.ok) return id;
-    if (!contains_id(template_ids, transition.from_template) ||
-        !contains_id(template_ids, transition.to_template) ||
-        !finite(transition.start.value) || !finite(transition.end.value) ||
-        static_cast<int>(transition.start.kind) < 0 ||
-        static_cast<int>(transition.start.kind) > 2 ||
-        static_cast<int>(transition.end.kind) < 0 ||
-        static_cast<int>(transition.end.kind) > 2 ||
-        static_cast<int>(transition.anchor) < 0 ||
-        static_cast<int>(transition.anchor) > 3 ||
-        (transition.anchor == TransitionAnchor::kBoundary) !=
-            (transition.anchor_boundary_id != 0)) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "section transition is invalid");
-    }
-    if (transition.anchor == TransitionAnchor::kBoundary) {
-      const auto has_anchor = [&graph, &transition](RoadLayoutTemplateId id) {
-        const auto section = std::find_if(
-            graph.layout_templates.begin(), graph.layout_templates.end(),
-            [id](const RoadLayoutTemplate& candidate) {
-              return candidate.id == id;
-            });
-        return section != graph.layout_templates.end() &&
-               std::any_of(section->boundaries.begin(),
-                           section->boundaries.end(),
-                           [&transition](const BoundaryProfile& boundary) {
-                             return boundary.boundary_id ==
-                                    transition.anchor_boundary_id;
-                           });
-      };
-      if (!has_anchor(transition.from_template) ||
-          !has_anchor(transition.to_template)) {
-        return Result<bool>::Fail(
-            CommitFailureCategory::kInvalidInput,
-            "section transition anchor boundary reference is invalid");
-      }
-    }
-    std::set<RoadLayoutStripId> rule_strips{};
-    for (const RoadLayoutTransitionRule& rule : transition.rules) {
-      if (rule.strip_id == 0 ||
-          !rule_strips.insert(rule.strip_id).second ||
-          static_cast<int>(rule.action) < 0 ||
-          static_cast<int>(rule.action) > 5) {
-        return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                  "section transition rule is invalid");
-      }
-    }
-  }
-  for (const RoadSegment& segment : graph.segments) {
-    Result<bool> id = add_id(segment.id, &segment_ids, "segment");
-    if (!id.ok) return id;
-    if (!contains_id(node_ids, segment.node_a) ||
-        !contains_id(node_ids, segment.node_b) ||
-        !contains_id(template_ids, segment.layout_template) ||
-        (segment.transition.has_value() &&
-         !contains_id(transition_ids, *segment.transition)) ||
-        !finite(segment.shape) || !finite(segment.corner_radius_m) ||
-        segment.corner_radius_m < 0.0 ||
-        static_cast<int>(segment.shape.intent) < 0 ||
-        static_cast<int>(segment.shape.intent) > 1) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "road segment is invalid");
-    }
-    double before = 0.0;
-    for (const GradeBreak& at : segment.grade_breaks) {
-      if (!finite(at.elevation_m) || !(at.along > before) || !(at.along < 1.0)) {
-        return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                  "road segment grade break is invalid");
-      }
-      before = at.along;
-    }
-  }
-  std::set<std::pair<LaneEndpointKey, LaneEndpointKey>> lane_pairs{};
-  std::map<LaneEndpointKey, LaneConnectionKind> lane_sources{};
-  std::map<LaneEndpointKey, LaneConnectionKind> lane_targets{};
-  const auto lane_exits = [](const internal::LaneEndpointLookup& endpoint,
-                             EndpointRole role) {
-    return endpoint.lane != nullptr &&
-           ((endpoint.lane->direction == LaneTravelDirection::kAlongSegment &&
-             role == EndpointRole::kEnd) ||
-            (endpoint.lane->direction == LaneTravelDirection::kAgainstSegment &&
-             role == EndpointRole::kStart));
-  };
-  const auto lane_enters = [](const internal::LaneEndpointLookup& endpoint,
-                              EndpointRole role) {
-    return endpoint.lane != nullptr &&
-           ((endpoint.lane->direction == LaneTravelDirection::kAlongSegment &&
-             role == EndpointRole::kStart) ||
-            (endpoint.lane->direction == LaneTravelDirection::kAgainstSegment &&
-             role == EndpointRole::kEnd));
-  };
-  for (const LaneConnection& connection : graph.lane_connections) {
-    Result<bool> id = add_id(connection.id, &lane_connection_ids, "lane_connection");
-    if (!id.ok) return id;
-    if (connection.source.segment_id == 0 || connection.source.lane_id == 0 ||
-        connection.target.segment_id == 0 || connection.target.lane_id == 0 ||
-        static_cast<int>(connection.source.endpoint_role) < 0 ||
-        static_cast<int>(connection.source.endpoint_role) > 1 ||
-        static_cast<int>(connection.target.endpoint_role) < 0 ||
-        static_cast<int>(connection.target.endpoint_role) > 1 ||
-        static_cast<int>(connection.kind) < 0 ||
-        static_cast<int>(connection.kind) > 4) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "lane connection identity is invalid");
-    }
-    const internal::LaneEndpointLookup source =
-        internal::find_lane_endpoint(graph, connection.source);
-    const internal::LaneEndpointLookup target =
-        internal::find_lane_endpoint(graph, connection.target);
-    if (!lane_exits(source, connection.source.endpoint_role) ||
-        !lane_enters(target, connection.target.endpoint_role) ||
-        source.node_id == 0 || source.node_id != target.node_id ||
-        !lane_pairs.insert({connection.source, connection.target}).second) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "lane connection endpoints are invalid");
-    }
-    const auto source_use = lane_sources.find(connection.source);
-    if (source_use != lane_sources.end() &&
-        (source_use->second != connection.kind ||
-         (connection.kind != LaneConnectionKind::kSplit &&
-          connection.kind != LaneConnectionKind::kJunctionMovement))) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "lane connection source is ambiguous");
-    }
-    lane_sources.emplace(connection.source, connection.kind);
-    const auto target_use = lane_targets.find(connection.target);
-    if (target_use != lane_targets.end() &&
-        (target_use->second != connection.kind ||
-         (connection.kind != LaneConnectionKind::kMerge &&
-          connection.kind != LaneConnectionKind::kJunctionMovement))) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "lane connection target is ambiguous");
-    }
-    lane_targets.emplace(connection.target, connection.kind);
-  }
-  std::map<BoundaryEndpointKey, BoundaryContinuationKind> boundary_sources{};
-  std::map<BoundaryEndpointKey, BoundaryContinuationKind> boundary_targets{};
-  std::set<std::pair<BoundaryEndpointKey, BoundaryEndpointKey>> boundary_pairs{};
-  for (const BoundaryContinuation& continuation : graph.boundary_continuations) {
-    Result<bool> id = add_id(continuation.id, &boundary_continuation_ids,
-                             "boundary_continuation");
-    if (!id.ok) return id;
-    if (continuation.source.segment_id == 0 || continuation.source.boundary_id == 0 ||
-        continuation.target.segment_id == 0 || continuation.target.boundary_id == 0 ||
-        static_cast<int>(continuation.source.endpoint_role) < 0 ||
-        static_cast<int>(continuation.source.endpoint_role) > 1 ||
-        static_cast<int>(continuation.target.endpoint_role) < 0 ||
-        static_cast<int>(continuation.target.endpoint_role) > 1 ||
-        static_cast<int>(continuation.kind) < 0 ||
-        static_cast<int>(continuation.kind) > 2) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "boundary continuation identity is invalid");
-    }
-    const internal::BoundaryEndpointLookup source =
-        internal::find_boundary_endpoint(graph, continuation.source);
-    const internal::BoundaryEndpointLookup target =
-        internal::find_boundary_endpoint(graph, continuation.target);
-    if (source.boundary == nullptr || target.boundary == nullptr ||
-        source.node_id == 0 || source.node_id != target.node_id ||
-        !boundary_pairs.insert({continuation.source, continuation.target}).second) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "boundary continuation endpoints are invalid");
-    }
-    const auto source_use = boundary_sources.find(continuation.source);
-    if (source_use != boundary_sources.end() &&
-        (source_use->second != continuation.kind ||
-         continuation.kind != BoundaryContinuationKind::kSplit)) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "boundary continuation source is ambiguous");
-    }
-    boundary_sources.emplace(continuation.source, continuation.kind);
-    const auto target_use = boundary_targets.find(continuation.target);
-    if (target_use != boundary_targets.end() &&
-        (target_use->second != continuation.kind ||
-         continuation.kind != BoundaryContinuationKind::kMerge)) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "boundary continuation target is ambiguous");
-    }
-    boundary_targets.emplace(continuation.target, continuation.kind);
-  }
-  std::set<RoadSegmentId> corridor_segments{};
-  const auto segment_for = [&](RoadSegmentId id) -> const RoadSegment* {
-    const auto it =
-        std::find_if(graph.segments.begin(), graph.segments.end(),
-                     [id](const RoadSegment& segment) {
-                       return segment.id == id;
-                     });
-    return it == graph.segments.end() ? nullptr : &*it;
-  };
-  for (const RoadCorridor& corridor : graph.corridors) {
-    Result<bool> id = add_id(corridor.id, &corridor_ids, "corridor");
-    if (!id.ok) return id;
-    if (corridor.layout_template_id == 0 || corridor.segments.empty()) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "road corridor is empty or untyped");
-    }
-    RoadNodeId expected_start = 0;
-    for (std::size_t index = 0; index < corridor.segments.size(); ++index) {
-      const DirectedSegmentRef& ref = corridor.segments[index];
-      const RoadSegment* segment = segment_for(ref.segment_id);
-      if (segment == nullptr ||
-          !corridor_segments.insert(ref.segment_id).second) {
-        return Result<bool>::Fail(
-            CommitFailureCategory::kInvalidInput,
-            "road corridor segment reference is invalid or duplicated");
-      }
-      const RoadNodeId start =
-          ref.reversed ? segment->node_b : segment->node_a;
-      const RoadNodeId end =
-          ref.reversed ? segment->node_a : segment->node_b;
-      if (index != 0 && start != expected_start) {
-        return Result<bool>::Fail(
-            CommitFailureCategory::kInvalidInput,
-            "road corridor segment references are not endpoint-continuous");
-      }
-      expected_start = end;
-    }
-  }
-  if (corridor_segments.size() != graph.segments.size()) {
-    return Result<bool>::Fail(
-        CommitFailureCategory::kInvalidInput,
-        "road segment does not belong to exactly one corridor");
-  }
-  for (const NodeConnectionPolicyOverride& policy :
-       graph.connection_policy_overrides) {
-    Result<bool> id = add_id(policy.id, &policy_ids, "connection_policy");
-    if (!id.ok) return id;
-    if (!contains_id(node_ids, policy.node_id) ||
-        static_cast<int>(policy.policy) < 0 ||
-        static_cast<int>(policy.policy) > 2) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "connection policy override is invalid");
-    }
-  }
-  for (const ApproachGeometryOverride& override :
-       graph.approach_geometry_overrides) {
-    const RoadSegment* segment = nullptr;
-    for (const RoadSegment& candidate : graph.segments) {
-      if (candidate.id == override.key.segment_id) {
-        segment = &candidate;
-        break;
-      }
-    }
-    const bool endpoint_matches =
-        segment != nullptr &&
-        ((override.key.endpoint_role == EndpointRole::kStart &&
-          segment->node_a == override.key.node_id) ||
-         (override.key.endpoint_role == EndpointRole::kEnd &&
-          segment->node_b == override.key.node_id));
-    if (!endpoint_matches ||
-        (!override.setback_m.has_value && !override.lateral_shift_m.has_value) ||
-        (override.setback_m.has_value &&
-         (!finite(override.setback_m.value) || override.setback_m.value < 0.0)) ||
-        (override.lateral_shift_m.has_value &&
-         !finite(override.lateral_shift_m.value))) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "approach geometry override is invalid");
-    }
-  }
-  std::set<AutoMarkingKey> auto_marking_keys{};
-  for (const AutoMarkingOverride& override : graph.auto_marking_overrides) {
-    if (!auto_marking_keys.insert(override.key).second ||
-        static_cast<int>(override.key.role) < 0 ||
-        static_cast<int>(override.key.role) > 5) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "auto marking override is invalid");
-    }
-    if (override.key.owner.kind == MarkingOwner::Kind::kRoadSegment) {
-      if (!contains_id(segment_ids, override.key.owner.segment_id) ||
-          override.key.owner.node_id != 0 || override.key.owner.manual_id != 0 ||
-          !override.key.track.has_value() || override.key.approach.has_value() ||
-          override.key.track->segment_id != override.key.owner.segment_id ||
-          override.key.track->role != override.key.role) {
-        return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                  "auto marking segment override is invalid");
-      }
-    } else if (override.key.owner.kind == MarkingOwner::Kind::kJunction) {
-      if (!contains_id(node_ids, override.key.owner.node_id) ||
-          override.key.owner.segment_id != 0 || override.key.owner.manual_id != 0 ||
-          override.key.track.has_value() || !override.key.approach.has_value()) {
-        return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                  "auto marking junction override is invalid");
-      }
-    } else {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "auto marking manual override is invalid");
-    }
-  }
-  for (const JunctionMarkingOverride& override :
-       graph.junction_marking_overrides) {
-    Result<bool> id = add_id(override.id, &junction_marking_ids,
-                             "junction_marking_override");
-    if (!id.ok) return id;
-    if (!contains_id(node_ids, override.node_id) ||
-        static_cast<int>(override.action) < 0 ||
-        static_cast<int>(override.action) > 2) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "junction marking override is invalid");
-    }
-    const auto valid_endpoint = [&](const JunctionMarkingEndpoint& endpoint) {
-      const auto segment =
-          std::find_if(graph.segments.begin(), graph.segments.end(),
-                       [&](const RoadSegment& candidate) {
-                         return candidate.id == endpoint.approach.segment_id;
-                       });
-      return segment != graph.segments.end() &&
-             endpoint.approach.node_id == override.node_id &&
-             ((endpoint.approach.endpoint_role == EndpointRole::kStart &&
-               segment->node_a == endpoint.approach.node_id) ||
-              (endpoint.approach.endpoint_role == EndpointRole::kEnd &&
-               segment->node_b == endpoint.approach.node_id)) &&
-             endpoint.boundary_id != 0 &&
-             static_cast<int>(endpoint.role) >= 0 &&
-             static_cast<int>(endpoint.role) <= 5;
-    };
-    if (!valid_endpoint(override.source) ||
-        (override.action == JunctionMarkingAction::kConnectToApproach &&
-         (!override.target.has_value() || !valid_endpoint(*override.target))) ||
-        (override.action != JunctionMarkingAction::kConnectToApproach &&
-         override.target.has_value())) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "junction marking endpoint is invalid");
-    }
-  }
-  for (const ManualLineMarking& marking : graph.manual_lines) {
-    Result<bool> id = add_id(marking.id, &marking_ids, "manual_line");
-    if (!id.ok) return id;
-    if (!contains_id(segment_ids, marking.owner_segment_id) ||
-        !IsMarkingStyle(marking.style_id) || !IsLinePaint(marking.paint) ||
-        marking.path.spans.empty() ||
-        !std::all_of(marking.path.spans.begin(), marking.path.spans.end(),
-                     [](const BezierSpan& span) { return finite(span); })) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "manual line marking is invalid");
-    }
-  }
-  for (const ManualAreaMarking& marking : graph.manual_areas) {
-    Result<bool> id = add_id(marking.id, &marking_ids, "manual_area");
-    if (!id.ok) return id;
-    if (!contains_id(segment_ids, marking.owner_segment_id) ||
-        !IsMarkingStyle(marking.style_id) ||
-        !finite(marking.frame_origin) || !finite(marking.rotation_rad) ||
-        !finite(marking.width_m) ||
-        !finite(marking.length_m) || marking.width_m <= 0.0 ||
-        marking.length_m <= 0.0) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "manual area marking is invalid");
-    }
-  }
-  if (next_id <= max_id) {
-    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                              "road next_id does not exceed existing IDs");
-  }
-  return Result<bool>::Ok(true);
-}
-
 Result<std::string> SaveRoad(const SavedRoadGraph& graph,
                              std::uint64_t next_id) {
   Result<bool> valid = ValidateAuthoritativeGraph(graph, next_id);
@@ -984,7 +473,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
   ArchiveWriter writer{};
   writer.UInt("next_id", next_id);
 
-  const auto sections = sorted_by_id(graph.layout_templates);
+  const auto sections = pointers_to(graph.layout_templates);
   writer.UInt("section_template.count", sections.size());
   for (std::size_t i = 0; i < sections.size(); ++i) {
     const RoadLayoutTemplate& section = *sections[i];
@@ -1062,7 +551,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     }
   }
 
-  const auto transitions = sorted_by_id(graph.transitions);
+  const auto transitions = pointers_to(graph.transitions);
   writer.UInt("transition.count", transitions.size());
   for (std::size_t i = 0; i < transitions.size(); ++i) {
     const RoadLayoutTransition& transition = *transitions[i];
@@ -1089,7 +578,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     }
   }
 
-  const auto nodes = sorted_by_id(graph.nodes);
+  const auto nodes = pointers_to(graph.nodes);
   writer.UInt("node.count", nodes.size());
   for (std::size_t i = 0; i < nodes.size(); ++i) {
     const RoadNode& node = *nodes[i];
@@ -1100,7 +589,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     writer.UInt(prefix + ".follows_ground", node.follows_ground ? 1 : 0);
   }
 
-  const auto policies = sorted_by_id(graph.connection_policy_overrides);
+  const auto policies = pointers_to(graph.connection_policy_overrides);
   writer.UInt("connection_policy_override.count", policies.size());
   for (std::size_t i = 0; i < policies.size(); ++i) {
     const NodeConnectionPolicyOverride& policy = *policies[i];
@@ -1118,9 +607,6 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
       approach_overrides.push_back(&override);
     }
   }
-  std::sort(approach_overrides.begin(), approach_overrides.end(), [](const auto* a, const auto* b) {
-    return a->key < b->key;
-  });
   writer.UInt("approach_geometry_override.count", approach_overrides.size());
   for (std::size_t i = 0; i < approach_overrides.size(); ++i) {
     const ApproachGeometryOverride& override = *approach_overrides[i];
@@ -1139,8 +625,6 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
   for (const AutoMarkingOverride& override : graph.auto_marking_overrides) {
     if (override.suppressed) auto_marking_overrides.push_back(&override);
   }
-  std::sort(auto_marking_overrides.begin(), auto_marking_overrides.end(),
-            [](const auto* a, const auto* b) { return a->key < b->key; });
   writer.UInt("auto_marking_override.count", auto_marking_overrides.size());
   for (std::size_t i = 0; i < auto_marking_overrides.size(); ++i) {
     const AutoMarkingOverride& override = *auto_marking_overrides[i];
@@ -1150,7 +634,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
   }
 
   const auto junction_marking_overrides =
-      sorted_by_id(graph.junction_marking_overrides);
+      pointers_to(graph.junction_marking_overrides);
   writer.UInt("junction_marking_override.count",
               junction_marking_overrides.size());
   for (std::size_t i = 0; i < junction_marking_overrides.size(); ++i) {
@@ -1173,7 +657,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     }
   }
 
-  const auto segments = sorted_by_id(graph.segments);
+  const auto segments = pointers_to(graph.segments);
   writer.UInt("segment.count", segments.size());
   for (std::size_t i = 0; i < segments.size(); ++i) {
     const RoadSegment& segment = *segments[i];
@@ -1207,7 +691,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     }
   }
 
-  const auto lane_connections = sorted_by_id(graph.lane_connections);
+  const auto lane_connections = pointers_to(graph.lane_connections);
   writer.UInt("lane_connection.count", lane_connections.size());
   for (std::size_t i = 0; i < lane_connections.size(); ++i) {
     const LaneConnection& connection = *lane_connections[i];
@@ -1218,7 +702,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     writer.Int(prefix + ".kind", static_cast<int>(connection.kind));
   }
 
-  const auto boundary_continuations = sorted_by_id(graph.boundary_continuations);
+  const auto boundary_continuations = pointers_to(graph.boundary_continuations);
   writer.UInt("boundary_continuation.count", boundary_continuations.size());
   for (std::size_t i = 0; i < boundary_continuations.size(); ++i) {
     const BoundaryContinuation& continuation = *boundary_continuations[i];
@@ -1229,7 +713,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     writer.Int(prefix + ".kind", static_cast<int>(continuation.kind));
   }
 
-  const auto corridors = sorted_by_id(graph.corridors);
+  const auto corridors = pointers_to(graph.corridors);
   writer.UInt("corridor.count", corridors.size());
   for (std::size_t i = 0; i < corridors.size(); ++i) {
     const RoadCorridor& corridor = *corridors[i];
@@ -1246,7 +730,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     }
   }
 
-  const auto manual_lines = sorted_by_id(graph.manual_lines);
+  const auto manual_lines = pointers_to(graph.manual_lines);
   writer.UInt("manual_line.count", manual_lines.size());
   for (std::size_t i = 0; i < manual_lines.size(); ++i) {
     const ManualLineMarking& marking = *manual_lines[i];
@@ -1262,7 +746,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     }
   }
 
-  const auto manual_areas = sorted_by_id(graph.manual_areas);
+  const auto manual_areas = pointers_to(graph.manual_areas);
   writer.UInt("manual_area.count", manual_areas.size());
   for (std::size_t i = 0; i < manual_areas.size(); ++i) {
     const ManualAreaMarking& marking = *manual_areas[i];
@@ -1279,6 +763,10 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
 }
 
 Result<LoadedRoad> LoadRoad(const std::string& text) {
+  const auto repeated = [](std::string_view label) {
+    return Result<LoadedRoad>::Fail(CommitFailureCategory::kInvalidInput,
+                                    std::string("road duplicate or zero ID: ") + std::string(label));
+  };
   ArchiveReader reader{text};
   Result<bool> status = reader.Status();
   if (!status.ok) return Result<LoadedRoad>::Fail(status.failure_category, status.error);
@@ -1460,7 +948,8 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
     if (!junction_paint.ok)
       return Result<LoadedRoad>::Fail(junction_paint.failure_category, junction_paint.error);
     section.junction_paint = junction_paint.value;
-    loaded.graph.layout_templates.push_back(std::move(section));
+    if (!loaded.graph.layout_templates.insert(std::move(section)))
+      return repeated("section_template");
   }
 
   Result<std::size_t> transition_count = require_count("transition.count");
@@ -1503,7 +992,8 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
       if (!action.ok) return Result<LoadedRoad>::Fail(action.failure_category, action.error);
       transition.rules.push_back(RoadLayoutTransitionRule{strip_id.value, action.value});
     }
-    loaded.graph.transitions.push_back(std::move(transition));
+    if (!loaded.graph.transitions.insert(std::move(transition)))
+      return repeated("transition");
   }
 
   Result<std::size_t> node_count = require_count("node.count");
@@ -1526,9 +1016,10 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
           CommitFailureCategory::kInvalidInput,
           follows.ok ? "road node ground flag is invalid" : follows.error);
     }
-    loaded.graph.nodes.push_back(RoadNode{id.value, position.value,
+    if (!loaded.graph.nodes.insert(RoadNode{id.value, position.value,
                                           elevation.value,
-                                          follows.value == 1});
+                                          follows.value == 1}))
+      return repeated("node");
   }
 
   Result<std::size_t> policy_count = require_count("connection_policy_override.count");
@@ -1541,8 +1032,9 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
     if (!id.ok) return Result<LoadedRoad>::Fail(id.failure_category, id.error);
     if (!node_id.ok) return Result<LoadedRoad>::Fail(node_id.failure_category, node_id.error);
     if (!policy.ok) return Result<LoadedRoad>::Fail(policy.failure_category, policy.error);
-    loaded.graph.connection_policy_overrides.push_back(
-        NodeConnectionPolicyOverride{id.value, node_id.value, policy.value});
+    if (!loaded.graph.connection_policy_overrides.insert(
+        NodeConnectionPolicyOverride{id.value, node_id.value, policy.value}))
+      return repeated("connection_policy");
   }
 
   Result<std::size_t> approach_override_count = require_count("approach_geometry_override.count");
@@ -1574,7 +1066,8 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
       if (!value.ok) return Result<LoadedRoad>::Fail(value.failure_category, value.error);
       override.lateral_shift_m = ManualDoubleOverride{true, value.value};
     }
-    loaded.graph.approach_geometry_overrides.push_back(override);
+    if (!loaded.graph.approach_geometry_overrides.insert(override))
+      return repeated("approach_geometry_override");
   }
 
   Result<std::size_t> auto_marking_override_count =
@@ -1593,8 +1086,9 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
       return Result<LoadedRoad>::Fail(CommitFailureCategory::kInvalidInput,
                                       "auto marking override suppressed flag is invalid");
     }
-    loaded.graph.auto_marking_overrides.push_back(
-        AutoMarkingOverride{key.value, suppressed.value == 1});
+    if (!loaded.graph.auto_marking_overrides.insert(
+        AutoMarkingOverride{key.value, suppressed.value == 1}))
+      return repeated("auto_marking_override");
   }
 
   Result<std::size_t> junction_marking_override_count =
@@ -1648,7 +1142,8 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
                                                 target_boundary.value,
                                                 target_role.value};
     }
-    loaded.graph.junction_marking_overrides.push_back(override);
+    if (!loaded.graph.junction_marking_overrides.insert(override))
+      return repeated("junction_marking_override");
   }
 
   Result<std::size_t> segment_count = require_count("segment.count");
@@ -1717,7 +1212,8 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
       }
       segment.grade_breaks.push_back({along.value, elevation.value});
     }
-    loaded.graph.segments.push_back(std::move(segment));
+    if (!loaded.graph.segments.insert(std::move(segment)))
+      return repeated("segment");
   }
 
   Result<std::size_t> lane_connection_count = require_count("lane_connection.count");
@@ -1736,8 +1232,9 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
     if (!source.ok) return Result<LoadedRoad>::Fail(source.failure_category, source.error);
     if (!target.ok) return Result<LoadedRoad>::Fail(target.failure_category, target.error);
     if (!kind.ok) return Result<LoadedRoad>::Fail(kind.failure_category, kind.error);
-    loaded.graph.lane_connections.push_back(
-        LaneConnection{id.value, source.value, target.value, kind.value});
+    if (!loaded.graph.lane_connections.insert(
+        LaneConnection{id.value, source.value, target.value, kind.value}))
+      return repeated("lane_connection");
   }
 
   Result<std::size_t> boundary_continuation_count =
@@ -1758,9 +1255,10 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
     if (!source.ok) return Result<LoadedRoad>::Fail(source.failure_category, source.error);
     if (!target.ok) return Result<LoadedRoad>::Fail(target.failure_category, target.error);
     if (!kind.ok) return Result<LoadedRoad>::Fail(kind.failure_category, kind.error);
-    loaded.graph.boundary_continuations.push_back(
+    if (!loaded.graph.boundary_continuations.insert(
         BoundaryContinuation{id.value, source.value, target.value,
-                             static_cast<BoundaryContinuationKind>(kind.value)});
+                             static_cast<BoundaryContinuationKind>(kind.value)}))
+      return repeated("boundary_continuation");
   }
 
   Result<std::size_t> corridor_count = require_count("corridor.count");
@@ -1801,7 +1299,8 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
       corridor.segments.push_back(
           DirectedSegmentRef{segment.value, reversed.value == 1});
     }
-    loaded.graph.corridors.push_back(std::move(corridor));
+    if (!loaded.graph.corridors.insert(std::move(corridor)))
+      return repeated("corridor");
   }
 
   Result<std::size_t> manual_line_count = require_count("manual_line.count");
@@ -1826,7 +1325,8 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
       if (!span.ok) return Result<LoadedRoad>::Fail(span.failure_category, span.error);
       marking.path.spans.push_back(span.value);
     }
-    loaded.graph.manual_lines.push_back(std::move(marking));
+    if (!loaded.graph.manual_lines.insert(std::move(marking)))
+      return repeated("manual_line");
   }
 
   Result<std::size_t> manual_area_count = require_count("manual_area.count");
@@ -1847,9 +1347,10 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
     if (!width.ok) return Result<LoadedRoad>::Fail(width.failure_category, width.error);
     if (!length.ok) return Result<LoadedRoad>::Fail(length.failure_category, length.error);
     if (!style.ok) return Result<LoadedRoad>::Fail(style.failure_category, style.error);
-    loaded.graph.manual_areas.push_back(ManualAreaMarking{
+    if (!loaded.graph.manual_areas.insert(ManualAreaMarking{
         id.value, owner.value, frame_origin.value, rotation.value, width.value, length.value,
-        MarkingStyleId{style.value}});
+        MarkingStyleId{style.value}}))
+      return repeated("manual_area");
   }
 
   Result<bool> finish = reader.Finish();

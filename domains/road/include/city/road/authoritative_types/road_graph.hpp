@@ -1,6 +1,7 @@
 #pragma once
 
 #include "city/road/common_types.hpp"
+#include "city/road/keyed_rows.hpp"
 
 #include <optional>
 #include <tuple>
@@ -153,20 +154,78 @@ struct JunctionMarkingOverride {
 
   bool operator==(const JunctionMarkingOverride&) const = default;
 };
+
+// The other rows each kind of row names, by which it can be found. The section a
+// segment uses is left out: one section is shared by a whole town.
+struct RoadRefs {
+  template <typename Visit>
+  void operator()(const RoadSegment& row, Visit visit) const {
+    visit(row.node_a);
+    visit(row.node_b);
+    visit(row.transition.value_or(0));
+  }
+  template <typename Visit>
+  void operator()(const RoadCorridor& row, Visit visit) const {
+    for (const DirectedSegmentRef& ref : row.segments) visit(ref.segment_id);
+  }
+  template <typename Visit>
+  void operator()(const LaneConnection& row, Visit visit) const {
+    visit(row.source.segment_id);
+    visit(row.target.segment_id);
+  }
+  template <typename Visit>
+  void operator()(const BoundaryContinuation& row, Visit visit) const {
+    visit(row.source.segment_id);
+    visit(row.target.segment_id);
+  }
+  template <typename Visit>
+  void operator()(const NodeConnectionPolicyOverride& row, Visit visit) const {
+    visit(row.node_id);
+  }
+  template <typename Visit>
+  void operator()(const ApproachGeometryOverride& row, Visit visit) const {
+    visit(row.key.node_id);
+    visit(row.key.segment_id);
+  }
+  template <typename Visit>
+  void operator()(const JunctionMarkingOverride& row, Visit visit) const {
+    visit(row.node_id);
+    visit(row.source.approach.segment_id);
+    if (row.target.has_value()) visit(row.target->approach.segment_id);
+  }
+  template <typename Visit>
+  void operator()(const AutoMarkingOverride& row, Visit visit) const {
+    visit(row.key.owner.segment_id);
+    visit(row.key.owner.node_id);
+    if (row.key.track.has_value()) visit(row.key.track->segment_id);
+    if (row.key.approach.has_value()) visit(row.key.approach->segment_id);
+  }
+  template <typename Visit>
+  void operator()(const ManualLineMarking& row, Visit visit) const {
+    visit(row.owner_segment_id);
+  }
+  template <typename Visit>
+  void operator()(const ManualAreaMarking& row, Visit visit) const {
+    visit(row.owner_segment_id);
+  }
+};
+template <typename T, typename KeyOf = ById>
+using RoadRows = LinkedRows<T, KeyOf, RoadRefs>;
+
 struct SavedRoadGraph {
-  std::vector<RoadNode> nodes{};
-  std::vector<RoadSegment> segments{};
-  std::vector<RoadCorridor> corridors{};
-  std::vector<RoadLayoutTemplate> layout_templates{};
-  std::vector<RoadLayoutTransition> transitions{};
-  std::vector<LaneConnection> lane_connections{};
-  std::vector<BoundaryContinuation> boundary_continuations{};
-  std::vector<NodeConnectionPolicyOverride> connection_policy_overrides{};
-  std::vector<ApproachGeometryOverride> approach_geometry_overrides{};
-  std::vector<JunctionMarkingOverride> junction_marking_overrides{};
-  std::vector<AutoMarkingOverride> auto_marking_overrides{};
-  std::vector<ManualLineMarking> manual_lines{};
-  std::vector<ManualAreaMarking> manual_areas{};
+  KeyedRows<RoadNode, ById> nodes{};
+  RoadRows<RoadSegment> segments{};
+  RoadRows<RoadCorridor> corridors{};
+  KeyedRows<RoadLayoutTemplate, ById> layout_templates{};
+  KeyedRows<RoadLayoutTransition, ById> transitions{};
+  RoadRows<LaneConnection> lane_connections{};
+  RoadRows<BoundaryContinuation> boundary_continuations{};
+  RoadRows<NodeConnectionPolicyOverride> connection_policy_overrides{};
+  RoadRows<ApproachGeometryOverride, ByKey> approach_geometry_overrides{};
+  RoadRows<JunctionMarkingOverride> junction_marking_overrides{};
+  RoadRows<AutoMarkingOverride, ByKey> auto_marking_overrides{};
+  RoadRows<ManualLineMarking> manual_lines{};
+  RoadRows<ManualAreaMarking> manual_areas{};
 };
 
 } // namespace city::road

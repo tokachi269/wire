@@ -6,12 +6,12 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <unordered_map>
 
 namespace city::road::generation {
 
-// Which segment endpoints meet at a node. Derived once per generation and read by
-// connection resolution; it is not part of the derived output.
+// Which segment endpoints meet at a node.
 struct NodeEndpoint {
   RoadSegmentId segment_id = 0;
   EndpointRole role = EndpointRole::kStart;
@@ -21,9 +21,32 @@ struct NodeIncidence {
   std::vector<NodeEndpoint> endpoints{};
 };
 
-[[nodiscard]] std::vector<NodeIncidence> derive_node_incidence(const SavedRoadGraph &graph);
+[[nodiscard]] NodeIncidence derive_node_incidence(const SavedRoadGraph &graph,
+                                                  RoadNodeId node_id);
 
-using SegmentIndex = std::unordered_map<RoadSegmentId, const DerivedSegment *>;
+// A segment as this generation has it, else as the last one left it.
+class SegmentIndex {
+public:
+  SegmentIndex() = default;
+  SegmentIndex(const DerivedRoad *previous,
+               const std::unordered_map<RoadSegmentId, DerivedSegment> *made)
+      : previous_(previous), made_(made) {}
+  void put(RoadSegmentId id, const DerivedSegment *segment) { own_[id] = segment; }
+  [[nodiscard]] const DerivedSegment *find(RoadSegmentId id) const {
+    if (const auto found = own_.find(id); found != own_.end())
+      return found->second;
+    if (made_ != nullptr) {
+      if (const auto found = made_->find(id); found != made_->end())
+        return &found->second;
+    }
+    return previous_ == nullptr ? nullptr : FindDerivedSegment(*previous_, id);
+  }
+
+private:
+  const DerivedRoad *previous_ = nullptr;
+  const std::unordered_map<RoadSegmentId, DerivedSegment> *made_ = nullptr;
+  std::unordered_map<RoadSegmentId, const DerivedSegment *> own_{};
+};
 
 [[nodiscard]] Result<DerivedSegment>
 derive_segment_shape(const SavedRoadGraph &graph, const RoadSegment &segment);
@@ -33,9 +56,10 @@ derive_segment_shape(const SavedRoadGraph &graph, const RoadSegment &segment);
 resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &incidence,
                    const SegmentIndex &segments);
 
-// Shares out segments too short for the setbacks at both ends.
+// Shares out those of `between` too short for the setbacks at both ends.
 [[nodiscard]] Result<bool>
 fit_short_segment_gates(const SavedRoadGraph &graph,
+                        const std::set<RoadSegmentId> &between,
                         const SegmentIndex &segments,
                         std::vector<ResolvedConnection> &connections);
 
@@ -45,7 +69,8 @@ resolve_approach_marks(const SavedRoadGraph &graph,
                        std::vector<ResolvedConnection> &connections);
 
 [[nodiscard]] Result<bool>
-validate_transition_strip_actions(const SavedRoadGraph &graph);
+validate_transition_strip_actions(const SavedRoadGraph &graph,
+                                  const RoadSegment &segment);
 
 // The distances every consumer shares and the section at each of them.
 [[nodiscard]] Result<DerivedSegment>
@@ -79,9 +104,10 @@ struct TopologyPaths {
   std::vector<DerivedSeparationArea> separation_areas{};
 };
 
-[[nodiscard]] Result<bool> validate_topology_connections(
-    const SavedRoadGraph &graph,
-    const std::vector<ResolvedConnection> &connections);
+// The continuations of the segments that meet there, in the order of their ids.
+[[nodiscard]] std::vector<const BoundaryContinuation *>
+continuations_at(const SavedRoadGraph &graph,
+                 const ResolvedConnection &connection);
 
 [[nodiscard]] Result<TopologyPaths>
 derive_topology_paths(const SavedRoadGraph &graph,
@@ -90,7 +116,7 @@ derive_topology_paths(const SavedRoadGraph &graph,
 
 [[nodiscard]] Result<bool>
 validate_marking_mapping(const SavedRoadGraph &graph,
-                         const std::vector<ResolvedConnection> &connections);
+                         const RoadSegment &segment);
 
 [[nodiscard]] Result<std::vector<DerivedMarking>>
 derive_segment_markings(const SavedRoadGraph &graph,
@@ -151,21 +177,30 @@ struct ConnectionPart {
   std::vector<Mesh> marking_meshes{};
 };
 
+template <typename Part> struct PartRow {
+  std::uint64_t id = 0;
+  std::shared_ptr<const Part> part{};
+
+  bool operator==(const PartRow &) const = default;
+};
 struct RoadParts {
-  std::unordered_map<RoadSegmentId, std::shared_ptr<const SegmentPart>>
-      segments{};
-  std::unordered_map<RoadNodeId, std::shared_ptr<const ConnectionPart>>
-      connections{};
+  KeyedRows<PartRow<SegmentPart>, ById> segments{};
+  KeyedRows<PartRow<ConnectionPart>, ById> connections{};
 };
 
 struct PreviousRoad {
   const SavedRoadGraph &graph;
   const RoadParts &parts;
+  const DerivedRoad &derived;
 };
 
 struct GeneratedRoad {
   DerivedRoad derived{};
   std::shared_ptr<const RoadParts> parts{};
+  // Whose parts were made, and every segment and node the edit reached.
+  std::vector<PartOwner> made{};
+  std::set<RoadSegmentId> segments{};
+  std::set<RoadNodeId> nodes{};
 };
 
 // Generates every derived value from the authoritative graph. Pure: it does

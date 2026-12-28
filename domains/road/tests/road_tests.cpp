@@ -3,6 +3,7 @@
 
 #include "derived_view.hpp"
 #include "fixtures/layouts.hpp"
+#include "graph_edits.hpp"
 #include "run_tests.hpp"
 #include "../src/generation/generation.hpp"
 #include "../src/generation/emit.hpp"
@@ -94,10 +95,9 @@ using city::road::RoadLayoutTransition;
 
 void attach_transition(SavedRoadGraph& graph, RoadSegmentId segment_id,
                        RoadLayoutTransition transition) {
-  for (RoadSegment& segment : graph.segments) {
-    if (segment.id == segment_id) segment.transition = transition.id;
-  }
-  graph.transitions.push_back(std::move(transition));
+  change_row(graph.segments, segment_id,
+             [&transition](RoadSegment& segment) { segment.transition = transition.id; });
+  graph.transitions.insert(std::move(transition));
 }
 
 [[nodiscard]] city::road::Result<RoadState> load_fixture(const SavedRoadGraph& graph) {
@@ -1578,7 +1578,7 @@ bool road_elevation_profile_drives_derived_geometry(std::string& failure) {
                                           : EndpointRole::kEnd;
   };
   SavedRoadGraph lane_connection_seed = branch_state.graph();
-  lane_connection_seed.lane_connections.push_back(city::road::LaneConnection{
+  lane_connection_seed.lane_connections.insert(city::road::LaneConnection{
       9601,
       city::road::LaneEndpointKey{west_segment, 1010,
                                   endpoint_role_at(west_segment)},
@@ -3263,7 +3263,8 @@ bool lane_allocation_transition_uses_lane_identity(std::string& failure) {
   const auto transition_graph = [&](city::road::RoadLayoutTemplateId source,
                                     city::road::RoadLayoutTemplateId target) {
     SavedRoadGraph graph = state.graph();
-    graph.segments.front().layout_template = source;
+    change_row(graph.segments, segment.value,
+               [source](RoadSegment& item) { item.layout_template = source; });
     attach_transition(
         graph, segment.value,
         RoadLayoutTransition{
@@ -3603,7 +3604,7 @@ bool lines_saved_without_sizes_open_as_drawn(std::string& failure) {
       MakePath({MakeLine({0.0, 0.0}, {60.0, 0.0})}), layout});
   ROAD_TEST_EXPECT(added.ok, added.error);
   SavedRoadGraph graph = state.graph();
-  graph.manual_lines.push_back(city::road::ManualLineMarking{
+  graph.manual_lines.insert(city::road::ManualLineMarking{
       9001, added.value, MakePath({MakeLine({5.0, 0.5}, {20.0, 0.5})}),
       builtin_marking_styles::kWhiteSolid, {0.45}});
   const auto text = city::road::persistence::SaveRoad(graph, kFixtureNextId);
@@ -3657,10 +3658,10 @@ bool saved_manual_markings_load_and_draw(std::string& failure) {
   ROAD_TEST_EXPECT(added.ok, added.error);
   const double rotation = std::acos(-1.0) * 0.5;
   SavedRoadGraph graph = state.graph();
-  graph.manual_lines.push_back(city::road::ManualLineMarking{
+  graph.manual_lines.insert(city::road::ManualLineMarking{
       9001, added.value, MakePath({MakeLine({5.0, 0.5}, {20.0, 0.5})}),
       builtin_marking_styles::kWhiteSolid, {0.15}});
-  graph.manual_areas.push_back(city::road::ManualAreaMarking{
+  graph.manual_areas.insert(city::road::ManualAreaMarking{
       9002, added.value, {30.0, 0.0}, rotation, 4.0, 8.0,
       builtin_marking_styles::kCrosswalk});
 
@@ -3716,9 +3717,11 @@ bool saved_manual_markings_load_and_draw(std::string& failure) {
                    "distinct manual marking styles collapsed to one mesh style");
 
   SavedRoadGraph no_paint = graph;
-  no_paint.manual_lines.front().style_id = city::road::MarkingStyleId{};
+  change_row(no_paint.manual_lines, no_paint.manual_lines.front().id,
+             [](auto& line) { line.style_id = {}; });
   SavedRoadGraph no_size = graph;
-  no_size.manual_lines.front().paint = {};
+  change_row(no_size.manual_lines, no_size.manual_lines.front().id,
+             [](auto& line) { line.paint = {}; });
   for (const SavedRoadGraph& incomplete : {no_paint, no_size}) {
     const auto rejected = city::road::persistence::SaveRoad(incomplete, kFixtureNextId);
     ROAD_TEST_EXPECT(!rejected.ok && rejected.failure_category == CommitFailureCategory::kInvalidInput,
@@ -4295,11 +4298,11 @@ bool segment_split_remaps_saved_lane_topology(std::string& failure) {
           MakePath({MakeLine({20.0, 0.0}, {40.0, 0.0})}), section});
   ROAD_TEST_EXPECT(second.ok, second.error);
   SavedRoadGraph seeded = state.graph();
-  seeded.lane_connections.push_back(city::road::LaneConnection{
+  seeded.lane_connections.insert(city::road::LaneConnection{
       9001, {first.value, 1010, EndpointRole::kEnd},
       {second.value, 1010, EndpointRole::kStart},
       city::road::LaneConnectionKind::kContinuation});
-  seeded.boundary_continuations.push_back(city::road::BoundaryContinuation{
+  seeded.boundary_continuations.insert(city::road::BoundaryContinuation{
       9002, {first.value, 200, EndpointRole::kEnd},
       {second.value, 200, EndpointRole::kStart},
       city::road::BoundaryContinuationKind::kContinuation});
@@ -4471,53 +4474,50 @@ city::road::Result<SplitSemanticsFixture> make_split_semantics_fixture(
   }
 
   SavedRoadGraph graph = authored.graph();
-  auto corridor = std::find_if(
-      graph.corridors.begin(), graph.corridors.end(),
-      [corridor_id](const auto& value) { return value.id == corridor_id; });
-  if (corridor == graph.corridors.end()) {
+  if (!change_row(graph.corridors, corridor_id, [&](auto& corridor) {
+        corridor.segments = {{tail.value, true}, {source.value, true}};
+      })) {
     return city::road::Result<SplitSemanticsFixture>::Fail(
         CommitFailureCategory::kInternalError,
         "split semantics corridor is missing");
   }
-  corridor->segments = {{tail.value, true}, {source.value, true}};
-
-  graph.manual_lines.push_back(city::road::ManualLineMarking{
+  graph.manual_lines.insert(city::road::ManualLineMarking{
       9001, source.value,
       MakePath({MakeLine(crossing_owner ? Vec2d{35.0, 0.4}
                                          : Vec2d{5.0, 0.4},
                          crossing_owner ? Vec2d{45.0, 0.4}
                                          : Vec2d{15.0, 0.4})}),
       builtin_marking_styles::kWhiteSolid, {0.15}});
-  graph.manual_lines.push_back(city::road::ManualLineMarking{
+  graph.manual_lines.insert(city::road::ManualLineMarking{
       9002, source.value, MakePath({MakeLine({60.0, 0.6}, {70.0, 0.6})}),
       builtin_marking_styles::kWhiteSolid, {0.15}});
-  graph.manual_areas.push_back(city::road::ManualAreaMarking{
+  graph.manual_areas.insert(city::road::ManualAreaMarking{
       9003, source.value, {20.0, 0.0}, 0.0, 2.0, 5.0,
       builtin_marking_styles::kCrosswalk});
-  graph.manual_areas.push_back(city::road::ManualAreaMarking{
+  graph.manual_areas.insert(city::road::ManualAreaMarking{
       9004, source.value, crossing_owner ? Vec2d{38.0, 0.0}
                                           : Vec2d{75.0, 0.0},
       0.0, 2.0, 5.0, builtin_marking_styles::kCrosswalk});
-  graph.auto_marking_overrides.push_back(city::road::AutoMarkingOverride{
+  graph.auto_marking_overrides.insert(city::road::AutoMarkingOverride{
       AutoMarkingKey{
           MarkingOwner{MarkingOwner::Kind::kRoadSegment, source.value, 0, 0},
           MarkingRole::kCenterLine,
           MarkingTrackKey{source.value, 200, MarkingRole::kCenterLine},
           std::nullopt},
       true});
-  graph.approach_geometry_overrides.push_back(
+  graph.approach_geometry_overrides.insert(
       city::road::ApproachGeometryOverride{
           {old_end_node_id, source.value, EndpointRole::kEnd},
           city::road::ManualDoubleOverride{true, 1.0}, {}});
-  graph.lane_connections.push_back(city::road::LaneConnection{
+  graph.lane_connections.insert(city::road::LaneConnection{
       9005, {source.value, 1010, EndpointRole::kEnd},
       {tail.value, 1010, EndpointRole::kStart},
       city::road::LaneConnectionKind::kContinuation});
-  graph.boundary_continuations.push_back(city::road::BoundaryContinuation{
+  graph.boundary_continuations.insert(city::road::BoundaryContinuation{
       9006, {source.value, 200, EndpointRole::kEnd},
       {tail.value, 200, EndpointRole::kStart},
       city::road::BoundaryContinuationKind::kContinuation});
-  graph.junction_marking_overrides.push_back(JunctionMarkingOverride{
+  graph.junction_marking_overrides.insert(JunctionMarkingOverride{
       9007, old_end_node_id,
       {{old_end_node_id, source.value, EndpointRole::kEnd}, 200,
        MarkingRole::kCenterLine},
@@ -4880,30 +4880,22 @@ make_multi_split_relation_fixture() {
   }
 
   SavedRoadGraph graph = authored.graph();
-  const auto graph_b = std::find_if(
-      graph.segments.begin(), graph.segments.end(),
-      [id = b.value](const RoadSegment& item) { return item.id == id; });
-  if (graph_b == graph.segments.end()) {
+  if (!change_row(graph.segments, b.value,
+                  [common_end](RoadSegment& item) { item.node_b = common_end; })) {
     return city::road::Result<MultiSplitRelationFixture>::Fail(
         CommitFailureCategory::kInternalError,
         "multi-split relation fixture B is missing");
   }
-  graph_b->node_b = common_end;
-  graph.nodes.erase(
-      std::remove_if(graph.nodes.begin(), graph.nodes.end(),
-                     [duplicate_b_end](const auto& node) {
-                       return node.id == duplicate_b_end;
-                     }),
-      graph.nodes.end());
-  graph.lane_connections.push_back(city::road::LaneConnection{
+  graph.nodes.erase(duplicate_b_end);
+  graph.lane_connections.insert(city::road::LaneConnection{
       9101, {a.value, 1010, EndpointRole::kEnd},
       {b.value, 1000, EndpointRole::kEnd},
       city::road::LaneConnectionKind::kJunctionMovement});
-  graph.boundary_continuations.push_back(city::road::BoundaryContinuation{
+  graph.boundary_continuations.insert(city::road::BoundaryContinuation{
       9102, {a.value, 200, EndpointRole::kEnd},
       {b.value, 200, EndpointRole::kEnd},
       city::road::BoundaryContinuationKind::kContinuation});
-  graph.junction_marking_overrides.push_back(JunctionMarkingOverride{
+  graph.junction_marking_overrides.insert(JunctionMarkingOverride{
       9103, common_end,
       {{common_end, a.value, EndpointRole::kEnd}, 200,
        MarkingRole::kCenterLine},
@@ -5295,24 +5287,21 @@ bool add_lane_degree_two_terminal_preserves_existing_identity(
                          ": source corridor is missing");
 
     SavedRoadGraph seeded = authored.graph();
-    auto corridor = std::find_if(
-        seeded.corridors.begin(), seeded.corridors.end(),
-        [id = authored_corridor->id](const auto& item) {
-          return item.id == id;
-        });
-    ROAD_TEST_EXPECT(corridor != seeded.corridors.end(),
+    ROAD_TEST_EXPECT(change_row(seeded.corridors, authored_corridor->id,
+                                [&scenario](auto& corridor) {
+                                  corridor.segments.front().reversed = scenario.reversed_ref;
+                                }),
                      std::string(scenario.name) +
                          ": saved source corridor is missing");
-    corridor->segments.front().reversed = scenario.reversed_ref;
     const LaneId crossing_lane =
         source_role == EndpointRole::kEnd ? 1010 : 1000;
     if (scenario.seed_claimed_relations) {
-      seeded.lane_connections.push_back(city::road::LaneConnection{
+      seeded.lane_connections.insert(city::road::LaneConnection{
           9001,
           {source.value, crossing_lane, source_role},
           {target.value, crossing_lane, target_role},
           city::road::LaneConnectionKind::kContinuation});
-      seeded.boundary_continuations.push_back(
+      seeded.boundary_continuations.insert(
           city::road::BoundaryContinuation{
               9002,
               {source.value, 100, source_role},
@@ -5625,7 +5614,7 @@ bool add_lane_connects_the_only_matching_junction_approach(
   for (const auto& pair :
        std::array<std::pair<LaneId, LaneId>, 2>{{{1000, 1020},
                                                  {1010, 1010}}}) {
-    seeded.lane_connections.push_back(city::road::LaneConnection{
+    seeded.lane_connections.insert(city::road::LaneConnection{
         topology_id++,
         {incoming.value, pair.first, EndpointRole::kEnd},
         {straight.value, pair.second, EndpointRole::kStart},
@@ -5635,7 +5624,7 @@ bool add_lane_connects_the_only_matching_junction_approach(
        std::array<std::pair<BoundaryId, BoundaryId>, 3>{{{900, 100},
                                                          {200, 300},
                                                          {100, 900}}}) {
-    seeded.boundary_continuations.push_back(city::road::BoundaryContinuation{
+    seeded.boundary_continuations.insert(city::road::BoundaryContinuation{
         topology_id++,
         {incoming.value, pair.first, EndpointRole::kEnd},
         {straight.value, pair.second, EndpointRole::kStart},
@@ -6074,7 +6063,7 @@ bool saved_junction_movements_derive_lane_paths(std::string& failure) {
   std::vector<city::road::LaneConnectionId> movement_ids{};
   for (const auto& target : targets) {
     const city::road::LaneConnectionId id = 9001 + movement_ids.size();
-    seeded.lane_connections.push_back(city::road::LaneConnection{
+    seeded.lane_connections.insert(city::road::LaneConnection{
         id, source, target,
         city::road::LaneConnectionKind::kJunctionMovement});
     movement_ids.push_back(id);
@@ -6115,7 +6104,8 @@ bool saved_junction_movements_derive_lane_paths(std::string& failure) {
                    "LAN7 junction movements did not re-save bit-identically");
 
   SavedRoadGraph wrong_way = seeded;
-  wrong_way.lane_connections.front().source.lane_id = 1000;
+  change_row(wrong_way.lane_connections, wrong_way.lane_connections.front().id,
+             [](auto& connection) { connection.source.lane_id = 1000; });
   const auto rejected =
       city::road::persistence::SaveRoad(wrong_way, kFixtureNextId);
   ROAD_TEST_EXPECT(!rejected.ok && rejected.failure_category ==
@@ -6133,7 +6123,7 @@ bool saved_junction_movements_derive_lane_paths(std::string& failure) {
           MakePath({MakeLine({30.0, 0.0}, {60.0, 0.0})}), pass_through_section, pass_node});
   ROAD_TEST_EXPECT(second.ok, second.error);
   SavedRoadGraph outside_junction = pass_through.graph();
-  outside_junction.lane_connections.push_back(city::road::LaneConnection{
+  outside_junction.lane_connections.insert(city::road::LaneConnection{
       9001,
       {first.value, 1010, EndpointRole::kEnd},
       {second.value, 1010, EndpointRole::kStart},
@@ -6370,7 +6360,7 @@ bool P2_marking_policy_suppression_and_junction_override(std::string& failure) {
       MarkingTrackKey{base.value, 200, MarkingRole::kCenterLine},
       std::nullopt};
   SavedRoadGraph suppressed_graph = state.graph();
-  suppressed_graph.auto_marking_overrides.push_back(
+  suppressed_graph.auto_marking_overrides.insert(
       city::road::AutoMarkingOverride{suppress_key, true});
   const auto suppressed = city::road::generation::generate_road(suppressed_graph);
   ROAD_TEST_EXPECT(suppressed.ok, suppressed.error);
@@ -6395,7 +6385,7 @@ bool P2_marking_policy_suppression_and_junction_override(std::string& failure) {
   override.action = JunctionMarkingAction::kConnectToApproach;
   override.target = JunctionMarkingEndpoint{area.approaches[1].gate.approach, 200, MarkingRole::kCenterLine};
   SavedRoadGraph override_graph = state.graph();
-  override_graph.junction_marking_overrides.push_back(override);
+  override_graph.junction_marking_overrides.insert(override);
   const auto overridden = city::road::generation::generate_road(override_graph);
   ROAD_TEST_EXPECT(overridden.ok, overridden.error);
   ROAD_TEST_EXPECT(0 < road_test_view::count_marking_lines(overridden.value, [](const auto& path) {

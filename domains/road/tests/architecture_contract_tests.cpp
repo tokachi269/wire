@@ -2,6 +2,7 @@
 
 #include "derived_view.hpp"
 #include "fixtures/layouts.hpp"
+#include "graph_edits.hpp"
 #include "run_tests.hpp"
 #include "../src/generation/generation.hpp"
 #include "../src/generation/vertical.hpp"
@@ -13,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <locale>
@@ -314,7 +316,7 @@ bool extension_leaves_the_existing_segment_bit_identical(std::string& failure) {
   const Path* alignment_before = FindCanonicalAlignment(state.derived(), first.value);
   ROAD_CONTRACT_EXPECT(alignment_before != nullptr, "extension baseline alignment is missing");
   const std::string shape_before = path_observation(*alignment_before);
-  const std::vector<RoadNode> nodes_before = state.graph().nodes;
+  const auto nodes_before = state.graph().nodes;
   const RoadCorridorId corridor_id = state.graph().corridors.front().id;
 
   const auto extended = state.ExtendCorridorFromEnd(ExtendCorridorFromEndRequest{
@@ -830,7 +832,7 @@ bool approach_override_resolves_and_persists_manual_fields(std::string& failure)
   // The override is a saved row, not an operation. Connection resolution is the
   // only thing that reads it, so the fixture hands it straight to generation.
   SavedRoadGraph graph = state.graph();
-  graph.approach_geometry_overrides.push_back(ApproachGeometryOverride{
+  graph.approach_geometry_overrides.insert(ApproachGeometryOverride{
       key, ManualDoubleOverride{true, manual_setback},
       ManualDoubleOverride{true, 0.75}});
   const auto generated = generation::generate_road(graph);
@@ -865,8 +867,8 @@ bool approach_override_resolves_and_persists_manual_fields(std::string& failure)
                        "loaded manual override was not consumed by the resolved approach");
 
   SavedRoadGraph negative = graph;
-  negative.approach_geometry_overrides.front().setback_m =
-      ManualDoubleOverride{true, -1.0};
+  change_row(negative.approach_geometry_overrides, negative.approach_geometry_overrides.front().key,
+             [](auto& item) { item.setback_m = ManualDoubleOverride{true, -1.0}; });
   const auto rejected = persistence::SaveRoad(negative, next_id);
   ROAD_CONTRACT_EXPECT(!rejected.ok && rejected.failure_category ==
                                            CommitFailureCategory::kInvalidInput,
@@ -988,18 +990,14 @@ bool generate_road_is_pure(std::string& failure) {
   // Two roads of different width meeting at one node, with no transition
   // between them.
   SavedRoadGraph unsupported{};
-  unsupported.layout_templates = {road_fixture::BidirectionalLayout(1),
-                                   road_fixture::ExtraLaneLayout(2)};
-  unsupported.nodes = {RoadNode{10, {0.0, 0.0}}, RoadNode{11, {20.0, 0.0}},
-                       RoadNode{12, {40.0, 0.0}}};
-  unsupported.segments = {
-      RoadSegment{20, 10, 11, {}, 1, std::nullopt},
-      RoadSegment{21, 11, 12, {}, 2, std::nullopt},
-  };
-  unsupported.corridors = {
-      RoadCorridor{22, 1, {DirectedSegmentRef{20, false}}},
-      RoadCorridor{23, 2, {DirectedSegmentRef{21, false}}},
-  };
+  set_rows(unsupported.layout_templates,
+           {road_fixture::BidirectionalLayout(1), road_fixture::ExtraLaneLayout(2)});
+  set_rows(unsupported.nodes, {RoadNode{10, {0.0, 0.0}}, RoadNode{11, {20.0, 0.0}},
+                               RoadNode{12, {40.0, 0.0}}});
+  set_rows(unsupported.segments, {RoadSegment{20, 10, 11, {}, 1, std::nullopt},
+                                  RoadSegment{21, 11, 12, {}, 2, std::nullopt}});
+  set_rows(unsupported.corridors, {RoadCorridor{22, 1, {DirectedSegmentRef{20, false}}},
+                                   RoadCorridor{23, 2, {DirectedSegmentRef{21, false}}}});
   const auto unsupported_before = persistence::SaveRoad(unsupported, 24);
   ROAD_CONTRACT_EXPECT(unsupported_before.ok, unsupported_before.error);
   const auto failed = generation::generate_road(unsupported);
@@ -1531,7 +1529,7 @@ bool partial_generation_carries_an_added_lane(std::string& failure) {
     ROAD_CONTRACT_EXPECT(split.ok, split.error);
     ROAD_CONTRACT_EXPECT(matches("split"), failure);
   }
-  const std::vector<RoadNode> nodes = state.graph().nodes;
+  const auto nodes = state.graph().nodes;
   for (const RoadNode& node : nodes) {
     const auto moved = state.MoveNode({node.id, {node.position.x + 1.0, node.position.y + 0.5}});
     ROAD_CONTRACT_EXPECT(moved.ok, moved.error);
@@ -1540,6 +1538,267 @@ bool partial_generation_carries_an_added_lane(std::string& failure) {
   const auto deleted = state.DeleteSegment({state.graph().corridors.front().segments.back().segment_id});
   ROAD_CONTRACT_EXPECT(deleted.ok, deleted.error);
   ROAD_CONTRACT_EXPECT(matches("delete"), failure);
+  return true;
+}
+
+struct TableRow {
+  std::uint64_t id = 0;
+  std::uint64_t owner = 0;
+  int value = 0;
+  bool operator==(const TableRow&) const = default;
+};
+struct TableRefs {
+  template <typename Visit>
+  void operator()(const TableRow& row, Visit visit) const { visit(row.owner); }
+};
+
+// Against a plain map, through sizes that split and empty the chunks.
+bool row_tables_answer_as_a_map_does(std::string& failure) {
+  using Table = LinkedRows<TableRow, ById, TableRefs>;
+  std::mt19937_64 random{20260612};
+  Table table{};
+  std::map<std::uint64_t, TableRow> plain{};
+  for (int round = 0; round < 60; ++round) {
+    const Table before = table;
+    const auto plain_before = plain;
+    const bool growing = round < 30;
+    for (int step = 0; step < 40; ++step) {
+      const std::uint64_t id = 1 + random() % 900;
+      const TableRow row{id, random() % 12, static_cast<int>(random() % 5)};
+      const auto action = random() % 8;
+      if (action < (growing ? 5U : 1U)) {
+        ROAD_CONTRACT_EXPECT(table.insert(row) == plain.emplace(id, row).second, "insert answered wrongly");
+      } else if (action < 6) {
+        const std::uint64_t gone = plain.empty() ? id : std::next(plain.begin(), id % plain.size())->first;
+        ROAD_CONTRACT_EXPECT(table.erase(gone) == (plain.erase(gone) == 1), "erase answered wrongly");
+      } else {
+        const bool held = plain.contains(id);
+        if (held) plain[id] = row;
+        ROAD_CONTRACT_EXPECT(table.replace(row) == held, "replace answered wrongly");
+      }
+    }
+    ROAD_CONTRACT_EXPECT(std::equal(table.begin(), table.end(), plain.begin(), plain.end(),
+                                    [](const TableRow& row, const auto& item) { return row == item.second; }),
+                         "the rows differ or are out of order");
+    std::size_t index = 0;
+    for (const auto& [id, row] : plain) {
+      ROAD_CONTRACT_EXPECT(table[index++] == row && *table.find(id) == row, "a row was not found where it is");
+    }
+    for (std::uint64_t owner = 1; owner < 12; ++owner) {
+      std::vector<TableRow> expected{};
+      for (const auto& [id, row] : plain) {
+        if (row.owner == owner) expected.push_back(row);
+      }
+      const auto found = table.referring(owner);
+      ROAD_CONTRACT_EXPECT(found.size() == table.count_referring(owner) &&
+                               std::equal(found.begin(), found.end(), expected.begin(), expected.end(),
+                                          [](const TableRow* a, const TableRow& b) { return *a == b; }),
+                           "the rows naming an owner differ");
+    }
+    std::map<std::uint64_t, TableRow> replayed = plain_before;
+    std::size_t visited = 0;
+    bool real = true;
+    table.for_each_change(before, [&](const TableRow* old, const TableRow* now) {
+      ++visited;
+      const auto held = plain_before.find((old != nullptr ? old : now)->id);
+      real = real && (old == nullptr ? held == plain_before.end()
+                                     : held != plain_before.end() && held->second == *old);
+      if (now == nullptr) {
+        replayed.erase(old->id);
+      } else {
+        replayed[now->id] = *now;
+      }
+    });
+    ROAD_CONTRACT_EXPECT(real && replayed == plain && visited <= 40, "the changes do not lead from one to the other");
+    ROAD_CONTRACT_EXPECT(std::equal(before.begin(), before.end(), plain_before.begin(), plain_before.end(),
+                                    [](const TableRow& row, const auto& item) { return row == item.second; }),
+                         "a copy changed with the table it was copied from");
+  }
+  return true;
+}
+
+// Every segment after a carried anchor has to let go of it with the anchor.
+bool partial_generation_lets_go_of_an_anchor(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
+  const auto first = state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {240.0, 0.0})}), layout});
+  ROAD_CONTRACT_EXPECT(first.ok, first.error);
+  AddLaneRequest lane{};
+  lane.corridor_id = state.graph().corridors.front().id;
+  lane.transition_start = SegmentPosition{first.value, 0.1};
+  lane.transition_complete = SegmentPosition{first.value, 0.3};
+  lane.lane_width_m = 3.0;
+  const auto added = state.AddLane(lane);
+  ROAD_CONTRACT_EXPECT(added.ok, added.error);
+  const auto split = state.SplitSegmentAtDistance({first.value, 180.0});
+  ROAD_CONTRACT_EXPECT(split.ok, split.error);
+  const auto anchored_by = [&state](TransitionAnchor anchor) {
+    SavedRoadGraph graph = state.graph();
+    change_row(graph.transitions, graph.transitions.front().id, [anchor](RoadLayoutTransition& item) {
+      item.anchor = anchor;
+      item.anchor_boundary_id = 0;
+    });
+    return graph;
+  };
+  const SavedRoadGraph centred = anchored_by(TransitionAnchor::kCenter);
+  int moved = 0;
+  for (const TransitionAnchor edge : {TransitionAnchor::kLeftEdge, TransitionAnchor::kRightEdge}) {
+    const SavedRoadGraph anchored = anchored_by(edge);
+    using Way = std::pair<const SavedRoadGraph*, const SavedRoadGraph*>;
+    for (const auto& [from, to] : {Way{&anchored, &centred}, Way{&centred, &anchored}}) {
+      const auto before = generation::generate_road(*from, nullptr);
+      ROAD_CONTRACT_EXPECT(before.ok, before.error);
+      const generation::PreviousRoad previous{*from, *before.value.parts, before.value.derived};
+      const auto partial = generation::generate_road(*to, &previous);
+      const auto whole = generation::generate_road(*to);
+      ROAD_CONTRACT_EXPECT(partial.ok && whole.ok, partial.error + whole.error);
+      ROAD_CONTRACT_EXPECT(partial.value.derived == whole.value, "partial generation differs from the whole");
+      const RoadSegmentId last = to->corridors.front().segments.back().segment_id;
+      moved += FindDerivedSegment(whole.value, last)->sections !=
+                       FindDerivedSegment(before.value.derived, last)->sections
+                   ? 1
+                   : 0;
+    }
+  }
+  ROAD_CONTRACT_EXPECT(moved > 0, "no anchor reaches the last segment here");
+  return true;
+}
+
+// Ladders of crossing streets, far enough apart that rungs meet no others.
+bool lay_ladder(RoadState& state, RoadLayoutTemplateId layout, int rungs, std::vector<RoadNodeId>& nodes,
+                std::string& failure) {
+  RoadNodeId last = 0;
+  for (int rung = 0; rung < rungs; ++rung) {
+    const double x = 60.0 * rung;
+    if (rung == 0) {
+      const auto added = state.AddSegment({MakePath({MakeLine({x, 0.0}, {x, 40.0})}), layout});
+      ROAD_CONTRACT_EXPECT(added.ok, added.error);
+      last = state.graph().segments.front().node_a;
+      nodes.push_back(last);
+      continue;
+    }
+    const auto along = state.AddSegmentConnectedTo({MakePath({MakeLine({x - 60.0, 0.0}, {x, 0.0})}), layout, last});
+    ROAD_CONTRACT_EXPECT(along.ok, along.error);
+    last = state.graph().segments.find(along.value)->node_b;
+    nodes.push_back(last);
+    const auto across = state.AddSegmentConnectedTo({MakePath({MakeLine({x, 0.0}, {x, 40.0})}), layout, last});
+    ROAD_CONTRACT_EXPECT(across.ok, across.error);
+  }
+  return true;
+}
+
+// Counted rather than timed: what an edit makes again in a long street is what
+// it makes again in a short one.
+bool an_edit_reaches_as_far_in_a_town_of_any_size(std::string& failure) {
+  std::vector<std::vector<std::size_t>> reached{};
+  for (const int rungs : {8, 40}) {
+    RoadState state{};
+    const auto layout = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
+    std::vector<RoadNodeId> nodes{};
+    if (!lay_ladder(state, layout, rungs, nodes, failure)) return false;
+    std::vector<std::size_t> counts{};
+    DerivedRoad derived = state.derived();
+    SavedRoadGraph graph = state.graph();
+    const auto count = [&] {
+      std::size_t parts = 0;
+      std::size_t rows = 0;
+      const auto each = [](std::size_t& total) { return [&total](const auto*, const auto*) { ++total; }; };
+      state.derived().segments.parts().for_each_change(derived.segments.parts(), each(parts));
+      state.derived().connections.parts().for_each_change(derived.connections.parts(), each(parts));
+      state.graph().nodes.for_each_change(graph.nodes, each(rows));
+      state.graph().segments.for_each_change(graph.segments, each(rows));
+      state.graph().corridors.for_each_change(graph.corridors, each(rows));
+      counts.push_back(parts);
+      counts.push_back(rows);
+      derived = state.derived();
+      graph = state.graph();
+    };
+    const auto moved = state.MoveNode({nodes[3], {181.0, 0.5}});
+    ROAD_CONTRACT_EXPECT(moved.ok, moved.error);
+    count();
+    const RoadSegmentId along = state.graph().segments.referring(nodes[4]).front()->id;
+    const auto split = state.SplitSegmentAtDistance({along, 30.0});
+    ROAD_CONTRACT_EXPECT(split.ok, split.error);
+    count();
+    const auto deleted = state.DeleteSegment({state.graph().segments.referring(nodes[5]).back()->id});
+    ROAD_CONTRACT_EXPECT(deleted.ok, deleted.error);
+    count();
+    ROAD_CONTRACT_EXPECT(std::ranges::none_of(counts, [](std::size_t each) { return each == 0; }),
+                         "an edit is counted as changing nothing");
+    reached.push_back(std::move(counts));
+  }
+  ROAD_CONTRACT_EXPECT(reached[0] == reached[1], "an edit made more again in the longer street");
+  return true;
+}
+
+// Whatever checking everything refuses after a change, checking the change does.
+bool checking_a_change_answers_as_checking_everything(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  std::vector<RoadNodeId> nodes{};
+  if (!lay_ladder(state, layout, 6, nodes, failure)) return false;
+  constexpr std::uint64_t kNext = 5000;
+  const RoadSegment street = *state.graph().segments.referring(nodes[2]).front();
+  const RoadCorridorId corridor = state.graph().corridors.referring(street.id).front()->id;
+  SavedRoadGraph marked = state.graph();
+  marked.manual_lines.insert(ManualLineMarking{
+      4000, street.id, MakePath({MakeLine({5.0, 0.5}, {15.0, 0.5})}), {1}, {0.15}});
+  ROAD_CONTRACT_EXPECT(persistence::ValidateAuthoritativeGraph(marked, kNext).ok,
+                       persistence::ValidateAuthoritativeGraph(marked, kNext).error);
+
+  struct Change {
+    const char* name;
+    bool accepted;
+    std::function<void(SavedRoadGraph&)> make;
+  };
+  const Change changes[] = {
+      {"nothing", true, [](SavedRoadGraph&) {}},
+      {"a node moves", true,
+       [&](auto& graph) { change_row(graph.nodes, nodes[1], [](RoadNode& node) { node.position.x += 1.0; }); }},
+      {"a used node goes", false, [&](auto& graph) { graph.nodes.erase(nodes[1]); }},
+      {"a used layout goes", false, [&](auto& graph) { graph.layout_templates.erase(layout); }},
+      {"a used segment goes", false, [&](auto& graph) { graph.segments.erase(street.id); }},
+      {"a corridor of a segment goes", false, [&](auto& graph) { graph.corridors.erase(corridor); }},
+      {"a corridor forgets its segments", false,
+       [&](auto& graph) { change_row(graph.corridors, corridor, [](RoadCorridor& item) { item.segments.clear(); }); }},
+      {"two corridors claim a segment", false,
+       [&](auto& graph) { graph.corridors.insert(RoadCorridor{4001, layout, {{street.id, false}}}); }},
+      {"a segment starts nowhere", false,
+       [&](auto& graph) { change_row(graph.segments, street.id, [](RoadSegment& item) { item.node_a = 4900; }); }},
+      {"a segment ends where it starts", true,
+       [&](auto& graph) {
+         change_row(graph.segments, street.id, [](RoadSegment& item) { item.node_b = item.node_a; });
+       }},
+      {"a segment names no layout", false,
+       [&](auto& graph) { change_row(graph.segments, street.id, [](RoadSegment& item) { item.layout_template = 4900; }); }},
+      {"an id is used twice", false, [&](auto& graph) { graph.nodes.insert(RoadNode{street.id, {500.0, 500.0}}); }},
+      {"an id is still to be handed out", false, [&](auto& graph) { graph.nodes.insert(RoadNode{kNext, {500.0, 500.0}}); }},
+      {"the owner of a line goes", false,
+       [&](auto& graph) {
+         graph.segments.erase(street.id);
+         graph.corridors.erase(corridor);
+       }},
+      {"a line has no owner", false,
+       [&](auto& graph) {
+         change_row(graph.manual_lines, 4000, [](ManualLineMarking& line) { line.owner_segment_id = 4900; });
+       }},
+      {"an unknown lane is connected", false,
+       [&](auto& graph) {
+         graph.lane_connections.insert(LaneConnection{4002, {street.id, 777, EndpointRole::kEnd},
+                                                      {street.id, 1000, EndpointRole::kEnd},
+                                                      LaneConnectionKind::kJunctionMovement});
+       }},
+  };
+  for (const Change& change : changes) {
+    SavedRoadGraph after = marked;
+    change.make(after);
+    const auto everything = persistence::ValidateAuthoritativeGraph(after, kNext);
+    const auto changed = persistence::ValidateAuthoritativeChange(marked, after, kNext);
+    ROAD_CONTRACT_EXPECT(everything.ok == change.accepted,
+                         std::string(change.name) + ": checking everything answered " + everything.error);
+    ROAD_CONTRACT_EXPECT(changed.ok == everything.ok,
+                         std::string(change.name) + ": checking the change answered " + changed.error);
+  }
   return true;
 }
 
@@ -1559,7 +1818,8 @@ bool corridor_layout_template_is_extension_default_only(std::string& failure) {
                        "corridor default template fixture is incomplete");
   const auto baseline = generation::generate_road(graph);
   ROAD_CONTRACT_EXPECT(baseline.ok, baseline.error);
-  graph.corridors.front().layout_template_id = second_section;
+  change_row(graph.corridors, graph.corridors.front().id,
+             [second_section](auto& item) { item.layout_template_id = second_section; });
   const auto changed_default = generation::generate_road(graph);
   ROAD_CONTRACT_EXPECT(changed_default.ok, changed_default.error);
   ROAD_CONTRACT_EXPECT(
@@ -1880,10 +2140,8 @@ bool derived_segment_owns_all_semantic_distances(std::string& failure) {
   // A transition anywhere inside a segment is saved data, so the fixture writes
   // one and asks generation for the distances it must carry.
   SavedRoadGraph graph = state.graph();
-  for (RoadSegment& item : graph.segments) {
-    if (item.id == segment.value) item.transition = 9001;
-  }
-  graph.transitions.push_back(RoadLayoutTransition{
+  change_row(graph.segments, segment.value, [](RoadSegment& item) { item.transition = 9001; });
+  graph.transitions.insert(RoadLayoutTransition{
       9001, section, three_lane, DistanceRef{DistanceRefKind::kFromStart, 5.0},
       DistanceRef{DistanceRefKind::kFromStart, 20.0}, TransitionAnchor::kCenter,
       0, {RoadLayoutTransitionRule{35, TransitionAction::kTaperIn}}});
@@ -2118,11 +2376,10 @@ bool corridor_distance_crosses_segment_boundaries(
           std::abs(boundary.value.segment_distance_m) <= 1e-9,
       "internal corridor boundary did not resolve to following local zero");
   SavedRoadGraph reversed_graph = state.graph();
-  std::reverse(reversed_graph.corridors.front().segments.begin(),
-               reversed_graph.corridors.front().segments.end());
-  for (DirectedSegmentRef& ref : reversed_graph.corridors.front().segments) {
-    ref.reversed = true;
-  }
+  change_row(reversed_graph.corridors, corridor.id, [](auto& item) {
+    std::reverse(item.segments.begin(), item.segments.end());
+    for (DirectedSegmentRef& ref : item.segments) ref.reversed = true;
+  });
   const auto reversed_derived = city::road::generation::generate_road(reversed_graph);
   ROAD_CONTRACT_EXPECT(reversed_derived.ok, reversed_derived.error);
   const auto reversed_start = ResolveCorridorDistance(
@@ -2386,7 +2643,7 @@ bool standard_delete_preserves_unrelated_approach_override(
   const auto authored_saved = authored.Save();
   ROAD_CONTRACT_EXPECT(authored_saved.ok, authored_saved.error);
   SavedRoadGraph graph = authored.graph();
-  graph.approach_geometry_overrides.push_back(ApproachGeometryOverride{
+  graph.approach_geometry_overrides.insert(ApproachGeometryOverride{
       retained_key, {}, ManualDoubleOverride{true, 0.1}});
   const auto archived =
       persistence::SaveRoad(graph, next_id_observation(authored_saved.value));
@@ -2453,15 +2710,11 @@ bool lane_endpoint_identity_ignores_template_order(std::string& failure) {
   ROAD_CONTRACT_EXPECT(added.ok, added.error);
   const RoadSegment& segment = state.graph().segments.front();
   SavedRoadGraph reordered = state.graph();
-  auto reordered_section = std::find_if(
-      reordered.layout_templates.begin(), reordered.layout_templates.end(),
-      [&segment](const RoadLayoutTemplate& candidate) {
-        return candidate.id == segment.layout_template;
-      });
-  ROAD_CONTRACT_EXPECT(reordered_section != reordered.layout_templates.end(),
+  ROAD_CONTRACT_EXPECT(change_row(reordered.layout_templates, segment.layout_template,
+                                  [](RoadLayoutTemplate& item) {
+                                    std::reverse(item.lane_bands.begin(), item.lane_bands.end());
+                                  }),
                        "lane endpoint template is missing");
-  std::reverse(reordered_section->lane_bands.begin(),
-               reordered_section->lane_bands.end());
 
   const LaneEndpointKey lane_key{
       segment.id, 1010, EndpointRole::kEnd};
@@ -2560,6 +2813,10 @@ int main(int argc, char** argv) {
       {"only_an_edit_moves_a_road_to_new_ground", only_an_edit_moves_a_road_to_new_ground},
       {"partial_generation_matches_the_whole", partial_generation_matches_the_whole},
       {"partial_generation_carries_an_added_lane", partial_generation_carries_an_added_lane},
+      {"partial_generation_lets_go_of_an_anchor", partial_generation_lets_go_of_an_anchor},
+      {"row_tables_answer_as_a_map_does", row_tables_answer_as_a_map_does},
+      {"an_edit_reaches_as_far_in_a_town_of_any_size", an_edit_reaches_as_far_in_a_town_of_any_size},
+      {"checking_a_change_answers_as_checking_everything", checking_a_change_answers_as_checking_everything},
       {"corridor_layout_template_is_extension_default_only",
        corridor_layout_template_is_extension_default_only},
       {"generate_is_deterministic", generate_is_deterministic},

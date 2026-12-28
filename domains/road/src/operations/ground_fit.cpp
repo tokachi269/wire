@@ -9,8 +9,8 @@
 #include <functional>
 #include <limits>
 #include <queue>
+#include <set>
 #include <unordered_map>
-#include <unordered_set>
 
 namespace city::road::operations {
 namespace {
@@ -107,10 +107,12 @@ struct Course {
   Heights held{};
   Reaches between{};
   Reaches from_held{};
-  for (const RoadSegment& segment : graph.segments) {
-    const bool start_moves = wanted.contains(segment.node_a);
-    const bool end_moves = wanted.contains(segment.node_b);
-    if (!start_moves && !end_moves) continue;
+  std::set<RoadSegmentId> reaching{};
+  for (const auto& [id, height] : wanted) {
+    for (const RoadSegment* segment : graph.segments.referring(id)) reaching.insert(segment->id);
+  }
+  for (const RoadSegmentId id : reaching) {
+    const RoadSegment& segment = *graph.segments.find(id);
     const Result<Course> course = course_of(graph, segment);
     if (!course.ok)
       return Result<bool>::Fail(course.failure_category, course.error);
@@ -131,14 +133,15 @@ struct Course {
   const Heights floor = negated(spread(negated(wanted), between));
   const Heights highest = spread(held, from_held);
   const Heights lowest = spread(negated(held), from_held);
-  for (RoadNode& node : graph.nodes) {
-    if (!wanted.contains(node.id)) continue;
+  for (const auto& [id, height] : wanted) {
+    RoadNode node = *graph.nodes.find(id);
     const double least = -height_of(lowest, node.id);
     const double most = height_of(highest, node.id);
     const double level = 0.5 * (ceiling.at(node.id) + floor.at(node.id));
     // Held heights too far apart leave no gentle way; the road is steep then.
     node.elevation_m = least > most ? 0.5 * (least + most)
                                     : std::clamp(level, least, most);
+    graph.nodes.replace(node);
   }
   return Result<bool>::Ok(true);
 }
@@ -238,15 +241,17 @@ Result<bool> fit_to_ground(SavedRoadGraph& graph, const Ground& ground,
   if (!ground) return Result<bool>::Ok(true);
   const Result<bool> placed = fit_nodes(graph, ground, nodes);
   if (!placed.ok) return placed;
-  const std::unordered_set<RoadSegmentId> named(segments.begin(),
-                                                segments.end());
-  for (RoadSegment& segment : graph.segments) {
-    if (!named.contains(segment.id)) continue;
+  for (const RoadSegmentId id : segments) {
+    const RoadSegment* found = graph.segments.find(id);
+    if (found == nullptr) continue;
+    RoadSegment segment = *found;
     Result<std::vector<GradeBreak>> breaks =
         find_breaks(graph, segment, ground);
     if (!breaks.ok)
       return Result<bool>::Fail(breaks.failure_category, breaks.error);
+    if (segment.grade_breaks == breaks.value) continue;
     segment.grade_breaks = std::move(breaks.value);
+    graph.segments.replace(std::move(segment));
   }
   return Result<bool>::Ok(true);
 }

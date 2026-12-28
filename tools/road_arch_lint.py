@@ -201,6 +201,7 @@ def check_road_architecture(root: Path) -> list[str]:
         if relative_path in {
             "domains/road/src/generation/connections.cpp",
             "domains/road/src/persistence/archive.cpp",
+            "domains/road/src/persistence/validate.cpp",
             "domains/road/src/state.cpp",
         }:
             continue

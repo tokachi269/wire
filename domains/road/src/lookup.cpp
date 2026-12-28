@@ -8,57 +8,32 @@
 namespace city::road::internal {
 
 const RoadNode *find_node(const SavedRoadGraph &graph, RoadNodeId id) {
-  const auto found =
-      std::find_if(graph.nodes.begin(), graph.nodes.end(),
-                   [id](const RoadNode &node) { return node.id == id; });
-  return found == graph.nodes.end() ? nullptr : &*found;
+  return graph.nodes.find(id);
 }
 
 const RoadSegment *find_segment(const SavedRoadGraph &graph, RoadSegmentId id) {
-  const auto found = std::find_if(
-      graph.segments.begin(), graph.segments.end(),
-      [id](const RoadSegment &segment) { return segment.id == id; });
-  return found == graph.segments.end() ? nullptr : &*found;
+  return graph.segments.find(id);
 }
 
 const RoadLayoutTemplate *find_template(const SavedRoadGraph &graph,
                                           RoadLayoutTemplateId id) {
-  const auto found = std::find_if(
-      graph.layout_templates.begin(), graph.layout_templates.end(),
-      [id](const RoadLayoutTemplate &section) { return section.id == id; });
-  return found == graph.layout_templates.end() ? nullptr : &*found;
+  return graph.layout_templates.find(id);
 }
 
 const RoadLayoutTransition *find_transition(const SavedRoadGraph &graph,
                                          RoadLayoutTransitionId id) {
-  const auto found =
-      std::find_if(graph.transitions.begin(), graph.transitions.end(),
-                   [id](const RoadLayoutTransition &transition) {
-                     return transition.id == id;
-                   });
-  return found == graph.transitions.end() ? nullptr : &*found;
+  return graph.transitions.find(id);
 }
 
 const NodeConnectionPolicyOverride *
 find_policy_override(const SavedRoadGraph &graph, RoadNodeId node_id) {
-  const auto found =
-      std::find_if(graph.connection_policy_overrides.begin(),
-                   graph.connection_policy_overrides.end(),
-                   [node_id](const NodeConnectionPolicyOverride &policy) {
-                     return policy.node_id == node_id;
-                   });
-  return found == graph.connection_policy_overrides.end() ? nullptr : &*found;
+  const auto found = graph.connection_policy_overrides.referring(node_id);
+  return found.empty() ? nullptr : found.front();
 }
 
 const ApproachGeometryOverride *
 find_approach_override(const SavedRoadGraph &graph, const ApproachKey &key) {
-  const auto found =
-      std::find_if(graph.approach_geometry_overrides.begin(),
-                   graph.approach_geometry_overrides.end(),
-                   [&key](const ApproachGeometryOverride &value) {
-                     return value.key == key;
-                   });
-  return found == graph.approach_geometry_overrides.end() ? nullptr : &*found;
+  return graph.approach_geometry_overrides.find(key);
 }
 
 const RoadLayoutTemplate *
@@ -126,9 +101,7 @@ find_boundary_endpoint(const SavedRoadGraph &graph,
 }
 
 std::size_t node_degree(const SavedRoadGraph &graph, RoadNodeId id) {
-  return static_cast<std::size_t>(std::count_if(graph.segments.begin(), graph.segments.end(), [id](const RoadSegment& segment) {
-    return segment.node_a == id || segment.node_b == id;
-  }));
+  return graph.segments.count_referring(id);
 }
 } // namespace city::road::internal
 
@@ -139,31 +112,27 @@ using internal::is_finite;
 
 const DerivedSegment *FindDerivedSegment(const DerivedRoad &derived,
                                          RoadSegmentId segment_id) {
-  const auto found = std::find_if(derived.segments.begin(),
-                                  derived.segments.end(),
-                                  [segment_id](const DerivedSegment &segment) {
-                                    return segment.id == segment_id;
-                                  });
-  return found == derived.segments.end() ? nullptr : &*found;
+  const auto *part =
+      derived.segments.of({PartOwner::Kind::kSegment, segment_id});
+  return part == nullptr ? nullptr : part->begin();
 }
 
 const ResolvedConnection *FindResolvedConnection(const DerivedRoad &derived,
                                                  RoadNodeId node_id) {
-  const auto found =
-      std::find_if(derived.connections.begin(), derived.connections.end(),
-                   [node_id](const ResolvedConnection &connection) {
-                     return connection.node_id == node_id;
-                   });
-  return found == derived.connections.end() ? nullptr : &*found;
+  const auto *part =
+      derived.connections.of({PartOwner::Kind::kConnection, node_id});
+  return part == nullptr ? nullptr : part->begin();
 }
 
 const ResolvedApproach *FindResolvedApproach(const DerivedRoad &derived,
                                              const ApproachKey &key) {
-  for (const ResolvedConnection &connection : derived.connections) {
-    for (const ResolvedApproach &approach : connection.approaches) {
-      if (approach.key == key)
-        return &approach;
-    }
+  const ResolvedConnection *connection =
+      FindResolvedConnection(derived, key.node_id);
+  if (connection == nullptr)
+    return nullptr;
+  for (const ResolvedApproach &approach : connection->approaches) {
+    if (approach.key == key)
+      return &approach;
   }
   return nullptr;
 }
@@ -190,26 +159,13 @@ const Path *FindCanonicalAlignment(const DerivedRoad &derived,
 
 const RoadCorridor* FindRoadCorridor(const SavedRoadGraph& graph,
                                      RoadCorridorId corridor_id) {
-  const auto it =
-      std::find_if(graph.corridors.begin(), graph.corridors.end(),
-                   [corridor_id](const RoadCorridor& corridor) {
-                     return corridor.id == corridor_id;
-                   });
-  return it == graph.corridors.end() ? nullptr : &*it;
+  return graph.corridors.find(corridor_id);
 }
 
 const RoadCorridor* FindCorridorForSegment(const SavedRoadGraph& graph,
                                            RoadSegmentId segment_id) {
-  const auto it =
-      std::find_if(graph.corridors.begin(), graph.corridors.end(),
-                   [segment_id](const RoadCorridor& corridor) {
-                     return std::any_of(
-                         corridor.segments.begin(), corridor.segments.end(),
-                         [segment_id](const DirectedSegmentRef& ref) {
-                           return ref.segment_id == segment_id;
-                         });
-                   });
-  return it == graph.corridors.end() ? nullptr : &*it;
+  const auto found = graph.corridors.referring(segment_id);
+  return found.empty() ? nullptr : found.front();
 }
 
 Result<ResolvedSegmentDistance>

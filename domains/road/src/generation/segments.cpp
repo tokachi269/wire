@@ -70,10 +70,8 @@ Result<bool> append_semantic_distances(const SavedRoadGraph &graph,
                        distance_value(transition->end, length), length);
   }
 
-  for (const ManualLineMarking &marking : graph.manual_lines) {
-    if (marking.owner_segment_id != segment.id)
-      continue;
-    const std::vector<Vec2d> points = FlattenPath(marking.path);
+  for (const ManualLineMarking *marking : graph.manual_lines.referring(segment.id)) {
+    const std::vector<Vec2d> points = FlattenPath(marking->path);
     constexpr double half_width = 0.05;
     for (std::size_t index = 0; index < points.size(); ++index) {
       const Vec2d point = points[index];
@@ -89,13 +87,11 @@ Result<bool> append_semantic_distances(const SavedRoadGraph &graph,
                          point.x + normal.x * half_width, length);
     }
   }
-  for (const ManualAreaMarking &marking : graph.manual_areas) {
-    if (marking.owner_segment_id != segment.id)
-      continue;
+  for (const ManualAreaMarking *marking : graph.manual_areas.referring(segment.id)) {
     append_if_in_range(derived.semantic_segment_distances_m,
-                       marking.frame_origin.x - marking.length_m * 0.5, length);
+                       marking->frame_origin.x - marking->length_m * 0.5, length);
     append_if_in_range(derived.semantic_segment_distances_m,
-                       marking.frame_origin.x + marking.length_m * 0.5, length);
+                       marking->frame_origin.x + marking->length_m * 0.5, length);
   }
   return Result<bool>::Ok(true);
 }
@@ -105,7 +101,8 @@ Result<bool> append_semantic_distances(const SavedRoadGraph &graph,
 // A strip that appears or disappears across a transition must say how. The
 // rules travel with the saved transition, so generation is where they are read:
 // a lane tapers, a median gets an end cap, and nothing changes silently.
-Result<bool> validate_transition_strip_actions(const SavedRoadGraph &graph) {
+Result<bool> validate_transition_strip_actions(const SavedRoadGraph &graph,
+                                               const RoadSegment &segment) {
   const auto has_strip = [](const RoadLayoutTemplate &section,
                             RoadLayoutStripId id) {
     return std::any_of(section.strips.begin(), section.strips.end(),
@@ -113,85 +110,74 @@ Result<bool> validate_transition_strip_actions(const SavedRoadGraph &graph) {
                          return strip.id == id;
                        });
   };
-  for (const RoadSegment &segment : graph.segments) {
-    if (!segment.transition.has_value())
-      continue;
-    const RoadLayoutTransition *transition =
-        find_transition(graph, *segment.transition);
-    if (transition == nullptr) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "road segment transition is missing");
+  if (!segment.transition.has_value())
+    return Result<bool>::Ok(true);
+  const RoadLayoutTransition *transition =
+      find_transition(graph, *segment.transition);
+  if (transition == nullptr) {
+    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                              "road segment transition is missing");
+  }
+  const RoadLayoutTemplate *from =
+      find_template(graph, transition->from_template);
+  const RoadLayoutTemplate *to =
+      find_template(graph, transition->to_template);
+  if (from == nullptr || to == nullptr) {
+    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                              "road transition template is missing");
+  }
+  if (transition->rules.empty()) {
+    return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
+                              "section transition must define element actions");
+  }
+  const auto action_for =
+      [transition](RoadLayoutStripId id) -> std::optional<TransitionAction> {
+    const auto rule = std::find_if(
+        transition->rules.begin(), transition->rules.end(),
+        [id](const RoadLayoutTransitionRule &item) { return item.strip_id == id; });
+    return rule == transition->rules.end()
+               ? std::nullopt
+               : std::optional<TransitionAction>{rule->action};
+  };
+  for (const RoadLayoutTransitionRule &rule : transition->rules) {
+    if (rule.action == TransitionAction::kUnsupported) {
+      return Result<bool>::Fail(
+          CommitFailureCategory::kNotImplemented,
+          "section transition contains unsupported element action");
     }
-    const RoadLayoutTemplate *from =
-        find_template(graph, transition->from_template);
-    const RoadLayoutTemplate *to =
-        find_template(graph, transition->to_template);
-    if (from == nullptr || to == nullptr) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "road transition template is missing");
-    }
-    if (transition->rules.empty()) {
+  }
+  for (const RoadLayoutStrip &strip : to->strips) {
+    if (!has_strip(*from, strip.id) &&
+        action_for(strip.id) != TransitionAction::kTaperIn) {
       return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
-                                "section transition must define element actions");
+                                "appearing section strip requires TaperIn");
     }
-    const auto action_for =
-        [transition](RoadLayoutStripId id) -> std::optional<TransitionAction> {
-      const auto rule = std::find_if(
-          transition->rules.begin(), transition->rules.end(),
-          [id](const RoadLayoutTransitionRule &item) { return item.strip_id == id; });
-      return rule == transition->rules.end()
-                 ? std::nullopt
-                 : std::optional<TransitionAction>{rule->action};
-    };
-    for (const RoadLayoutTransitionRule &rule : transition->rules) {
-      if (rule.action == TransitionAction::kUnsupported) {
-        return Result<bool>::Fail(
-            CommitFailureCategory::kNotImplemented,
-            "section transition contains unsupported element action");
-      }
-    }
-    for (const RoadLayoutStrip &strip : to->strips) {
-      if (!has_strip(*from, strip.id) &&
-          action_for(strip.id) != TransitionAction::kTaperIn) {
-        return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
-                                  "appearing section strip requires TaperIn");
-      }
-    }
-    for (const RoadLayoutStrip &strip : from->strips) {
-      if (has_strip(*to, strip.id))
-        continue;
-      const TransitionAction required =
-          strip.function == StripFunction::kMedian ? TransitionAction::kEndCap
-                                                   : TransitionAction::kTaperOut;
-      if (action_for(strip.id) != required) {
-        return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
-                                  strip.function == StripFunction::kMedian
-                                      ? "disappearing median requires EndCap"
-                                      : "disappearing section strip requires TaperOut");
-      }
+  }
+  for (const RoadLayoutStrip &strip : from->strips) {
+    if (has_strip(*to, strip.id))
+      continue;
+    const TransitionAction required =
+        strip.function == StripFunction::kMedian ? TransitionAction::kEndCap
+                                                 : TransitionAction::kTaperOut;
+    if (action_for(strip.id) != required) {
+      return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
+                                strip.function == StripFunction::kMedian
+                                    ? "disappearing median requires EndCap"
+                                    : "disappearing section strip requires TaperOut");
     }
   }
   return Result<bool>::Ok(true);
 }
 
-std::vector<NodeIncidence> derive_node_incidence(const SavedRoadGraph &graph) {
-  std::vector<NodeIncidence> incidence{};
-  incidence.reserve(graph.nodes.size());
-  for (const RoadNode &node : graph.nodes) {
-    NodeIncidence item{};
-    item.node_id = node.id;
-    for (const RoadSegment &segment : graph.segments) {
-      if (segment.node_a == node.id || segment.node_b == node.id) {
-        item.endpoints.push_back(NodeEndpoint{
-            segment.id,
-            segment.node_a == node.id ? EndpointRole::kStart
-                                      : EndpointRole::kEnd,
-        });
-      }
-    }
-    incidence.push_back(std::move(item));
+NodeIncidence derive_node_incidence(const SavedRoadGraph &graph,
+                                    RoadNodeId node_id) {
+  NodeIncidence item{node_id, {}};
+  for (const RoadSegment *segment : graph.segments.referring(node_id)) {
+    item.endpoints.push_back(NodeEndpoint{
+        segment->id, segment->node_a == node_id ? EndpointRole::kStart
+                                                : EndpointRole::kEnd});
   }
-  return incidence;
+  return item;
 }
 
 Result<DerivedSegment> derive_segment_shape(const SavedRoadGraph &graph,

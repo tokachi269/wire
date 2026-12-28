@@ -17,5 +17,10 @@ struct LoadedRoad {
 [[nodiscard]] Result<LoadedRoad> LoadRoad(const std::string& text);
 [[nodiscard]] Result<bool> ValidateAuthoritativeGraph(
     const SavedRoadGraph& graph, std::uint64_t next_id);
+// The same answer where `before` was valid, looking only at what changed and at
+// what names it.
+[[nodiscard]] Result<bool> ValidateAuthoritativeChange(
+    const SavedRoadGraph& before, const SavedRoadGraph& after,
+    std::uint64_t next_id);
 
 } // namespace city::road::persistence

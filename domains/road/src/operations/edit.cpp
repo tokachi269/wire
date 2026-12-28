@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <set>
 
 namespace city::road {
 namespace {
@@ -82,13 +83,10 @@ Result<bool> RoadState::MoveNode(MoveNodeRequest request) {
   }
   plan.replace_nodes.push_back(replacement);
   plan.fit_nodes.push_back(node_id);
-  for (const RoadSegment& segment : graph_.segments) {
-    if (segment.node_a == node_id || segment.node_b == node_id)
-      plan.fit_segments.push_back(segment.id);
-    if (segment.shape.intent != SegmentShapeIntent::kStraight ||
-        (segment.node_a != node_id && segment.node_b != node_id)) {
-      continue;
-    }
+  for (const RoadSegment* beside : graph_.segments.referring(node_id)) {
+    const RoadSegment& segment = *beside;
+    plan.fit_segments.push_back(segment.id);
+    if (segment.shape.intent != SegmentShapeIntent::kStraight) continue;
     const RoadNode* node_a = find_node(graph_, segment.node_a);
     const RoadNode* node_b = find_node(graph_, segment.node_b);
     if (node_a == nullptr || node_b == nullptr) {
@@ -172,92 +170,35 @@ Result<bool> RoadState::DeleteSegment(DeleteSegmentRequest request) {
       plan.remove_nodes.push_back(node_id);
     }
   }
-  for (const NodeConnectionPolicyOverride& policy :
-       graph_.connection_policy_overrides) {
-    const std::size_t degree_after =
-        node_degree(graph_, policy.node_id) -
-        ((target->node_a == policy.node_id ||
-          target->node_b == policy.node_id)
-             ? 1
-             : 0);
-    if (degree_after == 0) {
-      plan.remove_connection_policy_overrides.push_back(policy.id);
-    }
+  for (const RoadNodeId node_id : plan.remove_nodes) {
+    for (const NodeConnectionPolicyOverride* policy : graph_.connection_policy_overrides.referring(node_id))
+      plan.remove_connection_policy_overrides.push_back(policy->id);
   }
-  for (const ManualLineMarking& marking : graph_.manual_lines) {
-    if (marking.owner_segment_id == segment_id) {
-      plan.remove_manual_lines.push_back(marking.id);
-    }
+  for (const ManualLineMarking* marking : graph_.manual_lines.referring(segment_id))
+    plan.remove_manual_lines.push_back(marking->id);
+  for (const ManualAreaMarking* marking : graph_.manual_areas.referring(segment_id))
+    plan.remove_manual_areas.push_back(marking->id);
+  for (const LaneConnection* connection : graph_.lane_connections.referring(segment_id))
+    plan.remove_lane_connections.push_back(connection->id);
+  for (const BoundaryContinuation* continuation : graph_.boundary_continuations.referring(segment_id))
+    plan.remove_boundary_continuations.push_back(continuation->id);
+  for (const ApproachGeometryOverride* override : graph_.approach_geometry_overrides.referring(segment_id))
+    plan.remove_approach_geometry_overrides.push_back(override->key);
+  // Each goes with the segment, or with a junction that goes with it.
+  std::set<AutoMarkingKey> auto_markings{};
+  std::set<JunctionMarkingOverrideId> junction_markings{};
+  std::vector<std::uint64_t> gone = plan.remove_nodes;
+  gone.push_back(segment_id);
+  for (const std::uint64_t id : gone) {
+    for (const AutoMarkingOverride* override : graph_.auto_marking_overrides.referring(id))
+      auto_markings.insert(override->key);
+    for (const JunctionMarkingOverride* override : graph_.junction_marking_overrides.referring(id))
+      junction_markings.insert(override->id);
   }
-  for (const ManualAreaMarking& marking : graph_.manual_areas) {
-    if (marking.owner_segment_id == segment_id) {
-      plan.remove_manual_areas.push_back(marking.id);
-    }
-  }
-  for (const LaneConnection& connection : graph_.lane_connections) {
-    if (connection.source.segment_id == segment_id ||
-        connection.target.segment_id == segment_id) {
-      plan.remove_lane_connections.push_back(connection.id);
-    }
-  }
-  for (const BoundaryContinuation& continuation :
-       graph_.boundary_continuations) {
-    if (continuation.source.segment_id == segment_id ||
-        continuation.target.segment_id == segment_id) {
-      plan.remove_boundary_continuations.push_back(continuation.id);
-    }
-  }
-  const auto removes_node = [&plan](RoadNodeId node_id) {
-    return std::find(plan.remove_nodes.begin(), plan.remove_nodes.end(),
-                     node_id) != plan.remove_nodes.end();
-  };
-  for (const ApproachGeometryOverride& override :
-       graph_.approach_geometry_overrides) {
-    if (override.key.segment_id == segment_id) {
-      plan.remove_approach_geometry_overrides.push_back(override.key);
-    }
-  }
-  for (const AutoMarkingOverride& override :
-       graph_.auto_marking_overrides) {
-    const bool segment_owner =
-        override.key.owner.kind == MarkingOwner::Kind::kRoadSegment &&
-        override.key.owner.segment_id == segment_id;
-    const bool removed_junction_owner =
-        override.key.owner.kind == MarkingOwner::Kind::kJunction &&
-        removes_node(override.key.owner.node_id);
-    const bool approach_owner =
-        override.key.approach.has_value() &&
-        override.key.approach->segment_id == segment_id;
-    const bool track_owner =
-        override.key.track.has_value() &&
-        override.key.track->segment_id == segment_id;
-    if (segment_owner || removed_junction_owner || approach_owner ||
-        track_owner) {
-      plan.remove_auto_marking_overrides.push_back(override.key);
-    }
-  }
-  for (const JunctionMarkingOverride& override :
-       graph_.junction_marking_overrides) {
-    const bool removed_node_owner = removes_node(override.node_id);
-    const bool source_owner =
-        override.source.approach.segment_id == segment_id;
-    const bool target_owner =
-        override.target.has_value() &&
-        override.target->approach.segment_id == segment_id;
-    if (removed_node_owner || source_owner || target_owner) {
-      plan.remove_junction_marking_overrides.push_back(override.id);
-    }
-  }
-  const std::optional<RoadLayoutTransitionId> transition = target->transition;
-  if (transition.has_value() &&
-      std::none_of(
-          graph_.segments.begin(), graph_.segments.end(),
-          [segment_id, transition](const RoadSegment& segment) {
-            return segment.id != segment_id &&
-                   segment.transition == transition;
-          })) {
-    plan.remove_transitions.push_back(*transition);
-  }
+  plan.remove_auto_marking_overrides.assign(auto_markings.begin(), auto_markings.end());
+  plan.remove_junction_marking_overrides.assign(junction_markings.begin(), junction_markings.end());
+  if (target->transition.has_value() && graph_.segments.count_referring(*target->transition) == 1)
+    plan.remove_transitions.push_back(*target->transition);
   plan.next_id_after = next_id;
   return Execute(plan);
 }

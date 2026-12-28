@@ -123,13 +123,11 @@ struct OrderedBoundaryEndpoint {
                                  : source_segment->node_b;
   const RoadSegment* target_segment = nullptr;
   EndpointRole target_role = EndpointRole::kStart;
-  for (const RoadSegment& segment : graph.segments) {
-    if (segment.id == source_segment_id) continue;
-    if (segment.node_a == node_id || segment.node_b == node_id) {
-      if (target_segment != nullptr) return Result<bool>::Ok(true);
-      target_segment = &segment;
-      target_role = endpoint_role_at(segment, node_id);
-    }
+  for (const RoadSegment* segment : graph.segments.referring(node_id)) {
+    if (segment->id == source_segment_id) continue;
+    if (target_segment != nullptr) return Result<bool>::Ok(true);
+    target_segment = segment;
+    target_role = endpoint_role_at(*segment, node_id);
   }
   if (target_segment == nullptr) return Result<bool>::Ok(true);
   const RoadLayoutTemplate* target_section =
@@ -153,8 +151,9 @@ struct OrderedBoundaryEndpoint {
     const auto conflicts = [&](const LaneConnection& connection) {
       return connection.source == source || connection.target == destination;
     };
-    return std::any_of(graph.lane_connections.begin(),
-                       graph.lane_connections.end(), conflicts) ||
+    const auto saved = [&](const LaneConnection* connection) { return conflicts(*connection); };
+    return std::ranges::any_of(graph.lane_connections.referring(source.segment_id), saved) ||
+           std::ranges::any_of(graph.lane_connections.referring(destination.segment_id), saved) ||
            std::any_of(plan.add_lane_connections.begin(),
                        plan.add_lane_connections.end(), conflicts);
   };
@@ -185,8 +184,9 @@ struct OrderedBoundaryEndpoint {
       return continuation.source == source ||
              continuation.target == destination;
     };
-    return std::any_of(graph.boundary_continuations.begin(),
-                       graph.boundary_continuations.end(), conflicts) ||
+    const auto saved = [&](const BoundaryContinuation* continuation) { return conflicts(*continuation); };
+    return std::ranges::any_of(graph.boundary_continuations.referring(source.segment_id), saved) ||
+           std::ranges::any_of(graph.boundary_continuations.referring(destination.segment_id), saved) ||
            std::any_of(plan.add_boundary_continuations.begin(),
                        plan.add_boundary_continuations.end(), conflicts);
   };

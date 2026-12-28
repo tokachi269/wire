@@ -2181,7 +2181,7 @@ public:
     return point;
   }
 
-  using Laid = std::vector<std::shared_ptr<const city::road::RoadFootprint>>;
+  using Laid = city::road::SharedList<city::road::RoadFootprint>;
 
   // A tile no edit reached keeps the object the page already drew.
   val tiles(const Laid& laid) {
@@ -2197,8 +2197,8 @@ public:
       Drawn next{};
       next.made_from = tiles_around(key, 1);
       const auto tile_bounds = city::terrain::bounds_of(key);
-      for (const auto& road : laid) {
-        const Graded& graded = graded_.at(road.get());
+      for (const auto& road : laid.parts()) {
+        const Graded& graded = graded_.at(road.items.get());
         if (city::terrain::overlap(graded.reach, tile_bounds))
           next.footprints.push_back(graded.footprint);
       }
@@ -2294,7 +2294,8 @@ private:
       return static_cast<int>(std::floor(at / kTileM));
     };
     std::unordered_map<const city::road::RoadFootprint*, Graded> graded{};
-    for (const auto& road : laid) {
+    for (const auto& part : laid.parts()) {
+      const auto& road = part.items;
       Graded next{road};
       const auto kept = graded_.find(road.get());
       if (kept != graded_.end()) next = std::move(kept->second);
@@ -2366,14 +2367,20 @@ private:
   std::unordered_map<const city::road::RoadFootprint*, Graded> graded_{};
 };
 
+// What each part of the road became for the page, kept while the part is.
 class RoadPieceValues {
 public:
-  template <typename T, typename Make>
-  [[nodiscard]] val of(const std::shared_ptr<const T>& piece, Make make) {
-    const auto held = held_.find(piece.get());
-    const val value = held == held_.end() ? make(*piece) : held->second.second;
-    next_.insert_or_assign(piece.get(), std::pair{std::shared_ptr<const void>(piece), value});
-    return value;
+  template <typename List, typename Make>
+  void append(const val& to, const List& list, Make make) {
+    for (const auto& part : list.parts()) {
+      const auto held = held_.find(part.items.get());
+      val values = held == held_.end() ? val::array() : held->second.second;
+      if (held == held_.end()) {
+        for (const auto& item : part) values.call<void>("push", make(item));
+      }
+      next_.insert_or_assign(part.items.get(), std::pair{std::shared_ptr<const void>(part.items), values});
+      to.call<void>("push", values);
+    }
   }
   void keep_only_used() {
     held_ = std::move(next_);
@@ -2391,7 +2398,7 @@ public:
   RoadStateBinding() : state_(std::make_unique<city::road::RoadState>()) {}
 
   val ground_tiles(TerrainStateBinding& terrain) const {
-    return terrain.tiles(state_->derived().footprints.shared());
+    return terrain.tiles(state_->derived().footprints);
   }
 
   // Read after the ground, which decides where walls hold it.
@@ -2741,12 +2748,8 @@ public:
       if (corridor.segments.empty()) continue;
       const city::road::DirectedSegmentRef& last =
           corridor.segments.back();
-      const auto segment =
-          std::find_if(graph.segments.begin(), graph.segments.end(),
-                       [&last](const city::road::RoadSegment& candidate) {
-                         return candidate.id == last.segment_id;
-                       });
-      if (segment == graph.segments.end()) continue;
+      const auto* segment = graph.segments.find(last.segment_id);
+      if (segment == nullptr) continue;
       const city::road::RoadNodeId end =
           last.reversed ? segment->node_a : segment->node_b;
       node_incidence[end].second = corridor.id;
@@ -2766,19 +2769,13 @@ public:
       nodes.call<void>("push", item);
     }
     val centerline_segments = val::array();
-    std::unordered_map<city::road::RoadSegmentId, const city::road::RoadSegment*> source_of{};
-    for (const auto& segment : graph.segments) source_of.emplace(segment.id, &segment);
-    const auto centerline_pieces = [&source_of, &graph](const city::road::DerivedSegment& derived_segment) {
+    const auto centerline_pieces = [&graph](const city::road::DerivedSegment& derived_segment) {
       val pieces = val::array();
       const city::road::Path* alignment = &derived_segment.alignment;
-      const city::road::RoadSegment& segment = *source_of.at(derived_segment.id);
+      const city::road::RoadSegment& segment = *graph.segments.find(derived_segment.id);
       double pick_half_width_m = 3.0;
-      const auto section = std::find_if(
-          graph.layout_templates.begin(), graph.layout_templates.end(),
-          [&segment](const city::road::RoadLayoutTemplate& item) {
-            return item.id == segment.layout_template;
-          });
-      if (section != graph.layout_templates.end()) {
+      const auto* section = graph.layout_templates.find(segment.layout_template);
+      if (section != nullptr) {
         double width_m = 0.0;
         for (const city::road::RoadLayoutStrip& strip : section->strips) {
           width_m += strip.width_m;
@@ -2822,11 +2819,10 @@ public:
       }
       return pieces;
     };
-    for (const auto& segment : derived.segments.shared())
-      centerline_segments.call<void>("push", values_.of(segment, centerline_pieces));
-    centerline_segments = centerline_segments.call<val>("flat");
+    values_.append(centerline_segments, derived.segments, centerline_pieces);
+    centerline_segments = centerline_segments.call<val>("flat", 2);
     val lane_paths = val::array();
-    const auto lane_path_value = [&source_of](const city::road::DerivedSegmentLanePath& lane) {
+    const auto lane_path_value = [&graph](const city::road::DerivedSegmentLanePath& lane) {
       val item = val::object();
       item.set("segmentId", static_cast<double>(lane.segment_id));
       item.set("laneId", static_cast<double>(lane.lane_id));
@@ -2835,7 +2831,7 @@ public:
       item.set("endRoadLayoutTemplateId", static_cast<double>(lane.end_template_id));
       item.set("startSegmentDistanceM", lane.start_segment_distance_m);
       item.set("endSegmentDistanceM", lane.end_segment_distance_m);
-      const city::road::RoadSegment& segment = *source_of.at(lane.segment_id);
+      const city::road::RoadSegment& segment = *graph.segments.find(lane.segment_id);
       item.set("nodeAId", static_cast<double>(segment.node_a));
       item.set("nodeBId", static_cast<double>(segment.node_b));
       val points = val::array();
@@ -2847,8 +2843,8 @@ public:
       item.set("points", points);
       return item;
     };
-    for (const auto& lane : derived.segment_lane_paths.shared())
-      lane_paths.call<void>("push", values_.of(lane, lane_path_value));
+    values_.append(lane_paths, derived.segment_lane_paths, lane_path_value);
+    lane_paths = lane_paths.call<val>("flat");
     val layout_templates = val::array();
     for (const auto& section : graph.layout_templates) {
       val item = val::object();
@@ -2939,36 +2935,32 @@ public:
       item.set("points", points);
       return item;
     };
-    // Generation keeps the graph's segment order.
-    for (std::size_t index = 0; index < graph.segments.size(); ++index) {
-      const auto& derived_segment = derived.segments.shared()[index];
-      if (derived_segment->alignment.spans.size() != 1) continue;
-      editable_segments.call<void>(
-          "push", editable_values_.of(derived_segment, [&](const auto& item) {
-            return editable_value(graph.segments[index], item.alignment.spans.front());
-          }));
-    }
+    editable_values_.append(editable_segments, derived.segments, [&](const auto& item) {
+      return item.alignment.spans.size() != 1
+                 ? val::array()
+                 : editable_value(*graph.segments.find(item.id), item.alignment.spans.front());
+    });
+    editable_segments = editable_segments.call<val>("flat", 2);
     editable_values_.keep_only_used();
     val surface_meshes = val::array();
-    for (const auto& mesh : derived.segment_meshes.shared())
-      surface_meshes.call<void>("push", values_.of(mesh, road_mesh_value));
-    for (const auto& mesh : derived.connection_meshes.shared())
-      surface_meshes.call<void>("push", values_.of(mesh, road_mesh_value));
-    for (const auto& mesh : derived.junction_meshes.shared())
-      surface_meshes.call<void>("push", values_.of(mesh, road_mesh_value));
+    values_.append(surface_meshes, derived.segment_meshes, road_mesh_value);
+    values_.append(surface_meshes, derived.connection_meshes, road_mesh_value);
+    values_.append(surface_meshes, derived.junction_meshes, road_mesh_value);
+    surface_meshes = surface_meshes.call<val>("flat");
     val marking_meshes = val::array();
-    for (const auto& mesh : derived.marking_meshes.shared())
-      marking_meshes.call<void>("push", values_.of(mesh, road_mesh_value));
+    values_.append(marking_meshes, derived.marking_meshes, road_mesh_value);
+    marking_meshes = marking_meshes.call<val>("flat");
     values_.keep_only_used();
     val approaches = val::array();
     const auto approach_values = [&graph](const city::road::ResolvedConnection& connection) {
       val values = val::array();
       for (const auto& resolved : connection.approaches) {
-        const auto override = std::find_if(
-            graph.approach_geometry_overrides.begin(), graph.approach_geometry_overrides.end(),
-            [&resolved](const city::road::ApproachGeometryOverride& item) {
-              return item.key == resolved.key;
-            });
+        const auto* override = graph.approach_geometry_overrides.find(resolved.key);
+        const auto manual = [override](const auto& field) {
+          return override != nullptr && field(*override).has_value;
+        };
+        const auto setback = [](const auto& item) { return item.setback_m; };
+        const auto shift = [](const auto& item) { return item.lateral_shift_m; };
         val item = val::object();
         item.set("nodeId", static_cast<double>(resolved.key.node_id));
         item.set("segmentId", static_cast<double>(resolved.key.segment_id));
@@ -2976,27 +2968,18 @@ public:
         item.set("kind", static_cast<int>(connection.kind));
         item.set("autoSetbackM", resolved.auto_setback_m);
         item.set("resolvedSetbackM", resolved.resolved_setback_m);
-        item.set("manualSetback", override != graph.approach_geometry_overrides.end() &&
-                                      override->setback_m.has_value);
-        item.set("manualSetbackM", override != graph.approach_geometry_overrides.end() &&
-                                       override->setback_m.has_value
-                                     ? override->setback_m.value
-                                     : 0.0);
+        item.set("manualSetback", manual(setback));
+        item.set("manualSetbackM", manual(setback) ? override->setback_m.value : 0.0);
         item.set("autoLateralShiftM", resolved.auto_lateral_shift_m);
         item.set("resolvedLateralShiftM", resolved.resolved_lateral_shift_m);
-        item.set("manualLateralShift", override != graph.approach_geometry_overrides.end() &&
-                                           override->lateral_shift_m.has_value);
-        item.set("manualLateralShiftM", override != graph.approach_geometry_overrides.end() &&
-                                            override->lateral_shift_m.has_value
-                                          ? override->lateral_shift_m.value
-                                          : 0.0);
+        item.set("manualLateralShift", manual(shift));
+        item.set("manualLateralShiftM", manual(shift) ? override->lateral_shift_m.value : 0.0);
         values.call<void>("push", item);
       }
       return values;
     };
-    for (const auto& connection : derived.connections.shared())
-      approaches.call<void>("push", approach_values_.of(connection, approach_values));
-    approaches = approaches.call<val>("flat");
+    approach_values_.append(approaches, derived.connections, approach_values);
+    approaches = approaches.call<val>("flat", 2);
     approach_values_.keep_only_used();
     // Junction marking candidates come from core so the viewer never infers a
     // target approach or boundary.
@@ -3026,8 +3009,8 @@ public:
       }
       junction.set("gates", gates);
       val overrides = val::array();
-      for (const auto& override : graph.junction_marking_overrides) {
-        if (override.node_id != area.node_id) continue;
+      for (const auto* row : graph.junction_marking_overrides.referring(area.node_id)) {
+        const auto& override = *row;
         val item = val::object();
         item.set("overrideId", static_cast<double>(override.id));
         item.set("action", static_cast<int>(override.action));
@@ -3048,8 +3031,6 @@ public:
 
     val result = val::object();
     val corridors = val::array();
-    std::unordered_map<city::road::RoadSegmentId, const city::road::DerivedSegment*> derived_of{};
-    for (const auto& segment : derived.segments) derived_of.emplace(segment.id, &segment);
     for (const auto& corridor : graph.corridors) {
       val item = val::object();
       item.set("id", static_cast<double>(corridor.id));
@@ -3061,8 +3042,7 @@ public:
         val ref_item = val::object();
         ref_item.set("segmentId", static_cast<double>(ref.segment_id));
         ref_item.set("reversed", ref.reversed);
-        const auto found = derived_of.find(ref.segment_id);
-        const auto* segment = found == derived_of.end() ? nullptr : found->second;
+        const auto* segment = city::road::FindDerivedSegment(derived, ref.segment_id);
         ref_item.set("lengthM", segment == nullptr ? 0.0 : segment->length_m);
         segment_refs.call<void>("push", ref_item);
         if (segment != nullptr) length_m += segment->length_m;
@@ -3140,12 +3120,11 @@ public:
            {&city::road::DerivedRoad::segment_meshes,
             &city::road::DerivedRoad::connection_meshes,
             &city::road::DerivedRoad::junction_meshes}) {
-        std::unordered_set<const city::road::Mesh*> unmoved{};
-        for (const auto& mesh : state_->derived().*family) unmoved.insert(&mesh);
-        for (const auto& mesh : trial.derived().*family) {
-          if (!unmoved.contains(&mesh))
-            meshes.call<void>("push", road_mesh_value(mesh));
-        }
+        (trial.derived().*family).parts().for_each_change(
+            (state_->derived().*family).parts(), [&meshes](const auto*, const auto* now) {
+              if (now == nullptr) return;
+              for (const auto& mesh : *now) meshes.call<void>("push", road_mesh_value(mesh));
+            });
       }
     }
     result.set("meshes", meshes);
@@ -3177,9 +3156,8 @@ public:
 
   val update_section_template(const val& input) {
     const auto id = input["id"].as<city::road::RoadLayoutTemplateId>();
-    const auto it = std::find_if(state_->graph().layout_templates.begin(), state_->graph().layout_templates.end(),
-                                 [id](const auto& section) { return section.id == id; });
-    if (it == state_->graph().layout_templates.end()) {
+    const auto* it = state_->graph().layout_templates.find(id);
+    if (it == nullptr) {
       return road_result_value(false, "section template does not exist", city::road::CommitFailureCategory::kInvalidInput);
     }
     city::road::RoadLayoutTemplate section = *it;
@@ -3479,11 +3457,10 @@ private:
   // The walkway between the edge and the carriageway.
   double walkway_m(const city::road::RoadEdge& edge) const {
     const auto& graph = state_->graph();
-    const auto segment = std::ranges::find(graph.segments, edge.segment_id, &city::road::RoadSegment::id);
-    if (segment == graph.segments.end()) return 0.0;
-    const auto section =
-        std::ranges::find(graph.layout_templates, segment->layout_template, &city::road::RoadLayoutTemplate::id);
-    if (section == graph.layout_templates.end()) return 0.0;
+    const auto* segment = graph.segments.find(edge.segment_id);
+    if (segment == nullptr) return 0.0;
+    const auto* section = graph.layout_templates.find(segment->layout_template);
+    if (section == nullptr) return 0.0;
     double width_m = 0.0;
     const auto& strips = section->strips;
     for (std::size_t index = 0; index < strips.size(); ++index) {

@@ -245,8 +245,7 @@ struct junction_corner_resolution {
 
 const DerivedSegment *segment_of(const SegmentIndex &segments,
                                  RoadSegmentId segment_id) {
-  const auto found = segments.find(segment_id);
-  return found == segments.end() ? nullptr : found->second;
+  return segments.find(segment_id);
 }
 
 Result<junction_corner_resolution> resolve_junction_corner(
@@ -1072,6 +1071,7 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
 
 Result<bool>
 fit_short_segment_gates(const SavedRoadGraph &graph,
+                        const std::set<RoadSegmentId> &between,
                         const SegmentIndex &segments,
                         std::vector<ResolvedConnection> &connections) {
   std::unordered_map<RoadSegmentId, std::array<approach_location, 2>> gates{};
@@ -1082,9 +1082,9 @@ fit_short_segment_gates(const SavedRoadGraph &graph,
           approach_location{&connection, index};
     }
   }
-  for (const RoadSegment &source : graph.segments) {
-    const DerivedSegment &segment = *segments.at(source.id);
-    const auto [start, end] = gates[source.id];
+  for (const RoadSegmentId id : between) {
+    const DerivedSegment &segment = *segments.find(id);
+    const auto [start, end] = gates[id];
 
     const auto setback_of = [](approach_location location) {
       return location.connection->approaches[location.index].resolved_setback_m;
@@ -1246,29 +1246,18 @@ Result<bool> resolve_connection_geometry(ResolvedConnection &connection,
   return Result<bool>::Ok(true);
 }
 
-Result<bool> validate_topology_connections(
-    const SavedRoadGraph &graph,
-    const std::vector<ResolvedConnection> &connections) {
-  const auto resolved = [&connections](RoadNodeId node_id) {
-    return std::any_of(connections.begin(), connections.end(),
-                       [node_id](const ResolvedConnection &connection) {
-                         return connection.node_id == node_id;
-                       });
-  };
-  for (const LaneConnection &topology : graph.lane_connections) {
-    if (!resolved(internal::find_lane_endpoint(graph, topology.source).node_id))
-      return Result<bool>::Fail(
-          CommitFailureCategory::kInternalError,
-          "lane connection path input is missing from resolved road");
+std::vector<const BoundaryContinuation *>
+continuations_at(const SavedRoadGraph &graph,
+                 const ResolvedConnection &connection) {
+  std::vector<const BoundaryContinuation *> found{};
+  for (const ResolvedApproach &approach : connection.approaches) {
+    for (const BoundaryContinuation *row :
+         graph.boundary_continuations.referring(approach.key.segment_id))
+      found.push_back(row);
   }
-  for (const BoundaryContinuation &topology : graph.boundary_continuations) {
-    if (!resolved(
-            internal::find_boundary_endpoint(graph, topology.source).node_id))
-      return Result<bool>::Fail(
-          CommitFailureCategory::kInternalError,
-          "boundary continuation path input is missing from resolved road");
-  }
-  return Result<bool>::Ok(true);
+  std::ranges::sort(found, {}, &BoundaryContinuation::id);
+  found.erase(std::unique(found.begin(), found.end()), found.end());
+  return found;
 }
 
 Result<TopologyPaths>
@@ -1284,7 +1273,20 @@ derive_topology_paths(const SavedRoadGraph &graph,
     return approach_of(connection, ApproachKey{connection.node_id, segment_id,
                                                endpoint_role}) != nullptr;
   };
-  for (const LaneConnection &topology : graph.lane_connections) {
+  std::vector<const LaneConnection *> lane_connections{};
+  for (const ResolvedApproach &approach : connection.approaches) {
+    for (const LaneConnection *row :
+         graph.lane_connections.referring(approach.key.segment_id))
+      lane_connections.push_back(row);
+  }
+  std::ranges::sort(lane_connections, {}, &LaneConnection::id);
+  lane_connections.erase(
+      std::unique(lane_connections.begin(), lane_connections.end()),
+      lane_connections.end());
+  const std::vector<const BoundaryContinuation *> continuations =
+      continuations_at(graph, connection);
+  for (const LaneConnection *row : lane_connections) {
+    const LaneConnection &topology = *row;
     if (!leaves_here(topology.source.segment_id, topology.source.endpoint_role))
       continue;
     const internal::LaneEndpointLookup source_lookup =
@@ -1367,7 +1369,8 @@ derive_topology_paths(const SavedRoadGraph &graph,
         minimum_radius(lane_paths.back().centerline);
   }
 
-  for (const BoundaryContinuation &topology : graph.boundary_continuations) {
+  for (const BoundaryContinuation *row : continuations) {
+    const BoundaryContinuation &topology = *row;
     if (!leaves_here(topology.source.segment_id, topology.source.endpoint_role))
       continue;
     const internal::BoundaryEndpointLookup source_lookup =
@@ -1425,12 +1428,14 @@ derive_topology_paths(const SavedRoadGraph &graph,
     boundary_paths.push_back(
         DerivedBoundaryPath{topology.id, std::move(path), length.value});
   }
-  for (const LaneConnection &split : graph.lane_connections) {
+  for (const LaneConnection *row : lane_connections) {
+    const LaneConnection &split = *row;
     if (split.kind != LaneConnectionKind::kSplit ||
         !leaves_here(split.source.segment_id, split.source.endpoint_role))
       continue;
     std::vector<const DerivedBoundaryPath *> sides{};
-    for (const BoundaryContinuation &boundary : graph.boundary_continuations) {
+    for (const BoundaryContinuation *side : continuations) {
+      const BoundaryContinuation &boundary = *side;
       if (boundary.source.segment_id != split.source.segment_id ||
           boundary.target.segment_id != split.target.segment_id)
         continue;

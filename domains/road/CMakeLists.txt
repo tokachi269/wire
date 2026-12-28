@@ -22,6 +22,7 @@ add_library(
   src/operations/operation_plan.cpp
   src/operations/ground_fit.cpp
   src/persistence/archive.cpp
+  src/persistence/validate.cpp
 )
 
 target_include_directories(

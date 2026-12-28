@@ -36,11 +36,8 @@ constexpr double kStraighterByRad = std::numbers::pi / 36.0;
 constexpr double kDegenerateStripWidthM = 0.05;
 
 bool suppressed(const SavedRoadGraph &graph, const AutoMarkingKey &key) {
-  return std::any_of(graph.auto_marking_overrides.begin(),
-                     graph.auto_marking_overrides.end(),
-                     [&key](const AutoMarkingOverride &value) {
-                       return value.suppressed && value.key == key;
-                     });
+  const AutoMarkingOverride *found = graph.auto_marking_overrides.find(key);
+  return found != nullptr && found->suppressed;
 }
 
 double surface_height(const std::vector<SectionBoundarySample> &boundaries,
@@ -253,19 +250,18 @@ bool is_joined_at_gate(const SavedRoadGraph &graph, const ApproachKey &approach,
   const JunctionMarkingEndpoint line{approach, boundary_id, role};
   const BoundaryEndpointKey boundary{approach.segment_id, boundary_id,
                                      approach.endpoint_role};
-  return std::any_of(graph.junction_marking_overrides.begin(),
-                     graph.junction_marking_overrides.end(),
-                     [&line](const JunctionMarkingOverride &value) {
-                       return value.action ==
-                                  JunctionMarkingAction::kConnectToApproach &&
-                              (value.source == line || value.target == line);
-                     }) ||
-         std::any_of(graph.boundary_continuations.begin(),
-                     graph.boundary_continuations.end(),
-                     [&boundary](const BoundaryContinuation &value) {
-                       return value.source == boundary ||
-                              value.target == boundary;
-                     });
+  return std::ranges::any_of(
+             graph.junction_marking_overrides.referring(approach.segment_id),
+             [&line](const JunctionMarkingOverride *value) {
+               return value->action ==
+                          JunctionMarkingAction::kConnectToApproach &&
+                      (value->source == line || value->target == line);
+             }) ||
+         std::ranges::any_of(
+             graph.boundary_continuations.referring(approach.segment_id),
+             [&boundary](const BoundaryContinuation *value) {
+               return value->source == boundary || value->target == boundary;
+             });
 }
 
 struct lateral_extent {
@@ -432,9 +428,8 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
 Result<bool> derive_manual_markings(const SavedRoadGraph &graph,
                                     const DerivedSegment &segment,
                                     std::vector<DerivedMarking> &markings) {
-  for (const ManualLineMarking &source : graph.manual_lines) {
-    if (source.owner_segment_id != segment.id)
-      continue;
+  for (const ManualLineMarking *row : graph.manual_lines.referring(segment.id)) {
+    const ManualLineMarking &source = *row;
     DerivedMarking marking{};
     marking.owner = MarkingOwner{MarkingOwner::Kind::kManual, 0, 0, source.id};
     marking.role = MarkingRole::kFree;
@@ -451,9 +446,8 @@ Result<bool> derive_manual_markings(const SavedRoadGraph &graph,
     }
   }
 
-  for (const ManualAreaMarking &source : graph.manual_areas) {
-    if (source.owner_segment_id != segment.id)
-      continue;
+  for (const ManualAreaMarking *row : graph.manual_areas.referring(segment.id)) {
+    const ManualAreaMarking &source = *row;
     const double half_width = source.width_m * 0.5;
     const double half_length = source.length_m * 0.5;
     const double c = std::cos(source.rotation_rad);
@@ -504,14 +498,13 @@ derive_connection_boundary_markings(const SavedRoadGraph &graph,
     const BoundaryEndpointKey target_endpoint{
         curve.target_approach.segment_id, curve.target_boundary_id,
         curve.target_approach.endpoint_role};
-    const bool explicitly_connected = std::any_of(
-        graph.boundary_continuations.begin(),
-        graph.boundary_continuations.end(),
-        [&source_endpoint, &target_endpoint](const auto &continuation) {
-          return (continuation.source == source_endpoint &&
-                  continuation.target == target_endpoint) ||
-                 (continuation.source == target_endpoint &&
-                  continuation.target == source_endpoint);
+    const bool explicitly_connected = std::ranges::any_of(
+        graph.boundary_continuations.referring(source_endpoint.segment_id),
+        [&source_endpoint, &target_endpoint](const auto *continuation) {
+          return (continuation->source == source_endpoint &&
+                  continuation->target == target_endpoint) ||
+                 (continuation->source == target_endpoint &&
+                  continuation->target == source_endpoint);
         });
     if (explicitly_connected || !curve.carries_marking)
       continue;
@@ -580,8 +573,9 @@ Result<bool> derive_boundary_continuation_markings(
     const SavedRoadGraph &graph, const ResolvedConnection &connection,
     const std::vector<DerivedBoundaryPath> &boundary_paths,
     std::vector<DerivedMarking> &markings) {
-  for (const BoundaryContinuation &continuation :
-       graph.boundary_continuations) {
+  for (const BoundaryContinuation *row :
+       continuations_at(graph, connection)) {
+    const BoundaryContinuation &continuation = *row;
     if (find_connection_approach(
             connection,
             ApproachKey{connection.node_id, continuation.source.segment_id,
@@ -711,9 +705,7 @@ Result<bool> derive_junction_markings(const SavedRoadGraph &graph,
     if (approach == nullptr || (!approach->stop_line_distance_m.has_value() &&
                                 !approach->crosswalk_distance_m.has_value()))
       continue;
-    const auto found = segments.find(key.segment_id);
-    const DerivedSegment *segment =
-        found == segments.end() ? nullptr : found->second;
+    const DerivedSegment *segment = segments.find(key.segment_id);
     const RoadLayoutTemplate *layout =
         find_template(graph, approach->endpoint_template_id);
     if (segment == nullptr || layout == nullptr) {
@@ -789,10 +781,10 @@ Result<bool>
 derive_junction_override_markings(const SavedRoadGraph &graph,
                                   const ResolvedConnection &connection,
                                   std::vector<DerivedMarking> &markings) {
-  for (const JunctionMarkingOverride &override :
-       graph.junction_marking_overrides) {
-    if (override.node_id != connection.node_id ||
-        override.action != JunctionMarkingAction::kConnectToApproach)
+  for (const JunctionMarkingOverride *row :
+       graph.junction_marking_overrides.referring(connection.node_id)) {
+    const JunctionMarkingOverride &override = *row;
+    if (override.action != JunctionMarkingAction::kConnectToApproach)
       continue;
     if (!override.target.has_value()) {
       return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
@@ -861,8 +853,6 @@ resolve_approach_marks(const SavedRoadGraph &graph,
   };
   std::vector<marked_approach> marked{};
   std::unordered_map<RoadSegmentId, std::pair<double, double>> surfaces{};
-  for (const auto &[id, segment] : segments)
-    surfaces[id] = {0.0, segment->length_m};
   for (ResolvedConnection &connection : connections) {
     std::vector<const ResolvedApproach *> approaches{};
     std::vector<const RoadLayoutTemplate *> layouts{};
@@ -877,7 +867,14 @@ resolve_approach_marks(const SavedRoadGraph &graph,
         return Result<bool>::Fail(CommitFailureCategory::kInternalError,
                                   "junction marking approach is missing");
       }
-      auto &surface = surfaces[key.segment_id];
+      const DerivedSegment *segment = segments.find(key.segment_id);
+      if (segment == nullptr) {
+        return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                                  "junction marking approach is missing");
+      }
+      auto &surface =
+          surfaces.try_emplace(key.segment_id, 0.0, segment->length_m)
+              .first->second;
       (key.endpoint_role == EndpointRole::kStart ? surface.first
                                                  : surface.second) =
           approach->gate_segment_distance_m;
@@ -955,51 +952,37 @@ resolve_approach_marks(const SavedRoadGraph &graph,
 // boundary ID. Never rebind automatically to a nearby boundary.
 Result<bool>
 validate_marking_mapping(const SavedRoadGraph &graph,
-                         const std::vector<ResolvedConnection> &connections) {
-  for (const RoadSegment &segment : graph.segments) {
-    if (!segment.transition.has_value())
-      continue;
-    const RoadLayoutTransition *transition =
-        find_transition(graph, *segment.transition);
-    if (transition == nullptr) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "road segment transition is missing");
-    }
-    const RoadLayoutTemplate *from =
-        find_template(graph, transition->from_template);
-    const RoadLayoutTemplate *to =
-        find_template(graph, transition->to_template);
-    if (from == nullptr || to == nullptr) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "road transition template is missing");
-    }
-    for (const BoundaryProfile &source_boundary : from->boundaries) {
-      const auto target = std::find_if(
-          to->boundaries.begin(), to->boundaries.end(),
-          [&source_boundary](const BoundaryProfile &candidate) {
-            return candidate.boundary_id == source_boundary.boundary_id;
-          });
-      if (target == to->boundaries.end())
-        continue;
-      if (target->role != source_boundary.role) {
-        return Result<bool>::Fail(
-            CommitFailureCategory::kNotImplemented,
-            "transition boundary " +
-                std::to_string(source_boundary.boundary_id) +
-                " changes role and cannot continue markings");
-      }
-    }
+                         const RoadSegment &segment) {
+  if (!segment.transition.has_value())
+    return Result<bool>::Ok(true);
+  const RoadLayoutTransition *transition =
+      find_transition(graph, *segment.transition);
+  if (transition == nullptr) {
+    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                              "road segment transition is missing");
   }
-  for (const JunctionMarkingOverride &override :
-       graph.junction_marking_overrides) {
-    if (override.action == JunctionMarkingAction::kConnectToApproach &&
-        std::none_of(connections.begin(), connections.end(),
-                     [&override](const ResolvedConnection &connection) {
-                       return connection.node_id == override.node_id &&
-                              connection.kind == NodeConnectionKind::kJunction;
-                     })) {
-      return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
-                                "junction marking override has no junction");
+  const RoadLayoutTemplate *from =
+      find_template(graph, transition->from_template);
+  const RoadLayoutTemplate *to =
+      find_template(graph, transition->to_template);
+  if (from == nullptr || to == nullptr) {
+    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                              "road transition template is missing");
+  }
+  for (const BoundaryProfile &source_boundary : from->boundaries) {
+    const auto target = std::find_if(
+        to->boundaries.begin(), to->boundaries.end(),
+        [&source_boundary](const BoundaryProfile &candidate) {
+          return candidate.boundary_id == source_boundary.boundary_id;
+        });
+    if (target == to->boundaries.end())
+      continue;
+    if (target->role != source_boundary.role) {
+      return Result<bool>::Fail(
+          CommitFailureCategory::kNotImplemented,
+          "transition boundary " +
+              std::to_string(source_boundary.boundary_id) +
+              " changes role and cannot continue markings");
     }
   }
   return Result<bool>::Ok(true);

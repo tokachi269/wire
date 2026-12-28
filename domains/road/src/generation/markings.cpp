@@ -682,10 +682,10 @@ Result<bool> derive_boundary_continuation_markings(
     const std::vector<Vec2d> points = FlattenPath(path->path);
     if (points.size() < 2)
       continue;
-    const double source_z =
-        gate_point(source->gate, 0.0, source_boundary.marking_lateral_m).z;
-    const double target_z =
-        gate_point(target->gate, 0.0, target_boundary.marking_lateral_m).z;
+    const Vec3d start =
+        gate_point(source->gate, 0.0, source_boundary.marking_lateral_m);
+    const Vec3d end =
+        gate_point(target->gate, 0.0, target_boundary.marking_lateral_m);
     DerivedMarking marking{};
     marking.owner = MarkingOwner{MarkingOwner::Kind::kJunction, 0,
                                  source_lookup.node_id, 0};
@@ -698,8 +698,7 @@ Result<bool> derive_boundary_continuation_markings(
       const double t = static_cast<double>(index) /
                        static_cast<double>(points.size() - 1);
       marking.points.push_back(
-          Vec3d{points[index].x, points[index].y,
-                source_z + (target_z - source_z) * t});
+          point_across(connection, start, end, points[index], t));
     }
     markings.push_back(std::move(marking));
   }

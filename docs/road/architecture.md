@@ -61,17 +61,28 @@ tool modeとpreviewは保存しない。adapterはrequestへ型変換するだ�
 
 ### Vertical profile
 
-roadは水平線形と縦断を分ける。`SegmentShape`と`Path`はXY上のhorizontal alignmentであり、道路を一つの3D Bezierとして保存しない。MVPのvertical profileはsegment両端の`RoadNode.elevation_m`をalignment distanceで線形補間するconstant gradeである。
+roadは水平線形と縦断を分ける。`SegmentShape`と`Path`はXY上のhorizontal alignmentであり、道路を一つの3D Bezierとして保存しない。vertical profileは、両端のnodeが決めた高さと勾配を、一定勾配と縦断曲線で結ぶ。何にもつながらない端は道路の勾配のまま終わる。
+
+nodeでの高さと勾配は、つながる道路の種類で決まる。
+
+- 2本がつながるnodeでは、両側の一定勾配の平均を共有する。曲がり角も同じで、道路は角を通りながら上る。
+- 3本以上の交差点は1枚の平面(`JunctionPlane`)に載る。格の高い2本、同じなら広い2本、同じならまっすぐな2本を通す道とし、その勾配を平面の傾きにする。通す道は横に傾かない。
+- 残る2本も向かい合って通り抜けるなら、両方の勾配から平面を決める。格が同じ場合は、平面の傾きが合成勾配の上限を超えたときに両方を緩める。格が低い場合は、通す道の横の傾きを2%までにする。
+- ほかの道は平面に載って付く。横にも傾き、口の手前に6 m以下の緩い区間を持つ。残りの勾配が格の上限を超えるときは、緩い区間を短くする。
+
+平面はnodeの標高と、つながる道路の両端の標高だけから決める。1つのnodeを動かした影響は、隣のnodeにつながる道路までで止まる。
+
+交差点の形は平らな状態で作り、最後に平面へ載せる。傾いたgateの間で高さを補間すると、面から外れるためである。
 
 endpoint elevationはnodeだけが所有し、segment、section、derived sample、meshへ重複保存しない。
 
 生成側はsegment distanceごとに3D road frameを導出する。frameは`position`、`tangent`、`lateral`、`normal`を持つ。`position.xy`はhorizontal alignment、`position.z`はvertical profileで決まり、`tangent`はhorizontal tangentにlongitudinal gradeを合成した3D方向である。
 
-bankingはまだ持たないため、`lateral`は水平横方向、`normal`はtangentとlateralから決まる基準上方向である。
+`lateral`は、交差点の平面が残した横の傾き(`RollEasing`)を持つ。口から離れるにつれて水平へ戻る。`normal`はtangentとlateralから決まる基準上方向である。曲線部の片勾配はまだ持たない。
 
 asphalt、sidewalk、shoulder、median、curb、L-gutter、BoundaryProfile、marking、lane pathは同じroad frameを使う。断面profileの`height_m`とcross slopeはframe上のlocal heightであり、world Zへ直接固定しない。
 
-概念上は`vertical profile elevation + section/profile local height`がsurface位置になる。longitudinal grade、cross slope、将来のbankingは別概念として扱い、cross slopeを縦断勾配の代用にしない。
+概念上は`vertical profile elevation + section/profile local height`がsurface位置になる。longitudinal grade、cross slope、交差点が残す横の傾き、将来のbankingは別概念として扱い、cross slopeを縦断勾配の代用にしない。
 
 splitはsplit前vertical profileをそのsegment distanceで評価し、新しいRoadNodeの`elevation_m`へ保存する。branchをsegment途中から作る場合も、split nodeとbranch free endpointのdefault elevationはsource segmentの評価値を継承する。
 
@@ -79,7 +90,7 @@ corridor extensionは既存終端node elevationを新segment startへ継承し�
 
 XY上で道路が交差しても、それだけではjunctionを作らない。接続はnode共有または明示操作だけで決まる。高さが違う道路を位置近接やXY交差から同一nodeへbindしない。junction / connectionのgateはapproachの3D frameから得る。
 
-現行junction surfaceはresolved gate / perimeterの3D点を使うが、高度な縦断曲線、banking、terrain cut/fill、bridge/tunnel幾何は別課題である。
+banking、terrain cut/fill、bridge/tunnel幾何は別課題である。
 
 `RoadNode.elevation_m`はauthoritative archiveへ保存する。evaluated Z sample、3D frame、mesh vertex Z、lane path point Z、marking ZはDerivedであり保存しない。
 

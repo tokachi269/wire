@@ -43,20 +43,6 @@ using internal::subtract;
 
 constexpr double kSnapDistancePointToleranceM = 0.6;
 
-double segment_elevation_at(const SavedRoadGraph& graph,
-                            const RoadSegment& segment,
-                            double segment_distance_m,
-                            double segment_length_m) {
-  const RoadNode* a = find_node(graph, segment.node_a);
-  const RoadNode* b = find_node(graph, segment.node_b);
-  if (a == nullptr || b == nullptr ||
-      segment_length_m <= internal::distance_epsilon) {
-    return a != nullptr ? a->elevation_m : 0.0;
-  }
-  const double t = std::clamp(segment_distance_m / segment_length_m, 0.0, 1.0);
-  return a->elevation_m + (b->elevation_m - a->elevation_m) * t;
-}
-
 Result<bool> validate_corner_radius(double corner_radius_m) {
   if (!is_finite(corner_radius_m) || corner_radius_m < 0.0) {
     return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
@@ -292,9 +278,14 @@ Result<PlannedSegmentSplit> plan_segment_split(
     first.transition.reset();
   }
   plan.replace_segments.push_back(std::move(first));
+  const DerivedSegment* derived_source = FindDerivedSegment(derived, source->id);
+  if (derived_source == nullptr) {
+    return Result<PlannedSegmentSplit>::Fail(
+        CommitFailureCategory::kInternalError,
+        "road split source is not derived");
+  }
   const double split_elevation =
-      segment_elevation_at(graph, *source, segment_distance_m,
-                           source_length.value);
+      EvaluateElevation(*derived_source, segment_distance_m);
   plan.add_nodes.push_back(
       RoadNode{split_node, split.value.point, split_elevation});
   RoadSegment second{second_id, split_node, source->node_b, second_shape.value,

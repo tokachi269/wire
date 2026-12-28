@@ -239,14 +239,18 @@ derive_segment_sections(const SavedRoadGraph &graph,
   if (!semantic.ok)
     return Out::Fail(semantic.failure_category, semantic.error);
 
+  const ResolvedApproach *start_approach = nullptr;
+  const ResolvedApproach *end_approach = nullptr;
   double surface_start = 0.0;
   double surface_end = derived.length_m;
   std::vector<double> mark_distances{};
   for (const ResolvedApproach &approach : approaches) {
     if (approach.key.endpoint_role == EndpointRole::kStart) {
       surface_start = std::max(surface_start, approach.gate_segment_distance_m);
+      start_approach = &approach;
     } else {
       surface_end = std::min(surface_end, approach.gate_segment_distance_m);
+      end_approach = &approach;
     }
     if (approach.stop_line_distance_m.has_value())
       mark_distances.push_back(*approach.stop_line_distance_m);
@@ -261,6 +265,11 @@ derive_segment_sections(const SavedRoadGraph &graph,
     return Out::Fail(CommitFailureCategory::kNotImplemented,
                      "road segment connection gates overlap");
   }
+  const RoadLayoutTemplate *section =
+      find_template(graph, segment->layout_template);
+  derived.vertical = derive_vertical_profile(
+      derived, section == nullptr ? RoadClass::kUnspecified : section->road_class,
+      start_approach, end_approach);
   derived.surface_start_m = surface_start;
   derived.surface_end_m = surface_end;
   derived.semantic_segment_distances_m.push_back(surface_start);

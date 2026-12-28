@@ -2511,15 +2511,18 @@ public:
         }
       }
       const double total = derived_segment.length_m;
-      const auto elevation_at_distance = [&derived_segment, total](double distance_m) {
-        const double t = std::clamp(distance_m / total, 0.0, 1.0);
-        return derived_segment.start_elevation_m +
-               (derived_segment.end_elevation_m -
-                derived_segment.start_elevation_m) *
-                   t;
+      const auto elevation_at_distance = [&derived_segment](double distance_m) {
+        return city::road::EvaluateElevation(derived_segment, distance_m);
       };
+      const bool one_grade = std::all_of(
+          derived_segment.vertical.pieces.begin(), derived_segment.vertical.pieces.end(),
+          [&derived_segment](const city::road::GradePiece& grade_piece) {
+            return grade_piece.grade_rate == 0.0 &&
+                   grade_piece.grade == derived_segment.vertical.pieces.front().grade;
+          });
       const int piece_count = alignment->spans.size() == 1 &&
-                                      city::road::IsLinearSpan(alignment->spans.front())
+                                      city::road::IsLinearSpan(alignment->spans.front()) &&
+                                      one_grade
                                   ? 1
                                   : std::max(2, static_cast<int>(std::ceil(total / 2.0)));
       for (int piece = 0; piece < piece_count; ++piece) {

@@ -171,6 +171,43 @@ struct JunctionGeometry {
   bool operator==(const JunctionGeometry&) const = default;
 };
 
+// From `start_m` on: elevation + grade * d + grade_rate * d * d / 2.
+struct GradePiece {
+  double start_m = 0.0;
+  double elevation_m = 0.0;
+  double grade = 0.0;
+  double grade_rate = 0.0;
+
+  bool operator==(const GradePiece&) const = default;
+};
+
+// The sideways tilt a junction leaves at a gate, gone after `length_m`.
+struct RollEasing {
+  double gate_m = 0.0;
+  double cross_slope = 0.0;
+  double length_m = 0.0;
+
+  bool operator==(const RollEasing&) const = default;
+};
+
+struct VerticalProfile {
+  // Empty until the nodes have decided how the ends sit; the road is then one
+  // straight grade between them.
+  std::vector<GradePiece> pieces{};
+  RollEasing start_roll{};
+  RollEasing end_roll{};
+
+  bool operator==(const VerticalProfile&) const = default;
+};
+
+// The one flat surface everything inside a junction lies on.
+struct JunctionPlane {
+  Vec3d origin{};
+  Vec2d gradient{};
+
+  bool operator==(const JunctionPlane&) const = default;
+};
+
 // One segment resolved from the authoritative graph: canonical alignment, the
 // distances every consumer shares, and the section evaluated at those distances.
 struct DerivedSegment {
@@ -179,6 +216,7 @@ struct DerivedSegment {
   double length_m = 0.0;
   double start_elevation_m = 0.0;
   double end_elevation_m = 0.0;
+  VerticalProfile vertical{};
   double surface_start_m = 0.0;
   double surface_end_m = 0.0;
   std::vector<double> semantic_segment_distances_m{};
@@ -202,6 +240,13 @@ struct ResolvedApproach {
   double auto_lateral_shift_m = 0.0;
   double resolved_lateral_shift_m = 0.0;
   double gate_segment_distance_m = 0.0;
+  // How the road sits at the gate, along the segment. `cross_slope` rises
+  // toward the segment's left.
+  double gate_elevation_m = 0.0;
+  double gate_grade = 0.0;
+  double gate_cross_slope = 0.0;
+  // The gentle stretch a road that gives way keeps before the gate.
+  double landing_m = 0.0;
   // Along the segment, at the centre of the paint.
   std::optional<double> stop_line_distance_m{};
   std::optional<double> crosswalk_distance_m{};
@@ -231,6 +276,10 @@ struct ResolvedConnection {
   // approach pair and never collapsed into a connection-wide value.
   double corner_radius_m = 0.0;
   double corner_control_m = 0.0;
+  std::optional<JunctionPlane> plane{};
+  // Where two roads run on through a node: the grade they share, leaving along
+  // the first ordered approach.
+  double through_grade = 0.0;
   std::vector<ResolvedJunctionCorner> junction_corners{};
   std::vector<ApproachKey> ordered_approaches{};
   std::vector<ResolvedApproach> approaches{};

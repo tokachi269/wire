@@ -3714,6 +3714,7 @@ struct SplitSemanticsFixture {
   RoadSegmentId source_id = 0;
   RoadNodeId old_end_node_id = 0;
   RoadNodeId connector_target_node_id = 0;
+  double elevation_at_split_m = 0.0;
 };
 
 city::road::Result<SplitSemanticsFixture> make_split_semantics_fixture(
@@ -3859,7 +3860,11 @@ city::road::Result<SplitSemanticsFixture> make_split_semantics_fixture(
   }
   return city::road::Result<SplitSemanticsFixture>::Ok(
       SplitSemanticsFixture{loaded.value, source.value, old_end_node_id,
-                            connector_segment->node_a});
+                            connector_segment->node_a,
+                            EvaluateElevation(*FindDerivedSegment(
+                                                  loaded.value.derived(),
+                                                  source.value),
+                                              40.0)});
 }
 
 city::road::Result<std::string> normalized_split_semantics(
@@ -3902,7 +3907,7 @@ city::road::Result<std::string> normalized_split_semantics(
   }
   if (std::abs(split_node->position.x - 40.0) > 1e-6 ||
       std::abs(split_node->position.y) > 1e-9 ||
-      std::abs(split_node->elevation_m - 7.0) > 1e-9 ||
+      std::abs(split_node->elevation_m - fixture.elevation_at_split_m) > 1e-9 ||
       std::abs(second_path->spans.front().p0.x - 40.0) > 1e-6 ||
       std::abs(second_path->spans.front().p0.y) > 1e-9 ||
       std::abs(second_path->spans.back().p3.x - 100.0) > 1e-9 ||

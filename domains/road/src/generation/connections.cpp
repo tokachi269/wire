@@ -29,6 +29,7 @@ using internal::find_template;
 using internal::find_transition;
 using internal::inward_tangent;
 using internal::is_finite;
+using internal::magnitude;
 using internal::normalize;
 using internal::scale;
 using internal::distance_epsilon;
@@ -46,6 +47,11 @@ struct policy {
   double corner_cut_m = 2.0;
   double corner_cut_road_width_m = 6.0;
   double corner_cut_angle_rad = 120.0 * std::numbers::pi / 180.0;
+  // Hokuriku Regional Bureau design manual, table 2.3
+  double landing_m = 6.0;
+  double crossing_through_cosine = 0.7;
+  // As much as a road tilts for drainage anyway.
+  double lesser_cross_slope = 0.02;
 };
 
 constexpr policy rules{};
@@ -458,7 +464,8 @@ Vec3d endpoint_lane_point(const ResolvedApproach &approach,
   };
 }
 
-Result<std::vector<Vec3d>> sample_lane_path_points(const Path &path,
+Result<std::vector<Vec3d>>
+sample_lane_path_points(const ResolvedConnection &connection, const Path &path,
                                                    double length_m,
                                                    Vec3d start,
                                                    Vec3d end) {
@@ -473,8 +480,7 @@ Result<std::vector<Vec3d>> sample_lane_path_points(const Path &path,
     if (!xy.ok) {
       return Result<std::vector<Vec3d>>::Fail(xy.failure_category, xy.error);
     }
-    points.push_back(Vec3d{xy.value.x, xy.value.y,
-                           start.z + (end.z - start.z) * t});
+    points.push_back(point_across(connection, start, end, xy.value, t));
   }
   return Result<std::vector<Vec3d>>::Ok(std::move(points));
 }
@@ -566,14 +572,131 @@ ConnectionGate gate_at(const ApproachKey &key, Vec3d position, Vec3d tangent,
   return gate;
 }
 
+struct ranked_approach {
+  RoadClass road_class = RoadClass::kUnspecified;
+  double width_m = 0.0;
+  double grade = 0.0;
+};
+
+// The road that runs through keeps its grade, and the rest join its surface.
+// Only what the nodes themselves hold is read, so moving one node reaches no
+// further than the roads that meet at its neighbours.
+void resolve_node_level(const SavedRoadGraph &graph,
+                        const SegmentIndex &segments, const RoadNode &node,
+                        const std::vector<ordered_approach> &ordered,
+                        ResolvedConnection &connection,
+                        std::vector<double> &landings_m) {
+  std::vector<ranked_approach> ranked{};
+  for (const ordered_approach &approach : ordered) {
+    const RoadSegment *segment = find_segment(graph, approach.key.segment_id);
+    const RoadLayoutTemplate *section = find_template(
+        graph, endpoint_template_id(graph, *segment, approach.key));
+    const double grade =
+        chord_grade(*segment_of(segments, approach.key.segment_id));
+    ranked.push_back(
+        {section == nullptr ? RoadClass::kUnspecified : section->road_class,
+         section == nullptr ? 0.0 : internal::layout_width_m(*section),
+         approach.key.endpoint_role == EndpointRole::kStart ? grade : -grade});
+  }
+  landings_m.assign(ordered.size(), 0.0);
+  if (connection.kind != NodeConnectionKind::kJunction && ordered.size() == 2) {
+    connection.through_grade = 0.5 * (ranked[0].grade - ranked[1].grade);
+    return;
+  }
+  JunctionPlane plane{};
+  plane.origin = to3(node.position, node.elevation_m);
+  if (ordered.size() < 2) {
+    if (!ordered.empty())
+      plane.gradient = scale(ordered[0].tangent, ranked[0].grade);
+    connection.plane = plane;
+    return;
+  }
+  std::array<std::size_t, 2> main{0, 1};
+  const auto rank_of = [&](std::size_t a, std::size_t b) {
+    return std::make_tuple(std::min(ranked[a].road_class, ranked[b].road_class),
+                           std::min(ranked[a].width_m, ranked[b].width_m),
+                           -dot(ordered[a].tangent, ordered[b].tangent));
+  };
+  for (std::size_t a = 0; a < ordered.size(); ++a) {
+    for (std::size_t b = a + 1; b < ordered.size(); ++b) {
+      if (rank_of(a, b) > rank_of(main[0], main[1]))
+        main = {a, b};
+    }
+  }
+  const auto direction_of = [&](std::size_t a, std::size_t b) {
+    return normalize(subtract(ordered[a].tangent, ordered[b].tangent));
+  };
+  const auto grade_of = [&](std::size_t a, std::size_t b) {
+    return 0.5 * (ranked[a].grade - ranked[b].grade);
+  };
+  const Vec2d along = direction_of(main[0], main[1]);
+  const Vec2d across{-along.y, along.x};
+  const double main_grade = grade_of(main[0], main[1]);
+  plane.gradient = scale(along, main_grade);
+  std::vector<std::size_t> others{};
+  for (std::size_t index = 0; index < ordered.size(); ++index) {
+    if (index != main[0] && index != main[1])
+      others.push_back(index);
+  }
+  const bool crossed =
+      others.size() == 2 &&
+      dot(ordered[others[0]].tangent, ordered[others[1]].tangent) <
+          -rules.crossing_through_cosine;
+  const Vec2d crossing =
+      crossed ? direction_of(others[0], others[1]) : Vec2d{};
+  if (crossed && std::abs(dot(crossing, across)) >
+                     1.0 - rules.crossing_through_cosine) {
+    double tilt = (grade_of(others[0], others[1]) -
+                   main_grade * dot(crossing, along)) /
+                  dot(crossing, across);
+    const RoadClass main_class = std::min(ranked[main[0]].road_class,
+                                          ranked[main[1]].road_class);
+    const bool lesser = std::min(ranked[others[0]].road_class,
+                                 ranked[others[1]].road_class) < main_class;
+    if (lesser) {
+      tilt = std::clamp(tilt, -rules.lesser_cross_slope,
+                        rules.lesser_cross_slope);
+    }
+    plane.gradient = internal::add(plane.gradient, scale(across, tilt));
+    const double steepest = magnitude(plane.gradient);
+    const double limit = grade_policy(main_class).maximum_slope;
+    if (!lesser && steepest > limit)
+      plane.gradient = scale(plane.gradient, limit / steepest);
+  } else {
+    for (const std::size_t index : others)
+      landings_m[index] = rules.landing_m;
+  }
+  connection.plane = plane;
+}
+
+RoadLevel approach_level(const ResolvedConnection &connection,
+                         const RoadNode &node, const ApproachKey &key,
+                         const RoadFrame &flat, double setback_m) {
+  if (connection.plane.has_value()) {
+    const Vec2d gradient = connection.plane->gradient;
+    const Vec2d lateral = normalize({flat.lateral.x, flat.lateral.y});
+    return {plane_elevation(*connection.plane, flat.position.x,
+                            flat.position.y),
+            dot(gradient, {flat.tangent.x, flat.tangent.y}),
+            dot(gradient, lateral)};
+  }
+  const double leaving = key == connection.ordered_approaches.front()
+                             ? connection.through_grade
+                             : -connection.through_grade;
+  return {node.elevation_m + leaving * setback_m,
+          key.endpoint_role == EndpointRole::kStart ? leaving : -leaving, 0.0};
+}
+
 // The auto value, the user override and the frame that follows from them are
 // decided together so no second table has to be kept in step.
 Result<ResolvedApproach> resolve_approach(const SavedRoadGraph &graph,
+                                          const ResolvedConnection &connection,
                                           const DerivedSegment &segment,
                                           const ApproachKey &key,
                                           RoadLayoutTemplateId endpoint_section,
                                           double auto_setback_m,
-                                          double auto_lateral_shift_m) {
+                                          double auto_lateral_shift_m,
+                                          double landing_m) {
   double setback = auto_setback_m;
   double lateral_shift = auto_lateral_shift_m;
   if (const ApproachGeometryOverride *override =
@@ -593,7 +716,16 @@ Result<ResolvedApproach> resolve_approach(const SavedRoadGraph &graph,
   const double distance = key.endpoint_role == EndpointRole::kStart
                              ? setback
                              : segment.length_m - setback;
-  const Result<RoadFrame> frame = road_frame_at(segment, distance);
+  const RoadNode *node = find_node(graph, key.node_id);
+  const Result<RoadFrame> flat = road_frame_at(segment, distance, RoadLevel{});
+  if (!flat.ok || node == nullptr) {
+    return Result<ResolvedApproach>::Fail(
+        flat.ok ? CommitFailureCategory::kInternalError : flat.failure_category,
+        flat.ok ? "road approach node is missing" : flat.error);
+  }
+  const RoadLevel level =
+      approach_level(connection, *node, key, flat.value, setback);
+  const Result<RoadFrame> frame = road_frame_at(segment, distance, level);
   if (!frame.ok) {
     return Result<ResolvedApproach>::Fail(frame.failure_category, frame.error);
   }
@@ -624,6 +756,10 @@ Result<ResolvedApproach> resolve_approach(const SavedRoadGraph &graph,
   approach.auto_lateral_shift_m = auto_lateral_shift_m;
   approach.resolved_lateral_shift_m = lateral_shift;
   approach.gate_segment_distance_m = distance;
+  approach.gate_elevation_m = level.elevation_m;
+  approach.gate_grade = level.grade;
+  approach.gate_cross_slope = level.cross_slope;
+  approach.landing_m = landing_m;
   approach.gate = gate_at(key, shifted, tangent, lateral, frame.value.normal);
   return Result<ResolvedApproach>::Ok(std::move(approach));
 }
@@ -663,8 +799,9 @@ Result<bool> refit_approach_setback(const SavedRoadGraph &graph,
         "road approach endpoint section template is missing");
   }
   Result<ResolvedApproach> resolved =
-      resolve_approach(graph, *derived, current.key, endpoint_section,
-                       setback_m, current.auto_lateral_shift_m);
+      resolve_approach(graph, *location.connection, *derived, current.key,
+                       endpoint_section, setback_m,
+                       current.auto_lateral_shift_m, current.landing_m);
   if (!resolved.ok) {
     return Result<bool>::Fail(resolved.failure_category, resolved.error);
   }
@@ -672,7 +809,52 @@ Result<bool> refit_approach_setback(const SavedRoadGraph &graph,
   return Result<bool>::Ok(true);
 }
 
+// A junction is shaped lying flat, where a height is only the section's own,
+// and is then laid on its plane. Interpolating heights between tilted gates
+// would leave the surface.
+ConnectionGate laid_flat(ConnectionGate gate) {
+  gate.position.z = 0.0;
+  const Vec2d tangent = normalize({gate.tangent.x, gate.tangent.y});
+  gate.tangent = to3(tangent);
+  gate.lateral.z = 0.0;
+  gate.normal = {0.0, 0.0, 1.0};
+  return gate;
+}
+
+void lift_onto(const JunctionPlane &plane, JunctionGeometry &geometry) {
+  const double steepness = std::sqrt(1.0 + dot(plane.gradient, plane.gradient));
+  const Vec3d normal{-plane.gradient.x / steepness,
+                     -plane.gradient.y / steepness, 1.0 / steepness};
+  const auto lift = [&plane, normal](std::vector<Vec3d> &points) {
+    for (Vec3d &point : points) {
+      point = {point.x + normal.x * point.z, point.y + normal.y * point.z,
+               plane_elevation(plane, point.x, point.y) + normal.z * point.z};
+    }
+  };
+  for (ResolvedBoundaryCurve &curve : geometry.perimeter_curves) {
+    lift(curve.points);
+    lift(curve.marking_points);
+  }
+  for (ResolvedSurfaceRegion &region : geometry.surface_regions)
+    lift(region.perimeter);
+  for (ResolvedSurfaceStrip &strip : geometry.surface_strips) {
+    lift(strip.left);
+    lift(strip.right);
+  }
+}
+
 } // namespace
+
+Vec3d point_across(const ResolvedConnection &connection, Vec3d start, Vec3d end,
+                   Vec2d point, double t) {
+  if (!connection.plane.has_value())
+    return to3(point, start.z + (end.z - start.z) * t);
+  const auto above = [&connection](Vec3d value) {
+    return value.z - plane_elevation(*connection.plane, value.x, value.y);
+  };
+  return to3(point, plane_elevation(*connection.plane, point.x, point.y) +
+                        above(start) + (above(end) - above(start)) * t);
+}
 
 Result<std::optional<ResolvedConnection>>
 resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
@@ -778,8 +960,17 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
     }
   }
 
+  std::vector<double> landings_m{};
+  const RoadNode *node = find_node(graph, topo.node_id);
+  if (node == nullptr) {
+    return Out::Fail(CommitFailureCategory::kInternalError,
+                     "road connection node is missing");
+  }
+  resolve_node_level(graph, segments, *node, ordered, connection, landings_m);
+
   double minimum_setback = std::numeric_limits<double>::infinity();
-  for (const ordered_approach &approach : ordered) {
+  for (std::size_t index = 0; index < ordered.size(); ++index) {
+    const ordered_approach &approach = ordered[index];
     const RoadSegment *segment = find_segment(graph, approach.key.segment_id);
     const DerivedSegment *derived =
         segment_of(segments, approach.key.segment_id);
@@ -825,7 +1016,8 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
                        "road approach endpoint section template is missing");
     }
     Result<ResolvedApproach> resolved = resolve_approach(
-        graph, *derived, approach.key, endpoint_section, setback, 0.0);
+        graph, connection, *derived, approach.key, endpoint_section, setback,
+        0.0, landings_m[index]);
     if (!resolved.ok)
       return Out::Fail(resolved.failure_category, resolved.error);
     connection.approaches.push_back(std::move(resolved.value));
@@ -1002,7 +1194,8 @@ Result<bool> resolve_connection_geometry(ResolvedConnection &connection,
       return Result<bool>::Fail(CommitFailureCategory::kInternalError,
                                 "road junction approach is missing");
     }
-    gates.push_back(approach->gate);
+    gates.push_back(connection.plane.has_value() ? laid_flat(approach->gate)
+                                                 : approach->gate);
     sections.push_back(
         FindSectionAt(*segment, approach->gate_segment_distance_m));
   }
@@ -1012,6 +1205,8 @@ Result<bool> resolve_connection_geometry(ResolvedConnection &connection,
   if (!geometry.ok)
     return Result<bool>::Fail(geometry.failure_category, geometry.error);
   connection.junction_geometry = std::move(geometry.value);
+  if (connection.plane.has_value())
+    lift_onto(*connection.plane, connection.junction_geometry);
   return Result<bool>::Ok(true);
 }
 
@@ -1123,7 +1318,8 @@ derive_topology_paths(const SavedRoadGraph &graph,
       return Out::Fail(length.failure_category, length.error);
     }
     const Result<std::vector<Vec3d>> points = sample_lane_path_points(
-        path, length.value, endpoint_lane_point(*source, source_position.value),
+        connection, path, length.value,
+        endpoint_lane_point(*source, source_position.value),
         endpoint_lane_point(*target, target_position.value));
     if (!points.ok) {
       return Out::Fail(points.failure_category, points.error);
@@ -1212,20 +1408,29 @@ derive_topology_paths(const SavedRoadGraph &graph,
     }
     if (sides.size() != 2)
       continue;
+    const auto gate_of = [&connection, &graph](const LaneEndpointKey &lane) {
+      const ApproachKey key{internal::find_lane_endpoint(graph, lane).node_id,
+                            lane.segment_id, lane.endpoint_role};
+      return approach_of(connection, key)->gate.position;
+    };
+    const Vec3d source_gate = gate_of(split.source);
+    const Vec3d target_gate = gate_of(split.target);
     DerivedSeparationArea area{};
     area.connection_id = split.id;
     constexpr int samples = 12;
     for (int index = 0; index <= samples; ++index) {
-      const Vec2d point = evaluate_span(sides[0]->path.spans.front(),
-                                        static_cast<double>(index) /
-                                            static_cast<double>(samples));
-      area.perimeter.push_back(to3(point));
+      const double t =
+          static_cast<double>(index) / static_cast<double>(samples);
+      area.perimeter.push_back(
+          point_across(connection, source_gate, target_gate,
+                       evaluate_span(sides[0]->path.spans.front(), t), t));
     }
     for (int index = samples; index >= 0; --index) {
-      const Vec2d point = evaluate_span(sides[1]->path.spans.front(),
-                                        static_cast<double>(index) /
-                                            static_cast<double>(samples));
-      area.perimeter.push_back(to3(point));
+      const double t =
+          static_cast<double>(index) / static_cast<double>(samples);
+      area.perimeter.push_back(
+          point_across(connection, source_gate, target_gate,
+                       evaluate_span(sides[1]->path.spans.front(), t), t));
     }
     paths.separation_areas.push_back(std::move(area));
   }

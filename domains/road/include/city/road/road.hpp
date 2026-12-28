@@ -74,6 +74,8 @@ ResolveCorridorDistance(const SavedRoadGraph& graph, const DerivedRoad& derived,
 [[nodiscard]] Result<double> PathLength(const Path& path);
 [[nodiscard]] Result<Vec2d> EvaluatePath(const Path& path,
                                          double distance_along_path_m);
+[[nodiscard]] double EvaluateElevation(const DerivedSegment& segment,
+                                       double segment_distance_m);
 [[nodiscard]] std::vector<Vec2d> FlattenPath(const Path& path);
 
 } // namespace city::road

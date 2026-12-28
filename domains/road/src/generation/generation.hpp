@@ -73,6 +73,10 @@ derive_segment_lane_paths(const SavedRoadGraph &graph,
 resolve_connection_geometry(ResolvedConnection &connection,
                             const SegmentIndex &segments);
 
+// A point part way through a node, at the height of the surface there.
+[[nodiscard]] Vec3d point_across(const ResolvedConnection &connection,
+                                 Vec3d start, Vec3d end, Vec2d point, double t);
+
 struct TopologyPaths {
   std::vector<DerivedLanePath> lane_paths{};
   std::vector<DerivedBoundaryPath> boundary_paths{};

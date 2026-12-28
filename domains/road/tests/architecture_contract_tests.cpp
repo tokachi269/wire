@@ -4,6 +4,7 @@
 #include "fixtures/layouts.hpp"
 #include "run_tests.hpp"
 #include "../src/generation/generation.hpp"
+#include "../src/generation/vertical.hpp"
 #include "../src/lookup.hpp"
 #include "../src/persistence/archive.hpp"
 
@@ -996,6 +997,137 @@ bool generate_road_is_pure(std::string& failure) {
   return true;
 }
 
+const ResolvedApproach* approach_at(const ResolvedConnection& connection, RoadSegmentId segment_id) {
+  const auto found = std::find_if(
+      connection.approaches.begin(), connection.approaches.end(),
+      [segment_id](const ResolvedApproach& item) { return item.key.segment_id == segment_id; });
+  return found == connection.approaches.end() ? nullptr : &*found;
+}
+
+// Roads and junction must meet without a step, and every junction surface must
+// stay within the section's own height of the plane.
+bool lies_on_one_plane(const RoadState& state, const ResolvedConnection& connection, std::string& failure) {
+  ROAD_CONTRACT_EXPECT(connection.plane.has_value(), "junction has no plane");
+  std::vector<Vec3d> surface{};
+  for (const Mesh& mesh : state.derived().junction_meshes) {
+    for (const Vec3d& vertex : mesh.vertices) {
+      const double above = vertex.z - generation::plane_elevation(*connection.plane, vertex.x, vertex.y);
+      ROAD_CONTRACT_EXPECT(above > -0.2 && above < 0.3, "junction surface leaves its plane");
+      surface.push_back(vertex);
+    }
+  }
+  for (const ResolvedApproach& approach : connection.approaches) {
+    const DerivedSegment* segment = FindDerivedSegment(state.derived(), approach.key.segment_id);
+    const auto frame = generation::road_frame_at(*segment, approach.gate_segment_distance_m);
+    ROAD_CONTRACT_EXPECT(frame.ok, frame.error);
+    for (const SectionBoundarySample& boundary : approach.gate.boundaries) {
+      const Vec3d edge = generation::place_on_frame(frame.value, boundary.lateral_m, boundary.height_m);
+      ROAD_CONTRACT_EXPECT(
+          std::any_of(surface.begin(), surface.end(),
+                      [&edge](const Vec3d& vertex) {
+                        return std::hypot(vertex.x - edge.x, vertex.y - edge.y, vertex.z - edge.z) < 1e-6;
+                      }),
+          "road edge and junction do not meet");
+    }
+  }
+  return true;
+}
+
+bool junction_on_a_slope_is_one_plane(std::string& failure) {
+  for (const bool crossing : {false, true}) {
+    RoadState state{};
+    const auto main_layout = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
+    const auto branch_layout = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+    AddSegmentRequest main{};
+    main.alignment = MakePath({MakeLine({0.0, 0.0}, {100.0, 0.0})});
+    main.layout_template = main_layout;
+    main.start_elevation_m = 0.0;
+    main.end_elevation_m = 12.0;
+    const auto added = state.AddSegment(main);
+    ROAD_CONTRACT_EXPECT(added.ok, added.error);
+    AddSegmentConnectedToSegmentRequest branch{};
+    branch.alignment = MakePath({MakeLine({50.0, 0.0}, {50.0, 40.0})});
+    branch.layout_template = crossing ? main_layout : branch_layout;
+    branch.start_segment = added.value;
+    branch.segment_distance_m = 50.0;
+    branch.free_endpoint_elevation_m = 8.0;
+    const auto joined = state.AddSegmentConnectedToSegment(branch);
+    ROAD_CONTRACT_EXPECT(joined.ok, joined.error);
+    if (crossing) {
+      AddSegmentConnectedToRequest opposite{};
+      opposite.alignment = MakePath({MakeLine({50.0, 0.0}, {50.0, -40.0})});
+      opposite.layout_template = main_layout;
+      opposite.start_node = state.derived().connections.front().node_id;
+      opposite.free_endpoint_elevation_m = 4.0;
+      const auto crossed = state.AddSegmentConnectedTo(opposite);
+      ROAD_CONTRACT_EXPECT(crossed.ok, crossed.error);
+    }
+    ROAD_CONTRACT_EXPECT(state.derived().connections.size() == 1, "expected one junction");
+    const ResolvedConnection& connection = state.derived().connections.front();
+    if (!lies_on_one_plane(state, connection, failure)) return false;
+    const ResolvedApproach* through = approach_at(connection, added.value);
+    const ResolvedApproach* side = approach_at(connection, joined.value);
+    ROAD_CONTRACT_EXPECT(through != nullptr && side != nullptr, "junction approach is missing");
+    if (crossing) {
+      // 12% and 5% together pass the 11.5% limit, so both give a little.
+      ROAD_CONTRACT_EXPECT(std::abs(std::hypot(through->gate_grade, through->gate_cross_slope) - 0.115) < 1e-9,
+                           "crossing plane is steeper than allowed");
+      ROAD_CONTRACT_EXPECT(side->gate_grade > 0.04 && side->landing_m == 0.0,
+                           "a road that crosses the junction lost its grade");
+    } else {
+      ROAD_CONTRACT_EXPECT(std::abs(through->gate_grade - 0.12) < 1e-9 && through->gate_cross_slope == 0.0,
+                           "the main road gave way to a side road");
+      ROAD_CONTRACT_EXPECT(std::abs(std::abs(side->gate_cross_slope) - 0.12) < 1e-9 &&
+                               std::abs(side->gate_grade) < 1e-9 && side->landing_m > 0.0,
+                           "a side road does not sit on the main road's slope");
+      const DerivedSegment* segment = FindDerivedSegment(state.derived(), joined.value);
+      ROAD_CONTRACT_EXPECT(std::abs(generation::level_at(*segment, 30.0).cross_slope) < 1e-9,
+                           "a side road never levels out");
+    }
+  }
+  return true;
+}
+
+bool vertical_curve_joins_grades_smoothly(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+  AddSegmentRequest first{};
+  first.alignment = MakePath({MakeLine({0.0, 0.0}, {60.0, 0.0})});
+  first.layout_template = layout;
+  first.start_elevation_m = 0.0;
+  first.end_elevation_m = 6.0;
+  const auto added = state.AddSegment(first);
+  ROAD_CONTRACT_EXPECT(added.ok, added.error);
+  ExtendCorridorFromEndRequest next{};
+  next.corridor_id = state.graph().corridors.front().id;
+  next.endpoint_node_id = state.graph().segments.front().node_b;
+  next.extension = MakePath({MakeLine({60.0, 0.0}, {120.0, 0.0})});
+  next.layout_template = layout;
+  next.end_elevation_m = 4.0;
+  const auto extended = state.ExtendCorridorFromEnd(next);
+  ROAD_CONTRACT_EXPECT(extended.ok, extended.error);
+  const DerivedSegment* before = FindDerivedSegment(state.derived(), added.value);
+  const DerivedSegment* after = FindDerivedSegment(state.derived(), extended.value);
+  const auto end = generation::level_at(*before, before->length_m);
+  const auto start = generation::level_at(*after, 0.0);
+  ROAD_CONTRACT_EXPECT(std::abs(end.elevation_m - 6.0) < 1e-9 && std::abs(start.elevation_m - 6.0) < 1e-9,
+                       "the road does not pass through its node");
+  ROAD_CONTRACT_EXPECT(std::abs(end.grade - start.grade) < 1e-9, "the grade breaks at the node");
+  for (const DerivedSegment* segment : {before, after}) {
+    generation::RoadLevel previous = generation::level_at(*segment, 0.0);
+    for (double distance = 0.1; distance <= segment->length_m; distance += 0.1) {
+      const auto level = generation::level_at(*segment, distance);
+      ROAD_CONTRACT_EXPECT(std::abs(level.grade - previous.grade) < 0.1 / 100.0 + 1e-6,
+                           "the vertical curve is tighter than a local street allows");
+      ROAD_CONTRACT_EXPECT(std::abs(level.elevation_m - previous.elevation_m -
+                                    0.05 * (level.grade + previous.grade)) < 2e-5,
+                           "elevation and grade disagree");
+      previous = level;
+    }
+  }
+  return true;
+}
+
 // Every kind of edit on a street grid.
 bool partial_generation_matches_the_whole(std::string& failure) {
   constexpr int kColumns = 5;
@@ -1071,6 +1203,12 @@ bool partial_generation_matches_the_whole(std::string& failure) {
       ROAD_CONTRACT_EXPECT(matches("move"), failure);
     }
     ROAD_CONTRACT_EXPECT(kept > made, "moving a node made most of the network again");
+    for (const auto& [at, elevation_m] : {std::pair{std::pair{2, 1}, 1.2}, std::pair{std::pair{1, 2}, -0.8}}) {
+      const auto raised = state.MoveNode(
+          {nodes[at], {at.first * width_m, at.second * depth_m}, elevation_m});
+      ROAD_CONTRACT_EXPECT(raised.ok, "raise: " + raised.error);
+      ROAD_CONTRACT_EXPECT(matches("raise"), failure);
+    }
 
     const auto split = state.SplitSegmentAtDistance({state.graph().segments.front().id, width_m * 0.5});
     ROAD_CONTRACT_EXPECT(split.ok, "split: " + split.error);
@@ -2143,6 +2281,8 @@ int main(int argc, char** argv) {
       {"segment_shape_edit_does_not_move_endpoint_authority", segment_shape_edit_does_not_move_endpoint_authority},
       {"move_node_rederives_incident_alignment_endpoints", move_node_rederives_incident_alignment_endpoints},
       {"generate_road_is_pure", generate_road_is_pure},
+      {"junction_on_a_slope_is_one_plane", junction_on_a_slope_is_one_plane},
+      {"vertical_curve_joins_grades_smoothly", vertical_curve_joins_grades_smoothly},
       {"partial_generation_matches_the_whole", partial_generation_matches_the_whole},
       {"partial_generation_carries_an_added_lane", partial_generation_carries_an_added_lane},
       {"corridor_layout_template_is_extension_default_only",

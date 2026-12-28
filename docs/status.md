@@ -99,6 +99,21 @@ Coreの公開APIから玉碍子の着脱、ジャンパーの曲げ設定、光�
 | R2 | `ResolveBranchPick`のpure化 | `ResolveBranchPick`は現在、viewerのdraw bridgeから次の生成処理へ渡すpending support nodeも作成する。副作用のない照会APIへ分離するには、bridgeの受け渡し契約を変更する必要がある | `ResolveBranchPick`は解決結果だけを返し、pending support nodeの作成・消費は別の確定操作へ移す。web bridgeとclear/cancel lifecycleを同時に更新し、既存のpending lifecycleテストを通す |
 | R3 | road authored profile / reference mesh UV sourceがない | `Mesh`はnormal、uv0、material groupを持つが、現在のUVにはprocedural defaultを使っている。Blender等で制作したgutter/highway reference meshからcross section、V、material groupを取り込む経路はまだない | reference mesh/profile asset importerを追加し、procedural default UVを制作データ由来のメタデータへ置き換えられることを実メッシュで確認する |
 
+## 描画エンジンとの境界
+
+[リポジトリの設計](architecture.md)の「描画エンジンとの境界」に合っていない箇所。Unreal用のadapterはまだない。
+
+| 箇所 | 今の状態 | 直し方 |
+|---|---|---|
+| 道路の材質 | 路面4種、区画線5種を`common_types.hpp`の`IsKnownSurfaceStyle`と`IsKnownMarkingStyle`が固定する。`emit.cpp`は番号から平らな面かを読む | 種類を登録データにし、性質はstripと境界の役割から決める |
+| 区画線の寸法 | 幅を`section.cpp`の`marking_width_m`、横断歩道と停止線を`markings.cpp`が定数で持つ | 線の種類と一緒に登録データで渡す |
+| 切土、盛土、擁壁、塀の寸法 | terrainとroadsideの定数 | 街の型を作る段階で登録データへ移す |
+| 線の種類ごとの分岐 | wireの`support_policy.hpp`、`ports.cpp`、`registry.cpp`、`curve_parts.cpp`にある | 種類の定義に値を持たせる。電柱の作業で触る単位ごとに移す |
+| 質感 | 路面だけが画像。コンクリート、草、区画線の汚れ、空は`web/src/render`のshaderの式 | 画像に置き換える。空と霧は描画先ごとに作る |
+| 電線と一部の部品の形 | 管と円柱をviewerが作る | 中心線、太さ、断面はCoreにある。描画先ごとに作るか、共通の生成処理へ移すかをUnrealへ着手するときに決める |
+| 地面のmesh | UVがない | 位置から決められるので、adapterで足す |
+| `web/wasm/bindings.cpp` | 値の変換のほかに、道路、地面、道端をつなぐ処理を持つ | つなぐ処理をC++の部品に分け、WebとUnrealの両方から使う |
+
 ## unsupported保留の一覧
 
 不正入力を恒久的に拒否するpipelineの`unsupported`は、この表に含めない。ここでは、未実装のため保留している操作だけを扱う。viewerでは事前に判別せず、Apply後のerror logでunsupportedを確認する。

@@ -5,15 +5,6 @@
 #include <limits>
 
 namespace city::roadside {
-namespace {
-
-constexpr double kPoleRadiusM = 0.19;
-constexpr double kKerbTopM = 0.2;
-// Off the kerb by this much where the walkway is wide enough to spare it.
-constexpr double kClearOfKerbM = 0.25;
-constexpr double kWideWalkwayM = 3.0;
-
-} // namespace
 
 std::optional<Spot> spot_beside(const EdgeLine& edge, double x, double y) {
   double nearest_m = std::numeric_limits<double>::infinity();
@@ -59,11 +50,12 @@ std::optional<Point> place_of(const Standing& standing, const EdgeLine& edge) {
                a.z + (b.z - a.z) * t};
 }
 
-std::vector<double> pole_insets(double walkway_m) {
-  std::vector<double> insets{kPoleRadiusM};
+std::vector<double> post_insets(double walkway_m, const PostClearance& clearance) {
+  std::vector<double> insets{clearance.radius_m};
   const double at_kerb =
-      walkway_m - kPoleRadiusM - (walkway_m >= kWideWalkwayM ? kClearOfKerbM : kKerbTopM);
-  if (at_kerb > kPoleRadiusM) insets.push_back(at_kerb);
+      walkway_m - clearance.radius_m -
+      (walkway_m >= clearance.wide_walkway_m ? clearance.off_carriageway_m : clearance.kerb_top_m);
+  if (at_kerb > clearance.radius_m) insets.push_back(at_kerb);
   return insets;
 }
 

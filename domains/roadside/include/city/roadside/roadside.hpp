@@ -180,9 +180,19 @@ struct FenceMesh {
 // near side of its mouth.
 [[nodiscard]] std::optional<Point> place_of(const Standing& standing, const EdgeLine& edge);
 
-// How far in from the edge a pole may stand: against the plot, and against the
+// The size of a post and the room it leaves, which only whoever owns the post
+// and the kerb can say.
+struct PostClearance {
+  double radius_m = 0.0;
+  double kerb_top_m = 0.0;
+  // Kept from the carriageway where the walkway is at least `wide_walkway_m`.
+  double off_carriageway_m = 0.0;
+  double wide_walkway_m = 0.0;
+};
+
+// How far in from the edge a post may stand: against the plot, and against the
 // kerb where there is a walkway.
-[[nodiscard]] std::vector<double> pole_insets(double walkway_m);
+[[nodiscard]] std::vector<double> post_insets(double walkway_m, const PostClearance& clearance);
 
 // Empty where the road has become too short for the fence.
 [[nodiscard]] FenceMesh derive_fence(const Fence& fence, const EdgeLine& edge);

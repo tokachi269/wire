@@ -278,11 +278,15 @@ bool what_stands_by_a_road_goes_on_with_its_part(std::string& failure) {
 }
 
 bool a_pole_stands_against_the_kerb_or_the_plot(std::string& failure) {
-  ROADSIDE_EXPECT(pole_insets(0.0).size() == 1 && pole_insets(0.5).size() == 1, "a pole stands on a walkway too narrow for it");
-  const auto narrow = pole_insets(2.0);
-  const auto wide = pole_insets(3.5);
+  const city::roadside::PostClearance pole{0.19, 0.2, 0.25, 3.0};
+  ROADSIDE_EXPECT(post_insets(0.0, pole).size() == 1 && post_insets(0.5, pole).size() == 1,
+                  "a pole stands on a walkway too narrow for it");
+  const auto narrow = post_insets(2.0, pole);
+  const auto wide = post_insets(3.5, pole);
   ROADSIDE_EXPECT(narrow.size() == 2 && near(narrow[1], 1.61), "a pole does not touch the kerb of a narrow walkway");
   ROADSIDE_EXPECT(wide.size() == 2 && near(wide[1], 3.06), "a pole is not 0.25 m clear of the carriageway");
+  const auto sign = post_insets(2.0, {0.03, 0.2, 0.25, 0.0});
+  ROADSIDE_EXPECT(sign.size() == 2 && near(sign[0], 0.03) && near(sign[1], 1.72), "a thin post keeps the room of a pole");
   return true;
 }
 

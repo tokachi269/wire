@@ -18,6 +18,7 @@
 |---|---|---|---|---|
 | ある位置の地面の高さ | `HeightField::HeightAt` | 格子点の高さ | 高さ | 道路の縦断、切土と盛土、viewerのpick |
 | 法面にするか壁で受けるか | `grade_footprint` | 格子点の高さ、`Footprint` | `GradedFootprint` | `derive_tile_surface` |
+| 切土の擁壁の上端 | `wall_top_at` | 格子点の高さ、`GradedFootprint` | 高さ | roadside |
 | 仕上がりの地面と擁壁 | `derive_tile_surface` | 格子点の高さ、`GradedFootprint` | 地面、擁壁、格子線 | viewer |
 
 ## 高さの持ち方

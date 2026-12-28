@@ -22,9 +22,10 @@ endfunction()
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../domains/wire" wire)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../domains/road" road)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../domains/terrain" terrain)
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../domains/roadside" roadside)
 
 add_executable(wire_web_core bindings.cpp)
-target_link_libraries(wire_web_core PRIVATE wire_core road terrain)
+target_link_libraries(wire_web_core PRIVATE wire_core road terrain roadside)
 set(WIRE_BUILD_SOURCE_HASH "unknown" CACHE STRING "Production source fingerprint embedded in the WebAssembly module")
 set(WIRE_BUILD_VERSION "unknown" CACHE STRING "Package version embedded in the WebAssembly module")
 target_compile_definitions(

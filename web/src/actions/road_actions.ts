@@ -7,6 +7,7 @@ import {
   type RoadToolMode,
   type RoadToolState
 } from "../road";
+import type { FenceChoice } from "../roadside";
 import { CommitFailureCategory } from "../model";
 import {
   composeRoadSection,
@@ -55,6 +56,7 @@ export class RoadActions {
   setOperation(operation: RoadToolState["operation"]): void {
     this.ctx.store.update((current) => ({
       ...current,
+      roadside: { ...current.roadside, stretch: null },
       lastCommitFailure: null,
       road: {
         ...current.road,
@@ -234,6 +236,10 @@ export class RoadActions {
     this.selectRoadLayoutTemplate(id);
   }
 
+  setFenceChoice(fence: FenceChoice): void {
+    this.ctx.store.update((current) => ({ ...current, roadside: { ...current.roadside, fence } }));
+  }
+
   setConnectToFirstNode(value: boolean): void {
     this.ctx.store.update((current) => ({
       ...current,
@@ -250,6 +256,13 @@ export class RoadActions {
     const target = { x: point[0], y: point[1] };
     const targetElevationM = point[2];
     const current = this.ctx.readSnapshot().road;
+    if (current.operation === "fence") {
+      this.finish(
+        this.ctx.bridge.setFence(target.x, target.y, this.ctx.readSnapshot().roadside.fence),
+        "roadside fence"
+      );
+      return { kind: "operation-applied" };
+    }
     if (current.operation !== "draw") {
       this.applyOperation(current, target, snap);
       return { kind: "operation-applied" };
@@ -276,6 +289,11 @@ export class RoadActions {
 
   previewViewportPoint(point: WorldPoint, snap?: RoadSnapInfo): void {
     const current = this.ctx.readSnapshot().road;
+    if (current.operation === "fence") {
+      const stretch = this.ctx.bridge.fenceStretch(point[0], point[1]);
+      this.ctx.store.update((snapshot) => ({ ...snapshot, roadside: { ...snapshot.roadside, stretch } }));
+      return;
+    }
     if (current.operation === "add-lane") {
       const hoveredLaneSegmentId = snap?.laneId === undefined ? 0 : snap.segmentId;
       const hoveredLaneId = snap?.laneId ?? 0;
@@ -612,6 +630,7 @@ export class RoadActions {
     this.ctx.store.update((snapshot) => ({
       ...snapshot,
       ground: { ...snapshot.ground, tiles: this.ctx.bridge.groundTiles() },
+      roadside: { ...snapshot.roadside, fences: this.ctx.bridge.fences(), stretch: null },
       road: continueSession
         ? withRoadEnd({
             ...snapshot.road,
@@ -702,6 +721,7 @@ export class RoadActions {
     this.ctx.store.update((snapshot) => ({
       ...snapshot,
       ground: { ...snapshot.ground, tiles: this.ctx.bridge.groundTiles() },
+      roadside: { ...snapshot.roadside, fences: this.ctx.bridge.fences(), stretch: null },
       road: {
         ...snapshot.road,
         phase: "start",

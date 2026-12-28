@@ -1,0 +1,155 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace city::roadside {
+
+struct Point {
+  double x = 0.0;
+  double y = 0.0;
+  double z = 0.0;
+
+  bool operator==(const Point&) const = default;
+};
+
+enum class Side { kLeft, kRight };
+
+// One side of one road.
+struct EdgeKey {
+  std::uint64_t road = 0;
+  Side side = Side::kLeft;
+
+  bool operator==(const EdgeKey&) const = default;
+};
+
+// The line where the road ends and the plot beside it begins. It runs along the
+// road, and each point knows how far along the centre line it stands.
+struct EdgeLine {
+  EdgeKey key{};
+  std::vector<Point> points{};
+  std::vector<double> along_m{};
+  double road_length_m = 0.0;
+  // What stands beside the road stands on this, one per point. Empty where the
+  // plot is level with the edge everywhere.
+  std::vector<double> plot_z{};
+
+  bool operator==(const EdgeLine&) const = default;
+};
+
+enum class End { kStart, kEnd };
+
+// The edge round the corner between two roads, from one road's end to the
+// other's.
+struct CornerLine {
+  EdgeKey from{};
+  End from_end = End::kEnd;
+  EdgeKey to{};
+  End to_end = End::kStart;
+  std::vector<Point> points{};
+  std::vector<double> plot_z{};
+
+  bool operator==(const CornerLine&) const = default;
+};
+
+struct Distance {
+  End from = End::kStart;
+  double value_m = 0.0;
+
+  bool operator==(const Distance&) const = default;
+};
+
+struct EdgeRange {
+  EdgeKey edge{};
+  Distance begin{End::kStart, 0.0};
+  Distance end{End::kEnd, 0.0};
+
+  bool operator==(const EdgeRange&) const = default;
+};
+
+enum class FenceKind { kBlock, kBlockAndMesh };
+
+struct Fence {
+  std::uint64_t id = 0;
+  EdgeRange range{};
+  FenceKind kind = FenceKind::kBlock;
+
+  bool operator==(const Fence&) const = default;
+};
+
+// The road keeps its number up to `at_m`; the rest goes on as `rest`.
+struct RoadSplit {
+  std::uint64_t road = 0;
+  std::uint64_t rest = 0;
+  double at_m = 0.0;
+  double length_m = 0.0;
+};
+
+struct RoadChange {
+  std::vector<RoadSplit> splits{};
+  // Every road that still stands.
+  std::vector<std::uint64_t> roads{};
+};
+
+struct Result {
+  bool ok = false;
+  std::string error{};
+  std::uint64_t id = 0;
+};
+
+// The fence at a place, or the gap there when `fence` is 0.
+struct Stretch {
+  EdgeRange range{};
+  std::uint64_t fence = 0;
+};
+
+class RoadsideState {
+public:
+  // One side of a road carries at most one fence at any place.
+  [[nodiscard]] Result AddFence(const EdgeRange& range, FenceKind kind,
+                                double road_length_m);
+  [[nodiscard]] Result RemoveFence(std::uint64_t id);
+  [[nodiscard]] Stretch StretchAt(EdgeKey edge, double at_m, double road_length_m) const;
+  // The fence that stands at `at_m` becomes this kind, or goes away without
+  // one. Where nothing stands, a new one fills the gap to its neighbours.
+  [[nodiscard]] Result SetFenceAt(EdgeKey edge, double at_m, std::optional<FenceKind> kind,
+                                  double road_length_m);
+  void Follow(const RoadChange& change);
+
+  [[nodiscard]] const std::vector<Fence>& fences() const { return fences_; }
+
+  [[nodiscard]] std::string Save() const;
+  [[nodiscard]] Result Load(const std::string& text);
+
+private:
+  std::vector<Fence> fences_{};
+  std::uint64_t next_id_ = 1;
+};
+
+struct Mesh {
+  std::vector<Point> vertices{};
+  std::vector<Point> normals{};
+  std::vector<unsigned> triangles{};
+};
+
+struct FenceMesh {
+  Mesh block{};
+  Mesh mesh{};
+};
+
+// What is left of a range on the road as it is now.
+[[nodiscard]] EdgeLine part_of(const EdgeLine& edge, const EdgeRange& range);
+
+// Empty where the road has become too short for the fence.
+[[nodiscard]] FenceMesh derive_fence(const Fence& fence, const EdgeLine& edge);
+
+// The kind that runs on round the corner, if both sides bring it there.
+[[nodiscard]] std::optional<FenceKind>
+corner_fence_kind(const std::vector<Fence>& fences, const CornerLine& corner);
+
+[[nodiscard]] FenceMesh derive_corner_fence(FenceKind kind,
+                                            const CornerLine& corner);
+
+} // namespace city::roadside

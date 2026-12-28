@@ -315,6 +315,8 @@ Result<PlannedSegmentSplit> plan_segment_split(
     plan.add_transitions.push_back(*remapped_transition);
   }
   plan.add_segments.push_back(std::move(second));
+  plan.splits.push_back({source->id, second_id, segment_distance_m,
+                         source_length.value});
 
   auto planned_corridor = std::find_if(
       plan.replace_corridors.begin(), plan.replace_corridors.end(),

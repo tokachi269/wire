@@ -283,9 +283,11 @@ export class WorkspaceActions {
   private refreshGroundAndRoads(): void {
     const scene = this.ctx.bridge.roadScene();
     const tiles = this.ctx.bridge.groundTiles();
+    const fences = this.ctx.bridge.fences();
     this.ctx.store.update((current) => ({
       ...current,
       ground: { ...current.ground, tiles },
+      roadside: { ...current.roadside, fences, stretch: null },
       road: { ...current.road, scene, previewMeshes: [], phase: "start", lastError: "" }
     }));
   }

@@ -1,4 +1,5 @@
 import type { GroundEditInput, GroundTileData } from "../ground";
+import type { FenceChoice, FenceData } from "../roadside";
 import type {
   BundlePlacement,
   RandomBundleRule,
@@ -437,6 +438,9 @@ export interface RoadStateHandle {
   useGround(terrain: TerrainStateHandle): void;
   groundTiles(terrain: TerrainStateHandle): GroundTileData[];
   fitToGround(): OperationResult;
+  fences(terrain: TerrainStateHandle): FenceData[];
+  fenceStretch(x: number, y: number): Float64Array | null;
+  setFence(x: number, y: number, kind: FenceChoice): OperationResult;
   undoSegment(): OperationResult;
   clear(): OperationResult;
   saveState(): string;

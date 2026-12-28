@@ -8,6 +8,9 @@
 namespace city::terrain {
 
 inline constexpr int kFineSteps = 4;
+// The shape of a wall, chosen by eye.
+inline constexpr double kLeastWallM = 0.3;
+inline constexpr double kWallAboveGroundM = 0.1;
 inline constexpr double kFineM = kCellM / kFineSteps;
 
 [[nodiscard]] double side_of(const std::pair<double, double>& a,

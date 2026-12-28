@@ -173,6 +173,12 @@ std::string derived_observation(const DerivedRoad& derived) {
       out << ':';
     }
   }
+  const auto append_edge = [&out](const auto& edge) {
+    for (const Vec3d& point : edge.points) out << point.x << ',' << point.y << ',' << point.z << ';';
+    out << ':';
+  };
+  for (const RoadEdge& edge : derived.edges) append_edge(edge);
+  for (const RoadCornerEdge& edge : derived.corner_edges) append_edge(edge);
   append_meshes(out, derived.segment_meshes);
   append_meshes(out, derived.marking_meshes);
   append_meshes(out, derived.connection_meshes);
@@ -1247,23 +1253,8 @@ bool only_an_edit_moves_a_road_to_new_ground(std::string& failure) {
   return true;
 }
 
-bool footprint_covers_the_road_and_its_rim_goes_all_round(std::string& failure) {
-  const auto covers = [](const DerivedRoad& road, Vec2d point) {
-    for (const RoadFootprint& footprint : road.footprints) {
-      for (const auto& piece : footprint.pieces) {
-        bool inside = true;
-        for (std::size_t index = 0; index < piece.size(); ++index) {
-          const Vec2d a = piece[index];
-          const Vec2d b = piece[(index + 1) % piece.size()];
-          inside = inside && (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x) >= 0.0;
-        }
-        if (inside) return true;
-      }
-    }
-    return false;
-  };
-  // Free ends, a bend and junctions of three and four roads, on slopes.
-  RoadState state{};
+// Free ends, a bend and junctions of three and four roads, on slopes.
+bool draw_sloped_network(RoadState& state) {
   const auto node_at = [](const RoadState& from, Vec2d at) {
     for (const RoadNode& node : from.graph().nodes) {
       if (std::hypot(node.position.x - at.x, node.position.y - at.y) < 1e-6) return node.id;
@@ -1280,11 +1271,82 @@ bool footprint_covers_the_road_and_its_rim_goes_all_round(std::string& failure) 
     if (end != 0) return state.AddSegmentConnectedTo({line, layout, end, EndpointRole::kEnd, 4.0, from_m}).ok;
     return state.AddSegment({line, layout, {}, 4.0, from_m, to_m}).ok;
   };
-  ROAD_CONTRACT_EXPECT(add({0, 0}, {80, 0}, 0.0, 4.0) && add({80, 0}, {160, 0}, 4.0, 8.0) &&
+  return add({0, 0}, {80, 0}, 0.0, 4.0) && add({80, 0}, {160, 0}, 4.0, 8.0) &&
                            add({80, 0}, {90, 80}, 4.0, 6.0) && add({80, 0}, {80, -80}, 4.0, 2.0) &&
                            add({160, 0}, {200, 60}, 8.0, 9.0) && add({160, 0}, {200, -60}, 8.0, 9.0) &&
-                           add({90, 80}, {150, 110}, 6.0, 6.0),
-                       "the roads could not be drawn");
+                           add({90, 80}, {150, 110}, 6.0, 6.0);
+}
+
+bool road_edges_meet_round_every_corner(std::string& failure) {
+  RoadState state{};
+  ROAD_CONTRACT_EXPECT(draw_sloped_network(state), "the roads could not be drawn");
+  const DerivedRoad& road = state.derived();
+  ROAD_CONTRACT_EXPECT(road.edges.size() == 2 * state.graph().segments.size(), "a side of a road has no edge");
+  const auto end_of = [&road](const ApproachKey& key, RoadSide side) {
+    for (const RoadEdge& edge : road.edges) {
+      if (edge.segment_id == key.segment_id && edge.side == side)
+        return key.endpoint_role == EndpointRole::kStart ? edge.points.front() : edge.points.back();
+    }
+    return Vec3d{1e9, 1e9, 1e9};
+  };
+  const auto apart = [](const Vec3d& a, const Vec3d& b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); };
+  for (const RoadCornerEdge& corner : road.corner_edges) {
+    ROAD_CONTRACT_EXPECT(apart(corner.points.front(), end_of(corner.from, corner.from_side)) < 5e-3 &&
+                             apart(corner.points.back(), end_of(corner.to, corner.to_side)) < 5e-3,
+                         "a corner does not meet the edges beside it");
+  }
+  // Four roads at one node, three at another, two at the bend.
+  ROAD_CONTRACT_EXPECT(road.corner_edges.size() == 9, "corners: " + std::to_string(road.corner_edges.size()));
+  for (const RoadEdge& edge : road.edges) {
+    const DerivedSegment& segment =
+        *std::find_if(road.segments.begin(), road.segments.end(),
+                      [&edge](const DerivedSegment& other) { return other.id == edge.segment_id; });
+    ROAD_CONTRACT_EXPECT(edge.points.size() == edge.segment_distances_m.size() &&
+                             edge.segment_length_m == segment.length_m,
+                         "an edge is not measured along its road");
+    const Vec3d& a = edge.points[0];
+    const Vec3d& b = edge.points[1];
+    const auto centre = EvaluatePath(segment.alignment, edge.segment_distances_m[0]);
+    const double turn = (b.x - a.x) * (centre.value.y - a.y) - (b.y - a.y) * (centre.value.x - a.x);
+    ROAD_CONTRACT_EXPECT(edge.side == RoadSide::kRight ? turn > 0.0 : turn < 0.0, "an edge is on the wrong side");
+  }
+  return true;
+}
+
+bool a_split_is_told_once(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  const auto drawn = state.AddSegment({MakePath({MakeLine({0, 0}, {80, 0})}), layout, {}, 4.0, 0.0, 0.0});
+  ROAD_CONTRACT_EXPECT(drawn.ok && state.last_splits().empty(), "a new road was told as a split");
+  const auto rest = state.SplitSegmentAtDistance({drawn.value, 30.0});
+  ROAD_CONTRACT_EXPECT(rest.ok && state.last_splits().size() == 1, "the split was not told");
+  const SegmentSplit split = state.last_splits().front();
+  ROAD_CONTRACT_EXPECT(split.segment_id == drawn.value && split.rest_id == rest.value &&
+                           std::abs(split.at_m - 30.0) < 1e-9 && std::abs(split.length_m - 80.0) < 1e-6,
+                       "the split was told wrongly");
+  ROAD_CONTRACT_EXPECT(!state.DeleteSegment({12345}).ok && state.last_splits().size() == 1,
+                       "a refused edit forgot the split");
+  ROAD_CONTRACT_EXPECT(state.DeleteSegment({rest.value}).ok && state.last_splits().empty(), "the split was told twice");
+  return true;
+}
+
+bool footprint_covers_the_road_and_its_rim_goes_all_round(std::string& failure) {
+  const auto covers = [](const DerivedRoad& road, Vec2d point) {
+    for (const RoadFootprint& footprint : road.footprints) {
+      for (const auto& piece : footprint.pieces) {
+        bool inside = true;
+        for (std::size_t index = 0; index < piece.size(); ++index) {
+          const Vec2d a = piece[index];
+          const Vec2d b = piece[(index + 1) % piece.size()];
+          inside = inside && (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x) >= 0.0;
+        }
+        if (inside) return true;
+      }
+    }
+    return false;
+  };
+  RoadState state{};
+  ROAD_CONTRACT_EXPECT(draw_sloped_network(state), "the roads could not be drawn");
   const DerivedRoad& road = state.derived();
   std::vector<Vec3d> starts{};
   std::vector<Vec3d> ends{};
@@ -2490,6 +2552,8 @@ int main(int argc, char** argv) {
       {"vertical_curve_joins_grades_smoothly", vertical_curve_joins_grades_smoothly},
       {"road_follows_the_ground_without_its_bumps", road_follows_the_ground_without_its_bumps},
       {"footprint_covers_the_road_and_its_rim_goes_all_round", footprint_covers_the_road_and_its_rim_goes_all_round},
+      {"road_edges_meet_round_every_corner", road_edges_meet_round_every_corner},
+      {"a_split_is_told_once", a_split_is_told_once},
       {"road_cuts_through_a_cliff", road_cuts_through_a_cliff},
       {"only_an_edit_moves_a_road_to_new_ground", only_an_edit_moves_a_road_to_new_ground},
       {"partial_generation_matches_the_whole", partial_generation_matches_the_whole},

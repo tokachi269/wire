@@ -3,10 +3,13 @@
   import {
     ArrowDownToLine,
     ArrowUpToLine,
+    BrickWall,
     Cable,
     Check,
     CheckCheck,
     Equal,
+    Eraser,
+    Fence,
     ListPlus,
     Magnet,
     Minus,
@@ -16,6 +19,7 @@
     Route,
     Spline,
     SquareDashed,
+    Grid2x2,
     Trash2,
     Undo2,
     Waves,
@@ -420,6 +424,24 @@
             aria-label="Add lane" title="Add lane"
             onclick={() => actions.setRoadOperation("add-lane")}
           ><ListPlus size={19} aria-hidden="true" /></button>
+          <button class:active={snapshot.road.operation === "fence"} type="button"
+            aria-label="Roadside fence" title="Fence along the edge of a road"
+            onclick={() => actions.setRoadOperation("fence")}
+          ><Fence size={19} aria-hidden="true" /></button>
+        </div>
+      {/if}
+      {#if snapshot.activeTool === "road" && snapshot.road.operation === "fence"}
+        <div class="tool-group roadside-fence-tools">
+          <button class:active={snapshot.roadside.fence === "block"} type="button"
+            aria-label="Block wall" title="Block wall" onclick={() => actions.setFenceChoice("block")}
+          ><BrickWall size={19} aria-hidden="true" /></button>
+          <button class:active={snapshot.roadside.fence === "block_and_mesh"} type="button"
+            aria-label="Block wall with mesh fence" title="Block wall with mesh fence"
+            onclick={() => actions.setFenceChoice("block_and_mesh")}
+          ><Grid2x2 size={19} aria-hidden="true" /></button>
+          <button class:active={snapshot.roadside.fence === "none"} type="button"
+            aria-label="Remove fence" title="Remove fence" onclick={() => actions.setFenceChoice("none")}
+          ><Eraser size={19} aria-hidden="true" /></button>
         </div>
       {/if}
       {#if snapshot.activeTool === "road" && snapshot.road.operation === "draw"}

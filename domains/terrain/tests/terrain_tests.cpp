@@ -160,6 +160,10 @@ bool ground_slopes_to_a_road_and_walls_hold_the_rest(std::string& failure) {
     TERRAIN_EXPECT(!surface.walls.vertices.empty() && low < std::min(0.0, height) &&
                        high >= std::max(0.0, height),
                    "the wall does not span the difference");
+    const auto graded = grade_footprint(level_ground(), level_road(height));
+    const auto top = wall_top_at(level_ground(), graded, {16.3, 19.0, height});
+    TERRAIN_EXPECT(top.has_value() == (height < 0.0) && (!top.has_value() || std::abs(*top - high) < 1e-9),
+                   "the top of the wall is told wrongly");
   }
   return true;
 }

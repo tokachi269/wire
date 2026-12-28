@@ -48,6 +48,8 @@ struct OperationPlan {
   std::vector<ManualAreaMarking> add_manual_areas{};
   std::vector<ManualMarkingId> remove_manual_areas{};
 
+  std::vector<SegmentSplit> splits{};
+
   // Read from the ground once everything above is in place.
   std::vector<RoadNodeId> fit_nodes{};
   std::vector<RoadSegmentId> fit_segments{};

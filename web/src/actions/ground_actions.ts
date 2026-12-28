@@ -72,6 +72,10 @@ export class GroundActions {
 
   private refresh(): void {
     this.update({ tiles: this.ctx.bridge.groundTiles() });
+    this.ctx.store.update((current) => ({
+      ...current,
+      roadside: { ...current.roadside, fences: this.ctx.bridge.fences() }
+    }));
   }
 
   private update(change: Partial<GroundToolState>): void {

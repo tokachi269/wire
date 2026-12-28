@@ -173,6 +173,32 @@ GradedFootprint grade_footprint(const HeightField& field,
   return graded;
 }
 
+std::optional<double> wall_top_at(const HeightField& field,
+                                  const GradedFootprint& graded,
+                                  const Point& on_rim) {
+  constexpr double kOnRimM = 0.05;
+  const std::optional<double> ground = field.HeightAt(on_rim.x, on_rim.y);
+  if (!ground.has_value()) return std::nullopt;
+  double nearest_m2 = kOnRimM * kOnRimM;
+  bool held = false;
+  // The ground comes down to where the wall ends.
+  double height = *ground;
+  for (const std::vector<Edge>& rim : graded.rims) {
+    for (const Edge& edge : rim) {
+      const Closest closest = closest_on(edge, on_rim.x, on_rim.y);
+      if (closest.square_m2 < nearest_m2) {
+        nearest_m2 = closest.square_m2;
+        held = edge.held;
+      }
+      if (!edge.held && closest.square_m2 < kReachM * kReachM)
+        height = std::min(height, between(edge.a, edge.b, closest.t).z +
+                                      std::sqrt(closest.square_m2) / kCutRun);
+    }
+  }
+  if (!held || height - on_rim.z < kLeastWallM) return std::nullopt;
+  return height + kWallAboveGroundM;
+}
+
 GradedGround::GradedGround(
     const HeightField& field, TileKey key,
     const std::vector<std::shared_ptr<const GradedFootprint>>& footprints)

@@ -20,6 +20,7 @@
 #include "city/wire/core_view.hpp"
 #include "city/wire/model_descriptor.hpp"
 #include "city/road/road.hpp"
+#include "city/roadside/roadside.hpp"
 #include "city/terrain/earthwork.hpp"
 
 namespace {
@@ -2089,6 +2090,15 @@ private:
   std::string load_bytes_{};
 };
 
+template <typename Mesh>
+[[nodiscard]] val plain_mesh_value(const Mesh& mesh) {
+  val value = val::object();
+  value.set("vertices", road_point_array(mesh.vertices));
+  value.set("normals", road_point_array(mesh.normals));
+  value.set("indices", road_number_array(mesh.triangles.data(), mesh.triangles.size()));
+  return value;
+}
+
 // Road pieces already handed to the page. An unchanged piece comes back as the
 // same object, which is how the page tells what to draw again.
 class TerrainStateBinding {
@@ -2177,6 +2187,23 @@ public:
 
   std::shared_ptr<const city::terrain::HeightField> ground() const {
     return ground_;
+  }
+
+  // The tops of the walls that hold a cut open, along a line on the rim of a
+  // road. Empty where there are none.
+  std::vector<double> wall_tops(const city::road::RoadFootprint* road,
+                                const std::vector<city::roadside::Point>& on_rim) const {
+    const auto graded = graded_.find(road);
+    if (graded == graded_.end()) return {};
+    std::vector<double> tops{};
+    bool any = false;
+    for (const auto& point : on_rim) {
+      const auto top = city::terrain::wall_top_at(field_, *graded->second.footprint,
+                                                  {point.x, point.y, point.z});
+      tops.push_back(top.value_or(point.z));
+      any = any || top.has_value();
+    }
+    return any ? tops : std::vector<double>{};
   }
 
   std::string save_state() const { return field_.Save(); }
@@ -2286,21 +2313,13 @@ private:
     return heights;
   }
 
-  static val mesh_value(const city::terrain::SurfaceMesh& mesh) {
-    val value = val::object();
-    value.set("vertices", road_point_array(mesh.vertices));
-    value.set("normals", road_point_array(mesh.normals));
-    value.set("indices", road_number_array(mesh.triangles.data(), mesh.triangles.size()));
-    return value;
-  }
-
   val tile_value(city::terrain::TileKey key, const Footprints& footprints) const {
     const auto surface = city::terrain::derive_tile_surface(field_, key, footprints);
     val value = val::object();
     value.set("column", key.first);
     value.set("row", key.second);
-    value.set("ground", mesh_value(surface.ground));
-    value.set("walls", mesh_value(surface.walls));
+    value.set("ground", plain_mesh_value(surface.ground));
+    value.set("walls", plain_mesh_value(surface.walls));
     value.set("grid", road_point_array(surface.grid));
     return value;
   }
@@ -2340,6 +2359,85 @@ public:
 
   val ground_tiles(TerrainStateBinding& terrain) const {
     return terrain.tiles(state_->derived().footprints.shared());
+  }
+
+  // Read after the ground, which decides where walls hold it.
+  val fences(const TerrainStateBinding& terrain) {
+    const auto& derived = state_->derived();
+    std::map<city::roadside::EdgeKey, const city::road::RoadEdge*, EdgeOrder> edges{};
+    for (const auto& edge : derived.edges) edges.emplace(edge_key(edge.segment_id, edge.side), &edge);
+    std::unordered_map<std::uint64_t, const city::road::RoadFootprint*> of_segment{};
+    std::unordered_map<std::uint64_t, const city::road::RoadFootprint*> of_node{};
+    for (const auto& footprint : derived.footprints)
+      (footprint.segment_id != 0 ? of_segment[footprint.segment_id] : of_node[footprint.node_id]) = &footprint;
+
+    val list = val::array();
+    std::vector<DrawnFence> drawn{};
+    const auto draw = [&](std::uint64_t id, city::roadside::FenceKind kind,
+                          std::vector<city::roadside::Point> points, std::vector<double> plot_z,
+                          const auto& make) {
+      const auto kept = std::find_if(drawn_fences_.begin(), drawn_fences_.end(), [&](const DrawnFence& item) {
+        return item.id == id && item.kind == kind && item.points == points && item.plot_z == plot_z;
+      });
+      val value = val::undefined();
+      if (kept != drawn_fences_.end()) {
+        value = kept->value;
+      } else {
+        const city::roadside::FenceMesh fence = make();
+        value = val::object();
+        value.set("block", plain_mesh_value(fence.block));
+        value.set("mesh", plain_mesh_value(fence.mesh));
+      }
+      list.call<void>("push", value);
+      drawn.push_back({id, kind, std::move(points), std::move(plot_z), value});
+    };
+    for (const city::roadside::Fence& fence : roadside_.fences()) {
+      const auto edge = edges.find(fence.range.edge);
+      if (edge == edges.end()) continue;
+      const auto footprint = of_segment.find(fence.range.edge.road);
+      city::roadside::EdgeLine line = edge_line(*edge->second);
+      line = city::roadside::part_of(line, fence.range);
+      if (footprint != of_segment.end()) line.plot_z = terrain.wall_tops(footprint->second, line.points);
+      draw(fence.id, fence.kind, line.points, line.plot_z,
+           [&] { return city::roadside::derive_fence(fence, line); });
+    }
+    if (!roadside_.fences().empty()) {
+      for (const auto& corner : derived.corner_edges) {
+        city::roadside::CornerLine line{edge_key(corner.from.segment_id, corner.from_side), end_of(corner.from),
+                                        edge_key(corner.to.segment_id, corner.to_side), end_of(corner.to)};
+        const auto kind = city::roadside::corner_fence_kind(roadside_.fences(), line);
+        if (!kind.has_value()) continue;
+        std::vector<double> along{};
+        line.points = every_metre(corner.points, nullptr, along);
+        const auto footprint = of_node.find(corner.from.node_id);
+        if (footprint != of_node.end()) line.plot_z = terrain.wall_tops(footprint->second, line.points);
+        draw(0, *kind, line.points, line.plot_z,
+             [&] { return city::roadside::derive_corner_fence(*kind, line); });
+      }
+    }
+    drawn_fences_ = std::move(drawn);
+    return list;
+  }
+
+  val fence_stretch(double x, double y) const {
+    const auto found = edge_near(x, y);
+    if (!found.has_value()) return val::null();
+    const city::roadside::EdgeLine line = edge_line(*found->first);
+    const auto stretch = roadside_.StretchAt(line.key, found->second, line.road_length_m);
+    return road_point_array(city::roadside::part_of(line, stretch.range).points);
+  }
+
+  val set_fence(double x, double y, const std::string& kind) {
+    const auto found = edge_near(x, y);
+    if (!found.has_value())
+      return road_result_value(false, "no road edge is here", city::road::CommitFailureCategory::kInvalidInput);
+    std::optional<city::roadside::FenceKind> chosen{};
+    if (kind == "block") chosen = city::roadside::FenceKind::kBlock;
+    if (kind == "block_and_mesh") chosen = city::roadside::FenceKind::kBlockAndMesh;
+    const auto& edge = *found->first;
+    const auto result = roadside_.SetFenceAt(edge_key(edge.segment_id, edge.side), found->second, chosen,
+                                             edge.segment_length_m);
+    return road_result_value(result.ok, result.error, city::road::CommitFailureCategory::kInvalidInput);
   }
 
   void use_ground(const TerrainStateBinding& terrain) {
@@ -2466,6 +2564,7 @@ public:
                 input["completeSegmentId"].as<city::road::RoadSegmentId>(),
                 input["completeT"].as<double>()},
             input["laneWidthM"].as<double>()});
+    if (result.ok) follow_roads();
     val output = road_result_value(result.ok, result.error, result.failure_category,
                                    result.reason_code);
     if (result.ok) output.set("laneId", static_cast<double>(result.value));
@@ -2474,6 +2573,7 @@ public:
 
   val add_segment(const val& input) {
     const auto result = add_segment_to(*state_, input);
+    if (result.ok) follow_roads();
     val output = road_result_value(result.ok, result.error, result.failure_category);
     if (result.ok) {
       output.set("segmentId", static_cast<double>(result.value));
@@ -2919,6 +3019,7 @@ public:
   val delete_segment(std::uint64_t segment_id) {
     const auto result = state_->DeleteSegment(
         city::road::DeleteSegmentRequest{segment_id});
+    if (result.ok) follow_roads();
     return road_result_value(result.ok, result.error, result.failure_category);
   }
 
@@ -2927,6 +3028,7 @@ public:
         city::road::SplitSegmentAtDistanceRequest{
             input["segmentId"].as<city::road::RoadSegmentId>(),
             input["segmentDistanceM"].as<double>()});
+    if (result.ok) follow_roads();
     val output =
         road_result_value(result.ok, result.error, result.failure_category);
     if (result.ok) {
@@ -3080,11 +3182,13 @@ public:
     }
     const auto result = state_->DeleteSegment(
         city::road::DeleteSegmentRequest{state_->graph().segments.back().id});
+    if (result.ok) follow_roads();
     return road_result_value(result.ok, result.error, result.failure_category);
   }
 
   val clear() {
     state_ = std::make_unique<city::road::RoadState>();
+    roadside_ = {};
     read_ground();
     return road_result_value(true, {});
   }
@@ -3092,14 +3196,23 @@ public:
   std::string save_state() const {
     const auto result = state_->Save();
     if (!result.ok) throw std::runtime_error(result.error);
-    return result.value;
+    return result.value + roadside_.Save();
   }
 
   val load_state(const std::string& text) {
-    const auto loaded = city::road::RoadState::Load(text);
+    const std::size_t roadside_begin = text.rfind("\nroadside ");
+    const auto loaded = city::road::RoadState::Load(
+        roadside_begin == std::string::npos ? text : text.substr(0, roadside_begin + 1));
     if (!loaded.ok) {
       return road_result_value(false, loaded.error, loaded.failure_category);
     }
+    city::roadside::RoadsideState roadside{};
+    if (roadside_begin != std::string::npos) {
+      const auto beside = roadside.Load(text.substr(roadside_begin + 1));
+      if (!beside.ok)
+        return road_result_value(false, beside.error, city::road::CommitFailureCategory::kInvalidInput);
+    }
+    roadside_ = std::move(roadside);
     *state_ = loaded.value;
     read_ground();
     return road_result_value(true, {});
@@ -3204,7 +3317,99 @@ private:
     });
   }
 
+  struct EdgeOrder {
+    bool operator()(const city::roadside::EdgeKey& a, const city::roadside::EdgeKey& b) const {
+      return std::pair{a.road, a.side} < std::pair{b.road, b.side};
+    }
+  };
+  struct DrawnFence {
+    std::uint64_t id = 0;
+    city::roadside::FenceKind kind{};
+    std::vector<city::roadside::Point> points{};
+    std::vector<double> plot_z{};
+    val value = val::undefined();
+  };
+
+  static city::roadside::EdgeKey edge_key(std::uint64_t segment_id, city::road::RoadSide side) {
+    return {segment_id, side == city::road::RoadSide::kLeft ? city::roadside::Side::kLeft
+                                                            : city::roadside::Side::kRight};
+  }
+
+  static city::roadside::End end_of(const city::road::ApproachKey& approach) {
+    return approach.endpoint_role == city::road::EndpointRole::kStart ? city::roadside::End::kStart
+                                                                     : city::roadside::End::kEnd;
+  }
+
+  // Walls beside the road change from metre to metre, also along a straight.
+  static std::vector<city::roadside::Point> every_metre(const std::vector<city::road::Vec3d>& points,
+                                                        const std::vector<double>* along_m,
+                                                        std::vector<double>& out_along_m) {
+    std::vector<city::roadside::Point> line{};
+    for (std::size_t index = 0; index < points.size(); ++index) {
+      const auto& b = points[index];
+      const int parts = index == 0 ? 1
+                                   : std::max(1, static_cast<int>(std::ceil(std::hypot(
+                                                     b.x - points[index - 1].x, b.y - points[index - 1].y))));
+      for (int part = index == 0 ? 1 : 0; part < parts; ++part) {
+        const auto& a = points[index == 0 ? 0 : index - 1];
+        const double t = static_cast<double>(part + 1) / parts;
+        const auto mix = [t](double from, double to) { return from + (to - from) * t; };
+        line.push_back({mix(a.x, b.x), mix(a.y, b.y), mix(a.z, b.z)});
+        if (along_m != nullptr)
+          out_along_m.push_back(mix((*along_m)[index == 0 ? 0 : index - 1], (*along_m)[index]));
+      }
+      if (index == 0) {
+        line.push_back({b.x, b.y, b.z});
+        if (along_m != nullptr) out_along_m.push_back(along_m->front());
+      }
+    }
+    return line;
+  }
+
+  static city::roadside::EdgeLine edge_line(const city::road::RoadEdge& edge) {
+    city::roadside::EdgeLine line{edge_key(edge.segment_id, edge.side), {}, {}, edge.segment_length_m};
+    line.points = every_metre(edge.points, &edge.segment_distances_m, line.along_m);
+    return line;
+  }
+
+  // The edge a place belongs to and how far along its road that is.
+  std::optional<std::pair<const city::road::RoadEdge*, double>> edge_near(double x, double y) const {
+    constexpr double kReachM = 5.0;
+    double nearest_m2 = kReachM * kReachM;
+    std::optional<std::pair<const city::road::RoadEdge*, double>> found{};
+    for (const auto& edge : state_->derived().edges) {
+      for (std::size_t index = 1; index < edge.points.size(); ++index) {
+        const auto& a = edge.points[index - 1];
+        const auto& b = edge.points[index];
+        const double dx = b.x - a.x;
+        const double dy = b.y - a.y;
+        const double length_m2 = dx * dx + dy * dy;
+        if (length_m2 <= 0.0) continue;
+        const double t = std::clamp(((x - a.x) * dx + (y - a.y) * dy) / length_m2, 0.0, 1.0);
+        const double off_x = x - a.x - dx * t;
+        const double off_y = y - a.y - dy * t;
+        const double square_m2 = off_x * off_x + off_y * off_y;
+        if (square_m2 >= nearest_m2) continue;
+        nearest_m2 = square_m2;
+        const double from = edge.segment_distances_m[index - 1];
+        found.emplace(&edge, from + (edge.segment_distances_m[index] - from) * t);
+      }
+    }
+    return found;
+  }
+
+  // After every edit that can part or remove a road.
+  void follow_roads() {
+    city::roadside::RoadChange change{};
+    for (const auto& split : state_->last_splits())
+      change.splits.push_back({split.segment_id, split.rest_id, split.at_m, split.length_m});
+    for (const auto& segment : state_->graph().segments) change.roads.push_back(segment.id);
+    roadside_.Follow(change);
+  }
+
   std::unique_ptr<city::road::RoadState> state_;
+  city::roadside::RoadsideState roadside_{};
+  std::vector<DrawnFence> drawn_fences_{};
   std::shared_ptr<const city::terrain::HeightField> ground_{};
   RoadPieceValues values_{};
   RoadPieceValues editable_values_{};
@@ -3235,6 +3440,9 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("useGround", &RoadStateBinding::use_ground)
       .function("groundTiles", &RoadStateBinding::ground_tiles)
       .function("fitToGround", &RoadStateBinding::fit_to_ground)
+      .function("fences", &RoadStateBinding::fences)
+      .function("fenceStretch", &RoadStateBinding::fence_stretch)
+      .function("setFence", &RoadStateBinding::set_fence)
       .function("undoSegment", &RoadStateBinding::undo_segment)
       .function("clear", &RoadStateBinding::clear)
       .function("saveState", &RoadStateBinding::save_state)

@@ -12,6 +12,7 @@ import type { ViewerSnapshot, ViewerStore, VisualPart } from "../store/viewer";
 import type { WorldPoint } from "../store/viewer";
 import { GROUND_TILE_CELLS, GROUND_TILE_M, type GroundTileData } from "../ground";
 import type { RoadSnapInfo } from "../road";
+import type { FenceData } from "../roadside";
 import type { RoadMeshData, RoadSegmentInput, RoadLayoutTemplateData } from "../road";
 import roadAlbedoUrl from "../assets/road/materials/Asphalt025A_2K-JPG_Color.jpg";
 import roadNormalUrl from "../assets/road/materials/Asphalt025A_2K-JPG_NormalGL.jpg";
@@ -445,6 +446,13 @@ export class WireScene {
     new THREE.BufferGeometry(),
     new THREE.ShadowMaterial({ color: 0x45515a, opacity: 0.24 })
   );
+  private readonly fences = new THREE.Group();
+  private readonly fenceBlockMaterial = new THREE.MeshStandardMaterial({ color: 0xa9a7a0, roughness: 0.95 });
+  private readonly fenceMeshMaterial = new THREE.MeshStandardMaterial({
+    color: 0x5f7a66, roughness: 0.6, transparent: true, opacity: 0.45, depthWrite: false
+  });
+  private drawnFences: FenceData[] | null = null;
+  private fenceDrawn = new Map<FenceData, THREE.Mesh[]>();
   private readonly wallMaterial = new THREE.MeshStandardMaterial({ color: 0xb4b1a8, roughness: 0.95 });
   private readonly groundMaterial = new THREE.MeshStandardMaterial({ color: 0x8c9a72, roughness: 1 });
   private readonly gridMaterial = new THREE.LineBasicMaterial({ color: 0x72889a });
@@ -557,6 +565,7 @@ export class WireScene {
     this.scene.add(this.bareGround);
     this.scene.add(this.groundGrid);
     this.scene.add(this.ground);
+    this.scene.add(this.fences);
     this.groundRing.renderOrder = 61;
     this.groundRing.frustumCulled = false;
     this.groundRing.visible = false;
@@ -776,6 +785,7 @@ export class WireScene {
     this.disposeGroup(this.roadPreview);
     this.disposeGroup(this.roadEditHandles);
     this.disposeGroup(this.ground);
+    this.disposeGroup(this.fences);
     this.disposeGroup(this.groundGrid);
     this.bareGround.geometry.dispose();
     this.groundRing.geometry.dispose();
@@ -799,14 +809,16 @@ export class WireScene {
       this.onGroundClick(backboneHit.point, backboneHit.pick);
       return;
     }
-    const roadHit = this.snapshot?.activeTool === "road"
+    const roadHit = this.snapshot?.activeTool === "road" && !this.picksRoadside()
       ? this.pickRoadPoint(event.clientX, event.clientY)
       : null;
     if (roadHit !== null) {
       this.onGroundClick(roadHit.point, roadHit.snap);
       return;
     }
-    const hit = this.drawPoint(event.clientX, event.clientY);
+    const hit = this.picksRoadside() && !event.altKey
+      ? this.roadsidePoint(event.clientX, event.clientY)
+      : this.drawPoint(event.clientX, event.clientY);
     if (hit === null) return;
     if (event.altKey) {
       this.cameraTarget.set(...hit);
@@ -814,6 +826,19 @@ export class WireScene {
       return;
     }
     this.onGroundClick(hit);
+  }
+
+  private picksRoadside(): boolean {
+    return this.snapshot?.activeTool === "road" && this.snapshot.road.operation === "fence";
+  }
+
+  // On what is drawn, because a road in a cut lies well below the ground the
+  // draw point is read from.
+  private roadsidePoint(clientX: number, clientY: number): WorldPoint | null {
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(this.pointerFromClient(clientX, clientY), this.camera);
+    const hit = ray.intersectObjects([this.road, this.fences, this.ground], true)[0];
+    return hit === undefined ? this.drawPoint(clientX, clientY) : hit.point.toArray();
   }
 
   private drawPoint(clientX: number, clientY: number): WorldPoint | null {
@@ -1237,6 +1262,11 @@ export class WireScene {
       this.syncGround(snapshot.ground.tiles);
     }
 
+    if (this.drawnFences !== snapshot.roadside.fences) {
+      this.drawnFences = snapshot.roadside.fences;
+      this.syncFences(snapshot.roadside.fences);
+    }
+
     if (this.roadContentSourcesChanged(snapshot)) {
       this.syncRoadContent(snapshot);
     }
@@ -1301,6 +1331,7 @@ export class WireScene {
           ? ""
           : JSON.stringify(snapshot.road.previewRequest)),
       `delete-hover:${snapshot.road.hoveredDeleteSegmentId}`,
+      `fence-stretch:${arrayKey(snapshot.roadside.stretch ?? undefined)}`,
       `lane-hover:${snapshot.road.hoveredLaneSegmentId}:${snapshot.road.hoveredLaneId}`,
       `lane-range:${snapshot.road.laneCorridorId}:${snapshot.road.laneEditStage}:` +
         `${snapshot.road.laneTransitionStartSegmentId}:${snapshot.road.laneTransitionStartT}:` +
@@ -1338,6 +1369,31 @@ export class WireScene {
     }
     this.groundDrawn = drawn;
     this.rebuildBareGround(new Set(tiles.map((tile) => `${tile.column}:${tile.row}`)));
+  }
+
+  private syncFences(fences: FenceData[]): void {
+    const drawn: typeof this.fenceDrawn = new Map();
+    for (const fence of fences) {
+      let meshes = this.fenceDrawn.get(fence);
+      if (meshes === undefined) {
+        meshes = [new THREE.Mesh(makeRoadMeshGeometry(fence.block), this.fenceBlockMaterial)];
+        meshes[0].castShadow = true;
+        meshes[0].receiveShadow = true;
+        if (fence.mesh.indices.length > 0) {
+          meshes.push(new THREE.Mesh(makeRoadMeshGeometry(fence.mesh), this.fenceMeshMaterial));
+        }
+        this.fences.add(...meshes);
+      }
+      drawn.set(fence, meshes);
+    }
+    for (const [fence, meshes] of this.fenceDrawn) {
+      if (drawn.has(fence)) continue;
+      for (const mesh of meshes) {
+        mesh.removeFromParent();
+        mesh.geometry.dispose();
+      }
+    }
+    this.fenceDrawn = drawn;
   }
 
   private rebuildBareGround(decided: ReadonlySet<string>): void {
@@ -1447,6 +1503,16 @@ export class WireScene {
         mesh.renderOrder = 76;
         this.roadPreview.add(mesh);
       }
+    }
+    const stretch = snapshot.roadside.stretch;
+    if (snapshot.road.operation === "fence" && stretch !== null && stretch.length > 0) {
+      const line = new THREE.Line(
+        new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(stretch, 3)),
+        new THREE.LineBasicMaterial({ color: 0xffb13b, depthTest: false, transparent: true })
+      );
+      line.position.z = 0.05;
+      line.renderOrder = 80;
+      this.roadPreview.add(line);
     }
     if (snapshot.road.operation === "add-lane" &&
         snapshot.road.laneEditStage !== "select") {
@@ -2134,6 +2200,11 @@ export class WireScene {
     this.clearSnapPreview();
     if (this.snapshot?.activeTool === "ground") {
       this.showGroundRing(this.groundPoint(event.clientX, event.clientY, 0));
+      return;
+    }
+    if (this.picksRoadside()) {
+      const point = this.roadsidePoint(event.clientX, event.clientY);
+      if (point !== null) this.onGroundPreview(point);
       return;
     }
     if (this.snapshot?.activeTool === "road") {

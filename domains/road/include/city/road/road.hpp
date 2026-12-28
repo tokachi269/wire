@@ -32,6 +32,14 @@ struct RoadParts;
 // The height of the ground, or nothing where it has not been decided.
 using Ground = std::function<std::optional<double>(Vec2d)>;
 
+// The segment keeps its id up to `at_m`; the rest goes on as `rest_id`.
+struct SegmentSplit {
+  RoadSegmentId segment_id = 0;
+  RoadSegmentId rest_id = 0;
+  double at_m = 0.0;
+  double length_m = 0.0;
+};
+
 class RoadState {
 public:
   RoadState();
@@ -42,6 +50,9 @@ public:
 
   [[nodiscard]] const SavedRoadGraph& graph() const;
   [[nodiscard]] const DerivedRoad& derived() const;
+  // What the last operation parted, in order, for whoever keeps things by
+  // segment id.
+  [[nodiscard]] const std::vector<SegmentSplit>& last_splits() const { return splits_; }
 
   [[nodiscard]] Result<RoadSegmentId> AddSegment(AddSegmentRequest request);
   [[nodiscard]] Result<RoadSegmentId> ExtendCorridorFromEnd(ExtendCorridorFromEndRequest request);
@@ -65,6 +76,7 @@ private:
   SavedRoadGraph graph_{};
   DerivedRoad derived_{};
   std::shared_ptr<const generation::RoadParts> parts_{};
+  std::vector<SegmentSplit> splits_{};
   std::uint64_t next_id_ = 1;
   Ground ground_{};
 };

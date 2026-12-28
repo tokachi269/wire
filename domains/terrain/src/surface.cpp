@@ -11,9 +11,7 @@ namespace {
 constexpr double kThinnestPieceM2 = 1e-6;
 
 // The shape of a wall, chosen by eye.
-constexpr double kLeastWallM = 0.3;
 constexpr double kWallThicknessM = 0.3;
-constexpr double kWallAboveGroundM = 0.1;
 constexpr double kWallInGroundM = 0.5;
 
 using Polygon = std::vector<Point>;

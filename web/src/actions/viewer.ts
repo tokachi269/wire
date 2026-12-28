@@ -242,6 +242,10 @@ export class ViewerActions {
     this.road.setOperation(operation);
   }
 
+  setFenceChoice(fence: import("../roadside").FenceChoice): void {
+    this.road.setFenceChoice(fence);
+  }
+
   setRoadSetting<K extends keyof import("../road").RoadToolState>(
     key: K,
     value: import("../road").RoadToolState[K]

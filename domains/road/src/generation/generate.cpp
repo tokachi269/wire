@@ -140,11 +140,11 @@ Result<bool> finish_segment(const SavedRoadGraph &graph, SegmentPart &part) {
   if (!surface.ok)
     return Result<bool>::Fail(surface.failure_category, surface.error);
   part.surface = std::move(surface.value);
-  Result<RoadFootprint> footprint =
-      derive_segment_footprint(part.segment, part.approaches);
-  if (!footprint.ok)
-    return Result<bool>::Fail(footprint.failure_category, footprint.error);
-  part.footprint = std::move(footprint.value);
+  Result<SegmentOutline> outline =
+      derive_segment_outline(part.segment, part.approaches);
+  if (!outline.ok)
+    return Result<bool>::Fail(outline.failure_category, outline.error);
+  part.outline = std::move(outline.value);
   Result<std::vector<Mesh>> meshes = emit_markings(part.markings);
   if (!meshes.ok)
     return Result<bool>::Fail(meshes.failure_category, meshes.error);
@@ -174,7 +174,7 @@ Result<bool> finish_connection(const SavedRoadGraph &graph,
   if (!meshes.ok)
     return Result<bool>::Fail(meshes.failure_category, meshes.error);
   part.meshes = std::move(meshes.value);
-  part.footprint = derive_connection_footprint(part.connection, part.meshes);
+  part.outline = derive_connection_outline(part.connection, part.meshes);
   meshes = emit_markings(part.markings);
   if (!meshes.ok)
     return Result<bool>::Fail(meshes.failure_category, meshes.error);
@@ -341,8 +341,9 @@ Result<GeneratedRoad> generate_road(const SavedRoadGraph &graph,
     share(derived.markings, part, part->markings);
     share(derived.segment_meshes, part, part->surface.surface_meshes);
     share(derived.marking_meshes, part, part->marking_meshes);
-    if (!part->footprint.pieces.empty())
-      share(derived.footprints, part, part->footprint);
+    if (!part->outline.footprint.pieces.empty())
+      share(derived.footprints, part, part->outline.footprint);
+    share(derived.edges, part, part->outline.edges);
   }
 
   for (std::size_t index = 0; index < connections.size(); ++index) {
@@ -372,8 +373,9 @@ Result<GeneratedRoad> generate_road(const SavedRoadGraph &graph,
     share(derived.lane_paths, part, part->paths.lane_paths);
     share(derived.boundary_paths, part, part->paths.boundary_paths);
     share(derived.separation_areas, part, part->paths.separation_areas);
-    if (!part->footprint.pieces.empty())
-      share(derived.footprints, part, part->footprint);
+    if (!part->outline.footprint.pieces.empty())
+      share(derived.footprints, part, part->outline.footprint);
+    share(derived.corner_edges, part, part->outline.edges);
     share(derived.markings, part, part->markings);
     share(part->connection.kind == NodeConnectionKind::kJunction
               ? derived.junction_meshes

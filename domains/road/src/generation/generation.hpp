@@ -112,12 +112,21 @@ emit_segment_geometry(const DerivedSegment &segment);
 [[nodiscard]] Result<std::vector<Mesh>>
 emit_connection_geometry(const ResolvedConnection &connection);
 
-[[nodiscard]] Result<RoadFootprint>
-derive_segment_footprint(const DerivedSegment &segment,
+struct SegmentOutline {
+  RoadFootprint footprint{};
+  std::vector<RoadEdge> edges{};
+};
+struct ConnectionOutline {
+  RoadFootprint footprint{};
+  std::vector<RoadCornerEdge> edges{};
+};
+
+[[nodiscard]] Result<SegmentOutline>
+derive_segment_outline(const DerivedSegment &segment,
                          const std::vector<ResolvedApproach> &approaches);
 
-[[nodiscard]] RoadFootprint
-derive_connection_footprint(const ResolvedConnection &connection,
+[[nodiscard]] ConnectionOutline
+derive_connection_outline(const ResolvedConnection &connection,
                             const std::vector<Mesh> &meshes);
 
 // What one segment produced, with the inputs that decided it.
@@ -129,7 +138,7 @@ struct SegmentPart {
   std::vector<DerivedSegmentLanePath> lane_paths{};
   std::vector<DerivedMarking> markings{};
   segment_output surface{};
-  RoadFootprint footprint{};
+  SegmentOutline outline{};
   std::vector<Mesh> marking_meshes{};
 };
 
@@ -142,7 +151,7 @@ struct ConnectionPart {
   TopologyPaths paths{};
   std::vector<DerivedMarking> markings{};
   std::vector<Mesh> meshes{};
-  RoadFootprint footprint{};
+  ConnectionOutline outline{};
   std::vector<Mesh> marking_meshes{};
 };
 

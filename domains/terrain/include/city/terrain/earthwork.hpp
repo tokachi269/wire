@@ -56,6 +56,12 @@ struct Bounds {
 grade_footprint(const HeightField& field,
                 std::shared_ptr<const Footprint> footprint);
 
+// The top of the wall that holds higher ground back at a point of the rim, or
+// nothing where the ground comes down to it.
+[[nodiscard]] std::optional<double> wall_top_at(const HeightField& field,
+                                                const GradedFootprint& graded,
+                                                const Point& on_rim);
+
 struct TileSurface {
   SurfaceMesh ground{};
   SurfaceMesh walls{};

@@ -108,6 +108,7 @@ Result<bool> RoadState::Execute(const operations::OperationPlan& plan) {
   }
   trial.derived_ = std::move(generated.value.derived);
   trial.parts_ = std::move(generated.value.parts);
+  trial.splits_ = plan.splits;
   const Result<bool> derived_valid =
       validate_invariants(trial.graph_, trial.derived_, &derived_);
   if (!derived_valid.ok) return derived_valid;

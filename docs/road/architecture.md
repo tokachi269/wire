@@ -94,6 +94,8 @@ XY上で道路が交差しても、それだけではjunctionを作らない。�
 
 切土、盛土、擁壁は[terrain](../terrain/architecture.md)が導出する。roadは区間と接続ごとに`RoadFootprint`を渡す。中身は地面を隠す範囲(凸な多角形)と、地面が合わせる外側の縁(道路の外を右に見る折れ線)である。端がつながっていない区間は、端も縁に含める。
 
+道路の外に立つ物には、敷地との境の線だけを渡す。区間の左右は`RoadEdge`、角は隣り合う2本をつなぐ`RoadCornerEdge`とする。交差点の口には線がない。`RoadEdge`の各点は中心線に沿った距離を持つので、縁の上の場所は道の端からの距離で表せる。`RoadState::last_splits`は直前の操作が分けた区間を返し、区間のIDで物を持つ側はこれを読んで付け替える。道路は、縁に何が立っているかを知らない。塀などは[roadside](../roadside/architecture.md)が持つ。
+
 banking、bridge/tunnel幾何は別課題である。
 
 `RoadNode.elevation_m`はauthoritative archiveへ保存する。evaluated Z sample、3D frame、mesh vertex Z、lane path point Z、marking ZはDerivedであり保存しない。
@@ -208,7 +210,7 @@ authoritative graph
 | `resolve_connection_geometry` | `ResolvedConnection`、gate断面 | corner / junction surface | `emit_geometry` |
 | `derive_markings` | section境界、marking policy、junction override | `DerivedMarking` | `emit_geometry` |
 | `emit_geometry` | 解決済み幾何のみ | mesh | viewer |
-| `derive_segment_footprint`、`derive_connection_footprint` | section評価、接続のmesh | `RoadFootprint` | terrain |
+| `derive_segment_outline`、`derive_connection_outline` | section評価、接続のmesh | `RoadFootprint`、`RoadEdge`、`RoadCornerEdge` | terrain、roadside |
 
 `SavedRoadGraph`の13フィールドはすべて生成側に読み手がある。保留機能の`manual_lines` / `manual_areas`は標準UIと公開APIから外したが、既存workspaceを開くために保存と生成の読み取りを維持する。`lane_connections` / `boundary_continuations`はjunction生成が内部で使う。
 

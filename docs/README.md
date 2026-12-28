@@ -12,6 +12,7 @@
 | Wire | [wire/architecture.md](wire/architecture.md) | Wireの設計文書への入口 |
 | Road | [road/architecture.md](road/architecture.md) | Roadの設計文書への入口 |
 | Terrain | [terrain/architecture.md](terrain/architecture.md) | 地面の高さの設計文書 |
+| Roadside | [roadside/architecture.md](roadside/architecture.md) | 道路の縁に立つ物の設計文書 |
 | Viewer | [viewer/operations.md](viewer/operations.md) | viewer操作契約とlayout |
 | 描画の共通契約 | [editor/draw_interaction.md](editor/draw_interaction.md) | RoadとWireが共有するイベント契約 |
 | エージェント手順 | [engineering/agent_harness.md](engineering/agent_harness.md) | 開発支援の共通手順 |

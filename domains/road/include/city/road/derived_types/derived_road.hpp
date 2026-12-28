@@ -89,12 +89,40 @@ struct Mesh {
 // Where one segment or connection hides the ground, and the edges the ground
 // beside it has to meet.
 struct RoadFootprint {
+  // One of the two; the other is 0.
+  RoadSegmentId segment_id = 0;
+  RoadNodeId node_id = 0;
   // Convex and counterclockwise.
   std::vector<std::vector<Vec2d>> pieces{};
   // With the outside to the right.
   std::vector<std::vector<Vec3d>> rims{};
 
   bool operator==(const RoadFootprint&) const = default;
+};
+
+// The line where one side of a segment ends and the plot beside it begins,
+// along the segment. Nothing is there across the mouth of a junction.
+struct RoadEdge {
+  RoadSegmentId segment_id = 0;
+  RoadSide side = RoadSide::kLeft;
+  std::vector<Vec3d> points{};
+  // Along the centre line, one per point.
+  std::vector<double> segment_distances_m{};
+  double segment_length_m = 0.0;
+
+  bool operator==(const RoadEdge&) const = default;
+};
+
+// The same line round the corner between two segments, with the outside to the
+// right.
+struct RoadCornerEdge {
+  ApproachKey from{};
+  RoadSide from_side = RoadSide::kRight;
+  ApproachKey to{};
+  RoadSide to_side = RoadSide::kRight;
+  std::vector<Vec3d> points{};
+
+  bool operator==(const RoadCornerEdge&) const = default;
 };
 
 enum class NodeConnectionKind {
@@ -369,6 +397,8 @@ struct DerivedRoad {
   SharedList<Mesh> junction_meshes{};
   SharedList<Mesh> marking_meshes{};
   SharedList<RoadFootprint> footprints{};
+  SharedList<RoadEdge> edges{};
+  SharedList<RoadCornerEdge> corner_edges{};
 
   bool operator==(const DerivedRoad&) const = default;
 };

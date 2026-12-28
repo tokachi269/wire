@@ -37,6 +37,7 @@ import type {
 } from "../model";
 import type { RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
 import type { GroundEditInput, GroundTileData } from "../ground";
+import type { FenceChoice, FenceData } from "../roadside";
 import type { PackedChanges, PackedList, RoadIntervalPreview, TerrainStateHandle } from "./wasm";
 import {
   decodeBackboneEdges,
@@ -811,6 +812,19 @@ export class WireBridge {
       this.drawnGround = tiles;
     }
     return this.drawnGround;
+  }
+
+  /** What stands beside the roads, on the ground `groundTiles` last gave. */
+  fences(): FenceData[] {
+    return this.roadState.fences(this.terrainState);
+  }
+
+  fenceStretch(x: number, y: number): Float64Array | null {
+    return this.roadState.fenceStretch(x, y);
+  }
+
+  setFence(x: number, y: number, kind: FenceChoice): OperationResult {
+    return this.roadState.setFence(x, y, kind);
   }
 
   groundSaveState(): string {

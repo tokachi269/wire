@@ -6,7 +6,7 @@ import {
 
 export type RoadToolMode = "line" | "bezier";
 export type RoadToolPhase = "start" | "end";
-export type RoadOperation = "draw" | "edit" | "delete" | "add-lane";
+export type RoadOperation = "draw" | "edit" | "delete" | "add-lane" | "fence";
 
 export interface RoadPoint {
   x: number;

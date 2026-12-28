@@ -20,6 +20,7 @@ import type {
 } from "../model";
 import { CommitFailureCategory, type CommitFailure, type OperationResult } from "../model";
 import { createGroundToolState, type GroundToolState } from "../ground";
+import { createRoadsideState, type RoadsideState } from "../roadside";
 import { createRoadToolState, type RoadToolState } from "../road";
 
 export type WorldPoint = [number, number, number];
@@ -136,6 +137,7 @@ export interface ViewerSnapshot {
   } | null;
   road: RoadToolState;
   ground: GroundToolState;
+  roadside: RoadsideState;
 }
 
 export function createViewerSnapshot(): ViewerSnapshot {
@@ -234,7 +236,8 @@ export function createViewerSnapshot(): ViewerSnapshot {
     workspaceWidth: 320,
     lastInteractionFrames: null,
     road: createRoadToolState(),
-    ground: createGroundToolState()
+    ground: createGroundToolState(),
+    roadside: createRoadsideState()
   };
 }
 

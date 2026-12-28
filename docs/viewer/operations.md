@@ -43,6 +43,7 @@
 | Draw Plane Z | draw store | number | UI | 操作中に反映 | 直して移植 | 地面からの高さとして使う。地面がない場所では高さ0からの高さとする | P1 |
 | Ground: Raise / Lower / Level / Smooth | `HeightField::Raise` / `Level` / `Smooth` | viewportの筆 | terrain | 操作中に反映 | 追加 | 1回のdragをUndoの1件とする。Levelは描き始めの高さへならす | P1 |
 | Ground: Fit roads to ground | `RoadState::FitToGround` | button | road | commit | 追加 | 全道路の高さを今の地面から取り直す。人が決めた高さは保つ | P1 |
+| Road: Fence | `RoadsideState::SetFenceAt` | viewportの道の縁 | roadside | commit | 追加 | 縁の1区切りに塀を立てる、種類を変える、消す。変わる範囲を線で示す | P1 |
 | Path Interval | `GenerateFromBackboneSpec` | number | `kRegenerate` | release commit | そのまま | generation入力 | P1 |
 | Clicked Points Only | `GenerateFromBackboneSpec` | toggle | `kRegenerate` | release commit | そのまま | `interval_m`の有無へ変換する | P1 |
 | Show Preview | renderer store | toggle | `kRedraw`相当 | 操作中に反映 | そのまま | JSは点列を表示するだけでwire幾何を補完しない | P1 |

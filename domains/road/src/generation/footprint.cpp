@@ -17,6 +17,7 @@ using internal::subtract;
 constexpr double kOverlapM = 0.05;
 constexpr double kGateToleranceM = 0.03;
 constexpr double kThinnestM2 = 1e-8;
+constexpr double kOuterCornerM = 0.1;
 
 Vec2d flat(const Vec3d &point) { return {point.x, point.y}; }
 
@@ -60,10 +61,10 @@ PlaceKey place_of(const Vec3d &point) {
 
 } // namespace
 
-Result<RoadFootprint>
-derive_segment_footprint(const DerivedSegment &segment,
-                         const std::vector<ResolvedApproach> &approaches) {
-  using Out = Result<RoadFootprint>;
+Result<SegmentOutline>
+derive_segment_outline(const DerivedSegment &segment,
+                       const std::vector<ResolvedApproach> &approaches) {
+  using Out = Result<SegmentOutline>;
   const auto connected = [&approaches](EndpointRole role) {
     return std::any_of(approaches.begin(), approaches.end(),
                        [role](const ResolvedApproach &approach) {
@@ -90,10 +91,12 @@ derive_segment_footprint(const DerivedSegment &segment,
     rows.push_back(std::move(row));
     tangents.push_back(internal::normalize(flat(frame.value.tangent)));
   }
-  RoadFootprint footprint{};
+  SegmentOutline outline{};
+  RoadFootprint &footprint = outline.footprint;
+  footprint.segment_id = segment.id;
   // The junctions at both ends may leave the segment no surface of its own.
   if (rows.size() < 2)
-    return Out::Ok(std::move(footprint));
+    return Out::Ok(std::move(outline));
   const auto outer = [&](std::size_t row, const Vec3d &point) {
     double by = 0.0;
     if (row == 0 && connected(EndpointRole::kStart))
@@ -119,6 +122,11 @@ derive_segment_footprint(const DerivedSegment &segment,
     add_triangle(footprint.pieces, piece[0], piece[1], piece[2]);
     add_triangle(footprint.pieces, piece[0], piece[2], piece[3]);
   }
+  for (const auto &[side, line] :
+       {std::pair{RoadSide::kLeft, &left}, std::pair{RoadSide::kRight, &right}})
+    outline.edges.push_back({segment.id, side, *line,
+                             segment.surface_segment_distances_m,
+                             segment.length_m});
   std::reverse(left.begin(), left.end());
   footprint.rims.push_back(std::move(right));
   if (!connected(EndpointRole::kEnd)) {
@@ -138,12 +146,14 @@ derive_segment_footprint(const DerivedSegment &segment,
       footprint.rims.erase(footprint.rims.begin());
     }
   }
-  return Out::Ok(std::move(footprint));
+  return Out::Ok(std::move(outline));
 }
 
-RoadFootprint derive_connection_footprint(const ResolvedConnection &connection,
-                                          const std::vector<Mesh> &meshes) {
-  RoadFootprint footprint{};
+ConnectionOutline derive_connection_outline(const ResolvedConnection &connection,
+                                            const std::vector<Mesh> &meshes) {
+  ConnectionOutline outline{};
+  RoadFootprint &footprint = outline.footprint;
+  footprint.node_id = connection.node_id;
   struct Side {
     Vec3d from{};
     Vec3d to{};
@@ -173,17 +183,33 @@ RoadFootprint derive_connection_footprint(const ResolvedConnection &connection,
       }
     }
   }
-  const auto on_gate = [&connection](const Side &side) {
-    return std::any_of(
-        connection.approaches.begin(), connection.approaches.end(),
-        [&side](const ResolvedApproach &approach) {
-          const auto off = [&approach](const Vec3d &point) {
-            return std::abs(internal::dot(
-                subtract(flat(point), flat(approach.gate.position)),
-                internal::normalize(flat(approach.gate.tangent))));
-          };
-          return off(side.from) < kGateToleranceM && off(side.to) < kGateToleranceM;
-        });
+  const auto off_gate = [](const ResolvedApproach &approach, const Vec3d &point) {
+    return std::abs(
+        internal::dot(subtract(flat(point), flat(approach.gate.position)),
+                      internal::normalize(flat(approach.gate.tangent))));
+  };
+  const auto on_gate = [&](const Side &side) {
+    return std::any_of(connection.approaches.begin(), connection.approaches.end(),
+                       [&](const ResolvedApproach &approach) {
+                         return off_gate(approach, side.from) < kGateToleranceM &&
+                                off_gate(approach, side.to) < kGateToleranceM;
+                       });
+  };
+  // The gate whose outer corner a rim starts or ends at.
+  const auto gate_at = [&](const Vec3d &point) -> const ApproachKey * {
+    for (const ResolvedApproach &approach : connection.approaches) {
+      if (off_gate(approach, point) >= kGateToleranceM)
+        continue;
+      for (const SectionBoundarySample *outer :
+           {&approach.gate.boundaries.front(), &approach.gate.boundaries.back()}) {
+        const Vec2d corner = internal::add(
+            flat(approach.gate.position),
+            internal::scale(flat(approach.gate.lateral), outer->lateral_m));
+        if (internal::magnitude(subtract(corner, flat(point))) < kOuterCornerM)
+          return &approach.key;
+      }
+    }
+    return nullptr;
   };
   std::map<PlaceKey, std::pair<Vec3d, Vec3d>> leaving{};
   std::map<PlaceKey, int> arriving{};
@@ -213,9 +239,21 @@ RoadFootprint derive_connection_footprint(const ResolvedConnection &connection,
       leaving.erase(next);
       next = leaving.find(place_of(rim.back()));
     }
+    const ApproachKey *from = gate_at(rim.front());
+    const ApproachKey *to = gate_at(rim.back());
+    // With the outside to the right, a road arriving at the node brings its
+    // right side and one leaving it begins with its right side.
+    if (from != nullptr && to != nullptr && !(*from == *to)) {
+      outline.edges.push_back(
+          {*from,
+           from->endpoint_role == EndpointRole::kEnd ? RoadSide::kRight : RoadSide::kLeft,
+           *to,
+           to->endpoint_role == EndpointRole::kStart ? RoadSide::kRight : RoadSide::kLeft,
+           rim});
+    }
     footprint.rims.push_back(std::move(rim));
   }
-  return footprint;
+  return outline;
 }
 
 } // namespace city::road::generation

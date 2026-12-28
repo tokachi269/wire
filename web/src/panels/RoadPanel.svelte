@@ -136,8 +136,12 @@
   {/if}
 
   {#if snapshot.road.operation === "add-lane"}
-    <div class="draw-panel-head"><p class="panel-label">ADD LANE</p><strong class="point-count">{addLaneStep}</strong></div>
+    <div class="draw-panel-head"><p class="panel-label">LANE</p><strong class="point-count">{addLaneStep}</strong></div>
     <div class="road-grid">
+      <label><span>Change</span><select value={snapshot.road.laneChange}
+        onchange={(event) => actions.setRoadSetting("laneChange", event.currentTarget.value as "add" | "end")}>
+        <option value="add">Add</option><option value="end">End</option>
+      </select></label>
       <label><span>Direction</span><select value={snapshot.road.selectedLaneDirection}
         onchange={(event) => actions.setRoadSetting("selectedLaneDirection", Number(event.currentTarget.value) as 0 | 1)}>
         {#each addLaneDirections as direction}
@@ -148,8 +152,10 @@
         onchange={(event) => actions.setRoadSetting("laneSide", event.currentTarget.value as "left" | "right")}>
         <option value="left">Left</option><option value="right">Right</option>
       </select></label>
-      <label><span>Width</span><input type="number" min="2.5" step="0.1" value={snapshot.road.laneWidthM}
-        onchange={(event) => actions.setRoadSetting("laneWidthM", Number(event.currentTarget.value))} /></label>
+      {#if snapshot.road.laneChange === "add"}
+        <label><span>Width</span><input type="number" min="2.5" step="0.1" value={snapshot.road.laneWidthM}
+          onchange={(event) => actions.setRoadSetting("laneWidthM", Number(event.currentTarget.value))} /></label>
+      {/if}
     </div>
   {/if}
 

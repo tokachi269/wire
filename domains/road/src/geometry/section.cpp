@@ -690,15 +690,21 @@ crown_face(const std::vector<SectionBoundarySample> &boundaries,
     if (boundaries[index].role == BoundaryRole::kMedianEdge)
       return std::nullopt;
   }
-  const double crown = (boundaries[span->first].lateral_m +
-                        boundaries[span->last + 1].lateral_m) *
-                       0.5;
+  double top_m = -std::numeric_limits<double>::infinity();
+  for (std::size_t index = span->first; index <= span->last + 1; ++index)
+    top_m = std::max(top_m, boundaries[index].height_m);
+  // Not the middle of the road, which moves as lanes come and go.
+  std::optional<std::size_t> found{};
   for (std::size_t index = span->first; index <= span->last; ++index) {
-    if (boundaries[index].lateral_m < crown - 1e-9 &&
-        crown + 1e-9 < boundaries[index + 1].lateral_m)
-      return index;
+    if (boundaries[index].height_m < top_m - 1e-9 ||
+        boundaries[index + 1].height_m < top_m - 1e-9 ||
+        boundaries[index + 1].lateral_m - boundaries[index].lateral_m < 1e-9)
+      continue;
+    if (found.has_value())
+      return std::nullopt;
+    found = index;
   }
-  return std::nullopt;
+  return found;
 }
 
 LaneSectionPosition
@@ -715,12 +721,10 @@ crown_point(const std::vector<SectionBoundarySample> &boundaries,
                                         boundaries[index].height_m) /
                                        width));
   }
-  const double half_width_m = (boundaries[span.last + 1].lateral_m -
-                               boundaries[span.first].lateral_m) *
-                              0.5;
-  return {(boundaries[face].lateral_m + boundaries[face + 1].lateral_m) * 0.5,
-          std::max({boundaries[face].height_m, boundaries[face + 1].height_m,
-                    grade * half_width_m})};
+  const double half_width_m =
+      (boundaries[face + 1].lateral_m - boundaries[face].lateral_m) * 0.5;
+  return {boundaries[face].lateral_m + half_width_m,
+          boundaries[face].height_m + grade * half_width_m};
 }
 
 } // namespace city::road::internal

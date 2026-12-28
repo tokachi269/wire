@@ -29,7 +29,7 @@ Preflightはrequestの形式、ID存在、有限性、明白な値域と、plan�
 | AddSegmentConnectedTo | alignment / connected_endpoint | finite、連続、非ゼロ、指定したstart/end endpointをnodeへ補正可能 | 接続角、degree、setback |
 | AddSegmentConnectedTo | layout_template / connected_node | ID exists | endpoint section互換 |
 | AddSegmentConnectedToSegment | alignment / connected_endpoint | finite、連続、非ゼロ、指定したstart/end endpointが明示distance点と一致 | split後topology、junction互換 |
-| AddSegmentConnectedToSegment | target_segment / segment_distance_m / layout_template | ID exists、distance finite、distance interior | transition付きsplit unsupported |
+| AddSegmentConnectedToSegment | target_segment / segment_distance_m / layout_template | ID exists、distance finite、distance interior | 断面transitionより前か後ならtransitionを保ってsplit。transition区間内は拒否 |
 | AddSegmentBetween | alignment / layout_template | finite、連続、非ゼロ、1 local span、ID exists | 両端connection互換、setback収容 |
 | AddSegmentBetween | start / end target | 各端がnodeまたはsegment distanceを一つだけ指定、ID exists、endpoint位置一致、異なるsource segment | 両split後topology、junction互換 |
 | EditSegmentShape | segment_id / shape | ID exists、全handle/knot finite | 接続後shapeのgenerate可否 |
@@ -39,6 +39,7 @@ Preflightはrequestの形式、ID存在、有限性、明白な値域と、plan�
 | AddRoadLayoutTemplate | layout_template | ID一意、strip/lane/boundary ID一意、境界数がstrip数+1、道路の格が指定済み、参照整合、width正、finite、enum valid、known SurfaceStyleId、lane side markingはcarriageway stripのみ | trial section evaluation。IDはCoreが採番して返す |
 | EditRoadLayoutTemplate | layout_template | ID exists、strip/lane/boundary ID一意、境界数がstrip数+1、道路の格が指定済み、参照整合、width正、finite、enum valid、known SurfaceStyleId、lane side markingはcarriageway stripのみ | 既存segment再評価。境界policyとlane side policyはこの操作だけが変える |
 | AddLane | corridor/direction/side/変化開始・完成のSegmentPosition/lane width | corridorが存在、2位置がfiniteで同じcorridor内、開始と完成が別位置、幅が正 | Coreが2位置をcorridor累積距離へ解決し、開始から完成への向きで操作方向を決める。taperは1 segment内だけに作り、完成断面は操作方向のcorridor終端まで維持する |
+| EndLane | corridor/direction/side/変化開始・完成のSegmentPosition | AddLaneと同じ | 「P2 transition semantics」の表で検証 |
 
 外部入力不正は`kValidation`、正しい入力だがP0-P2で対応しない構造は`kUnsupported`、正しい正本から派生表やresolved readモデルが欠ける場合は`kInternal`とする。
 
@@ -101,6 +102,7 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
 | Viewer delete road | 1 segment pick | `DeleteSegment` | hoverしたRoadSegment全体を1クリックで削除 | hoverとclickは同じ明示segment IDを使う | splitやrange境界を作らない |
 | Add/EditRoadLayoutTemplate | supported | supported | supported | supported | supported |
 | AddLane | 検証 | corridor距離でsupported | taperは1 segment内だけsupported。完成区間は操作方向のcorridor終端までsegment境界を跨いでsupported | 1 segment 1 transition。同一区間の競合は具体的な検証 | supported |
+| EndLane | 検証 | corridor距離でsupported | taperは1 segment内だけsupported。完成区間は操作方向のcorridor終端までsegment境界を跨いでsupported | 1 segment 1 transition。同一区間の競合は具体的な検証 | supported |
 
 ## 道端の一部の変更
 
@@ -123,7 +125,7 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
 | MoveNode / EditSegmentShape | 端からの距離と幅を保つ |
 | SplitSegmentAtDistance、区間への接続 | 距離で分ける。境界をまたぐ開口は両側へ分ける。近い方の端を選び直す |
 | ExtendCorridorFromEnd | 変えない |
-| AddLane / EditRoadLayoutTemplate | 保つ。下げる縁がなくなれば描かない |
+| AddLane / EndLane / EditRoadLayoutTemplate | 保つ。下げる縁がなくなれば描かない |
 | DeleteSegment | 一緒に消す |
 
 描けないものも`DerivedSegment::side_overrides`に残し、描けたかどうかを示す。
@@ -212,7 +214,7 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
 | MoveNode、EditSegmentShape、EditRoadLayoutTemplate | 入口と鼻先を計算し直す。収まらなければ操作を拒否する |
 | 本線の分割 | 開口の外なら位置を保つ。中なら拒否する |
 | ランプの削除 | 本線の道端が元に戻る |
-| AddLane | ランプがつながる本線では拒否する。車線を減らす操作と一緒に扱う |
+| AddLane、EndLane | 幅の変わる所が入口から鼻先までに掛からなければ、入口と鼻先を計算し直す。掛かるなら拒否する |
 
 ## 交差点の角の状態
 
@@ -313,6 +315,20 @@ degree 3/4の交差点の角を、隣り合う2本の道路の口と外端の線
 - `ADD LANE`の操作入力は、同一corridor上の変化開始と3車線完成位置を明示した`SegmentPosition`で指定する。Viewerはgraph nodeや追加の終端入力を要求しない。Coreが各位置をcorridor累積距離へ解決し、開始から完成への向きで操作方向を決める。
   taperは1 segment内だけに作る。segment境界を跨ぐtaperは、partialテンプレートを複数生成せずunsupportedにする。完成断面は操作方向のcorridor終端まで維持する。transitionとsection変更は一回の`generate_road`で検証してからcommitし、途中状態を公開しない。reversed corridorではCoreがsegment localのfrom/toへ正規化する。
   追加lane幅だけを0から指定幅へ単調に増やし、その外側のshoulderとcurbを外へ移す。断面全体を再中心化しない。
+- `EndLane`は選んだ向きと側の一番外の車線を、変化開始から完了までに幅0へ絞り、その先をなくす。`AddLane`のmodeにはしない。
+  位置の渡し方、taperを1 segment内に作ること、固定する境界の決め方は`AddLane`と同じにする。なくした断面が登録済みの断面と同じなら、それを使う。
+
+  | 状態 | EndLane |
+  |---|---|
+  | 一番外の車線の内側に、同じ向きの車線がある | 絞る |
+  | その向きの車線が1本だけ | 拒否する |
+  | 内側との境が車線境界線でない、または帯を2本の車線で共有する | 拒否する |
+  | 先の区間に同じ`LaneId`がある | その区間からもなくす |
+  | 先の区間に同じ`LaneId`がない | その手前で終える。それより先は変えない |
+  | 途中の区間に断面遷移がある | 拒否する |
+  | なくなる端を指す`LaneConnection`と境界のつながり | 同じ操作で消す |
+
+- 加速車線と減速車線は、`AddLane`、ランプの接続、`EndLane`を並べて作る。専用の型は作らない。
 - 対応範囲はforward/reversedを含むcorridor上の3点選択で、taperは1 segment内、完成断面の維持は複数segmentを跨いでよい。transitionを持つsegmentに別のtransitionを重ねない。競合は具体的な検証として拒否する。
 - element対応はIDで行う。出現は`TaperIn`、消滅は`TaperOut`または`EndCap`を明示する。
   現在の`RoadLayoutTransition.rules`は出現/消滅stripの許可を検証する補助正本であり、同じ`LaneId`や同じstrip IDの補間幾何はfrom/toテンプレート差分から決まる。新しいtransition意味を追加する前に、rulesへ意味を増やすかfrom/to差分へ寄せるかを監査する。

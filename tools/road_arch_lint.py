@@ -141,7 +141,7 @@ def check_road_architecture(root: Path) -> list[str]:
         "domains/road/src/operations/create.cpp",
         "domains/road/src/operations/edit.cpp",
         "domains/road/src/operations/layout_template.cpp",
-        "domains/road/src/operations/add_lane.cpp",
+        "domains/road/src/operations/change_lanes.cpp",
     )
     for required in road_operation_files:
         if not (root / required).exists():

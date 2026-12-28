@@ -2257,6 +2257,40 @@ describe("viewport tool routing", () => {
 
 
 
+  it("ends a lane over the range that was picked", () => {
+    const end = vi.fn((_input: unknown) => ({ ok: true, error: "" }));
+    const add = vi.fn((_input: unknown) => ({ ok: true, error: "" }));
+    const store = new ViewerStore();
+    const scene = {
+      ...actionBridge().roadScene(),
+      corridors: [{ id: 30, roadLayoutTemplateId: 1, lengthM: 60,
+        segments: [{ segmentId: 12, reversed: false, lengthM: 60 }] }],
+      roadLayoutTemplates: [{
+        id: 1, name: "JP 2 lane", strips: [], sidewalkWidthM: 2,
+        laneWidthM: 3, medianWidthM: 0, laneCount: 2,
+        hasCenterLine: true, hasOuterLines: true, roadClass: "collector" as const, alignmentOffsetFromLeftM: 5,
+        lanes: [{ id: 1010, stripId: 1010, direction: 1 as const }], boundaries: []
+      }]
+    };
+    const actions = new ViewerActions(actionBridge({
+      roadScene: () => scene, roadAddLane: add, roadEndLane: end
+    }), store);
+    actions.initialize();
+    actions.setActiveTool("road");
+    actions.setRoadOperation("add-lane");
+    actions.setRoadSetting("laneChange", "end");
+    for (const at of [10, 30]) {
+      actions.addViewportPoint([at, 0, 0], {
+        kind: "road", nodeId: 0, segmentId: 12, segmentDistanceM: at
+      });
+    }
+    expect(add).not.toHaveBeenCalled();
+    expect(end.mock.calls).toEqual([[{
+      corridorId: 30, direction: 1, side: "left",
+      startSegmentId: 12, startT: 10 / 60, completeSegmentId: 12, completeT: 0.5
+    }]]);
+  });
+
   it("collects three arbitrary positions on one corridor", () => {
     const commit = vi.fn((_input: unknown) => ({ ok: true, error: "" }));
     const store = new ViewerStore();

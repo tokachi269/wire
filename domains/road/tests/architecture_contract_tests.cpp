@@ -2288,6 +2288,141 @@ bool a_lane_is_added_on_the_side_asked_for(std::string& failure) {
   return true;
 }
 
+// Both ways of drawing the road, both sides, both ways of going: a lane that is
+// added and ended leaves the road as it was before it.
+bool a_lane_ends_where_it_is_told_to(std::string& failure) {
+  for (const bool reversed : {false, true}) {
+    for (const RoadSide side : {RoadSide::kLeft, RoadSide::kRight}) {
+      for (const bool against : {false, true}) {
+        const std::string label = std::string(reversed ? "reversed" : "forward") +
+                                  (side == RoadSide::kLeft ? " left" : " right") + (against ? " back: " : " on: ");
+        RoadState state{};
+        const auto layout = road_fixture::AddLayout(state, road_fixture::ShoulderedLayout(0));
+        const auto road = state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {300.0, 0.0})}), layout});
+        ROAD_CONTRACT_EXPECT(road.ok, road.error);
+        ROAD_CONTRACT_EXPECT(state.SplitSegmentAtDistance({road.value, 200.0}).ok, "no second part");
+        ROAD_CONTRACT_EXPECT(state.SplitSegmentAtDistance({road.value, 100.0}).ok, "no third part");
+        std::vector<RoadSegmentId> parts{};
+        for (const DirectedSegmentRef& ref : state.graph().corridors.front().segments) parts.push_back(ref.segment_id);
+        if (against) std::ranges::reverse(parts);
+        const auto at = [&](double t) { return against ? 1.0 - t : t; };
+        const auto width_at = [&](RoadSegmentId id, double t) {
+          const DerivedSegment* segment = FindDerivedSegment(state.derived(), id);
+          const auto& section = t < 0.5 ? segment->sections.front() : segment->sections.back();
+          return section.boundaries.back().lateral_m - section.boundaries.front().lateral_m;
+        };
+        const double plain_m = width_at(parts[0], 0.0);
+
+        AddLaneRequest add{};
+        add.corridor_id = state.graph().corridors.front().id;
+        add.direction = reversed ? LaneTravelDirection::kAgainstSegment : LaneTravelDirection::kAlongSegment;
+        add.side = side;
+        add.transition_start = {parts[0], at(0.3)};
+        add.transition_complete = {parts[0], at(0.6)};
+        add.lane_width_m = 3.0;
+        const auto added = state.AddLane(add);
+        ROAD_CONTRACT_EXPECT(added.ok, label + added.error);
+        EndLaneRequest end{add.corridor_id, add.direction, side, {parts[1], at(0.3)}, {parts[1], at(0.6)}};
+        const auto ended = state.EndLane(end);
+        ROAD_CONTRACT_EXPECT(ended.ok, label + ended.error);
+        ROAD_CONTRACT_EXPECT(ended.value == added.value, label + "another lane ended");
+        ROAD_CONTRACT_EXPECT(std::abs(width_at(parts[0], at(1.0)) - plain_m - 3.0) < 1e-9 &&
+                                 std::abs(width_at(parts[1], at(0.0)) - plain_m - 3.0) < 1e-9,
+                             label + "the lane is gone before its end");
+        ROAD_CONTRACT_EXPECT(std::abs(width_at(parts[1], at(1.0)) - plain_m) < 1e-9 &&
+                                 std::abs(width_at(parts[2], at(1.0)) - plain_m) < 1e-9,
+                             label + "the lane goes on past its end");
+        ROAD_CONTRACT_EXPECT(state.graph().segments.find(parts[2])->layout_template == layout,
+                             label + "the road past the lane has a section of its own");
+        const auto whole = generation::generate_road(state.graph());
+        ROAD_CONTRACT_EXPECT(whole.ok && whole.value == state.derived(),
+                             label + "partial generation differs from the whole");
+        const auto kept = RoadState::Load(state.Save().value);
+        ROAD_CONTRACT_EXPECT(kept.ok && kept.value.derived() == state.derived(), label + "a saved lane does not open");
+
+        const std::string saved = state.Save().value;
+        ROAD_CONTRACT_EXPECT(!state.EndLane(end).ok, label + "a lane ended twice in one place");
+        end.transition_start.segment_id = end.transition_complete.segment_id = parts[2];
+        const auto only = state.EndLane(end);
+        ROAD_CONTRACT_EXPECT(!only.ok, label + "the only lane of a direction ended");
+        ROAD_CONTRACT_EXPECT(state.Save().value == saved, label + "a refusal changed the road");
+      }
+    }
+  }
+  return true;
+}
+
+// The surface peaks where the layout says, wherever the middle of the road goes
+// as lanes come and go.
+bool a_road_keeps_its_crown_as_lanes_come_and_go(std::string& failure) {
+  for (const bool middle_lane : {false, true}) {
+    for (const RoadSide side : {RoadSide::kLeft, RoadSide::kRight}) {
+      const std::string label = std::string(middle_lane ? "three lanes" : "two lanes") +
+                                (side == RoadSide::kLeft ? " left: " : " right: ");
+      RoadState state{};
+      const auto layout = road_fixture::AddLayout(
+          state, middle_lane ? road_fixture::ExtraLaneLayout(0) : road_fixture::ShoulderedLayout(0));
+      const auto road = state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {200.0, 0.0})}), layout});
+      ROAD_CONTRACT_EXPECT(road.ok, road.error);
+      const auto second = state.SplitSegmentAtDistance({road.value, 100.0});
+      ROAD_CONTRACT_EXPECT(second.ok, second.error);
+      const RoadCorridorId corridor = state.graph().corridors.front().id;
+      const auto direction = side == RoadSide::kLeft ? LaneTravelDirection::kAlongSegment
+                                                     : LaneTravelDirection::kAgainstSegment;
+      const auto added = state.AddLane({corridor, direction, side, {road.value, 0.3}, {road.value, 0.6}, 3.5});
+      ROAD_CONTRACT_EXPECT(added.ok, label + added.error);
+      ROAD_CONTRACT_EXPECT(tears(state.derived(), {100.0, 0.0}, 90.0).empty(), label + "torn past the new lane");
+      const auto ended = state.EndLane({corridor, direction, side, {second.value, 0.3}, {second.value, 0.6}});
+      ROAD_CONTRACT_EXPECT(ended.ok, label + ended.error);
+      ROAD_CONTRACT_EXPECT(tears(state.derived(), {100.0, 0.0}, 90.0).empty(), label + "torn where the lane ends");
+    }
+  }
+  return true;
+}
+
+// A lane that opens before a ramp and closes past it, both ways round.
+bool a_ramp_has_a_lane_of_its_own(std::string& failure) {
+  for (const bool merges : {false, true}) {
+    const auto along = [merges](double x) { return merges ? 1.0 - x : x; };
+    RoadState state{};
+    RoadLayoutTemplate wide = of_class(road_fixture::ShoulderedLayout(0), RoadClass::kMotorway);
+    for (LaneBand& lane : wide.lane_bands) lane.direction = LaneTravelDirection::kAlongSegment;
+    const auto main = road_fixture::AddLayout(state, wide);
+    const auto ramp = road_fixture::AddLayout(state, of_class(road_fixture::LocalStreetLayout(0, 4.0), RoadClass::kRamp));
+    const auto through = state.AddSegment({MakePath({MakeLine({-300.0, 0.0}, {300.0, 0.0})}), main});
+    ROAD_CONTRACT_EXPECT(through.ok, through.error);
+    AddLaneRequest add{};
+    add.corridor_id = state.graph().corridors.front().id;
+    add.side = RoadSide::kLeft;
+    add.transition_start = {through.value, along(0.1)};
+    add.transition_complete = {through.value, along(0.2)};
+    add.lane_width_m = 3.5;
+    ROAD_CONTRACT_EXPECT(state.AddLane(add).ok, "no lane before the ramp");
+    const Vec2d away{merges ? -200.0 : 200.0, 45.0};
+    AddSegmentConnectedToSegmentRequest join{
+        MakePath({merges ? MakeLine(away, {0.0, 0.0}) : MakeLine({0.0, 0.0}, away)}), ramp, through.value, 300.0};
+    join.connected_endpoint = merges ? EndpointRole::kEnd : EndpointRole::kStart;
+    const auto joined = state.AddSegmentConnectedToSegment(join);
+    ROAD_CONTRACT_EXPECT(joined.ok, joined.error);
+    const ResolvedConnection* nose = nullptr;
+    for (const ResolvedConnection& item : state.derived().connections)
+      if (item.nose.has_value()) nose = &item;
+    ROAD_CONTRACT_EXPECT(nose != nullptr, "no nose");
+    const RoadSegmentId beside = nose->nose->main.segment_id;
+    EndLaneRequest end{add.corridor_id, add.direction, add.side, {beside, along(0.3)}, {beside, along(0.5)}};
+    const auto ended = state.EndLane(end);
+    ROAD_CONTRACT_EXPECT(ended.ok, ended.error);
+    const auto torn = tears(state.derived(), {0.0, 0.0}, 290.0);
+    std::string places{};
+    for (const Vec3d& at : torn)
+      places += " " + std::to_string(at.x) + "," + std::to_string(at.y) + "," + std::to_string(at.z);
+    ROAD_CONTRACT_EXPECT(torn.empty(), "the surface is torn at" + places);
+    const auto whole = generation::generate_road(state.graph());
+    ROAD_CONTRACT_EXPECT(whole.ok && whole.value == state.derived(), "partial generation differs from the whole");
+  }
+  return true;
+}
+
 bool a_ramp_follows_edits_of_its_road(std::string& failure) {
   RoadState state{};
   const auto main = road_fixture::AddLayout(state, of_class(road_fixture::ShoulderedLayout(0), RoadClass::kMotorway));
@@ -2337,13 +2472,18 @@ bool a_ramp_follows_edits_of_its_road(std::string& failure) {
   for (const RoadCorridor& corridor : state.graph().corridors)
     for (const auto& part : corridor.segments)
       if (part.segment_id == beside) lane.corridor_id = corridor.id;
-  lane.transition_start = {beside, 0.5};
-  lane.transition_complete = {beside, 0.6};
   lane.lane_width_m = 3.0;
   const std::string saved = state.Save().value;
+  lane.transition_start = {beside, 0.02};
+  lane.transition_complete = {beside, 0.5};
   const auto widened = state.AddLane(lane);
-  ROAD_CONTRACT_EXPECT(!widened.ok && widened.error.find("gains a lane") != std::string::npos, widened.error);
+  ROAD_CONTRACT_EXPECT(!widened.ok && widened.error.find("beside the ramp") != std::string::npos, widened.error);
   ROAD_CONTRACT_EXPECT(state.Save().value == saved, "a refused lane changed the road");
+  lane.transition_start = {beside, 0.5};
+  lane.transition_complete = {beside, 0.6};
+  const auto clear = state.AddLane(lane);
+  ROAD_CONTRACT_EXPECT(clear.ok, clear.error);
+  ROAD_CONTRACT_EXPECT(nose_of(state) != nullptr && matches_whole(state), "a lane past the ramp took it away");
   return true;
 }
 
@@ -3538,6 +3678,9 @@ int main(int argc, char** argv) {
       {"a_ramp_parts_from_a_divided_road", a_ramp_parts_from_a_divided_road},
       {"a_ramp_parts_from_a_bend", a_ramp_parts_from_a_bend},
       {"a_lane_is_added_on_the_side_asked_for", a_lane_is_added_on_the_side_asked_for},
+      {"a_lane_ends_where_it_is_told_to", a_lane_ends_where_it_is_told_to},
+      {"a_road_keeps_its_crown_as_lanes_come_and_go", a_road_keeps_its_crown_as_lanes_come_and_go},
+      {"a_ramp_has_a_lane_of_its_own", a_ramp_has_a_lane_of_its_own},
       {"a_ramp_follows_edits_of_its_road", a_ramp_follows_edits_of_its_road},
       {"a_ramp_that_does_not_fit_is_refused", a_ramp_that_does_not_fit_is_refused},
       {"partial_generation_carries_an_added_lane", partial_generation_carries_an_added_lane},

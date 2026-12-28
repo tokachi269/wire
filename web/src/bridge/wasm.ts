@@ -414,6 +414,7 @@ export interface RoadStateHandle {
   previewSegment(input: RoadSegmentInput): OperationResult & { meshes: RoadMeshPayload[] };
   previewInterval(input: RoadSegmentInput): RoadIntervalPreview;
   addLane(input: RoadAddLaneInput): OperationResult & { laneId?: number };
+  endLane(input: RoadLaneChangeInput): OperationResult & { laneId?: number };
   scene(): RoadScenePayload;
   setRunShapes(shapes: RoadRunShapeInput[]): OperationResult;
   deleteSegment(segmentId: number): OperationResult;
@@ -491,7 +492,7 @@ export interface RoadSectionEditInput {
   lines?: Array<{ boundaryId: number; marking: RoadSectionMarkingInput | null }>;
 }
 
-export interface RoadAddLaneInput {
+export interface RoadLaneChangeInput {
   corridorId: number;
   direction: 0 | 1;
   side: "left" | "right";
@@ -499,6 +500,9 @@ export interface RoadAddLaneInput {
   startT: number;
   completeSegmentId: number;
   completeT: number;
+}
+
+export interface RoadAddLaneInput extends RoadLaneChangeInput {
   laneWidthM: number;
   /** Painted between the new lane and the one beside it. */
   divider: RoadSectionMarkingInput;

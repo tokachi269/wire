@@ -3529,7 +3529,7 @@ describe("road wasm smoke", () => {
       startSegmentId: added.segmentId!,
       startT: 0.25,
       completeSegmentId: added.segmentId!,
-      completeT: 1,
+      completeT: 0.5,
       laneWidthM: 3,
       divider: LANE_LINE
     };
@@ -3543,6 +3543,16 @@ describe("road wasm smoke", () => {
     expect(after.lanePaths.some((lane) =>
       lane.segmentId === added.segmentId && lane.laneId === committed.laneId
     )).toBe(true);
+
+    const split = state.splitSegmentAtDistance({ segmentId: added.segmentId!, segmentDistanceM: 40 });
+    expect(split.ok, split.error).toBe(true);
+    const parts = state.scene().corridors[0].segments.map((segment) => segment.segmentId);
+    const end = { ...request, startSegmentId: parts[1], completeSegmentId: parts[1] };
+    const ended = state.endLane(end);
+    expect(ended.ok, ended.error).toBe(true);
+    expect(ended.laneId).toBe(committed.laneId);
+    expect(state.scene().transitionCount).toBe(2);
+    expect(state.endLane(end).ok).toBe(false);
   });
 
   it("rejects an Add Lane taper across segment boundaries", () => {

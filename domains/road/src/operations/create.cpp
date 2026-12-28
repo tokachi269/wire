@@ -164,11 +164,6 @@ void plan_split_endpoint_topology_remap(const SavedRoadGraph& graph,
   }
 }
 
-enum class SplitTransitionPolicy {
-  kReject,
-  kRemapSegmentLocalRatio,
-};
-
 struct PlannedSegmentSplit {
   RoadNodeId split_node_id = 0;
   RoadSegmentId second_segment_id = 0;
@@ -179,18 +174,11 @@ struct PlannedSegmentSplit {
 Result<PlannedSegmentSplit> plan_segment_split(
     const SavedRoadGraph& graph, const DerivedRoad& derived,
     RoadSegmentId source_id, double segment_distance_m,
-    SplitTransitionPolicy transition_policy, operations::OperationPlan& plan,
-    std::uint64_t& next_id) {
+    operations::OperationPlan& plan, std::uint64_t& next_id) {
   const RoadSegment* source = find_segment(graph, source_id);
   if (source == nullptr || !is_finite(segment_distance_m)) {
     return Result<PlannedSegmentSplit>::Fail(
         CommitFailureCategory::kInvalidInput, "road split request is invalid");
-  }
-  if (source->transition.has_value() &&
-      transition_policy == SplitTransitionPolicy::kReject) {
-    return Result<PlannedSegmentSplit>::Fail(
-        CommitFailureCategory::kNotImplemented,
-        "splitting a transitioning road segment is unsupported");
   }
   const Path* source_path = FindCanonicalAlignment(derived, source->id);
   if (source_path == nullptr) {
@@ -496,7 +484,7 @@ Result<RoadNodeId> plan_connection_target_split(
 
   const Result<PlannedSegmentSplit> split = plan_segment_split(
       graph, derived, target.segment_id, target.segment_distance_m,
-      SplitTransitionPolicy::kReject, plan, next_id);
+      plan, next_id);
   if (!split.ok) {
     return Result<RoadNodeId>::Fail(split.failure_category, split.error);
   }
@@ -757,7 +745,7 @@ Result<RoadSegmentId> RoadState::AddSegmentConnectedToSegment(AddSegmentConnecte
   std::uint64_t next_id = next_id_;
   const Result<PlannedSegmentSplit> split = plan_segment_split(
       graph_, derived_, request.start_segment, request.segment_distance_m,
-      SplitTransitionPolicy::kReject, plan, next_id);
+      plan, next_id);
   if (!split.ok) {
     return Result<RoadSegmentId>::Fail(split.failure_category, split.error);
   }
@@ -912,7 +900,7 @@ Result<RoadSegmentId> RoadState::SplitSegmentAtDistance(
   std::uint64_t next_id = next_id_;
   const Result<PlannedSegmentSplit> split = plan_segment_split(
       graph_, derived_, request.segment_id, request.segment_distance_m,
-      SplitTransitionPolicy::kRemapSegmentLocalRatio, plan, next_id);
+      plan, next_id);
   if (!split.ok) {
     return Result<RoadSegmentId>::Fail(split.failure_category, split.error);
   }

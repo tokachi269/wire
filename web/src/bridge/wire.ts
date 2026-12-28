@@ -1,6 +1,7 @@
 import {
   loadWireModule,
   type RoadAddLaneInput,
+  type RoadLaneChangeInput,
   type RoadSegmentResult,
   type RoadStateHandle,
   type WireModuleOptions,
@@ -731,6 +732,10 @@ export class WireBridge {
 
   roadAddLane(input: RoadAddLaneInput): OperationResult & { laneId?: number } {
     return this.roadState.addLane(input);
+  }
+
+  roadEndLane(input: RoadLaneChangeInput): OperationResult & { laneId?: number } {
+    return this.roadState.endLane(input);
   }
 
   roadMoveNode(nodeId: number, x: number, y: number): OperationResult {

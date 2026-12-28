@@ -830,13 +830,6 @@ resolve_nose(const SavedRoadGraph &graph, const SegmentIndex &segments,
     if (shape == nullptr || layout == nullptr)
       return Out::Fail(CommitFailureCategory::kInternalError,
                        "road ramp source is missing");
-    if (segment->transition.has_value() ||
-        std::ranges::any_of(graph.corridors.referring(segment->id),
-                            [&graph](const RoadCorridor *corridor) {
-                              return carries_section_anchor(graph, *corridor);
-                            }))
-      return Out::Fail(CommitFailureCategory::kNotImplemented,
-                       "a ramp beside a road that gains a lane is unsupported");
     const bool starts = approach.key.endpoint_role == EndpointRole::kStart;
     Result<SectionEvaluation> section = internal::section_at(
         graph, *segment, starts ? 0.0 : shape->length_m, shape->length_m);

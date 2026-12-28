@@ -2697,6 +2697,25 @@ public:
     return output;
   }
 
+  val end_lane(const val& input) {
+    const auto result = state_->EndLane(
+        city::road::EndLaneRequest{
+            input["corridorId"].as<city::road::RoadCorridorId>(),
+            road_lane_direction(input["direction"].as<int>()),
+            road_side_value(input),
+            city::road::SegmentPosition{
+                input["startSegmentId"].as<city::road::RoadSegmentId>(),
+                input["startT"].as<double>()},
+            city::road::SegmentPosition{
+                input["completeSegmentId"].as<city::road::RoadSegmentId>(),
+                input["completeT"].as<double>()}});
+    if (result.ok) follow_roads();
+    val output = road_result_value(result.ok, result.error, result.failure_category,
+                                   result.reason_code);
+    if (result.ok) output.set("laneId", static_cast<double>(result.value));
+    return output;
+  }
+
   val add_segment(const val& input) {
     const auto result = add_segment_to(*state_, input);
     if (result.ok) follow_roads();
@@ -3602,6 +3621,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("previewInterval", &RoadStateBinding::preview_interval)
       .function("addRoadLayoutTemplate", &RoadStateBinding::add_section_template)
       .function("addLane", &RoadStateBinding::add_lane)
+      .function("endLane", &RoadStateBinding::end_lane)
       .function("scene", &RoadStateBinding::scene)
       .function("setRunShapes", &RoadStateBinding::set_run_shapes)
       .function("deleteSegment", &RoadStateBinding::delete_segment)

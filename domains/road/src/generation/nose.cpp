@@ -184,6 +184,7 @@ Result<NoseLayout> lay_out_nose(const NoseRoads &roads) {
       nose.ramp_outer == RoadSide::kRight ? RoadSide::kLeft : RoadSide::kRight;
   const paved_side main_edge =
       side_of(roads.main_section, *main_span, nose.main_side);
+  nose.main_edge_m = main_edge.edge_m;
   const paved_side outer =
       side_of(roads.ramp_section, *ramp_span, nose.ramp_outer);
   const paved_side inner = side_of(roads.ramp_section, *ramp_span, ramp_inner);
@@ -359,6 +360,11 @@ Result<NoseGeometry> build_nose(const NoseLayout &nose,
   if (!span.has_value())
     return missing();
   const bool outer_right = nose.ramp_outer == RoadSide::kRight;
+  const RoadSide inner_side = outer_right ? RoadSide::kLeft : RoadSide::kRight;
+  if (std::abs(side_of(*gate, *span, inner_side).edge_m -
+               nose.rows.back().from_lateral_m) > distance_epsilon)
+    return Built::Fail(CommitFailureCategory::kNotImplemented,
+                       "the ramp changes its width beside the road");
 
   struct column {
     double lateral_m = 0.0;
@@ -420,6 +426,9 @@ Result<NoseGeometry> build_nose(const NoseLayout &nose,
     if (!main_span.has_value())
       return missing();
     const paved_side edge = side_of(*section, *main_span, nose.main_side);
+    if (std::abs(edge.edge_m - nose.main_edge_m) > distance_epsilon)
+      return Built::Fail(CommitFailureCategory::kNotImplemented,
+                         "the road changes its width beside the ramp");
     row_points points{};
     points.edge = place_on_frame(main_frame.value, edge.edge_m, edge.height_m);
     const Vec2d side = internal::normalize(flat(main_frame.value.lateral));

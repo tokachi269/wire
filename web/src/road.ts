@@ -235,6 +235,7 @@ export interface RoadToolState {
   selectedLaneSegmentId: number;
   selectedLaneDirection: 0 | 1;
   laneEditStage: "select" | "transition-complete";
+  laneChange: "add" | "end";
   laneSide: "left" | "right";
   laneWidthM: number;
   laneTransitionStartSegmentId: number;
@@ -297,6 +298,7 @@ export function createRoadToolState(): RoadToolState {
     selectedLaneSegmentId: 0,
     selectedLaneDirection: 0,
     laneEditStage: "select",
+    laneChange: "add",
     laneSide: "left",
     laneWidthM: 3,
     laneTransitionStartSegmentId: 0,

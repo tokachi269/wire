@@ -622,8 +622,12 @@ export class RoadActions {
         road.laneTransitionCompleteSegmentId === 0) {
       return { kind: "ignored", reasonCode: "lane-range-incomplete" };
     }
-    const result = this.ctx.bridge.roadAddLane(laneTransitionInput(road));
-    this.finish(result, "road add lane");
+    const ends = road.laneChange === "end";
+    const change = laneChangeInput(road);
+    const result = ends
+      ? this.ctx.bridge.roadEndLane(change)
+      : this.ctx.bridge.roadAddLane({ ...change, laneWidthM: road.laneWidthM, divider: LANE_LINE });
+    this.finish(result, ends ? "road end lane" : "road add lane");
     return result.ok
       ? { kind: "commit-succeeded" }
       : {
@@ -851,7 +855,7 @@ function sameRoadPoint(a: RoadPoint, b: RoadPoint): boolean {
   return Math.hypot(a.x - b.x, a.y - b.y) <= 1e-6;
 }
 
-function laneTransitionInput(road: RoadToolState) {
+function laneChangeInput(road: RoadToolState) {
   return {
     corridorId: road.laneCorridorId,
     direction: road.selectedLaneDirection,
@@ -859,9 +863,7 @@ function laneTransitionInput(road: RoadToolState) {
     startSegmentId: road.laneTransitionStartSegmentId,
     startT: road.laneTransitionStartT,
     completeSegmentId: road.laneTransitionCompleteSegmentId,
-    completeT: road.laneTransitionCompleteT,
-    laneWidthM: road.laneWidthM,
-    divider: LANE_LINE
+    completeT: road.laneTransitionCompleteT
   };
 }
 function segmentPositionForSnap(

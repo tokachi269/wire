@@ -385,6 +385,8 @@ struct NoseLine {
 struct NoseLayout {
   RoadSide main_side = RoadSide::kRight;
   RoadSide ramp_outer = RoadSide::kRight;
+  // Of the road's asphalt towards the ramp, where the two meet.
+  double main_edge_m = 0.0;
   // From where the ramp shows beside the road to where the two stand apart.
   std::vector<NoseRow> rows{};
   SideOpening opening{};

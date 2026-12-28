@@ -6,7 +6,7 @@ add_library(
   src/operations/create.cpp
   src/operations/edit.cpp
   src/operations/layout_template.cpp
-  src/operations/add_lane.cpp
+  src/operations/change_lanes.cpp
   src/lookup.cpp
   src/generation/generate.cpp
   src/generation/segments.cpp

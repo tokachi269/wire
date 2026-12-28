@@ -93,4 +93,11 @@ struct AddLaneRequest {
   // Painted between the new lane and the one beside it.
   AutoMarkingPolicy divider{};
 };
+struct EndLaneRequest {
+  RoadCorridorId corridor_id = 0;
+  LaneTravelDirection direction = LaneTravelDirection::kAlongSegment;
+  RoadSide side = RoadSide::kLeft;
+  SegmentPosition transition_start{};
+  SegmentPosition transition_complete{};
+};
 } // namespace city::road

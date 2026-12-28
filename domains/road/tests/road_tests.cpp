@@ -4797,52 +4797,59 @@ bool split_semantics_have_one_internal_planner(std::string& failure) {
   return true;
 }
 
-bool connection_splits_reject_transitioning_sources(std::string& failure) {
-  for (int operation = 0; operation != 2; ++operation) {
-    RoadState state{};
-    const auto section = road_fixture::AddLayout(
-        state, road_fixture::ShoulderedLayout(0));
-    const auto source = state.AddSegment(city::road::AddSegmentRequest{
-        MakePath({MakeLine({0.0, 0.0}, {100.0, 0.0})}), section});
-    const auto target = state.AddSegment(city::road::AddSegmentRequest{
-        MakePath({MakeLine({10.0, 40.0}, {50.0, 40.0})}), section});
-    ROAD_TEST_EXPECT(source.ok && target.ok,
-                     source.ok ? target.error : source.error);
-    const RoadCorridor* corridor =
-        FindCorridorForSegment(state.graph(), source.value);
-    const auto target_segment = std::find_if(
-        state.graph().segments.begin(), state.graph().segments.end(),
-        [id = target.value](const RoadSegment& item) { return item.id == id; });
-    ROAD_TEST_EXPECT(corridor != nullptr &&
-                         target_segment != state.graph().segments.end(),
-                     "transition rejection fixture is incomplete");
-    const RoadCorridorId corridor_id = corridor->id;
-    const RoadNodeId target_node_id = target_segment->node_a;
-    const auto lane_added = state.AddLane(city::road::AddLaneRequest{
-        corridor_id, city::road::LaneTravelDirection::kAlongSegment,
-        city::road::RoadSide::kRight, {source.value, 0.2},
-        {source.value, 0.6}, 3.0});
-    ROAD_TEST_EXPECT(lane_added.ok, lane_added.error);
-    const auto before = state.Save();
-    ROAD_TEST_EXPECT(before.ok, before.error);
-    city::road::Result<RoadSegmentId> result{};
-    if (operation == 0) {
-      result = state.AddSegmentConnectedToSegment(
-          {MakePath({MakeLine({10.0, 0.0}, {10.0, -40.0})}), section,
-           source.value, 10.0});
-    } else {
-      result = state.AddSegmentBetween(
-          {MakePath({MakeLine({10.0, 0.0}, {10.0, 40.0})}), section,
-           {0, source.value, 10.0}, {target_node_id, 0, 0.0}});
+bool roads_join_beside_a_lane_change_but_not_inside_it(std::string& failure) {
+  for (const bool between : {false, true}) {
+    for (const double at_m : {10.0, 40.0, 90.0}) {
+      const std::string label = std::string(between ? "between " : "from the side ") +
+                                std::to_string(at_m) + ": ";
+      RoadState state{};
+      const auto section = road_fixture::AddLayout(state, road_fixture::ShoulderedLayout(0));
+      const auto source = state.AddSegment(city::road::AddSegmentRequest{
+          MakePath({MakeLine({0.0, 0.0}, {100.0, 0.0})}), section});
+      const auto target = state.AddSegment(city::road::AddSegmentRequest{
+          MakePath({MakeLine({at_m, -40.0}, {at_m, -80.0})}), section});
+      ROAD_TEST_EXPECT(source.ok && target.ok, source.ok ? target.error : source.error);
+      const RoadNodeId target_node_id = state.graph().segments.find(target.value)->node_a;
+      const auto lane_added = state.AddLane(city::road::AddLaneRequest{
+          FindCorridorForSegment(state.graph(), source.value)->id,
+          city::road::LaneTravelDirection::kAlongSegment, city::road::RoadSide::kLeft,
+          {source.value, 0.2}, {source.value, 0.6}, 3.0});
+      ROAD_TEST_EXPECT(lane_added.ok, lane_added.error);
+      const auto before = state.Save();
+      ROAD_TEST_EXPECT(before.ok, before.error);
+      const auto width_at_ends = [&] {
+        std::pair<double, double> widths{};
+        for (const auto* evaluated : road_test_view::sections(state.derived())) {
+          const auto& ends = evaluated->boundaries;
+          const double width = ends.back().lateral_m - ends.front().lateral_m;
+          if (evaluated->segment_id == source.value && evaluated->segment_distance_m < 1e-6)
+            widths.first = width;
+          widths.second = std::max(widths.second, width);
+        }
+        return widths;
+      };
+      const auto widths = width_at_ends();
+      const Path side = MakePath({MakeLine({at_m, 0.0}, {at_m, -40.0})});
+      const auto joined =
+          between ? state.AddSegmentBetween(
+                        {side, section, {0, source.value, at_m}, {target_node_id, 0, 0.0}})
+                  : state.AddSegmentConnectedToSegment({side, section, source.value, at_m});
+      if (at_m == 40.0) {
+        ROAD_TEST_EXPECT(!joined.ok &&
+                             joined.failure_category == CommitFailureCategory::kNotImplemented,
+                         label + "a road joined where the width is changing");
+        ROAD_TEST_EXPECT(state.Save().value == before.value, label + "a refusal changed the road");
+        continue;
+      }
+      ROAD_TEST_EXPECT(joined.ok, label + joined.error);
+      const auto after = width_at_ends();
+      ROAD_TEST_EXPECT(std::abs(after.first - widths.first) < 1e-9 &&
+                           std::abs(after.second - widths.second) < 1e-9,
+                       label + "joining changed the widths of the road");
+      const auto whole = city::road::generation::generate_road(state.graph());
+      ROAD_TEST_EXPECT(whole.ok && whole.value == state.derived(),
+                       label + "partial generation differs from the whole");
     }
-    ROAD_TEST_EXPECT(!result.ok &&
-                         result.failure_category ==
-                             CommitFailureCategory::kNotImplemented &&
-                         result.error.find("transitioning") != std::string::npos,
-                     "connection split did not preserve transition rejection policy");
-    const auto after = state.Save();
-    ROAD_TEST_EXPECT(after.ok && after.value == before.value,
-                     "rejected transition connection mutated authoritative state");
   }
   return true;
 }
@@ -8965,8 +8972,8 @@ int main(int argc, char** argv) {
        split_crossing_owners_are_rejected_atomically},
       {"split_semantics_have_one_internal_planner",
        split_semantics_have_one_internal_planner},
-      {"connection_splits_reject_transitioning_sources",
-       connection_splits_reject_transitioning_sources},
+      {"roads_join_beside_a_lane_change_but_not_inside_it",
+       roads_join_beside_a_lane_change_but_not_inside_it},
       {"multi_split_composes_cross_source_relations",
        multi_split_composes_cross_source_relations},
       {"multi_split_second_target_failure_is_atomic",

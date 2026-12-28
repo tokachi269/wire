@@ -525,7 +525,7 @@ bool P0_generates_two_lane_segment(std::string& failure) {
   const auto added = state.AddSegment(city::road::AddSegmentRequest{MakePath({MakeLine({0.0, 0.0}, {40.0, 0.0})}), section});
   ROAD_TEST_EXPECT(added.ok, added.error);
   ROAD_TEST_EXPECT(state.graph().segments.size() == 1, "P0 did not save one authoritative segment");
-  ROAD_TEST_EXPECT(road_test_view::sections(state.derived()).size() > 2, "P0 did not derive section samples");
+  ROAD_TEST_EXPECT(road_test_view::sections(state.derived()).size() == 2, "a straight road was not told by its two ends");
   ROAD_TEST_EXPECT(!state.derived().segment_meshes.empty(), "P0 did not derive a surface mesh");
   ROAD_TEST_EXPECT(!state.derived().footprints.empty(), "P0 did not derive a footprint");
   const auto registered = std::find_if(
@@ -1394,9 +1394,18 @@ bool road_elevation_profile_drives_derived_geometry(std::string& failure) {
 
   const Mesh* asphalt = first_asphalt_mesh_for_segment(state, segment.value);
   ROAD_TEST_EXPECT(asphalt != nullptr, "elevated asphalt mesh is missing");
-  const auto asphalt_mid = nearest_z(asphalt->vertices, {50.0, 0.0}, 4.0);
-  ROAD_TEST_EXPECT(asphalt_mid.has_value() && *asphalt_mid > 4.9 &&
-                       *asphalt_mid < 5.2,
+  // One in ten all the way, with the section's own heights on top.
+  const auto follows_the_grade = [](const std::vector<Vec3d>& points) {
+    double least_x = 100.0;
+    double most_x = 0.0;
+    for (const Vec3d& point : points) {
+      if (std::abs(point.z - point.x * 0.1) > 0.2) return false;
+      least_x = std::min(least_x, point.x);
+      most_x = std::max(most_x, point.x);
+    }
+    return most_x - least_x > 90.0;
+  };
+  ROAD_TEST_EXPECT(follows_the_grade(asphalt->vertices),
                    "asphalt surface does not follow the vertical profile");
   const auto curb = std::find_if(
       state.derived().segment_meshes.begin(), state.derived().segment_meshes.end(),
@@ -1408,7 +1417,7 @@ bool road_elevation_profile_drives_derived_geometry(std::string& failure) {
   double gutter_min = std::numeric_limits<double>::infinity();
   double gutter_max = -std::numeric_limits<double>::infinity();
   for (const Vec3d& vertex : curb->vertices) {
-    if (std::abs(vertex.x - 50.0) <= 0.1) {
+    if (vertex.x > 99.0) {
       gutter_min = std::min(gutter_min, vertex.z);
       gutter_max = std::max(gutter_max, vertex.z);
     }
@@ -1418,7 +1427,7 @@ bool road_elevation_profile_drives_derived_geometry(std::string& failure) {
 
   bool marking_on_grade = false;
   for (const DerivedMarking& marking : state.derived().markings) {
-    if (nearest_z(marking.points, {50.0, 0.0}, 4.0).value_or(0.0) > 4.9) {
+    if (follows_the_grade(marking.points)) {
       marking_on_grade = true;
       break;
     }
@@ -1428,7 +1437,7 @@ bool road_elevation_profile_drives_derived_geometry(std::string& failure) {
                    "elevated lane path is missing");
   bool lane_path_on_grade = false;
   for (const auto& lane_path : state.derived().segment_lane_paths) {
-    if (nearest_z(lane_path.points, {50.0, 0.0}, 5.0).value_or(0.0) > 4.9) {
+    if (follows_the_grade(lane_path.points)) {
       lane_path_on_grade = true;
       break;
     }
@@ -1483,12 +1492,10 @@ bool road_elevation_profile_drives_derived_geometry(std::string& failure) {
   ROAD_TEST_EXPECT(add_lane_state.graph().nodes.front().elevation_m == 0.0 &&
                        add_lane_state.graph().nodes.back().elevation_m == 10.0,
                    "ADD LANE changed endpoint elevations");
-  bool added_lane_path_on_grade = false;
+  bool added_lane_path_on_grade = !add_lane_state.derived().segment_lane_paths.empty();
   for (const auto& lane_path : add_lane_state.derived().segment_lane_paths) {
-    if (nearest_z(lane_path.points, {50.0, 0.0}, 8.0).value_or(0.0) > 4.9) {
-      added_lane_path_on_grade = true;
-      break;
-    }
+    for (const Vec3d& point : lane_path.points)
+      added_lane_path_on_grade = added_lane_path_on_grade && std::abs(point.z - point.x * 0.1) <= 0.2;
   }
   ROAD_TEST_EXPECT(added_lane_path_on_grade,
                    "ADD LANE lane paths do not follow the grade");
@@ -1704,7 +1711,7 @@ bool P0_angled_segment_keeps_final_section_perpendicular(std::string& failure) {
   const auto added = state.AddSegment(city::road::AddSegmentRequest{MakePath({MakeLine(start, end)}), section});
   ROAD_TEST_EXPECT(added.ok, added.error);
   const auto& vertices = state.derived().segment_meshes.front().vertices;
-  const std::size_t row_count = static_cast<std::size_t>(std::ceil(std::hypot(24.0, 12.0) / 2.0)) + 1;
+  const std::size_t row_count = 2;
   ROAD_TEST_EXPECT(vertices.size() % row_count == 0, "surface mesh rows are not stable");
   const std::size_t row_width = vertices.size() / row_count;
   const auto& left = vertices[(row_count - 1) * row_width];
@@ -3664,6 +3671,12 @@ bool saved_manual_markings_load_and_draw(std::string& failure) {
   graph.manual_areas.insert(city::road::ManualAreaMarking{
       9002, added.value, {30.0, 0.0}, rotation, 4.0, 8.0,
       builtin_marking_styles::kCrosswalk});
+  for (const double turned : {0.0, 0.3, 1.1, -2.4}) {
+    SavedRoadGraph at_an_angle = graph;
+    change_row(at_an_angle.manual_areas, 9002, [turned](auto& area) { area.rotation_rad = turned; });
+    const auto drawn = load_fixture(at_an_angle);
+    ROAD_TEST_EXPECT(drawn.ok, "a manual area at an angle: " + drawn.error);
+  }
 
   const auto archived = city::road::persistence::SaveRoad(graph, kFixtureNextId);
   ROAD_TEST_EXPECT(archived.ok, archived.error);

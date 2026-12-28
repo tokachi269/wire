@@ -1099,6 +1099,75 @@ bool junction_on_a_slope_is_one_plane(std::string& failure) {
   return true;
 }
 
+// Between two samples the road is drawn straight, so none may be left out where
+// it is not.
+bool samples_stand_where_the_road_changes(std::string& failure) {
+  struct Case {
+    const char* name;
+    Path path;
+    double end_m;
+    std::vector<GradeBreak> breaks;
+    std::size_t most_samples;
+    double most_off_m;
+  };
+  const Path straight = MakePath({MakeLine({0.0, 0.0}, {400.0, 0.0})});
+  const Case cases[] = {
+      {"flat", straight, 0.0, {}, 2, 1e-9},
+      {"one grade", straight, 12.0, {}, 2, 1e-9},
+      {"over a crest", straight, 0.0, {{0.5, 10.0}}, 160, 2e-3},
+      {"straight, a curve, straight",
+       MakePath({MakeLine({0.0, 0.0}, {150.0, 0.0}), MakeBezier({150.0, 0.0}, {180.0, 0.0}, {200.0, 20.0}, {200.0, 50.0}),
+                 MakeLine({200.0, 50.0}, {200.0, 200.0})}),
+       0.0, {}, 50, 0.03},
+  };
+  for (const Case& item : cases) {
+    RoadState state{};
+    const auto layout = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
+    AddSegmentRequest request{item.path, layout};
+    request.end_elevation_m = item.end_m;
+    const auto added = state.AddSegment(request);
+    ROAD_CONTRACT_EXPECT(added.ok, added.error);
+    SavedRoadGraph graph = state.graph();
+    change_row(graph.segments, added.value, [&item](RoadSegment& segment) { segment.grade_breaks = item.breaks; });
+    const auto road = generation::generate_road(graph);
+    ROAD_CONTRACT_EXPECT(road.ok, road.error);
+    const DerivedSegment& segment = road.value.segments.front();
+    const auto& at = segment.surface_segment_distances_m;
+    ROAD_CONTRACT_EXPECT(at.size() >= 2 && at.size() <= item.most_samples,
+                         std::string(item.name) + ": " + std::to_string(at.size()) + " samples");
+    const auto edges = [&segment](double distance_m) {
+      const auto frame = generation::road_frame_at(segment, distance_m).value;
+      std::array<Vec3d, 2> points{};
+      for (const int side : {0, 1}) {
+        const double lateral_m = side == 0 ? -5.0 : 5.0;
+        points[side] = {frame.position.x + frame.lateral.x * lateral_m, frame.position.y + frame.lateral.y * lateral_m,
+                        frame.position.z + frame.lateral.z * lateral_m};
+      }
+      return points;
+    };
+    double most_off_m = 0.0;
+    for (std::size_t index = 1; index < at.size(); ++index) {
+      const auto from = edges(at[index - 1]);
+      const auto to = edges(at[index]);
+      for (int part = 1; part < 16; ++part) {
+        const double t = part / 16.0;
+        const auto on_road = edges(at[index - 1] + (at[index] - at[index - 1]) * t);
+        for (const int side : {0, 1}) {
+          const Vec3d along{to[side].x - from[side].x, to[side].y - from[side].y, to[side].z - from[side].z};
+          const Vec3d off{on_road[side].x - from[side].x, on_road[side].y - from[side].y, on_road[side].z - from[side].z};
+          const double share = (off.x * along.x + off.y * along.y + off.z * along.z) /
+                               (along.x * along.x + along.y * along.y + along.z * along.z);
+          most_off_m = std::max(most_off_m, std::hypot(off.x - along.x * share, off.y - along.y * share,
+                                                       off.z - along.z * share));
+        }
+      }
+    }
+    ROAD_CONTRACT_EXPECT(most_off_m <= item.most_off_m,
+                         std::string(item.name) + ": the road leaves its samples by " + std::to_string(most_off_m));
+  }
+  return true;
+}
+
 bool vertical_curve_joins_grades_smoothly(std::string& failure) {
   RoadState state{};
   const auto layout = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
@@ -2804,6 +2873,7 @@ int main(int argc, char** argv) {
       {"move_node_rederives_incident_alignment_endpoints", move_node_rederives_incident_alignment_endpoints},
       {"generate_road_is_pure", generate_road_is_pure},
       {"junction_on_a_slope_is_one_plane", junction_on_a_slope_is_one_plane},
+      {"samples_stand_where_the_road_changes", samples_stand_where_the_road_changes},
       {"vertical_curve_joins_grades_smoothly", vertical_curve_joins_grades_smoothly},
       {"road_follows_the_ground_without_its_bumps", road_follows_the_ground_without_its_bumps},
       {"footprint_covers_the_road_and_its_rim_goes_all_round", footprint_covers_the_road_and_its_rim_goes_all_round},

@@ -4,6 +4,7 @@
 
 #include "emit.hpp"
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <set>
@@ -67,6 +68,9 @@ fit_short_segment_gates(const SavedRoadGraph &graph,
 resolve_approach_marks(const SavedRoadGraph &graph,
                        const SegmentIndex &segments,
                        std::vector<ResolvedConnection> &connections);
+
+// Along and beside the segment, in the order the outline is drawn.
+[[nodiscard]] std::array<Vec2d, 4> area_corners(const ManualAreaMarking &area);
 
 [[nodiscard]] Result<bool>
 validate_transition_strip_actions(const SavedRoadGraph &graph,

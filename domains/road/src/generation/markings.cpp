@@ -448,25 +448,11 @@ Result<bool> derive_manual_markings(const SavedRoadGraph &graph,
 
   for (const ManualAreaMarking *row : graph.manual_areas.referring(segment.id)) {
     const ManualAreaMarking &source = *row;
-    const double half_width = source.width_m * 0.5;
-    const double half_length = source.length_m * 0.5;
-    const double c = std::cos(source.rotation_rad);
-    const double s = std::sin(source.rotation_rad);
-    const auto rotate = [&](Vec2d local) {
-      return Vec2d{source.frame_origin.x + local.x * c - local.y * s,
-                   source.frame_origin.y + local.x * s + local.y * c};
-    };
-    const std::array<Vec2d, 4> locals{
-        rotate({-half_length, -half_width}),
-        rotate({half_length, -half_width}),
-        rotate({half_length, half_width}),
-        rotate({-half_length, half_width}),
-    };
     DerivedMarking marking{};
     marking.owner = MarkingOwner{MarkingOwner::Kind::kManual, 0, 0, source.id};
     marking.role = MarkingRole::kFree;
     marking.style_id = source.style_id;
-    for (const Vec2d local : locals) {
+    for (const Vec2d local : area_corners(source)) {
       Result<Vec3d> point = segment_point(segment, local.x, local.y);
       if (!point.ok)
         return Result<bool>::Fail(point.failure_category, point.error);
@@ -950,6 +936,19 @@ resolve_approach_marks(const SavedRoadGraph &graph,
 
 // Classify the cases where a section transition cannot decide continuation by
 // boundary ID. Never rebind automatically to a nearby boundary.
+std::array<Vec2d, 4> area_corners(const ManualAreaMarking &area) {
+  const double half_width = area.width_m * 0.5;
+  const double half_length = area.length_m * 0.5;
+  const double c = std::cos(area.rotation_rad);
+  const double s = std::sin(area.rotation_rad);
+  const auto rotate = [&](Vec2d local) {
+    return Vec2d{area.frame_origin.x + local.x * c - local.y * s,
+                 area.frame_origin.y + local.x * s + local.y * c};
+  };
+  return {rotate({-half_length, -half_width}), rotate({half_length, -half_width}),
+          rotate({half_length, half_width}), rotate({-half_length, half_width})};
+}
+
 Result<bool>
 validate_marking_mapping(const SavedRoadGraph &graph,
                          const RoadSegment &segment) {

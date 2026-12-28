@@ -88,12 +88,70 @@ Result<bool> append_semantic_distances(const SavedRoadGraph &graph,
     }
   }
   for (const ManualAreaMarking *marking : graph.manual_areas.referring(segment.id)) {
-    append_if_in_range(derived.semantic_segment_distances_m,
-                       marking->frame_origin.x - marking->length_m * 0.5, length);
-    append_if_in_range(derived.semantic_segment_distances_m,
-                       marking->frame_origin.x + marking->length_m * 0.5, length);
+    for (const Vec2d corner : area_corners(*marking))
+      append_if_in_range(derived.semantic_segment_distances_m, corner.x, length);
   }
   return Result<bool>::Ok(true);
+}
+
+struct Stretch {
+  double from_m = 0.0;
+  double to_m = 0.0;
+};
+
+// Where a straight line between two samples would leave the road, in order and
+// apart.
+Result<std::vector<Stretch>> find_bends(const SavedRoadGraph &graph,
+                                        const RoadSegment &segment,
+                                        const DerivedSegment &derived) {
+  using Out = Result<std::vector<Stretch>>;
+  std::vector<Stretch> bends{};
+  const auto add = [&](double from_m, double to_m) {
+    from_m = std::max(from_m, derived.surface_start_m);
+    to_m = std::min(to_m, derived.surface_end_m);
+    if (to_m - from_m > distance_epsilon)
+      bends.push_back({from_m, to_m});
+  };
+  double at_m = 0.0;
+  for (const BezierSpan &span : derived.alignment.spans) {
+    const Result<double> length = PathLength(MakePath({span}));
+    if (!length.ok)
+      return Out::Fail(length.failure_category, length.error);
+    if (!IsLinearSpan(span))
+      add(at_m, at_m + length.value);
+    at_m += length.value;
+  }
+  const std::vector<GradePiece> &pieces = derived.vertical.pieces;
+  for (std::size_t index = 0; index < pieces.size(); ++index) {
+    if (pieces[index].grade_rate != 0.0)
+      add(pieces[index].start_m, index + 1 < pieces.size()
+                                     ? pieces[index + 1].start_m
+                                     : derived.length_m);
+  }
+  const RollEasing &start = derived.vertical.start_roll;
+  const RollEasing &end = derived.vertical.end_roll;
+  if (start.cross_slope != 0.0)
+    add(start.gate_m, start.gate_m + start.length_m);
+  if (end.cross_slope != 0.0)
+    add(end.gate_m - end.length_m, end.gate_m);
+  if (segment.transition.has_value()) {
+    const RoadLayoutTransition *transition =
+        find_transition(graph, *segment.transition);
+    if (transition == nullptr)
+      return Out::Fail(CommitFailureCategory::kInvalidInput,
+                       "road segment transition is missing");
+    add(distance_value(transition->start, derived.length_m),
+        distance_value(transition->end, derived.length_m));
+  }
+  std::ranges::sort(bends, {}, &Stretch::from_m);
+  std::vector<Stretch> apart{};
+  for (const Stretch &bend : bends) {
+    if (!apart.empty() && bend.from_m <= apart.back().to_m + distance_epsilon)
+      apart.back().to_m = std::max(apart.back().to_m, bend.to_m);
+    else
+      apart.push_back(bend);
+  }
+  return Out::Ok(std::move(apart));
 }
 
 } // namespace
@@ -271,12 +329,23 @@ derive_segment_sections(const SavedRoadGraph &graph,
       derived.surface_segment_distances_m.push_back(distance);
     }
   }
-  const double surface_length = std::max(0.0, surface_end - surface_start);
-  const int intervals = std::max(
-      1, static_cast<int>(std::ceil(surface_length / surface_sample_step_m)));
-  for (int i = 0; i <= intervals; ++i) {
-    derived.surface_segment_distances_m.push_back(
-        surface_start + surface_length * static_cast<double>(i) / intervals);
+  const Result<std::vector<Stretch>> bends =
+      find_bends(graph, *segment, derived);
+  if (!bends.ok)
+    return Out::Fail(bends.failure_category, bends.error);
+  for (const Stretch &bend : bends.value) {
+    const double length = bend.to_m - bend.from_m;
+    const int intervals =
+        static_cast<int>(std::ceil(length / surface_sample_step_m));
+    for (int i = 0; i <= intervals; ++i) {
+      derived.surface_segment_distances_m.push_back(
+          bend.from_m + length * static_cast<double>(i) / intervals);
+    }
+  }
+  // Two grades can also meet without a curve between them.
+  for (const GradePiece &piece : derived.vertical.pieces) {
+    if (piece.start_m > surface_start && piece.start_m < surface_end)
+      derived.surface_segment_distances_m.push_back(piece.start_m);
   }
   derived.surface_segment_distances_m.insert(
       derived.surface_segment_distances_m.end(), mark_distances.begin(),

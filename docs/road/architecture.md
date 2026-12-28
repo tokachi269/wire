@@ -242,6 +242,8 @@ viewerへは、変わっていない部品を前回と同じobjectで返す。vi
 
 `CanonicalAlignment`、semantic distance、surface distance、`SectionEvaluation`を`DerivedSegment`が所有する。sampling planやsection tableを、独立して長期間保持する読み取り用モデルとして公開しない。
 
+surface distanceは、形が変わる範囲だけを2 m以下の間隔で取る。対象は、曲がるspan、縦曲線、gateから続く片勾配のすり付け、transitionの範囲とする。それ以外のまっすぐで勾配も断面も一定の部分は、両端とsemantic distanceだけを取る。長さに応じて点を増やしても形は変わらず、時間とメモリだけが増えるためである。道端や地面のように細かい点が要る側は、自分で必要な間隔に分ける。
+
 単独segmentとdegree 1終端は、connection側の解決を要求せずにこの段階だけで面とmarkingに必要な形状を持つ。
 
 ### resolve_connections

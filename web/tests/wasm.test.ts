@@ -3922,7 +3922,7 @@ describe("road wasm smoke", () => {
     });
     expect(added.ok, added.error).toBe(true);
     const vertices = state.scene().surfaceMeshes[0].vertices;
-    const rowCount = Math.ceil(Math.hypot(24, 12) / 2) + 1;
+    const rowCount = 2;
     const rowWidth = vertices.length / 3 / rowCount;
     const first = (rowCount - 1) * rowWidth * 3;
     const last = first + (rowWidth - 1) * 3;

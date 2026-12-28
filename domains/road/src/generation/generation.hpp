@@ -82,6 +82,21 @@ derive_segment_sections(const SavedRoadGraph &graph,
                         const DerivedSegment &shape,
                         const std::vector<ResolvedApproach> &approaches);
 
+// The raised strips of the section and where the approaches let them stand.
+[[nodiscard]] Result<bool>
+place_islands(const SavedRoadGraph &graph, const RoadSegment &segment,
+              const std::vector<ResolvedApproach> &approaches,
+              DerivedSegment &derived);
+
+// The section where the island is not: level road from foot to foot.
+void level_island(const DerivedIsland &island, SectionEvaluation &section);
+
+[[nodiscard]] bool stands_at(const DerivedIsland &island, double distance_m);
+
+// The rounded ends of one island.
+[[nodiscard]] Result<std::vector<ResolvedSurfaceStrip>>
+island_ends(const DerivedSegment &segment, const DerivedIsland &island);
+
 [[nodiscard]] bool carries_section_anchor(const SavedRoadGraph &graph,
                                           const RoadCorridor &corridor);
 

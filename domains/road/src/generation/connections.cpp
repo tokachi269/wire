@@ -1055,6 +1055,8 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
         0.0, landings_m[index]);
     if (!resolved.ok)
       return Out::Fail(resolved.failure_category, resolved.error);
+    resolved.value.section_continues =
+        ordered.size() > 1 && connection.kind != NodeConnectionKind::kJunction;
     connection.approaches.push_back(std::move(resolved.value));
     if (connection.kind == NodeConnectionKind::kCorner)
       minimum_setback = std::min(minimum_setback, setback);

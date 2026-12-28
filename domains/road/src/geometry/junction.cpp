@@ -1,5 +1,7 @@
 #include "junction.hpp"
 
+#include "section.hpp"
+
 #include "geometry.hpp"
 
 #include <algorithm>
@@ -934,13 +936,27 @@ generate_junction_geometry(RoadNodeId node_id,
     asphalt_perimeter.push_back(a.chain.front());
     if (a.approach == b.approach) {
       // The road is crowned, so a straight edge between its sides would leave
-      // a gap under every lane line that stands higher.
+      // a gap under everything that stands higher.
       const ConnectionGate &gate = gates[index / 2];
+      const auto across = [&gate](const Vec3d &point) {
+        return dot3(subtract3(point, gate.position), gate.lateral);
+      };
+      const auto [low_m, high_m] =
+          std::minmax(across(a.chain.front()), across(b.chain.front()));
       std::vector<Vec3d> crown{};
       for (const SectionBoundarySample &sample :
            sections[index / 2]->boundaries) {
-        if (sample.role == BoundaryRole::kLaneDivider)
-          crown.push_back(boundary_point(gate, sample));
+        const Vec3d point = boundary_point(gate, sample);
+        if (across(point) > low_m + distance_epsilon &&
+            across(point) < high_m - distance_epsilon)
+          crown.push_back(point);
+      }
+      const SectionEvaluation &section = *sections[index / 2];
+      if (const std::optional<std::size_t> face =
+              crown_face(section.boundaries, section.surface_styles)) {
+        const LaneSectionPosition top =
+            crown_point(section.boundaries, section.surface_styles, *face);
+        crown.push_back(gate_point_at(gate, top.lateral_m, top.height_m));
       }
       std::sort(crown.begin(), crown.end(),
                 [&gate](const Vec3d &first, const Vec3d &second) {

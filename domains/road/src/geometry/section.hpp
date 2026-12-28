@@ -36,5 +36,14 @@ struct LaneSectionPosition {
 lane_position(const RoadLayoutTemplate &section, const LaneBand &lane,
               const SectionEvaluation &evaluation);
 
+// An odd number of lanes puts the highest line of the road inside a lane,
+// where the section has no boundary. Everything that draws the surface has to
+// ask here, or it leaves a gap against its neighbour.
+[[nodiscard]] std::optional<std::size_t>
+crown_face(const std::vector<SectionBoundarySample> &boundaries,
+           const std::vector<RenderStyleRef> &styles);
+[[nodiscard]] LaneSectionPosition
+crown_point(const std::vector<SectionBoundarySample> &boundaries,
+            const std::vector<RenderStyleRef> &styles, std::size_t face);
 
 } // namespace city::road::internal

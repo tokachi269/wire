@@ -4,6 +4,7 @@
 #include "vertical.hpp"
 
 #include "../geometry/geometry.hpp"
+#include "../geometry/section.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -131,71 +132,12 @@ MeshUvMapping uv_mapping_for_style(RenderStyleRef style) {
                                      : MeshUvMapping::kAlongProfile;
 }
 
-std::optional<std::size_t> carriageway_crown_face(
-    const std::vector<SectionBoundarySample> &boundaries,
-    const std::vector<RenderStyleRef> &styles) {
-  std::optional<std::size_t> first{};
-  std::optional<std::size_t> last{};
-  for (std::size_t index = 0; index < styles.size(); ++index) {
-    if (styles[index] != asphalt_style()) continue;
-    if (!first.has_value()) first = index;
-    last = index;
-  }
-  if (!first.has_value() || !last.has_value() || *first == *last)
-    return std::nullopt;
-  const double crown =
-      (boundaries[*first].lateral_m + boundaries[*last + 1].lateral_m) * 0.5;
-  for (std::size_t index = *first; index <= *last; ++index) {
-    if (std::abs(boundaries[index].lateral_m - crown) <= 1e-9 ||
-        std::abs(boundaries[index + 1].lateral_m - crown) <= 1e-9) {
-      return std::nullopt;
-    }
-    if (boundaries[index].lateral_m < crown &&
-        crown < boundaries[index + 1].lateral_m) {
-      return index;
-    }
-  }
-  return std::nullopt;
-}
-
-double crown_height(const segment_sample &sample, std::size_t face_index) {
-  const auto &boundaries = sample.boundaries;
-  double left = boundaries.front().lateral_m;
-  double right = boundaries.back().lateral_m;
-  for (std::size_t index = 0; index < sample.surface_styles.size(); ++index) {
-    if (sample.surface_styles[index] != asphalt_style()) continue;
-    left = boundaries[index].lateral_m;
-    while (index + 1 < sample.surface_styles.size() &&
-           sample.surface_styles[index + 1] == asphalt_style()) {
-      ++index;
-    }
-    right = boundaries[index + 1].lateral_m;
-    break;
-  }
-  double grade = 0.0;
-  for (std::size_t index = 0; index < sample.surface_styles.size(); ++index) {
-    if (sample.surface_styles[index] != asphalt_style()) continue;
-    const double width =
-        boundaries[index + 1].lateral_m - boundaries[index].lateral_m;
-    if (std::abs(width) <= 1e-9) continue;
-    grade = std::max(grade, std::abs((boundaries[index + 1].height_m -
-                                      boundaries[index].height_m) /
-                                     width));
-  }
-  const double crown = (left + right) * 0.5;
-  const double edge_height =
-      std::max(boundaries[face_index].height_m,
-               boundaries[face_index + 1].height_m);
-  return std::max(edge_height,
-                  grade * std::min(crown - left, right - crown));
-}
-
 segment_render_grid make_segment_render_grid(
     const std::vector<SectionBoundarySample> &boundaries,
     const std::vector<RenderStyleRef> &styles) {
   segment_render_grid grid{};
   const std::optional<std::size_t> crown_face =
-      carriageway_crown_face(boundaries, styles);
+      internal::crown_face(boundaries, styles);
   for (std::size_t index = 0; index < boundaries.size(); ++index) {
     if (crown_face.has_value() && *crown_face + 1 == index) {
       grid.columns.push_back(render_column{*crown_face, true});
@@ -528,8 +470,10 @@ Result<segment_output> emit_segment(const segment_input &input) {
       if (column.generated_crown) {
         const SectionBoundarySample &next =
             sample.boundaries[column.source_index + 1];
-        lateral = (lateral + next.lateral_m) * 0.5;
-        height = crown_height(sample, column.source_index);
+        const internal::LaneSectionPosition crown = internal::crown_point(
+            sample.boundaries, sample.surface_styles, column.source_index);
+        lateral = crown.lateral_m;
+        height = crown.height_m;
         v = (v + next.profile_v_m) * 0.5;
       }
       const Vec3d vertex{sample.center.x + sample.lateral.x * lateral +
@@ -757,6 +701,65 @@ emit_markings(const std::vector<DerivedMarking> &markings) {
   return Out::Ok(std::move(output));
 }
 
+namespace {
+
+void append_meshes(std::vector<Mesh> &onto, std::vector<Mesh> meshes,
+                   RoadSegmentId owner) {
+  for (Mesh &mesh : meshes) {
+    mesh.owner_segment_id = owner;
+    const auto found = std::ranges::find(onto, mesh.style, &Mesh::style);
+    if (found == onto.end()) {
+      onto.push_back(std::move(mesh));
+      continue;
+    }
+    const auto base = static_cast<std::uint32_t>(found->vertices.size());
+    for (const std::uint32_t index : mesh.indices)
+      found->indices.push_back(base + index);
+    const auto append = [](auto &list, auto &added) {
+      list.insert(list.end(), std::make_move_iterator(added.begin()),
+                  std::make_move_iterator(added.end()));
+    };
+    append(found->vertices, mesh.vertices);
+    append(found->normals, mesh.normals);
+    append(found->uv0, mesh.uv0);
+    append(found->runs, mesh.runs);
+    found->material_groups = {
+        {found->style, 0, static_cast<std::uint32_t>(found->indices.size())}};
+  }
+}
+
+// Between two distances where no island starts or stops.
+Result<segment_output> emit_stretch(const DerivedSegment &segment,
+                                    double from_m, double to_m) {
+  segment_input input{};
+  input.segment_id = segment.id;
+  for (const double distance : segment.surface_segment_distances_m) {
+    if (distance < from_m - internal::distance_epsilon ||
+        distance > to_m + internal::distance_epsilon)
+      continue;
+    const Result<RoadFrame> frame = road_frame_at(segment, distance);
+    const SectionEvaluation *found = FindSectionAt(segment, distance);
+    if (!frame.ok)
+      return Result<segment_output>::Fail(frame.failure_category, frame.error);
+    if (found == nullptr) {
+      return Result<segment_output>::Fail(CommitFailureCategory::kInternalError,
+                                          "road surface sample is missing");
+    }
+    SectionEvaluation section = *found;
+    for (const DerivedIsland &island : segment.islands) {
+      if (stands_at(island, (from_m + to_m) * 0.5))
+        continue;
+      level_island(island, section);
+    }
+    input.samples.push_back(segment_sample{
+        frame.value.position, frame.value.lateral, frame.value.normal, distance,
+        std::move(section.boundaries), std::move(section.surface_styles)});
+  }
+  return emit_segment(input);
+}
+
+} // namespace
+
 // Emission never decides connection kinds, setbacks, marking extents,
 // ownership, styles or widths.
 Result<segment_output> emit_segment_geometry(const DerivedSegment &segment) {
@@ -765,22 +768,40 @@ Result<segment_output> emit_segment_geometry(const DerivedSegment &segment) {
         CommitFailureCategory::kInternalError,
         "road segment has no surface distances");
   }
-  segment_input input{};
-  input.segment_id = segment.id;
-  for (const double distance : segment.surface_segment_distances_m) {
-    const Result<RoadFrame> frame = road_frame_at(segment, distance);
-    const SectionEvaluation *section = FindSectionAt(segment, distance);
-    if (!frame.ok)
-      return Result<segment_output>::Fail(frame.failure_category, frame.error);
-    if (section == nullptr) {
-      return Result<segment_output>::Fail(CommitFailureCategory::kInternalError,
-                                          "road surface sample is missing");
-    }
-    input.samples.push_back(segment_sample{
-        frame.value.position, frame.value.lateral, frame.value.normal, distance,
-        section->boundaries, section->surface_styles});
+  std::vector<double> cuts{segment.surface_segment_distances_m.front()};
+  for (const DerivedIsland &island : segment.islands) {
+    if (island.drawn)
+      cuts.insert(cuts.end(), {island.from_m, island.to_m});
   }
-  return emit_segment(input);
+  cuts.push_back(segment.surface_segment_distances_m.back());
+  internal::sort_unique_distances(cuts);
+  if (cuts.size() == 1)
+    cuts.push_back(cuts.front());
+  segment_output output{};
+  for (std::size_t index = 0; index + 1 < cuts.size(); ++index) {
+    Result<segment_output> stretch =
+        emit_stretch(segment, cuts[index], cuts[index + 1]);
+    if (!stretch.ok)
+      return stretch;
+    append_meshes(output.surface_meshes,
+                  std::move(stretch.value.surface_meshes), segment.id);
+  }
+  for (const DerivedIsland &island : segment.islands) {
+    Result<std::vector<ResolvedSurfaceStrip>> ends =
+        island_ends(segment, island);
+    if (!ends.ok)
+      return Result<segment_output>::Fail(ends.failure_category, ends.error);
+    if (ends.value.empty())
+      continue;
+    ConnectionGeometry round{};
+    round.surface_strips = std::move(ends.value);
+    Result<std::vector<Mesh>> meshes = emit_connection(round);
+    if (!meshes.ok)
+      return Result<segment_output>::Fail(meshes.failure_category,
+                                          meshes.error);
+    append_meshes(output.surface_meshes, std::move(meshes.value), segment.id);
+  }
+  return Result<segment_output>::Ok(std::move(output));
 }
 
 Result<std::vector<Mesh>>

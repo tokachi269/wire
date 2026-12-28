@@ -427,6 +427,9 @@ derive_segment_sections(const SavedRoadGraph &graph,
   derived.surface_end_m = surface_end;
   derived.semantic_segment_distances_m.push_back(surface_start);
   derived.semantic_segment_distances_m.push_back(surface_end);
+  const Result<bool> islands = place_islands(graph, *segment, approaches, derived);
+  if (!islands.ok)
+    return Out::Fail(islands.failure_category, islands.error);
   const Result<bool> openings = resolve_side_overrides(graph, *segment, derived);
   if (!openings.ok)
     return Out::Fail(openings.failure_category, openings.error);
@@ -478,6 +481,10 @@ derive_segment_sections(const SavedRoadGraph &graph,
         apply_side_overrides(graph, *segment, derived, evaluated.value);
     if (!lowered.ok)
       return Out::Fail(lowered.failure_category, lowered.error);
+    for (const DerivedIsland &island : derived.islands) {
+      if (!stands_at(island, distance))
+        level_island(island, evaluated.value);
+    }
     derived.sections.push_back(std::move(evaluated.value));
   }
   return Out::Ok(std::move(derived));

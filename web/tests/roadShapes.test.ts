@@ -7,7 +7,7 @@ import { RoadActions } from "../src/actions/road_actions";
 import { WireBridge } from "../src/bridge/wire";
 import type { RoadMeshData } from "../src/road";
 import { readRoadShapes } from "../src/render/roadShapes";
-import { seedRoadSections } from "../src/road_templates";
+import { ROAD_TEMPLATE_PRESETS, seedRoadSections } from "../src/road_templates";
 import type { RoadRunShapeInput, RoadSectionInput } from "../src/road_templates";
 import { ViewerStore } from "../src/store/viewer";
 
@@ -110,6 +110,46 @@ describe("road shapes", () => {
     });
     bridge.dispose();
   });
+});
+
+describe("junction mouths", () => {
+  it.each(ROAD_TEMPLATE_PRESETS.map((preset) => [preset.key, preset.section] as const))(
+    "%s meets the junction without a gap, whatever stands highest", async (_key, section) => {
+      const bridge = await WireBridge.create();
+      const id = bridge.roadAddRoadLayoutTemplate(section).roadLayoutTemplateId!;
+      const add = (x0: number, y0: number, x1: number, y1: number, startNodeId = 0) => {
+        const added = bridge.roadAddSegment({
+          kind: "line", startX: x0, startY: y0, endX: x1, endY: y1,
+          handleAX: x0, handleAY: y0, handleBX: x1, handleBY: y1,
+          startNodeId, startSegmentId: 0, startSegmentDistanceM: 0,
+          connectToFirstNode: false, roadLayoutTemplateId: id
+        });
+        expect(added.ok, added.error).toBe(true);
+        return added.endNodeId ?? 0;
+      };
+      const node = add(-80, 0, 0, 0);
+      add(0, 0, 80, 0, node);
+      add(0, 0, 0, 80, node);
+      const edges = new Map<string, { faces: number; at: number[][] }>();
+      for (const mesh of bridge.roadScene().surfaceMeshes) {
+        const place = (corner: number) => Array.from(mesh.vertices.slice(mesh.indices[corner] * 3, mesh.indices[corner] * 3 + 3));
+        for (let corner = 0; corner < mesh.indices.length; corner += 1) {
+          const at = [place(corner), place(corner % 3 === 2 ? corner - 2 : corner + 1)];
+          const names = at.map((point) => point.map((value) => Math.round(value * 1e4)).join());
+          if (names[0] === names[1]) continue;
+          const name = names.sort().join("|");
+          edges.set(name, { faces: (edges.get(name)?.faces ?? 0) + 1, at });
+        }
+      }
+      // Across the carriageway of the two arms in line, clear of any island end.
+      const halfM = section.strips.reduce((sum, strip) =>
+        sum + (strip.function === "carriageway" ? strip.widthM : 0), 0) / 2 - 0.6;
+      const open = [...edges.values()].filter(({ faces, at: [a, b] }) =>
+        faces === 1 && Math.abs(a[0] - b[0]) < 1e-3 && Math.abs(a[0]) > 3 && Math.abs(a[0]) < 14.5 &&
+        Math.abs(a[1] + b[1]) / 2 < halfM && Math.abs(a[1] - b[1]) > 0.01);
+      expect(open.map(({ at }) => at)).toEqual([]);
+      bridge.dispose();
+    });
 });
 
 describe("driveway", () => {

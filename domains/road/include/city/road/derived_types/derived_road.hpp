@@ -269,6 +269,21 @@ struct DerivedSideOverride {
 
   bool operator==(const DerivedSideOverride&) const = default;
 };
+// A raised strip between carriageways. The samples run from the foot of one of
+// its edges to the foot of the other. docs/road/architecture.md has the rules
+// for its ends.
+struct DerivedIsland {
+  std::size_t first_sample = 0;
+  std::size_t last_sample = 0;
+  // Its straight sides; a rounded end lies outside them.
+  double from_m = 0.0;
+  double to_m = 0.0;
+  bool drawn = false;
+  bool closed_at_start = false;
+  bool closed_at_end = false;
+
+  bool operator==(const DerivedIsland&) const = default;
+};
 struct DerivedSegment {
   RoadSegmentId id = 0;
   Path alignment{};
@@ -283,6 +298,7 @@ struct DerivedSegment {
   std::vector<double> surface_segment_distances_m{};
   std::vector<SectionEvaluation> sections{};
   std::vector<DerivedSideOverride> side_overrides{};
+  std::vector<DerivedIsland> islands{};
 
   bool operator==(const DerivedSegment&) const = default;
 };
@@ -312,6 +328,8 @@ struct ResolvedApproach {
   std::optional<double> stop_line_distance_m{};
   std::optional<double> crosswalk_distance_m{};
   double crosswalk_half_length_m = 0.0;
+  // Whether the road goes on through the node with the section it has here.
+  bool section_continues = false;
   ConnectionGate gate{};
 
   bool operator==(const ResolvedApproach&) const = default;

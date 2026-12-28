@@ -1951,6 +1951,134 @@ bool a_side_override_stays_with_its_road(std::string& failure) {
   return true;
 }
 
+// Edges of the surface that only one triangle has, with matching places taken
+// as one.
+std::vector<std::pair<Vec3d, Vec3d>> open_edges(const DerivedRoad& road) {
+  using Place = std::array<long long, 3>;
+  const auto place = [](const Vec3d& at) {
+    return Place{std::llround(at.x * 1e5), std::llround(at.y * 1e5), std::llround(at.z * 1e5)};
+  };
+  std::map<std::pair<Place, Place>, std::pair<int, std::pair<Vec3d, Vec3d>>> edges{};
+  for (const auto* list : {&road.segment_meshes, &road.connection_meshes, &road.junction_meshes}) {
+    for (const Mesh& mesh : *list) {
+      for (std::size_t index = 0; index < mesh.indices.size(); ++index) {
+        const std::size_t next = index % 3 == 2 ? index - 2 : index + 1;
+        const Vec3d& a = mesh.vertices[mesh.indices[index]];
+        const Vec3d& b = mesh.vertices[mesh.indices[next]];
+        const Place from = place(a);
+        const Place to = place(b);
+        if (from == to) continue;
+        auto& edge = edges[std::minmax(from, to)];
+        edge.first += 1;
+        edge.second = {a, b};
+      }
+    }
+  }
+  std::vector<std::pair<Vec3d, Vec3d>> open{};
+  for (const auto& [places, edge] : edges) {
+    if (edge.first == 1) open.push_back(edge.second);
+  }
+  return open;
+}
+
+// Crosses what can stand at each end of a divided road, and expects every row
+// of the table in architecture.md to turn up.
+bool an_island_is_closed_all_round(std::string& failure) {
+  enum class End { kDead, kJunction, kContinues };
+  constexpr double kHalfWidthM = 1.0;
+  RoadLayoutTemplate modelled = road_fixture::MedianLayout(0);
+  for (BoundaryProfile& boundary : modelled.boundaries) {
+    if (boundary.role != BoundaryRole::kMedianEdge) continue;
+    const bool rises = boundary.contour.front().height_m < boundary.contour.back().height_m;
+    boundary.contour.insert(boundary.contour.begin() + 1, {rises ? 0.02 : -0.02, 0.12});
+    boundary.segment_styles.assign(2, builtin_surface_styles::kCurb);
+  }
+  std::map<std::string, int> seen{};
+  for (const RoadLayoutTemplate& layout : {road_fixture::MedianLayout(0), modelled}) {
+    for (const End at_start : {End::kDead, End::kJunction, End::kContinues}) {
+      for (const End at_end : {End::kDead, End::kJunction, End::kContinues}) {
+        for (const double length_m : {80.0, 18.0}) {
+          RoadState state{};
+          const auto id = road_fixture::AddLayout(state, layout);
+          const auto road = state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {length_m, 0.0})}), id});
+          ROAD_CONTRACT_EXPECT(road.ok, road.error);
+          const RoadNodeId nodes[] = {state.graph().segments.front().node_a, state.graph().segments.front().node_b};
+          for (const auto& [kind, node, x, out] :
+               {std::tuple{at_start, nodes[0], 0.0, -1.0}, {at_end, nodes[1], length_m, 1.0}}) {
+            const auto arm = [&, node = node, x = x](Vec2d to) {
+              return state.AddSegmentConnectedTo({MakePath({MakeLine({x, 0.0}, to)}), id, node});
+            };
+            if (kind == End::kDead) continue;
+            const auto on = arm({x + out * 60.0, 0.0});
+            ROAD_CONTRACT_EXPECT(on.ok, on.error);
+            if (kind == End::kContinues) continue;
+            const auto beside = arm({x, 60.0});
+            ROAD_CONTRACT_EXPECT(beside.ok, beside.error);
+          }
+          const DerivedSegment& segment = *FindDerivedSegment(state.derived(), road.value);
+          ROAD_CONTRACT_EXPECT(segment.islands.size() == 1, "the divided road has no island");
+          const DerivedIsland& island = segment.islands.front();
+          const auto tip = [&](End kind, RoadNodeId node, double end_m) {
+            if (kind != End::kJunction) return 0.0;
+            for (const ResolvedApproach& item : FindResolvedConnection(state.derived(), node)->approaches) {
+              if (item.key.segment_id != road.value) continue;
+              const double far_m = std::max(
+                  item.stop_line_distance_m.has_value() ? std::abs(*item.stop_line_distance_m - end_m) : 0.0,
+                  item.crosswalk_distance_m.has_value()
+                      ? std::abs(*item.crosswalk_distance_m - end_m) + item.crosswalk_half_length_m
+                      : 0.0);
+              return std::max(far_m, std::abs(item.gate_segment_distance_m - end_m)) + 0.5;
+            }
+            return -1.0;
+          };
+          const double from_m = tip(at_start, nodes[0], 0.0) + (at_start == End::kContinues ? 0.0 : kHalfWidthM);
+          const double to_m =
+              length_m - tip(at_end, nodes[1], length_m) - (at_end == End::kContinues ? 0.0 : kHalfWidthM);
+          ROAD_CONTRACT_EXPECT(island.drawn == (to_m > from_m), "an island is drawn where it has no room");
+          if (island.drawn) {
+            ROAD_CONTRACT_EXPECT(std::abs(island.from_m - from_m) < 1e-6 && std::abs(island.to_m - to_m) < 1e-6,
+                                 "an island ends elsewhere: " + std::to_string(island.from_m) + " to " +
+                                     std::to_string(island.to_m) + ", not " + std::to_string(from_m) + " to " +
+                                     std::to_string(to_m));
+            ROAD_CONTRACT_EXPECT(island.closed_at_start == (at_start != End::kContinues) &&
+                                     island.closed_at_end == (at_end != End::kContinues),
+                                 "an island is closed where the road goes on, or open where it ends");
+          }
+          for (const End kind : {at_start, at_end})
+            ++seen[!island.drawn ? "no room" : kind == End::kDead ? "dead end" : kind == End::kJunction ? "junction" : "on"];
+          for (const auto& [a, b] : open_edges(state.derived())) {
+            const Vec2d middle{(a.x + b.x) * 0.5, (a.y + b.y) * 0.5};
+            if (std::abs(middle.y) > kHalfWidthM + 2.9 || middle.x < 0.5 || middle.x > length_m - 0.5) continue;
+            // A rounded end stands on the road instead of parting it.
+            const bool under_an_end = std::max(a.z, b.z) < 0.1 && std::abs(middle.y) < kHalfWidthM + 1e-6 &&
+                                      island.drawn && (middle.x < island.from_m + 1e-6 || middle.x > island.to_m - 1e-6) &&
+                                      middle.x > island.from_m - kHalfWidthM - 1e-6 &&
+                                      middle.x < island.to_m + kHalfWidthM + 1e-6;
+            ROAD_CONTRACT_EXPECT(under_an_end, "the road is open at " + std::to_string(middle.x) + ", " +
+                                                   std::to_string(middle.y));
+          }
+          const auto whole = generation::generate_road(state.graph());
+          ROAD_CONTRACT_EXPECT(whole.ok && whole.value == state.derived(), "partial generation differs from the whole");
+        }
+      }
+    }
+  }
+  for (const char* row : {"dead end", "junction", "on", "no room"})
+    ROAD_CONTRACT_EXPECT(seen[row] > 0, std::string("no case came to: ") + row);
+
+  RoadLayoutTemplate uneven = modelled;
+  for (BoundaryProfile& boundary : uneven.boundaries) {
+    if (boundary.boundary_id != 220) continue;
+    boundary.contour.erase(boundary.contour.begin() + 1);
+    boundary.segment_styles.pop_back();
+  }
+  RoadState state{};
+  const auto id = road_fixture::AddLayout(state, uneven);
+  ROAD_CONTRACT_EXPECT(state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {60.0, 0.0})}), id}).ok, "no road");
+  ROAD_CONTRACT_EXPECT(state.derived().segments.front().islands.empty(), "edges unlike each other were joined");
+  return true;
+}
+
 // Ladders of crossing streets, far enough apart that rungs meet no others.
 bool lay_ladder(RoadState& state, RoadLayoutTemplateId layout, int rungs, std::vector<RoadNodeId>& nodes,
                 std::string& failure) {
@@ -3103,6 +3231,7 @@ int main(int argc, char** argv) {
       {"a_side_override_lowers_the_edge_it_names", a_side_override_lowers_the_edge_it_names},
       {"the_lower_of_two_openings_shows", the_lower_of_two_openings_shows},
       {"a_side_override_stays_with_its_road", a_side_override_stays_with_its_road},
+      {"an_island_is_closed_all_round", an_island_is_closed_all_round},
       {"partial_generation_carries_an_added_lane", partial_generation_carries_an_added_lane},
       {"partial_generation_lets_go_of_an_anchor", partial_generation_lets_go_of_an_anchor},
       {"row_tables_answer_as_a_map_does", row_tables_answer_as_a_map_does},

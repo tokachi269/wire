@@ -10,6 +10,7 @@ add_library(
   src/lookup.cpp
   src/generation/generate.cpp
   src/generation/segments.cpp
+  src/generation/islands.cpp
   src/generation/connections.cpp
   src/generation/markings.cpp
   src/generation/emit.cpp

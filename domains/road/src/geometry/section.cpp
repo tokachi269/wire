@@ -663,4 +663,73 @@ lane_position(const RoadLayoutTemplate &section, const LaneBand &lane,
       left->height_m + strip->cross_slope * (lateral - left->lateral_m)});
 }
 
+namespace {
+
+struct paved_span {
+  std::size_t first = 0;
+  std::size_t last = 0;
+};
+
+std::optional<paved_span>
+find_paved_span(const std::vector<RenderStyleRef> &styles) {
+  const RenderStyleRef asphalt =
+      RenderStyleFromSurface(builtin_surface_styles::kAsphalt);
+  std::optional<paved_span> found{};
+  for (std::size_t index = 0; index < styles.size(); ++index) {
+    if (styles[index] != asphalt)
+      continue;
+    if (!found.has_value())
+      found = paved_span{index, index};
+    found->last = index;
+  }
+  return found;
+}
+
+} // namespace
+
+std::optional<std::size_t>
+crown_face(const std::vector<SectionBoundarySample> &boundaries,
+           const std::vector<RenderStyleRef> &styles) {
+  const std::optional<paved_span> span = find_paved_span(styles);
+  if (!span.has_value() || span->first == span->last)
+    return std::nullopt;
+  // Where an island parts the road the section is the same height either side,
+  // whether the island stands there or has been levelled.
+  for (std::size_t index = span->first; index <= span->last + 1; ++index) {
+    if (boundaries[index].role == BoundaryRole::kMedianEdge)
+      return std::nullopt;
+  }
+  const double crown = (boundaries[span->first].lateral_m +
+                        boundaries[span->last + 1].lateral_m) *
+                       0.5;
+  for (std::size_t index = span->first; index <= span->last; ++index) {
+    if (boundaries[index].lateral_m < crown - 1e-9 &&
+        crown + 1e-9 < boundaries[index + 1].lateral_m)
+      return index;
+  }
+  return std::nullopt;
+}
+
+LaneSectionPosition
+crown_point(const std::vector<SectionBoundarySample> &boundaries,
+            const std::vector<RenderStyleRef> &styles, std::size_t face) {
+  const paved_span span =
+      find_paved_span(styles).value_or(paved_span{face, face});
+  double grade = 0.0;
+  for (std::size_t index = span.first; index <= span.last; ++index) {
+    const double width =
+        boundaries[index + 1].lateral_m - boundaries[index].lateral_m;
+    if (styles[index] == styles[span.first] && std::abs(width) > 1e-9)
+      grade = std::max(grade, std::abs((boundaries[index + 1].height_m -
+                                        boundaries[index].height_m) /
+                                       width));
+  }
+  const double half_width_m = (boundaries[span.last + 1].lateral_m -
+                               boundaries[span.first].lateral_m) *
+                              0.5;
+  return {(boundaries[face].lateral_m + boundaries[face + 1].lateral_m) * 0.5,
+          std::max({boundaries[face].height_m, boundaries[face + 1].height_m,
+                    grade * half_width_m})};
+}
+
 } // namespace city::road::internal

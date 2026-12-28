@@ -32,6 +32,9 @@ export interface RoadSegmentInput extends RoadSpanInput {
   startSegmentDistanceM: number;
   startElevationM?: number;
   endElevationM?: number;
+  /** The end sits on the ground wherever the ground has been decided. */
+  startFollowsGround?: boolean;
+  endFollowsGround?: boolean;
   endNodeId?: number;
   endSegmentId?: number;
   endSegmentDistanceM?: number;
@@ -211,6 +214,8 @@ export interface RoadToolState {
   draftStartSegmentDistanceM: number;
   draftStartElevationM: number;
   draftEndElevationM: number;
+  draftStartFollowsGround: boolean;
+  draftEndFollowsGround: boolean;
   draftExtensionCorridorId: number;
   connectToFirstNode: boolean;
   selectedRoadLayoutTemplateId: number;
@@ -273,6 +278,8 @@ export function createRoadToolState(): RoadToolState {
     draftStartSegmentDistanceM: 0,
     draftStartElevationM: 0,
     draftEndElevationM: 0,
+    draftStartFollowsGround: true,
+    draftEndFollowsGround: true,
     draftExtensionCorridorId: 0,
     connectToFirstNode: false,
     selectedRoadLayoutTemplateId: 0,
@@ -339,6 +346,8 @@ export function roadSegmentInput(
     startSegmentDistanceM: state.draftStartSegmentDistanceM,
     startElevationM: state.draftStartElevationM,
     endElevationM: state.draftEndElevationM,
+    startFollowsGround: state.draftStartFollowsGround,
+    endFollowsGround: state.draftEndFollowsGround,
     endNodeId: endSnap?.nodeId ?? 0,
     endSegmentId: endSnap?.segmentId ?? 0,
     endSegmentDistanceM: endSnap?.segmentDistanceM ?? 0,

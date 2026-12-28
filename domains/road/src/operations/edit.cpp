@@ -58,6 +58,7 @@ Result<bool> RoadState::EditSegmentShape(EditSegmentShapeRequest request) {
   RoadSegment replacement = *segment;
   replacement.shape = std::move(shape);
   plan.replace_segments.push_back(std::move(replacement));
+  plan.fit_segments.push_back(segment_id);
   return Execute(plan);
 }
 
@@ -75,10 +76,15 @@ Result<bool> RoadState::MoveNode(MoveNodeRequest request) {
   plan.next_id_after = next_id_;
   RoadNode replacement = *node;
   replacement.position = position;
-  if (request.elevation_m.has_value())
+  if (request.elevation_m.has_value()) {
     replacement.elevation_m = *request.elevation_m;
+    replacement.follows_ground = false;
+  }
   plan.replace_nodes.push_back(replacement);
+  plan.fit_nodes.push_back(node_id);
   for (const RoadSegment& segment : graph_.segments) {
+    if (segment.node_a == node_id || segment.node_b == node_id)
+      plan.fit_segments.push_back(segment.id);
     if (segment.shape.intent != SegmentShapeIntent::kStraight ||
         (segment.node_a != node_id && segment.node_b != node_id)) {
       continue;
@@ -99,6 +105,22 @@ Result<bool> RoadState::MoveNode(MoveNodeRequest request) {
     updated.shape = std::move(linear_shape.value);
     plan.replace_segments.push_back(std::move(updated));
   }
+  return Execute(plan);
+}
+
+Result<bool> RoadState::FitToGround(FitToGroundRequest request) {
+  operations::OperationPlan plan{};
+  plan.next_id_after = next_id_;
+  for (const RoadSegmentId segment_id : request.segment_ids) {
+    const RoadSegment* segment = find_segment(graph_, segment_id);
+    if (segment == nullptr) {
+      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                                "road segment does not exist");
+    }
+    plan.fit_nodes.push_back(segment->node_a);
+    plan.fit_nodes.push_back(segment->node_b);
+  }
+  plan.fit_segments = std::move(request.segment_ids);
   return Execute(plan);
 }
 

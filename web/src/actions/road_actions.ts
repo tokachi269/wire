@@ -263,11 +263,12 @@ export class RoadActions {
       return { kind: "ignored", reasonCode: "road_endpoint_matches_anchor" };
     }
     const road = current.mode !== "line"
-      ? withRoadCurveEnd({ ...current, draftEndElevationM: targetElevationM }, target)
-      : withRoadEnd({ ...current, draftEndElevationM: targetElevationM }, target);
+      ? withRoadCurveEnd({ ...current, ...this.endHeight(targetElevationM) }, target)
+      : withRoadEnd({ ...current, ...this.endHeight(targetElevationM) }, target);
     const request = current.previewState === "guide" && current.previewRequest !== null &&
         sameRoadPoint({ x: current.previewRequest.endX, y: current.previewRequest.endY }, target) &&
-        current.previewRequest.endElevationM === targetElevationM
+        current.previewRequest.endElevationM === targetElevationM &&
+        current.previewRequest.endFollowsGround === this.drawsOnGround()
       ? current.previewRequest
       : roadSegmentInput(road, snap);
     return this.commitInterval(request, target, true);
@@ -316,7 +317,7 @@ export class RoadActions {
       this.clearPreview();
       return;
     }
-    const road = this.previewState({ ...current, draftEndElevationM: point[2] }, target);
+    const road = this.previewState({ ...current, ...this.endHeight(point[2]) }, target);
     // Core owns the curve rule, so the guide asks for the interval it would
     // commit instead of shaping one of its own.
     const shaped = this.ctx.bridge.roadPreviewInterval(roadSegmentInput(road, snap));
@@ -652,6 +653,19 @@ export class RoadActions {
     return { kind: "commit-succeeded" };
   }
 
+  // A draw plane lifted off the ground sets the height itself.
+  private drawsOnGround(): boolean {
+    return this.ctx.readSnapshot().drawPlaneZ === 0;
+  }
+
+  private endHeight(elevationM: number): Pick<RoadToolState, "draftEndElevationM" | "draftEndFollowsGround"> {
+    return { draftEndElevationM: elevationM, draftEndFollowsGround: this.drawsOnGround() };
+  }
+
+  fitToGround(): void {
+    this.finish(this.ctx.bridge.roadFitToGround(), "road fit to ground");
+  }
+
   private previewState(current: RoadToolState, target: RoadPoint): RoadToolState {
     if (current.mode === "line") {
       return withRoadEnd(current, target);
@@ -669,7 +683,8 @@ export class RoadActions {
         draftStartSegmentId: snap?.segmentId ?? 0,
         draftStartSegmentDistanceM: snap?.segmentDistanceM ?? 0,
         draftStartElevationM: elevationM,
-        draftEndElevationM: elevationM,
+        draftStartFollowsGround: this.drawsOnGround(),
+        ...this.endHeight(elevationM),
         draftExtensionCorridorId: snap?.extensionCorridorId ?? 0,
         phase: "end"
       }, target),

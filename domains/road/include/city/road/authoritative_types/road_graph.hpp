@@ -23,6 +23,9 @@ struct RoadNode {
   RoadNodeId id = 0;
   Vec2d position{};
   double elevation_m = 0.0;
+  // Read from the ground, so moving the node reads it again. A height a person
+  // set stays as it was set.
+  bool follows_ground = false;
 
   bool operator==(const RoadNode&) const = default;
 };
@@ -39,6 +42,14 @@ struct SegmentShape {
 
   bool operator==(const SegmentShape&) const = default;
 };
+// Where a road changes grade between its nodes. Rounded off when generated.
+struct GradeBreak {
+  // Share of the segment's length.
+  double along = 0.0;
+  double elevation_m = 0.0;
+
+  bool operator==(const GradeBreak&) const = default;
+};
 struct RoadSegment {
   RoadSegmentId id = 0;
   RoadNodeId node_a = 0;
@@ -47,6 +58,7 @@ struct RoadSegment {
   RoadLayoutTemplateId layout_template = 0;
   std::optional<RoadLayoutTransitionId> transition{};
   double corner_radius_m = kDefaultRoadCornerRadiusM;
+  std::vector<GradeBreak> grade_breaks{};
 
   bool operator==(const RoadSegment&) const = default;
 };

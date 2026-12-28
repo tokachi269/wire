@@ -1432,6 +1432,8 @@ bool P0_save_load_is_authoritative_and_bit_stable(std::string& failure) {
   for (const std::string& required_key : {
            std::string{"section_template.0.strip.0.side_marking.left.placement"},
            std::string{"node.0.elevation_m"},
+           std::string{"node.0.follows_ground"},
+           std::string{"segment.0.grade_break.count"},
            std::string{"segment.0.corner_radius_m"},
        }) {
     ROAD_TEST_EXPECT(!RoadState::Load(archive_without(saved.value, required_key)).ok,

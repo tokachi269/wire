@@ -43,10 +43,127 @@ constexpr double kRollEasingMPerSlope = 100.0;
   return std::min(radius * std::abs(grade_change), room_m);
 }
 
+[[nodiscard]] double grade_between(const GradePoint& from,
+                                   const GradePoint& to) {
+  const double run_m = to.distance_m - from.distance_m;
+  return run_m > internal::distance_epsilon
+             ? (to.elevation_m - from.elevation_m) / run_m
+             : 0.0;
+}
+
+// A grade that leaves a gate through a curve and still reaches the next point.
+struct EasedGrade {
+  double grade = 0.0;
+  double curve_m = 0.0;
+};
+
+[[nodiscard]] EasedGrade ease_from(double gate_grade, double rise_m,
+                                   double run_m, double curve_sign,
+                                   const GradePolicy& policy) {
+  EasedGrade eased{rise_m / run_m, 0.0};
+  for (int pass = 0; pass < 12; ++pass) {
+    eased.curve_m = curve_length(curve_sign * (eased.grade - gate_grade),
+                                 policy, run_m * 0.25);
+    eased.grade = (rise_m - 0.5 * gate_grade * eased.curve_m) /
+                  (run_m - 0.5 * eased.curve_m);
+  }
+  return eased;
+}
+
 [[nodiscard]] double remaining_roll(const RollEasing& roll, double past_m) {
   if (roll.length_m <= internal::distance_epsilon) return 0.0;
   const double t = std::clamp(past_m / roll.length_m, 0.0, 1.0);
   return roll.cross_slope * (1.0 - t * t * (3.0 - 2.0 * t));
+}
+
+// Grade points closer to a gate than this are left out.
+constexpr double kLeastRunM = 1.0;
+
+[[nodiscard]] double landing_that_fits(const ResolvedApproach* gate,
+                                       const GradePoint& from,
+                                       const GradePoint& to,
+                                       const GradePolicy& policy) {
+  if (gate == nullptr) return 0.0;
+  const double run_m = to.distance_m - from.distance_m;
+  const double slack_m = run_m - std::abs(to.elevation_m - from.elevation_m) /
+                                     policy.maximum_grade;
+  return std::clamp(gate->landing_m, 0.0,
+                    std::max(0.0, std::min(slack_m, run_m * 0.5)));
+}
+
+void append_bent_grades(const std::vector<GradePoint>& between,
+                        const GradePolicy& policy,
+                        const ResolvedApproach* start,
+                        const ResolvedApproach* end, GradePoint start_gate,
+                        GradePoint end_gate, VerticalProfile& profile) {
+  const double start_grade = start == nullptr ? 0.0 : start->gate_grade;
+  const double end_grade = end == nullptr ? 0.0 : end->gate_grade;
+  GradePoint from = start_gate;
+  GradePoint to = end_gate;
+  const double start_landing_m =
+      landing_that_fits(start, start_gate, between.front(), policy);
+  const double end_landing_m =
+      landing_that_fits(end, between.back(), end_gate, policy);
+  from.distance_m += start_landing_m;
+  from.elevation_m += start_grade * start_landing_m;
+  to.distance_m -= end_landing_m;
+  to.elevation_m -= end_grade * end_landing_m;
+
+  const GradePoint& first = between.front();
+  const GradePoint& last = between.back();
+  EasedGrade leaving{grade_between(from, first), 0.0};
+  EasedGrade arriving{grade_between(last, to), 0.0};
+  if (start != nullptr) {
+    leaving = ease_from(start_grade, first.elevation_m - from.elevation_m,
+                        first.distance_m - from.distance_m, 1.0, policy);
+    profile.pieces.push_back(
+        {0.0, start_gate.elevation_m - start_grade * start_gate.distance_m,
+         start_grade, 0.0});
+  }
+  if (end != nullptr) {
+    arriving = ease_from(end_grade, to.elevation_m - last.elevation_m,
+                         to.distance_m - last.distance_m, -1.0, policy);
+  }
+  if (leaving.curve_m > internal::distance_epsilon) {
+    profile.pieces.push_back({from.distance_m, from.elevation_m, start_grade,
+                              (leaving.grade - start_grade) / leaving.curve_m});
+  }
+  profile.pieces.push_back(
+      {from.distance_m + leaving.curve_m,
+       from.elevation_m +
+           0.5 * (start_grade + leaving.grade) * leaving.curve_m,
+       leaving.grade, 0.0});
+  double grade = leaving.grade;
+  double run_m = first.distance_m - from.distance_m;
+  for (std::size_t index = 0; index < between.size(); ++index) {
+    const GradePoint& at = between[index];
+    const bool is_last = index + 1 == between.size();
+    const GradePoint& next = is_last ? to : between[index + 1];
+    const double next_grade =
+        is_last ? arriving.grade : grade_between(at, next);
+    const double next_run_m = next.distance_m - at.distance_m;
+    const double curve_m = curve_length(next_grade - grade, policy,
+                                        std::min(run_m, next_run_m));
+    if (curve_m > internal::distance_epsilon) {
+      profile.pieces.push_back({at.distance_m - 0.5 * curve_m,
+                                at.elevation_m - 0.5 * grade * curve_m, grade,
+                                (next_grade - grade) / curve_m});
+    }
+    profile.pieces.push_back({at.distance_m + 0.5 * curve_m,
+                              at.elevation_m + 0.5 * next_grade * curve_m,
+                              next_grade, 0.0});
+    grade = next_grade;
+    run_m = next_run_m;
+  }
+  if (end == nullptr) return;
+  if (arriving.curve_m > internal::distance_epsilon) {
+    profile.pieces.push_back(
+        {to.distance_m - arriving.curve_m,
+         to.elevation_m - 0.5 * (grade + end_grade) * arriving.curve_m, grade,
+         (end_grade - grade) / arriving.curve_m});
+  }
+  profile.pieces.push_back(
+      {to.distance_m, to.elevation_m, end_grade, 0.0});
 }
 
 } // namespace
@@ -65,11 +182,13 @@ GradePolicy grade_policy(RoadClass road_class) {
   return {0.07, 450.0, 450.0, 0.115};
 }
 
-double chord_grade(const DerivedSegment& segment) {
-  return segment.length_m > internal::distance_epsilon
-             ? (segment.end_elevation_m - segment.start_elevation_m) /
-                   segment.length_m
-             : 0.0;
+double grade_at_end(const DerivedSegment& segment, EndpointRole role) {
+  const std::vector<GradePoint>& points = segment.grade_points;
+  const GradePoint start{0.0, segment.start_elevation_m};
+  const GradePoint end{segment.length_m, segment.end_elevation_m};
+  if (points.empty()) return grade_between(start, end);
+  return role == EndpointRole::kStart ? grade_between(start, points.front())
+                                      : grade_between(points.back(), end);
 }
 
 VerticalProfile derive_vertical_profile(const DerivedSegment& shape,
@@ -107,6 +226,18 @@ VerticalProfile derive_vertical_profile(const DerivedSegment& shape,
         {0.0, start_z - start_grade * start_m, start_grade, 0.0});
     if (end != nullptr)
       profile.pieces.push_back({end_m, end_z, end_grade, 0.0});
+    return profile;
+  }
+
+  std::vector<GradePoint> between{};
+  for (const GradePoint& point : shape.grade_points) {
+    if (point.distance_m > start_m + kLeastRunM &&
+        point.distance_m < end_m - kLeastRunM)
+      between.push_back(point);
+  }
+  if (!between.empty()) {
+    append_bent_grades(between, policy, start, end, {start_m, start_z},
+                       {end_m, end_z}, profile);
     return profile;
   }
 
@@ -168,8 +299,18 @@ RoadLevel level_at(const DerivedSegment& segment, double segment_distance_m) {
       std::clamp(segment_distance_m, 0.0, segment.length_m);
   const VerticalProfile& vertical = segment.vertical;
   if (vertical.pieces.empty()) {
-    const double grade = chord_grade(segment);
-    return {segment.start_elevation_m + grade * distance, grade, 0.0};
+    GradePoint from{0.0, segment.start_elevation_m};
+    GradePoint to{segment.length_m, segment.end_elevation_m};
+    for (const GradePoint& point : segment.grade_points) {
+      if (point.distance_m > distance) {
+        to = point;
+        break;
+      }
+      from = point;
+    }
+    const double grade = grade_between(from, to);
+    return {from.elevation_m + grade * (distance - from.distance_m), grade,
+            0.0};
   }
   const GradePiece* piece = &vertical.pieces.front();
   for (const GradePiece& next : vertical.pieces) {

@@ -18,6 +18,7 @@ add_library(
   src/geometry/section.cpp
   src/geometry/junction.cpp
   src/operations/operation_plan.cpp
+  src/operations/ground_fit.cpp
   src/persistence/archive.cpp
 )
 

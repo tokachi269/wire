@@ -29,7 +29,9 @@ struct GradePolicy {
 
 [[nodiscard]] GradePolicy grade_policy(RoadClass road_class);
 
-[[nodiscard]] double chord_grade(const DerivedSegment& segment);
+// Along the segment, before the nodes have decided how the ends sit.
+[[nodiscard]] double grade_at_end(const DerivedSegment& segment,
+                                  EndpointRole role);
 
 // Joins what the two nodes ask for. A missing end is free: it keeps the grade
 // of the road.

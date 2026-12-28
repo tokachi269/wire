@@ -656,7 +656,8 @@ export class WireScene {
     };
     const onPointerMove = (event: PointerEvent) => {
       if (roadHandleDrag !== null) {
-        const point = this.roadEditWorldPoint(event.clientX, event.clientY);
+        const point = this.groundPoint(event.clientX, event.clientY,
+          this.roadEditAboveGround(roadHandleDrag));
         if (point !== null) this.onRoadEditPreview?.(roadHandleDrag, point);
         event.preventDefault();
         return;
@@ -992,12 +993,24 @@ export class WireScene {
     return null;
   }
 
-  private roadEditWorldPoint(clientX: number, clientY: number): WorldPoint | null {
-    const ray = new THREE.Raycaster();
-    ray.setFromCamera(this.pointerFromClient(clientX, clientY), this.camera);
-    const hit = new THREE.Vector3();
-    if (!ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), hit)) return null;
-    return [hit.x, hit.y, 0];
+  private groundHeight(x: number, y: number): number {
+    return this.groundAccess?.heightAt(x, y) ?? 0;
+  }
+
+  // Handles keep the height above the ground that the road's own ends have.
+  private roadEditAboveGround(index: number): number {
+    const road = this.snapshot?.road;
+    if (road === undefined) return 0;
+    const above = [road.selectedEditNodeAId, road.selectedEditNodeBId].map((id) => {
+      const node = road.scene.nodes.find((item) => item.id === id);
+      return node === undefined ? 0 : node.z - this.groundHeight(node.x, node.y);
+    });
+    return THREE.MathUtils.lerp(above[0], above[1], index / Math.max(1, road.editPoints.length - 1));
+  }
+
+  private roadEditHandlePosition(index: number): THREE.Vector3 {
+    const { x, y } = this.snapshot!.road.editPoints[index];
+    return new THREE.Vector3(x, y, this.groundHeight(x, y) + this.roadEditAboveGround(index) + 0.12);
   }
 
   private pickRoadEditHandle(clientX: number, clientY: number): number | null {
@@ -1007,8 +1020,7 @@ export class WireScene {
     const pointer = new THREE.Vector2(clientX - bounds.left, clientY - bounds.top);
     let best: { index: number; distance: number } | null = null;
     for (let index = 0; index < road.editPoints.length; index += 1) {
-      const point = road.editPoints[index];
-      const projected = this.projectToCanvas(new THREE.Vector3(point.x, point.y, 0.12), bounds);
+      const projected = this.projectToCanvas(this.roadEditHandlePosition(index), bounds);
       if (projected === null) continue;
       const distance = projected.distanceTo(pointer);
       if (distance <= 16 && (best === null || distance < best.distance)) best = { index, distance };
@@ -1560,6 +1572,8 @@ export class WireScene {
         snapshot.road.scene.roadLayoutTemplates,
         snapshot.road.previewRequest.roadLayoutTemplateId
       );
+      const onGround = snapshot.road.previewRequest.startFollowsGround === true &&
+        snapshot.road.previewRequest.endFollowsGround === true;
       const left: THREE.Vector3[] = [];
       const right: THREE.Vector3[] = [];
       centerline.forEach((point, index) => {
@@ -1570,6 +1584,7 @@ export class WireScene {
           ? new THREE.Vector3(-tangent.y, tangent.x, 0).normalize().multiplyScalar(halfWidth)
           : new THREE.Vector3();
         const raised = point.clone();
+        if (onGround) raised.z = this.groundAccess?.heightAt(point.x, point.y) ?? raised.z;
         raised.z += 0.08;
         left.push(raised.clone().add(lateral));
         right.push(raised.clone().sub(lateral));
@@ -1604,13 +1619,13 @@ export class WireScene {
       this.roadPreview.add(line);
     }
     if (snapshot.road.operation === "edit" && snapshot.road.selectedEditSegmentId !== 0) {
-      snapshot.road.editPoints.forEach((point, index) => {
+      snapshot.road.editPoints.forEach((_, index) => {
         const handle = new THREE.Mesh(
           new THREE.SphereGeometry(index === 0 || index === snapshot.road.editPoints.length - 1 ? 0.22 : 0.18, 12, 8),
           new THREE.MeshBasicMaterial({ color: index === 0 || index === snapshot.road.editPoints.length - 1
             ? 0xffb13b : 0x58b9dc, depthTest: false })
         );
-        handle.position.set(point.x, point.y, 0.12);
+        handle.position.copy(this.roadEditHandlePosition(index));
         handle.renderOrder = 70;
         this.roadEditHandles.add(handle);
       });

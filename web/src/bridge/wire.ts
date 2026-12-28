@@ -113,7 +113,9 @@ export class WireBridge {
     private readonly terrainState: TerrainStateHandle,
     private readonly wasmBuildSourceHash: string,
     private readonly wasmBuildVersion: string
-  ) {}
+  ) {
+    this.roadState.useGround(this.terrainState);
+  }
 
   static async create(options?: WireModuleOptions): Promise<WireBridge> {
     const module = await loadWireModule(options);
@@ -775,6 +777,10 @@ export class WireBridge {
 
   groundEdit(input: GroundEditInput): OperationResult {
     return this.terrainState.edit(input);
+  }
+
+  roadFitToGround(): OperationResult {
+    return this.roadState.fitToGround();
   }
 
   groundUndo(): boolean {

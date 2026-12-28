@@ -34,6 +34,7 @@ Preflightはrequestの形式、ID存在、有限性、明白な値域と、plan�
 | AddSegmentBetween | start / end target | 各端がnodeまたはsegment distanceを一つだけ指定、ID exists、endpoint位置一致、異なるsource segment | 両split後topology、junction互換 |
 | EditSegmentShape | segment_id / shape | ID exists、全handle/knot finite | 接続後shapeのgenerate可否 |
 | MoveNode | node_id / position | ID exists、position finite | incident segment / connection再導出 |
+| FitToGround | segment_ids | 全ID exists | 両端nodeの標高と`GradeBreak`の取り直し |
 | DeleteSegment | segment_id | ID exists | 不要transition / marking / policy除去 |
 | AddRoadLayoutTemplate | layout_template | ID一意、strip/lane/boundary ID一意、境界数がstrip数+1、道路の格が指定済み、参照整合、width正、finite、enum valid、known SurfaceStyleId、lane side markingはcarriageway stripのみ | trial section evaluation。IDはCoreが採番して返す |
 | EditRoadLayoutTemplate | layout_template | ID exists、strip/lane/boundary ID一意、境界数がstrip数+1、道路の格が指定済み、参照整合、width正、finite、enum valid、known SurfaceStyleId、lane side markingはcarriageway stripのみ | 既存segment再評価。境界policyとlane side policyはこの操作だけが変える |
@@ -46,6 +47,23 @@ Preflightはrequestの形式、ID存在、有限性、明白な値域と、plan�
 `ExtendCorridorFromEnd`は既存終端node elevationをstartへ使い、省略された新end elevationは同じ値にする。`MoveNode`は指定された場合だけnode elevationを明示編集する。`SplitSegmentAtDistance`とsegment targetへの接続splitは、split前vertical profileを`segment_distance_m`で評価し、新split nodeのelevationへ保存する。
 
 Add Lane、DeleteSegment、marking操作はnode elevationを変更しない。
+
+### 地面に従う高さ
+
+新しく作る端のnodeは、requestで「地面に従う」を選べる。地面が決まっている場所では、requestの標高ではなく地面の高さを使う。地面が決まっていない場所では、requestの標高のままとする。`MoveNode`で標高を指定したnodeは、以後地面に従わない。splitで作るnodeは、元のsegmentの両端がともに地面に従うときだけ従う。
+
+| 操作 | 標高を取り直すnode | `GradeBreak`を取り直すsegment |
+|---|---|---|
+| AddSegment、ExtendCorridorFromEnd、AddSegmentConnectedTo、AddSegmentConnectedToSegment | 新しい端 | 新しいsegment |
+| AddSegmentBetween | なし | 新しいsegment |
+| MoveNode | そのnode | そのnodeにつながる全segment |
+| EditSegmentShape | なし | そのsegment |
+| FitToGround | 指定segmentの両端 | 指定segment |
+| SplitSegmentAtDistance | なし | なし。元の`GradeBreak`を位置で二つへ分ける |
+
+取り直すnodeは、つながる道路の上限勾配に収まる範囲で地面に最も近づける。動かさないnodeの標高は変えない。動かさないnodeの間で上限に収まる高さがない場合は、勾配の超過を最も小さくする高さにする。拒否はしない。
+
+`GradeBreak`は両端が地面に従うsegmentだけが持つ。間隔は、縦断曲線が重ならない長さ以上とする。
 
 新規`RoadState`は`layout_templates`が空である。道路製品として提供する断面の一覧と具体値はWebが所有し(`web/src/road_templates.ts`)、新規workspaceの作成時と、左右の道端を選び替えて新しい組合せになったときに`AddRoadLayoutTemplate`で登録する。選び替えても、すでに引いた道路の断面は変わらない。
 
@@ -77,6 +95,7 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
 | AddSegmentBetween | 検証 | 両端nodeならsupported | node/segment distanceを同じplanで解決 | 同じsource segmentの2点はunsupported | 両segment distanceを同じplanでsplitしてsupported |
 | EditSegmentShape | 検証 | supported | node位置を変えずshapeだけ変更 | DistanceRef規則で再評価 | owner-local markingを追従 |
 | MoveNode | 検証 | endpoint nodeを移動 | 接続全segmentを再導出 | DistanceRef規則で再評価 | owner-local markingを追従 |
+| FitToGround | 検証 | supported | 指定外のsegmentにつながるnodeも取り直し、そのsegmentの`GradeBreak`は変えない | 平面形を変えない | markingは路面の高さに追従 |
 | DeleteSegment | 検証 | 選択したRoadSegment 1件だけを削除 | corridor分断は決定論的に処理 | 対象segmentだけが参照するtransitionを除去。共有transitionは維持 | 対象segmentのmarkingを除去 |
 | Viewer delete road | 1 segment pick | `DeleteSegment` | hoverしたRoadSegment全体を1クリックで削除 | hoverとclickは同じ明示segment IDを使う | splitやrange境界を作らない |
 | Add/EditRoadLayoutTemplate | supported | supported | supported | supported | supported |

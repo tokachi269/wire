@@ -274,6 +274,17 @@ Result<PlannedSegmentSplit> plan_segment_split(
   RoadSegment first = *source;
   first.node_b = split_node;
   first.shape = first_shape.value;
+  first.grade_breaks.clear();
+  std::vector<GradeBreak> second_breaks{};
+  const double split_along = segment_distance_m / source_length.value;
+  for (const GradeBreak& at : source->grade_breaks) {
+    if (at.along < split_along) {
+      first.grade_breaks.push_back({at.along / split_along, at.elevation_m});
+    } else if (at.along > split_along) {
+      second_breaks.push_back(
+          {(at.along - split_along) / (1.0 - split_along), at.elevation_m});
+    }
+  }
   if (remapped_transition.has_value() && transition_moves_to_second) {
     first.transition.reset();
   }
@@ -287,10 +298,12 @@ Result<PlannedSegmentSplit> plan_segment_split(
   const double split_elevation =
       EvaluateElevation(*derived_source, segment_distance_m);
   plan.add_nodes.push_back(
-      RoadNode{split_node, split.value.point, split_elevation});
+      RoadNode{split_node, split.value.point, split_elevation,
+               find_node(graph, source->node_a)->follows_ground &&
+                   find_node(graph, source->node_b)->follows_ground});
   RoadSegment second{second_id, split_node, source->node_b, second_shape.value,
                      source->layout_template, source->transition,
-                     source->corner_radius_m};
+                     source->corner_radius_m, std::move(second_breaks)};
   if (remapped_transition.has_value()) {
     if (transition_moves_to_second) {
       second.layout_template = remapped_transition->from_template;
@@ -491,9 +504,11 @@ Result<RoadSegmentId> RoadState::AddSegment(AddSegmentRequest request) {
   const RoadSegmentId segment_id = next_id++;
   const RoadCorridorId corridor_id = next_id++;
   plan.add_nodes = {RoadNode{node_a, alignment.spans.front().p0,
-                             start_elevation},
+                             start_elevation, request.start_follows_ground},
                     RoadNode{node_b, alignment.spans.back().p3,
-                             end_elevation}};
+                             end_elevation, request.end_follows_ground}};
+  plan.fit_nodes = {node_a, node_b};
+  plan.fit_segments = {segment_id};
   Result<SegmentShape> shape = SegmentShapeFromPath(alignment);
   if (!shape.ok) {
     return Result<RoadSegmentId>::Fail(shape.failure_category, shape.error);
@@ -592,7 +607,10 @@ Result<RoadSegmentId> RoadState::ExtendCorridorFromEnd(
   }
 
   plan.add_nodes.push_back(RoadNode{end_node, path_end(extension),
-                                    end_elevation});
+                                    end_elevation,
+                                    request.end_follows_ground});
+  plan.fit_nodes = {end_node};
+  plan.fit_segments = {segment_id};
   plan.add_segments.push_back(
       RoadSegment{segment_id, endpoint->id, end_node, shape.value,
                   request.layout_template, std::nullopt,
@@ -658,7 +676,9 @@ Result<RoadSegmentId> RoadState::AddSegmentConnectedTo(AddSegmentConnectedToRequ
   }
   plan.add_nodes.push_back(RoadNode{
       free_node, connects_at_start ? path_end(alignment) : path_start(alignment),
-      free_elevation});
+      free_elevation, request.free_endpoint_follows_ground});
+  plan.fit_nodes = {free_node};
+  plan.fit_segments = {segment_id};
   plan.add_segments.push_back(RoadSegment{
       segment_id,
       connects_at_start ? connected_node : free_node,
@@ -732,7 +752,9 @@ Result<RoadSegmentId> RoadState::AddSegmentConnectedToSegment(AddSegmentConnecte
   plan.add_nodes.push_back(RoadNode{
       branch_free_node,
       connects_at_start ? path_end(alignment) : path_start(alignment),
-      branch_free_elevation});
+      branch_free_elevation, request.free_endpoint_follows_ground});
+  plan.fit_nodes = {branch_free_node};
+  plan.fit_segments = {branch_id};
   plan.add_segments.push_back(RoadSegment{
       branch_id,
       connects_at_start ? split.value.split_node_id : branch_free_node,
@@ -832,6 +854,7 @@ Result<RoadSegmentId> RoadState::AddSegmentBetween(
   plan.add_segments.push_back(RoadSegment{
       segment_id, start.value, end.value, shape.value,
       request.layout_template, std::nullopt, request.corner_radius_m});
+  plan.fit_segments = {segment_id};
   plan.add_corridors.push_back(RoadCorridor{
       corridor_id, request.layout_template,
       {DirectedSegmentRef{segment_id, false}}});

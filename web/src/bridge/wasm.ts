@@ -434,6 +434,8 @@ export interface RoadStateHandle {
   previewEditSegment(segmentId: number, input: RoadSegmentInput): OperationResult & { meshes: RoadMeshPayload[] };
   addRoadLayoutTemplate(input: RoadSectionInput): OperationResult & { roadLayoutTemplateId?: number };
   updateRoadLayoutTemplate(input: Record<string, number | boolean | string>): OperationResult;
+  useGround(terrain: TerrainStateHandle): void;
+  fitToGround(): OperationResult;
   undoSegment(): OperationResult;
   clear(): OperationResult;
   saveState(): string;

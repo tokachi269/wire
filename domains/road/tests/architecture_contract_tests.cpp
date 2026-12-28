@@ -1128,12 +1128,127 @@ bool vertical_curve_joins_grades_smoothly(std::string& failure) {
   return true;
 }
 
+// A hill 9 m high whose sides reach 8 %, with bumps no road should follow.
+std::optional<double> bumpy_hill(Vec2d at) {
+  const double along = std::hypot(at.x, at.y * 0.3) / 180.0;
+  const double hill = along >= 1.0 ? 0.0 : 4.5 * (1.0 + std::cos(along * 3.14159265358979));
+  return hill + 0.12 * std::sin(at.x * 0.9) * std::cos(at.y * 0.7);
+}
+
+double steepest_grade(const DerivedSegment& segment) {
+  double steepest = 0.0;
+  for (double distance = 0.0; distance <= segment.length_m; distance += 0.25) {
+    steepest = std::max(steepest, std::abs(generation::level_at(segment, distance).grade));
+  }
+  return steepest;
+}
+
+AddSegmentRequest ground_road(RoadLayoutTemplateId layout, Vec2d from, Vec2d to) {
+  AddSegmentRequest request{};
+  request.alignment = MakePath({MakeLine(from, to)});
+  request.layout_template = layout;
+  request.start_follows_ground = true;
+  request.end_follows_ground = true;
+  return request;
+}
+
+bool road_follows_the_ground_without_its_bumps(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+  state.UseGround(bumpy_hill);
+  const auto added = state.AddSegment(ground_road(layout, {-250.0, 0.0}, {250.0, 0.0}));
+  ROAD_CONTRACT_EXPECT(added.ok, added.error);
+  const DerivedSegment& road = state.derived().segments.front();
+  const std::size_t breaks = state.graph().segments.front().grade_breaks.size();
+  ROAD_CONTRACT_EXPECT(breaks >= 3 && breaks <= 9, "the road has " + std::to_string(breaks) + " grade breaks");
+  ROAD_CONTRACT_EXPECT(steepest_grade(road) <= 0.09 + 1e-9, "the road is steeper than its class allows");
+  double farthest = 0.0;
+  generation::RoadLevel previous = generation::level_at(road, 0.0);
+  for (double distance = 0.1; distance <= road.length_m; distance += 0.1) {
+    const auto level = generation::level_at(road, distance);
+    farthest = std::max(farthest, std::abs(level.elevation_m - *bumpy_hill({distance - 250.0, 0.0})));
+    ROAD_CONTRACT_EXPECT(std::abs(level.grade - previous.grade) < 0.1 / 100.0 + 1e-6,
+                         "a grade break is rounded tighter than a local street allows");
+    ROAD_CONTRACT_EXPECT(std::abs(level.elevation_m - previous.elevation_m -
+                                  0.05 * (level.grade + previous.grade)) < 2e-5,
+                         "elevation and grade disagree");
+    previous = level;
+  }
+  ROAD_CONTRACT_EXPECT(farthest < 1.0, "the road leaves the ground by " + std::to_string(farthest) + " m");
+
+  const auto split = state.SplitSegmentAtDistance({added.value, 180.0});
+  ROAD_CONTRACT_EXPECT(split.ok, split.error);
+  ROAD_CONTRACT_EXPECT(state.graph().segments[0].grade_breaks.size() + state.graph().segments[1].grade_breaks.size() == breaks,
+                       "a split lost a grade break");
+  const auto loaded = RoadState::Load(state.Save().value);
+  ROAD_CONTRACT_EXPECT(loaded.ok && loaded.value.Save().value == state.Save().value &&
+                           loaded.value.derived() == state.derived(),
+                       "the loaded road differs from the saved one");
+  return true;
+}
+
+bool road_cuts_through_a_cliff(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+  state.UseGround([](Vec2d at) { return std::optional<double>{at.x < 100.0 ? 0.0 : 8.0}; });
+  const auto added = state.AddSegment(ground_road(layout, {0.0, 0.0}, {200.0, 0.0}));
+  ROAD_CONTRACT_EXPECT(added.ok, added.error);
+  const DerivedSegment& road = state.derived().segments.front();
+  ROAD_CONTRACT_EXPECT(steepest_grade(road) <= 0.09 + 1e-9, "the road climbs the cliff");
+  // As much cut above the cliff as fill below it.
+  ROAD_CONTRACT_EXPECT(std::abs(generation::level_at(road, 100.0).elevation_m - 4.0) < 0.35,
+                       "the cliff is not split between cut and fill");
+
+  // Ends that nothing can bring closer leave a steep road rather than none.
+  RoadState steep{};
+  const auto steep_layout = road_fixture::AddLayout(steep, road_fixture::LocalStreetLayout(0));
+  AddSegmentRequest fixed = ground_road(steep_layout, {0.0, 0.0}, {40.0, 0.0});
+  fixed.start_follows_ground = fixed.end_follows_ground = false;
+  fixed.start_elevation_m = 0.0;
+  fixed.end_elevation_m = 8.0;
+  ROAD_CONTRACT_EXPECT(steep.AddSegment(fixed).ok, "a steep road was refused");
+  return true;
+}
+
+bool only_an_edit_moves_a_road_to_new_ground(std::string& failure) {
+  double level_m = 2.0;
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+  state.UseGround([&level_m](Vec2d at) {
+    return at.x > 1000.0 ? std::nullopt : std::optional<double>{level_m};
+  });
+  const auto added = state.AddSegment(ground_road(layout, {0.0, 0.0}, {100.0, 0.0}));
+  ROAD_CONTRACT_EXPECT(added.ok, added.error);
+  const auto elevation = [&state](std::size_t index) { return state.graph().nodes[index].elevation_m; };
+  const RoadNodeId start = state.graph().nodes[0].id;
+  const RoadNodeId end = state.graph().nodes[1].id;
+  ROAD_CONTRACT_EXPECT(elevation(0) == 2.0 && elevation(1) == 2.0, "the road is not on the ground");
+  level_m = 5.0;
+  ROAD_CONTRACT_EXPECT(state.AddSegment(ground_road(layout, {0.0, 50.0}, {100.0, 50.0})).ok, "second road failed");
+  ROAD_CONTRACT_EXPECT(elevation(0) == 2.0 && elevation(1) == 2.0, "new ground moved a road nobody touched");
+  ROAD_CONTRACT_EXPECT(state.MoveNode({end, {110.0, 0.0}}).ok && elevation(0) == 2.0 && elevation(1) == 5.0,
+                       "a moved node did not read the ground again");
+  ROAD_CONTRACT_EXPECT(state.MoveNode({start, {0.0, 0.0}, 3.0}).ok && state.FitToGround({{added.value}}).ok,
+                       "the road could not be fitted");
+  ROAD_CONTRACT_EXPECT(elevation(0) == 3.0, "a height a person set was overwritten");
+  level_m = 40.0;
+  ROAD_CONTRACT_EXPECT(state.FitToGround({{added.value}}).ok &&
+                           std::abs(elevation(1) - (3.0 + 0.09 * 110.0)) < 1e-9,
+                       "the free end is steeper than the road allows");
+  ROAD_CONTRACT_EXPECT(state.MoveNode({end, {1100.0, 0.0}}).ok && std::abs(elevation(1) - 12.9) < 1e-9,
+                       "undecided ground changed a height");
+  ROAD_CONTRACT_EXPECT(!state.FitToGround({{999999}}).ok, "a missing road was fitted");
+  return true;
+}
+
 // Every kind of edit on a street grid.
 bool partial_generation_matches_the_whole(std::string& failure) {
   constexpr int kColumns = 5;
   constexpr int kRows = 4;
-  for (const bool local : {true, false}) {
+  for (const auto& [local, hilly] : {std::pair{true, false}, std::pair{false, false}, std::pair{false, true}}) {
     RoadState state{};
+    if (hilly) state.UseGround(bumpy_hill);
+    const bool follows = hilly;
     const auto layout = road_fixture::AddLayout(
         state, local ? road_fixture::LocalStreetLayout(0) : road_fixture::GutteredLayout(0));
     const double width_m = local ? 30.0 : 60.0;
@@ -1167,14 +1282,18 @@ bool partial_generation_matches_the_whole(std::string& failure) {
                                            {b.first * width_m, b.second * depth_m})});
       const RoadConnectionTarget start = target(a);
       const RoadConnectionTarget end = target(b);
-      const auto added =
-          start.node_id != 0 && end.node_id != 0
-              ? state.AddSegmentBetween({line, layout, start, end})
-              : (start.node_id != 0
-                     ? state.AddSegmentConnectedTo({line, layout, start.node_id})
-                     : (end.node_id != 0
-                            ? state.AddSegmentConnectedTo({line, layout, end.node_id, EndpointRole::kEnd})
-                            : state.AddSegment({line, layout})));
+      AddSegmentConnectedToRequest joined{line, layout, start.node_id};
+      joined.free_endpoint_follows_ground = follows;
+      if (start.node_id == 0) {
+        joined.start_node = end.node_id;
+        joined.connected_endpoint = EndpointRole::kEnd;
+      }
+      AddSegmentRequest alone{line, layout};
+      alone.start_follows_ground = alone.end_follows_ground = follows;
+      const auto added = start.node_id != 0 && end.node_id != 0
+                             ? state.AddSegmentBetween({line, layout, start, end})
+                             : (joined.start_node != 0 ? state.AddSegmentConnectedTo(joined)
+                                                       : state.AddSegment(alone));
       if (!added.ok) return added;
       for (const RoadSegment& segment : state.graph().segments) {
         if (segment.id != added.value) continue;
@@ -2283,6 +2402,9 @@ int main(int argc, char** argv) {
       {"generate_road_is_pure", generate_road_is_pure},
       {"junction_on_a_slope_is_one_plane", junction_on_a_slope_is_one_plane},
       {"vertical_curve_joins_grades_smoothly", vertical_curve_joins_grades_smoothly},
+      {"road_follows_the_ground_without_its_bumps", road_follows_the_ground_without_its_bumps},
+      {"road_cuts_through_a_cliff", road_cuts_through_a_cliff},
+      {"only_an_edit_moves_a_road_to_new_ground", only_an_edit_moves_a_road_to_new_ground},
       {"partial_generation_matches_the_whole", partial_generation_matches_the_whole},
       {"partial_generation_carries_an_added_lane", partial_generation_carries_an_added_lane},
       {"corridor_layout_template_is_extension_default_only",

@@ -15,6 +15,10 @@ struct AddSegmentRequest {
   double corner_radius_m = kDefaultRoadCornerRadiusM;
   std::optional<double> start_elevation_m{};
   std::optional<double> end_elevation_m{};
+  // An end that follows the ground takes its height wherever the ground has
+  // been decided, and the elevation above elsewhere.
+  bool start_follows_ground = false;
+  bool end_follows_ground = false;
 };
 struct AddSegmentConnectedToRequest {
   Path alignment{};
@@ -23,6 +27,7 @@ struct AddSegmentConnectedToRequest {
   EndpointRole connected_endpoint = EndpointRole::kStart;
   double corner_radius_m = kDefaultRoadCornerRadiusM;
   std::optional<double> free_endpoint_elevation_m{};
+  bool free_endpoint_follows_ground = false;
 };
 struct AddSegmentConnectedToSegmentRequest {
   Path alignment{};
@@ -32,6 +37,7 @@ struct AddSegmentConnectedToSegmentRequest {
   EndpointRole connected_endpoint = EndpointRole::kStart;
   double corner_radius_m = kDefaultRoadCornerRadiusM;
   std::optional<double> free_endpoint_elevation_m{};
+  bool free_endpoint_follows_ground = false;
 };
 struct RoadConnectionTarget {
   RoadNodeId node_id = 0;
@@ -52,6 +58,7 @@ struct ExtendCorridorFromEndRequest {
   RoadLayoutTemplateId layout_template = 0;
   std::optional<SegmentShapeIntent> intent{};
   std::optional<double> end_elevation_m{};
+  bool end_follows_ground = false;
 };
 struct SplitSegmentAtDistanceRequest {
   RoadSegmentId segment_id = 0;
@@ -63,6 +70,7 @@ struct MoveNodeRequest {
   Vec2d position{};
   std::optional<double> elevation_m{};
 };
+struct FitToGroundRequest { std::vector<RoadSegmentId> segment_ids{}; };
 struct DeleteSegmentRequest { RoadSegmentId segment_id = 0; };
 struct AddRoadLayoutTemplateRequest { RoadLayoutTemplate layout_template{}; };
 struct EditRoadLayoutTemplateRequest { RoadLayoutTemplate layout_template{}; };

@@ -585,6 +585,14 @@ Result<bool> ValidateAuthoritativeGraph(const SavedRoadGraph& graph,
       return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
                                 "road segment is invalid");
     }
+    double before = 0.0;
+    for (const GradeBreak& at : segment.grade_breaks) {
+      if (!finite(at.elevation_m) || !(at.along > before) || !(at.along < 1.0)) {
+        return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                                  "road segment grade break is invalid");
+      }
+      before = at.along;
+    }
   }
   std::set<std::pair<LaneEndpointKey, LaneEndpointKey>> lane_pairs{};
   std::map<LaneEndpointKey, LaneConnectionKind> lane_sources{};
@@ -984,6 +992,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     writer.UInt(prefix + ".id", node.id);
     write_vec2(writer, prefix + ".position", node.position);
     writer.Double(prefix + ".elevation_m", node.elevation_m);
+    writer.UInt(prefix + ".follows_ground", node.follows_ground ? 1 : 0);
   }
 
   const auto policies = sorted_by_id(graph.connection_policy_overrides);
@@ -1082,6 +1091,14 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
       write_vec2(writer, knot_prefix + ".position", knot.position);
       write_vec2(writer, knot_prefix + ".handle_in", knot.handle_in);
       write_vec2(writer, knot_prefix + ".handle_out", knot.handle_out);
+    }
+    writer.UInt(prefix + ".grade_break.count", segment.grade_breaks.size());
+    for (std::size_t j = 0; j < segment.grade_breaks.size(); ++j) {
+      const std::string break_prefix =
+          prefix + ".grade_break." + std::to_string(j);
+      writer.Double(break_prefix + ".along", segment.grade_breaks[j].along);
+      writer.Double(break_prefix + ".elevation_m",
+                    segment.grade_breaks[j].elevation_m);
     }
   }
 
@@ -1379,8 +1396,16 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
       return Result<LoadedRoad>::Fail(elevation.failure_category,
                                       elevation.error);
     }
-    loaded.graph.nodes.push_back(
-        RoadNode{id.value, position.value, elevation.value});
+    Result<std::uint64_t> follows =
+        reader.RequireU64(prefix + ".follows_ground");
+    if (!follows.ok || follows.value > 1) {
+      return Result<LoadedRoad>::Fail(
+          CommitFailureCategory::kInvalidInput,
+          follows.ok ? "road node ground flag is invalid" : follows.error);
+    }
+    loaded.graph.nodes.push_back(RoadNode{id.value, position.value,
+                                          elevation.value,
+                                          follows.value == 1});
   }
 
   Result<std::size_t> policy_count = require_count("connection_policy_override.count");
@@ -1548,6 +1573,26 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
       if (!handle_out.ok) return Result<LoadedRoad>::Fail(handle_out.failure_category, handle_out.error);
       segment.shape.internal_knots.push_back(
           SegmentKnot{position.value, handle_in.value, handle_out.value});
+    }
+    Result<std::size_t> break_count =
+        require_count(prefix + ".grade_break.count");
+    if (!break_count.ok) {
+      return Result<LoadedRoad>::Fail(break_count.failure_category,
+                                      break_count.error);
+    }
+    for (std::size_t j = 0; j < break_count.value; ++j) {
+      const std::string break_prefix =
+          prefix + ".grade_break." + std::to_string(j);
+      Result<double> along = reader.RequireDouble(break_prefix + ".along");
+      Result<double> elevation =
+          reader.RequireDouble(break_prefix + ".elevation_m");
+      if (!along.ok)
+        return Result<LoadedRoad>::Fail(along.failure_category, along.error);
+      if (!elevation.ok) {
+        return Result<LoadedRoad>::Fail(elevation.failure_category,
+                                        elevation.error);
+      }
+      segment.grade_breaks.push_back({along.value, elevation.value});
     }
     loaded.graph.segments.push_back(std::move(segment));
   }

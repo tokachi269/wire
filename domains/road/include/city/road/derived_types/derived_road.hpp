@@ -190,9 +190,17 @@ struct RollEasing {
   bool operator==(const RollEasing&) const = default;
 };
 
+// A point the grade line of a segment passes through before it is rounded off.
+struct GradePoint {
+  double distance_m = 0.0;
+  double elevation_m = 0.0;
+
+  bool operator==(const GradePoint&) const = default;
+};
+
 struct VerticalProfile {
-  // Empty until the nodes have decided how the ends sit; the road is then one
-  // straight grade between them.
+  // Empty until the nodes have decided how the ends sit; the road then runs
+  // straight from one grade point to the next.
   std::vector<GradePiece> pieces{};
   RollEasing start_roll{};
   RollEasing end_roll{};
@@ -216,6 +224,7 @@ struct DerivedSegment {
   double length_m = 0.0;
   double start_elevation_m = 0.0;
   double end_elevation_m = 0.0;
+  std::vector<GradePoint> grade_points{};
   VerticalProfile vertical{};
   double surface_start_m = 0.0;
   double surface_end_m = 0.0;

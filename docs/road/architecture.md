@@ -23,7 +23,7 @@ tool modeとpreviewは保存しない。adapterはrequestへ型変換するだ�
 
 ### Authoritative
 
-- `RoadNode`: ID、確定XY位置、標高。segment endpointの水平位置とendpoint elevationの唯一の正本
+- `RoadNode`: ID、確定XY位置、標高、地面に従うかどうか。segment endpointの水平位置とendpoint elevationの唯一の正本
 - `RoadSegment`: 局所編集単位のID、endpoint node ID、局所`SegmentShape`、section timeline参照
 - `RoadCorridor`: 共通道路定義を参照する方向付き`RoadSegment`列。分岐を含まない
 - `SegmentShape`: endpointから出るhandle vector、内部knot、内部handle。endpoint座標は持たない
@@ -74,7 +74,9 @@ nodeでの高さと勾配は、つながる道路の種類で決まる。
 
 交差点の形は平らな状態で作り、最後に平面へ載せる。傾いたgateの間で高さを補間すると、面から外れるためである。
 
-endpoint elevationはnodeだけが所有し、segment、section、derived sample、meshへ重複保存しない。
+endpoint elevationはnodeだけが所有し、segment、section、derived sample、meshへ重複保存しない。segmentはnodeの間で勾配が変わる点(`GradeBreak`)だけを持つ。
+
+地面の高さは`Ground`(位置から高さを返す関数)として`RoadState::UseGround`で受け取る。保存せず、terrainにも依存しない。`operations/ground_fit`が操作の中で一度だけ読み、結果をnodeの標高と`GradeBreak`へ保存する。Generateは地面を読まない。地面を直しても、次にその道路を操作するか`FitToGround`を呼ぶまで路面は変わらない。
 
 生成側はsegment distanceごとに3D road frameを導出する。frameは`position`、`tangent`、`lateral`、`normal`を持つ。`position.xy`はhorizontal alignment、`position.z`はvertical profileで決まり、`tangent`はhorizontal tangentにlongitudinal gradeを合成した3D方向である。
 
@@ -171,7 +173,7 @@ segment間の滑らかさは、隣接する二つのsegmentだけを入力とし
 `EditSegmentPath`相当の外部入力はcoreで次へ分ける。
 
 - `EditSegmentShape`: handle、internal knotだけを変更し、node位置を変更しない
-- `MoveNode`: `RoadNode.position`を変更する。Straight intentを持つincident segmentは新しい両端node位置からlinear handleを再導出し、Curve intentのhandleはそのsegment-local shapeとして維持する
+- `MoveNode`: `RoadNode.position`を変更する。地面に従うnodeは標高を取り直す。Straight intentを持つincident segmentは新しい両端node位置からlinear handleを再導出し、Curve intentのhandleはそのsegment-local shapeとして維持する
 
 ## Generate
 

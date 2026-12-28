@@ -214,6 +214,10 @@ export class ViewerActions {
     this.selection.clearSelection();
   }
 
+  fitRoadsToGround(): void {
+    this.road.fitToGround();
+  }
+
   setGroundOperation(operation: GroundOperation): void {
     this.ground.setOperation(operation);
   }

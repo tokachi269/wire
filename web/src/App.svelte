@@ -8,6 +8,7 @@
     CheckCheck,
     Equal,
     ListPlus,
+    Magnet,
     Minus,
     Mountain,
     PenLine,
@@ -389,6 +390,10 @@
           <button class:active={snapshot.ground.operation === "smooth"} type="button"
             aria-label="Smooth ground" title="Smooth ground" onclick={() => actions.setGroundOperation("smooth")}
           ><Waves size={19} aria-hidden="true" /></button>
+          <button type="button" aria-label="Fit roads to ground"
+            title="Fit roads to ground, except heights set by hand"
+            onclick={() => actions.fitRoadsToGround()}
+          ><Magnet size={19} aria-hidden="true" /></button>
         </div>
         <div class="tool-group ground-brush">
           <label>Radius m

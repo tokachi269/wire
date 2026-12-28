@@ -4,6 +4,7 @@
 #include "city/road/derived_types/derived_road.hpp"
 #include "city/road/input_types/requests.hpp"
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,9 +29,16 @@ struct RoadParts;
                                         RoadNodeId endpoint_node_id, Vec2d start, Vec2d end,
                                         SegmentShapeIntent intent);
 
+// The height of the ground, or nothing where it has not been decided.
+using Ground = std::function<std::optional<double>(Vec2d)>;
+
 class RoadState {
 public:
   RoadState();
+
+  // What later operations read the ground from. Not saved, and setting it
+  // changes no road.
+  void UseGround(Ground ground);
 
   [[nodiscard]] const SavedRoadGraph& graph() const;
   [[nodiscard]] const DerivedRoad& derived() const;
@@ -44,6 +52,7 @@ public:
   [[nodiscard]] Result<bool> EditSegmentShape(EditSegmentShapeRequest request);
   [[nodiscard]] Result<bool> MoveNode(MoveNodeRequest request);
   [[nodiscard]] Result<bool> DeleteSegment(DeleteSegmentRequest request);
+  [[nodiscard]] Result<bool> FitToGround(FitToGroundRequest request);
   [[nodiscard]] Result<RoadLayoutTemplateId> AddRoadLayoutTemplate(AddRoadLayoutTemplateRequest request);
   [[nodiscard]] Result<bool> EditRoadLayoutTemplate(EditRoadLayoutTemplateRequest request);
   [[nodiscard]] Result<LaneId> AddLane(AddLaneRequest request);
@@ -57,6 +66,7 @@ private:
   DerivedRoad derived_{};
   std::shared_ptr<const generation::RoadParts> parts_{};
   std::uint64_t next_id_ = 1;
+  Ground ground_{};
 };
 
 [[nodiscard]] Result<bool> ValidateGraphInvariants(const SavedRoadGraph& graph, const DerivedRoad& derived);

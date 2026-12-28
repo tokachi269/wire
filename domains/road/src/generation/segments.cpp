@@ -218,6 +218,8 @@ Result<DerivedSegment> derive_segment_shape(const SavedRoadGraph &graph,
   derived.length_m = length.value;
   derived.start_elevation_m = node_a->elevation_m;
   derived.end_elevation_m = node_b->elevation_m;
+  for (const GradeBreak &at : segment.grade_breaks)
+    derived.grade_points.push_back({at.along * length.value, at.elevation_m});
   derived.surface_start_m = 0.0;
   derived.surface_end_m = length.value;
   return Out::Ok(std::move(derived));

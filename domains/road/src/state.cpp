@@ -5,6 +5,7 @@
 #include "geometry/section.hpp"
 #include "lookup.hpp"
 #include "geometry/alignment.hpp"
+#include "operations/ground_fit.hpp"
 #include "operations/operation_plan.hpp"
 #include "persistence/archive.hpp"
 
@@ -83,12 +84,18 @@ const DerivedRoad& RoadState::derived() const {
   return derived_;
 }
 
+void RoadState::UseGround(Ground ground) { ground_ = std::move(ground); }
+
 Result<bool> RoadState::Execute(const operations::OperationPlan& plan) {
   RoadState trial;
   trial.graph_ = graph_;
   trial.next_id_ = next_id_;
+  trial.ground_ = ground_;
   const Result<bool> applied = operations::Apply(plan, trial.graph_, trial.next_id_);
   if (!applied.ok) return applied;
+  const Result<bool> fitted = operations::fit_to_ground(
+      trial.graph_, ground_, plan.fit_nodes, plan.fit_segments);
+  if (!fitted.ok) return fitted;
   const Result<bool> authoritative_valid =
       persistence::ValidateAuthoritativeGraph(trial.graph_, trial.next_id_);
   if (!authoritative_valid.ok) return authoritative_valid;

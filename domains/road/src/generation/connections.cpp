@@ -592,7 +592,8 @@ void resolve_node_level(const SavedRoadGraph &graph,
     const RoadLayoutTemplate *section = find_template(
         graph, endpoint_template_id(graph, *segment, approach.key));
     const double grade =
-        chord_grade(*segment_of(segments, approach.key.segment_id));
+        grade_at_end(*segment_of(segments, approach.key.segment_id),
+                     approach.key.endpoint_role);
     ranked.push_back(
         {section == nullptr ? RoadClass::kUnspecified : section->road_class,
          section == nullptr ? 0.0 : internal::layout_width_m(*section),

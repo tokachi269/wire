@@ -78,6 +78,9 @@ export interface GroundAccess {
 const GROUND_RING_POINTS = 64;
 // Bare ground reaches this many tiles from the origin on every side.
 const BARE_GROUND_TILES = 3;
+// Nothing is cut out of bare ground, so it lies below the lowest part of a
+// gutter that is drawn on it.
+const BARE_GROUND_Z = -0.05;
 // Past where haze has hidden the ground.
 const HORIZON_M = 1900;
 
@@ -558,7 +561,7 @@ export class WireScene {
     this.snapPreview.visible = false;
     this.overcast = new Overcast(this.renderer, this.scene, this.camera);
 
-    this.bareGround.position.z = -0.01;
+    this.bareGround.position.z = BARE_GROUND_Z;
     this.bareGround.receiveShadow = true;
     this.scene.add(this.bareGround);
     this.scene.add(this.groundGrid);
@@ -1434,6 +1437,7 @@ export class WireScene {
       .setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
     if (this.bareGrid === null) {
       this.bareGrid = new THREE.LineSegments(new THREE.BufferGeometry(), this.gridMaterial);
+      this.bareGrid.position.z = BARE_GROUND_Z;
       this.groundGrid.add(this.bareGrid);
     }
     this.bareGrid.geometry.dispose();

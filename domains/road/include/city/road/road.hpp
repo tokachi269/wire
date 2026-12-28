@@ -4,6 +4,7 @@
 #include "city/road/derived_types/derived_road.hpp"
 #include "city/road/input_types/requests.hpp"
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -12,6 +13,9 @@ namespace city::road {
 
 namespace operations {
 struct OperationPlan;
+}
+namespace generation {
+struct RoadParts;
 }
 
 [[nodiscard]] BezierSpan MakeLine(Vec2d a, Vec2d b);
@@ -51,6 +55,7 @@ private:
 
   SavedRoadGraph graph_{};
   DerivedRoad derived_{};
+  std::shared_ptr<const generation::RoadParts> parts_{};
   std::uint64_t next_id_ = 1;
 };
 

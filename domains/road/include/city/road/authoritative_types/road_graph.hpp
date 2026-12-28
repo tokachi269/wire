@@ -16,13 +16,17 @@ struct RoadLayoutTransition {
   TransitionAnchor anchor = TransitionAnchor::kCenter;
   BoundaryId anchor_boundary_id = 0;
   std::vector<RoadLayoutTransitionRule> rules{};
+
+  bool operator==(const RoadLayoutTransition&) const = default;
 };
 struct RoadNode {
   RoadNodeId id = 0;
   Vec2d position{};
   double elevation_m = 0.0;
+
+  bool operator==(const RoadNode&) const = default;
 };
-struct SegmentKnot { Vec2d position{}; Vec2d handle_in{}; Vec2d handle_out{}; };
+struct SegmentKnot { Vec2d position{}; Vec2d handle_in{}; Vec2d handle_out{}; bool operator==(const SegmentKnot&) const = default; };
 enum class SegmentShapeIntent {
   kCurve,
   kStraight,
@@ -32,6 +36,8 @@ struct SegmentShape {
   std::vector<SegmentKnot> internal_knots{};
   Vec2d end_handle{};
   SegmentShapeIntent intent = SegmentShapeIntent::kCurve;
+
+  bool operator==(const SegmentShape&) const = default;
 };
 struct RoadSegment {
   RoadSegmentId id = 0;
@@ -41,32 +47,44 @@ struct RoadSegment {
   RoadLayoutTemplateId layout_template = 0;
   std::optional<RoadLayoutTransitionId> transition{};
   double corner_radius_m = kDefaultRoadCornerRadiusM;
+
+  bool operator==(const RoadSegment&) const = default;
 };
 struct RoadCorridor {
   RoadCorridorId id = 0;
   RoadLayoutTemplateId layout_template_id = 0;
   std::vector<DirectedSegmentRef> segments{};
+
+  bool operator==(const RoadCorridor&) const = default;
 };
 enum class NodeConnectionPolicy { kForcePassThrough, kForceCorner, kForceJunction };
 struct NodeConnectionPolicyOverride {
   NodeConnectionPolicyOverrideId id = 0;
   RoadNodeId node_id = 0;
   NodeConnectionPolicy policy = NodeConnectionPolicy::kForceJunction;
+
+  bool operator==(const NodeConnectionPolicyOverride&) const = default;
 };
 struct ManualDoubleOverride {
   bool has_value = false;
   double value = 0.0;
+
+  bool operator==(const ManualDoubleOverride&) const = default;
 };
 struct ApproachGeometryOverride {
   ApproachKey key{};
   ManualDoubleOverride setback_m{};
   ManualDoubleOverride lateral_shift_m{};
+
+  bool operator==(const ApproachGeometryOverride&) const = default;
 };
 struct ManualLineMarking {
   ManualMarkingId id = 0;
   RoadSegmentId owner_segment_id = 0;
   Path path{};
   MarkingStyleId style_id{};
+
+  bool operator==(const ManualLineMarking&) const = default;
 };
 struct ManualAreaMarking {
   ManualMarkingId id = 0;
@@ -76,22 +94,30 @@ struct ManualAreaMarking {
   double width_m = 0.0;
   double length_m = 0.0;
   MarkingStyleId style_id{};
+
+  bool operator==(const ManualAreaMarking&) const = default;
 };
 struct AutoMarkingOverride {
   AutoMarkingKey key{};
   bool suppressed = false;
+
+  bool operator==(const AutoMarkingOverride&) const = default;
 };
 struct LaneConnection {
   LaneConnectionId id = 0;
   LaneEndpointKey source{};
   LaneEndpointKey target{};
   LaneConnectionKind kind = LaneConnectionKind::kContinuation;
+
+  bool operator==(const LaneConnection&) const = default;
 };
 struct BoundaryContinuation {
   BoundaryContinuationId id = 0;
   BoundaryEndpointKey source{};
   BoundaryEndpointKey target{};
   BoundaryContinuationKind kind = BoundaryContinuationKind::kContinuation;
+
+  bool operator==(const BoundaryContinuation&) const = default;
 };
 struct JunctionMarkingEndpoint {
   ApproachKey approach{};
@@ -111,6 +137,8 @@ struct JunctionMarkingOverride {
   JunctionMarkingEndpoint source{};
   JunctionMarkingAction action = JunctionMarkingAction::kTerminateAtGate;
   std::optional<JunctionMarkingEndpoint> target{};
+
+  bool operator==(const JunctionMarkingOverride&) const = default;
 };
 struct SavedRoadGraph {
   std::vector<RoadNode> nodes{};

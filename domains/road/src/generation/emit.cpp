@@ -628,82 +628,48 @@ emit_markings(const std::vector<DerivedMarking> &markings) {
   return Result<std::vector<Mesh>>::Ok(std::move(output));
 }
 
-// Turns resolved geometry into meshes. It never decides connection kinds,
-// setbacks, marking extents, ownership, styles or widths.
-Result<bool> emit_geometry(DerivedRoad &derived) {
-  derived.segment_meshes.clear();
-  derived.connection_meshes.clear();
-  derived.junction_meshes.clear();
-  derived.marking_meshes.clear();
-  derived.terrain_masks.clear();
-
-  for (const DerivedSegment &segment : derived.segments) {
-    if (segment.surface_segment_distances_m.empty()) {
-      return Result<bool>::Fail(CommitFailureCategory::kInternalError,
-                                "road segment has no surface distances");
-    }
-    segment_input input{};
-    input.segment_id = segment.id;
-    for (const double distance : segment.surface_segment_distances_m) {
-      const Result<RoadFrame> frame = road_frame_at(segment, distance);
-      const SectionEvaluation *section = FindSectionAt(segment, distance);
-      if (!frame.ok)
-        return Result<bool>::Fail(frame.failure_category, frame.error);
-      if (section == nullptr) {
-        return Result<bool>::Fail(CommitFailureCategory::kInternalError,
-                                  "road surface sample is missing");
-      }
-      const bool uv_patch_boundary = std::any_of(
-          segment.semantic_segment_distances_m.begin(),
-          segment.semantic_segment_distances_m.end(),
-          [distance](double semantic) {
-            return std::abs(semantic - distance) <= 1e-6;
-          });
-      input.samples.push_back(segment_sample{frame.value.position,
-                                             frame.value.lateral,
-                                             frame.value.normal,
-                                             distance, uv_patch_boundary,
-                                             section->boundaries,
-                                             section->surface_styles});
-    }
-    Result<segment_output> output = emit_segment(input);
-    if (!output.ok)
-      return Result<bool>::Fail(output.failure_category, output.error);
-    derived.segment_meshes.insert(
-        derived.segment_meshes.end(),
-        std::make_move_iterator(output.value.surface_meshes.begin()),
-        std::make_move_iterator(output.value.surface_meshes.end()));
-    derived.terrain_masks.push_back(std::move(output.value.terrain_mask));
+// Emission never decides connection kinds, setbacks, marking extents,
+// ownership, styles or widths.
+Result<segment_output> emit_segment_geometry(const DerivedSegment &segment) {
+  if (segment.surface_segment_distances_m.empty()) {
+    return Result<segment_output>::Fail(
+        CommitFailureCategory::kInternalError,
+        "road segment has no surface distances");
   }
-
-  for (const ResolvedConnection &connection : derived.connections) {
-    if (connection.kind == NodeConnectionKind::kCorner) {
-      Result<std::vector<Mesh>> meshes =
-          emit_connection(connection.connection_geometry);
-      if (!meshes.ok)
-        return Result<bool>::Fail(meshes.failure_category, meshes.error);
-      derived.connection_meshes.insert(
-          derived.connection_meshes.end(),
-          std::make_move_iterator(meshes.value.begin()),
-          std::make_move_iterator(meshes.value.end()));
-    } else if (connection.kind == NodeConnectionKind::kJunction) {
-      Result<junction_output> output =
-          emit_junction(connection.junction_geometry);
-      if (!output.ok)
-        return Result<bool>::Fail(output.failure_category, output.error);
-      derived.junction_meshes.insert(
-          derived.junction_meshes.end(),
-          std::make_move_iterator(output.value.surface_meshes.begin()),
-          std::make_move_iterator(output.value.surface_meshes.end()));
+  segment_input input{};
+  input.segment_id = segment.id;
+  for (const double distance : segment.surface_segment_distances_m) {
+    const Result<RoadFrame> frame = road_frame_at(segment, distance);
+    const SectionEvaluation *section = FindSectionAt(segment, distance);
+    if (!frame.ok)
+      return Result<segment_output>::Fail(frame.failure_category, frame.error);
+    if (section == nullptr) {
+      return Result<segment_output>::Fail(CommitFailureCategory::kInternalError,
+                                          "road surface sample is missing");
     }
+    const bool uv_patch_boundary =
+        std::any_of(segment.semantic_segment_distances_m.begin(),
+                    segment.semantic_segment_distances_m.end(),
+                    [distance](double semantic) {
+                      return std::abs(semantic - distance) <= 1e-6;
+                    });
+    input.samples.push_back(segment_sample{
+        frame.value.position, frame.value.lateral, frame.value.normal, distance,
+        uv_patch_boundary, section->boundaries, section->surface_styles});
   }
+  return emit_segment(input);
+}
 
-  Result<std::vector<Mesh>> marking_meshes = emit_markings(derived.markings);
-  if (!marking_meshes.ok) {
-    return Result<bool>::Fail(marking_meshes.failure_category, marking_meshes.error);
-  }
-  derived.marking_meshes = std::move(marking_meshes.value);
-  return Result<bool>::Ok(true);
+Result<std::vector<Mesh>>
+emit_connection_geometry(const ResolvedConnection &connection) {
+  using Out = Result<std::vector<Mesh>>;
+  if (connection.kind == NodeConnectionKind::kCorner)
+    return emit_connection(connection.connection_geometry);
+  if (connection.kind != NodeConnectionKind::kJunction)
+    return Out::Ok({});
+  Result<junction_output> output = emit_junction(connection.junction_geometry);
+  return output.ok ? Out::Ok(std::move(output.value.surface_meshes))
+                   : Out::Fail(output.failure_category, output.error);
 }
 
 } // namespace city::road::generation

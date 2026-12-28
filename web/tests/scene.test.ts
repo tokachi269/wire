@@ -99,7 +99,6 @@ describe("road rendering", () => {
       materialGroups: [{ material: "asphalt", indexStart: 0, indexCount: 3 }]
     }];
     expect(scene.roadContentSourcesChanged(snapshot)).toBe(true);
-    const contentSignature = scene.sceneRoadContentSignature(snapshot);
     const firstOverlay = scene.sceneRoadOverlaySignature(snapshot);
     for (let index = 1; index <= 100; ++index) {
       snapshot.road.previewState = "guide";
@@ -107,8 +106,34 @@ describe("road rendering", () => {
       snapshot.road.hoveredDeleteSegmentId = index % 2 === 0 ? 7 : 0;
       expect(scene.roadContentSourcesChanged(snapshot)).toBe(false);
     }
-    expect(scene.sceneRoadContentSignature(snapshot)).toBe(contentSignature);
     expect(scene.sceneRoadOverlaySignature(snapshot)).not.toBe(firstOverlay);
+  });
+
+  it("draws only the road meshes that core made again", () => {
+    const scene = Object.create(WireScene.prototype) as any;
+    scene.road = new THREE.Group();
+    scene.roadDrawn = new Map();
+    const mesh = (ownerSegmentId: number, x: number) => ({
+      ownerSegmentId,
+      material: "asphalt",
+      uvMapping: "world" as const,
+      vertices: new Float64Array([x, 0, 0, x + 1, 0, 0, x, 1, 0]),
+      indices: new Uint32Array([0, 1, 2]),
+      normals: new Float64Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      uv0: new Float64Array([0, 0, 1, 0, 0, 1]),
+      materialGroups: []
+    });
+    const snapshot = createViewerSnapshot();
+    snapshot.road.scene.surfaceMeshes = [mesh(1, 0), mesh(2, 10)];
+    scene.syncRoadContent(snapshot);
+    const [kept, replaced] = [...scene.road.children] as THREE.Mesh[];
+    const dispose = vi.spyOn(replaced.geometry, "dispose");
+    snapshot.road.scene.surfaceMeshes = [snapshot.road.scene.surfaceMeshes[0], mesh(2, 20)];
+    scene.syncRoadContent(snapshot);
+    expect(scene.road.children).toHaveLength(2);
+    expect(scene.road.children).toContain(kept);
+    expect(scene.road.children).not.toContain(replaced);
+    expect(dispose).toHaveBeenCalledOnce();
   });
 
   it("does not rescan wire content for pointer-only snapshot updates", () => {

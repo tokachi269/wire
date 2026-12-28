@@ -49,9 +49,26 @@ using internal::subtract;
 
 constexpr double kSnapDistancePointToleranceM = 0.6;
 
-} // namespace
+// Items the previous road already holds were checked when they were made.
+template <typename T>
+[[nodiscard]] std::vector<const T*> unchecked_items(const SharedList<T>& items,
+                                                    const SharedList<T>* checked) {
+  std::unordered_set<const T*> known{};
+  if (checked != nullptr) {
+    known.reserve(checked->size());
+    for (const T& item : *checked) known.insert(&item);
+  }
+  std::vector<const T*> out{};
+  for (const T& item : items) {
+    if (!known.contains(&item)) out.push_back(&item);
+  }
+  return out;
+}
 
-namespace {
+[[nodiscard]] Result<bool> validate_invariants(const SavedRoadGraph& graph,
+                                               const DerivedRoad& derived,
+                                               const DerivedRoad* checked);
+
 } // namespace
 
 // A new road starts with no section at all. Which cross sections a product
@@ -67,18 +84,25 @@ const DerivedRoad& RoadState::derived() const {
 }
 
 Result<bool> RoadState::Execute(const operations::OperationPlan& plan) {
-  RoadState trial = *this;
+  RoadState trial;
+  trial.graph_ = graph_;
+  trial.next_id_ = next_id_;
   const Result<bool> applied = operations::Apply(plan, trial.graph_, trial.next_id_);
   if (!applied.ok) return applied;
   const Result<bool> authoritative_valid =
       persistence::ValidateAuthoritativeGraph(trial.graph_, trial.next_id_);
   if (!authoritative_valid.ok) return authoritative_valid;
-  Result<DerivedRoad> generated = generation::generate_road(trial.graph_);
+  std::optional<generation::PreviousRoad> previous{};
+  if (parts_ != nullptr) previous.emplace(graph_, *parts_);
+  Result<generation::GeneratedRoad> generated = generation::generate_road(
+      trial.graph_, previous.has_value() ? &*previous : nullptr);
   if (!generated.ok) {
     return Result<bool>::Fail(generated.failure_category, generated.error);
   }
-  trial.derived_ = std::move(generated.value);
-  const Result<bool> derived_valid = ValidateGraphInvariants(trial.graph_, trial.derived_);
+  trial.derived_ = std::move(generated.value.derived);
+  trial.parts_ = std::move(generated.value.parts);
+  const Result<bool> derived_valid =
+      validate_invariants(trial.graph_, trial.derived_, &derived_);
   if (!derived_valid.ok) return derived_valid;
   *this = std::move(trial);
   return Result<bool>::Ok(true);
@@ -105,11 +129,13 @@ Result<RoadState> RoadState::Load(const std::string& text) {
     return Result<RoadState>::Fail(authoritative_valid.failure_category,
                                    authoritative_valid.error);
   }
-  Result<DerivedRoad> generated = generation::generate_road(state.graph_);
+  Result<generation::GeneratedRoad> generated =
+      generation::generate_road(state.graph_, nullptr);
   if (!generated.ok) {
     return Result<RoadState>::Fail(generated.failure_category, generated.error);
   }
-  state.derived_ = std::move(generated.value);
+  state.derived_ = std::move(generated.value.derived);
+  state.parts_ = std::move(generated.value.parts);
   const Result<bool> derived_valid = ValidateGraphInvariants(state.graph_, state.derived_);
   if (!derived_valid.ok) {
     return Result<RoadState>::Fail(derived_valid.failure_category, derived_valid.error);
@@ -118,6 +144,13 @@ Result<RoadState> RoadState::Load(const std::string& text) {
 }
 
 Result<bool> ValidateGraphInvariants(const SavedRoadGraph& graph, const DerivedRoad& derived) {
+  return validate_invariants(graph, derived, nullptr);
+}
+
+namespace {
+
+Result<bool> validate_invariants(const SavedRoadGraph& graph, const DerivedRoad& derived,
+                                 const DerivedRoad* checked) {
   std::unordered_set<std::uint64_t> ids{};
   for (const RoadLayoutTemplate& section : graph.layout_templates) {
     if (!ids.insert(section.id).second) {
@@ -134,9 +167,14 @@ Result<bool> ValidateGraphInvariants(const SavedRoadGraph& graph, const DerivedR
         find_node(graph, segment.node_b) == nullptr || find_template(graph, segment.layout_template) == nullptr) {
       return Result<bool>::Fail(CommitFailureCategory::kInternalError, "road segment reference invariant failed");
     }
-    if (FindDerivedSegment(derived, segment.id) == nullptr) {
-      return Result<bool>::Fail(CommitFailureCategory::kInternalError, "road derived segment is missing");
-    }
+  }
+
+  if (derived.segments.size() != graph.segments.size() ||
+      !std::equal(graph.segments.begin(), graph.segments.end(), derived.segments.begin(),
+                  [](const RoadSegment& source, const DerivedSegment& segment) {
+                    return source.id == segment.id;
+                  })) {
+    return Result<bool>::Fail(CommitFailureCategory::kInternalError, "road derived segment is missing");
   }
 
   std::size_t expected_approaches = 0;
@@ -158,6 +196,10 @@ Result<bool> ValidateGraphInvariants(const SavedRoadGraph& graph, const DerivedR
                                 "road resolved connection invariant failed");
     }
     resolved_approaches += connection.approaches.size();
+  }
+  for (const ResolvedConnection* unchecked :
+       unchecked_items(derived.connections, checked == nullptr ? nullptr : &checked->connections)) {
+    const ResolvedConnection& connection = *unchecked;
     for (const ResolvedApproach& approach : connection.approaches) {
       const RoadSegment* segment = find_segment(graph, approach.key.segment_id);
       const bool endpoint_matches =
@@ -224,7 +266,9 @@ Result<bool> ValidateGraphInvariants(const SavedRoadGraph& graph, const DerivedR
     return Result<bool>::Fail(CommitFailureCategory::kInternalError,
                               "road approach coverage invariant failed");
   }
-  for (const DerivedSegment& segment : derived.segments) {
+  for (const DerivedSegment* unchecked :
+       unchecked_items(derived.segments, checked == nullptr ? nullptr : &checked->segments)) {
+    const DerivedSegment& segment = *unchecked;
     if (find_segment(graph, segment.id) == nullptr || !is_finite(segment.length_m) ||
         segment.length_m <= 0.0 || segment.alignment.spans.empty()) {
       return Result<bool>::Fail(CommitFailureCategory::kInternalError, "road derived segment invariant failed");
@@ -243,7 +287,9 @@ Result<bool> ValidateGraphInvariants(const SavedRoadGraph& graph, const DerivedR
     }
   }
 
-  for (const DerivedMarking& marking : derived.markings) {
+  for (const DerivedMarking* unchecked :
+       unchecked_items(derived.markings, checked == nullptr ? nullptr : &checked->markings)) {
+    const DerivedMarking& marking = *unchecked;
     const bool owner_exists =
         marking.owner.kind == MarkingOwner::Kind::kRoadSegment
             ? find_segment(graph, marking.owner.segment_id) != nullptr
@@ -306,15 +352,19 @@ Result<bool> ValidateGraphInvariants(const SavedRoadGraph& graph, const DerivedR
     }
     return true;
   };
-  const std::array<const std::vector<Mesh>*, 4> mesh_families{
-      &derived.segment_meshes, &derived.marking_meshes, &derived.connection_meshes,
-      &derived.junction_meshes};
-  for (const auto* family : mesh_families) {
-    if (std::any_of(family->begin(), family->end(), [&valid_mesh](const Mesh& mesh) { return !valid_mesh(mesh); })) {
+  for (const auto family :
+       {&DerivedRoad::segment_meshes, &DerivedRoad::marking_meshes,
+        &DerivedRoad::connection_meshes, &DerivedRoad::junction_meshes}) {
+    const std::vector<const Mesh*> meshes =
+        unchecked_items(derived.*family, checked == nullptr ? nullptr : &(checked->*family));
+    if (!std::all_of(meshes.begin(), meshes.end(),
+                     [&valid_mesh](const Mesh* mesh) { return valid_mesh(*mesh); })) {
       return Result<bool>::Fail(CommitFailureCategory::kInternalError, "road mesh contains invalid geometry");
     }
   }
   return Result<bool>::Ok(true);
 }
+
+} // namespace
 
 } // namespace city::road

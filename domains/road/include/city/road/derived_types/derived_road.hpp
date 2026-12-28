@@ -1,6 +1,7 @@
 #pragma once
 
 #include "city/road/common_types.hpp"
+#include "city/road/derived_types/shared_list.hpp"
 
 #include <array>
 #include <optional>
@@ -27,6 +28,8 @@ struct SectionBoundarySample {
   double left_strip_width_m = 0.0;
   double right_strip_width_m = 0.0;
   double profile_v_m = 0.0;
+
+  bool operator==(const SectionBoundarySample&) const = default;
 };
 enum class RenderStyleDomain {
   kSurface,
@@ -59,6 +62,8 @@ struct MeshMaterialGroup {
   RenderStyleRef style{};
   std::uint32_t index_start = 0;
   std::uint32_t index_count = 0;
+
+  bool operator==(const MeshMaterialGroup&) const = default;
 };
 struct SectionEvaluation {
   RoadSegmentId segment_id = 0;
@@ -66,6 +71,8 @@ struct SectionEvaluation {
   RoadLayoutTemplateId resolved_template_id = 0;
   std::vector<SectionBoundarySample> boundaries{};
   std::vector<RenderStyleRef> surface_styles{};
+
+  bool operator==(const SectionEvaluation&) const = default;
 };
 struct Mesh {
   RoadSegmentId owner_segment_id = 0;
@@ -76,8 +83,15 @@ struct Mesh {
   std::vector<Vec3d> normals{};
   std::vector<Vec2d> uv0{};
   std::vector<MeshMaterialGroup> material_groups{};
+
+  bool operator==(const Mesh&) const = default;
 };
-struct TerrainMaskPolygon { RoadSegmentId segment_id = 0; std::vector<Vec2d> points{}; };
+struct TerrainMaskPolygon {
+  RoadSegmentId segment_id = 0;
+  std::vector<Vec2d> points{};
+
+  bool operator==(const TerrainMaskPolygon&) const = default;
+};
 
 enum class NodeConnectionKind {
   kPassThrough,
@@ -95,6 +109,8 @@ struct ConnectionGate {
   Vec3d lateral{};
   Vec3d normal{0.0, 0.0, 1.0};
   std::vector<SectionBoundarySample> boundaries{};
+
+  bool operator==(const ConnectionGate&) const = default;
 };
 
 struct ResolvedBoundaryCurve {
@@ -106,6 +122,8 @@ struct ResolvedBoundaryCurve {
   std::vector<Vec3d> marking_points{};
   ApproachKey source_approach{};
   ApproachKey target_approach{};
+
+  bool operator==(const ResolvedBoundaryCurve&) const = default;
 };
 
 enum class SurfaceWinding {
@@ -123,11 +141,15 @@ struct ResolvedSurfaceStrip {
   std::vector<Vec3d> left{};
   std::vector<Vec3d> right{};
   SurfaceWinding winding = SurfaceWinding::kLeftToRight;
+
+  bool operator==(const ResolvedSurfaceStrip&) const = default;
 };
 
 struct ResolvedSurfaceRegion {
   RenderStyleRef style{};
   std::vector<Vec3d> perimeter{};
+
+  bool operator==(const ResolvedSurfaceRegion&) const = default;
 };
 
 struct ConnectionGeometry {
@@ -135,6 +157,8 @@ struct ConnectionGeometry {
   std::array<ApproachKey, 2> approaches{};
   std::vector<ResolvedBoundaryCurve> boundary_curves{};
   std::vector<ResolvedSurfaceStrip> surface_strips{};
+
+  bool operator==(const ConnectionGeometry&) const = default;
 };
 
 struct JunctionGeometry {
@@ -143,6 +167,8 @@ struct JunctionGeometry {
   std::vector<ResolvedBoundaryCurve> perimeter_curves{};
   std::vector<ResolvedSurfaceRegion> surface_regions{};
   std::vector<ResolvedSurfaceStrip> surface_strips{};
+
+  bool operator==(const JunctionGeometry&) const = default;
 };
 
 // One segment resolved from the authoritative graph: canonical alignment, the
@@ -158,6 +184,8 @@ struct DerivedSegment {
   std::vector<double> semantic_segment_distances_m{};
   std::vector<double> surface_segment_distances_m{};
   std::vector<SectionEvaluation> sections{};
+
+  bool operator==(const DerivedSegment&) const = default;
 };
 
 // One approach of a connected node. Auto values and the values after user
@@ -178,6 +206,8 @@ struct ResolvedApproach {
   std::optional<double> stop_line_distance_m{};
   std::optional<double> crosswalk_distance_m{};
   ConnectionGate gate{};
+
+  bool operator==(const ResolvedApproach&) const = default;
 };
 
 struct ResolvedJunctionCorner {
@@ -186,6 +216,8 @@ struct ResolvedJunctionCorner {
   double radius_m = 0.0;
   // Length of the straight cut across the corner. Zero leaves it rounded.
   double cut_m = 0.0;
+
+  bool operator==(const ResolvedJunctionCorner&) const = default;
 };
 
 // One connected node: what it is, the approaches after override resolution and
@@ -204,6 +236,8 @@ struct ResolvedConnection {
   std::vector<ResolvedApproach> approaches{};
   ConnectionGeometry connection_geometry{};
   JunctionGeometry junction_geometry{};
+
+  bool operator==(const ResolvedConnection&) const = default;
 };
 
 struct DerivedLanePath {
@@ -212,6 +246,8 @@ struct DerivedLanePath {
   std::vector<Vec3d> points{};
   double length_m = 0.0;
   double minimum_radius_m = 0.0;
+
+  bool operator==(const DerivedLanePath&) const = default;
 };
 
 // A segment-owned lane centerline for inspection and editing. It reuses the
@@ -225,17 +261,23 @@ struct DerivedSegmentLanePath {
   double start_segment_distance_m = 0.0;
   double end_segment_distance_m = 0.0;
   std::vector<Vec3d> points{};
+
+  bool operator==(const DerivedSegmentLanePath&) const = default;
 };
 
 struct DerivedBoundaryPath {
   BoundaryContinuationId continuation_id = 0;
   Path path{};
   double length_m = 0.0;
+
+  bool operator==(const DerivedBoundaryPath&) const = default;
 };
 
 struct DerivedSeparationArea {
   LaneConnectionId connection_id = 0;
   std::vector<Vec3d> perimeter{};
+
+  bool operator==(const DerivedSeparationArea&) const = default;
 };
 
 // One marking line or area, already placed in world space. The owner keeps
@@ -248,21 +290,25 @@ struct DerivedMarking {
   double width_m = 0.05;
   std::vector<Vec3d> points{};
   std::vector<Vec3d> polygon{};
+
+  bool operator==(const DerivedMarking&) const = default;
 };
 
 struct DerivedRoad {
-  std::vector<DerivedSegment> segments{};
-  std::vector<ResolvedConnection> connections{};
-  std::vector<DerivedSegmentLanePath> segment_lane_paths{};
-  std::vector<DerivedLanePath> lane_paths{};
-  std::vector<DerivedBoundaryPath> boundary_paths{};
-  std::vector<DerivedSeparationArea> separation_areas{};
-  std::vector<DerivedMarking> markings{};
-  std::vector<Mesh> segment_meshes{};
-  std::vector<Mesh> connection_meshes{};
-  std::vector<Mesh> junction_meshes{};
-  std::vector<Mesh> marking_meshes{};
-  std::vector<TerrainMaskPolygon> terrain_masks{};
+  SharedList<DerivedSegment> segments{};
+  SharedList<ResolvedConnection> connections{};
+  SharedList<DerivedSegmentLanePath> segment_lane_paths{};
+  SharedList<DerivedLanePath> lane_paths{};
+  SharedList<DerivedBoundaryPath> boundary_paths{};
+  SharedList<DerivedSeparationArea> separation_areas{};
+  SharedList<DerivedMarking> markings{};
+  SharedList<Mesh> segment_meshes{};
+  SharedList<Mesh> connection_meshes{};
+  SharedList<Mesh> junction_meshes{};
+  SharedList<Mesh> marking_meshes{};
+  SharedList<TerrainMaskPolygon> terrain_masks{};
+
+  bool operator==(const DerivedRoad&) const = default;
 };
 
 [[nodiscard]] const DerivedSegment* FindDerivedSegment(const DerivedRoad& derived,

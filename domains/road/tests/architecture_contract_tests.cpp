@@ -54,7 +54,7 @@ void append_gate(std::ostringstream& out, const ConnectionGate& value) {
   for (const auto& boundary : value.boundaries) append_boundary(out, boundary);
 }
 
-void append_meshes(std::ostringstream& out, const std::vector<Mesh>& meshes) {
+void append_meshes(std::ostringstream& out, const city::road::SharedList<Mesh>& meshes) {
   out << meshes.size() << ':';
   for (const auto& mesh : meshes) {
     out << mesh.owner_segment_id << ',' << static_cast<int>(mesh.style.domain)
@@ -600,7 +600,7 @@ bool reverse_input_has_equivalent_geometry(std::string& failure) {
             close(a.p2, b.p1) && close(a.p3, b.p0),
         "reverse canonical Bezier geometry differs");
   }
-  const auto vertex_signature = [](const std::vector<Mesh>& meshes) {
+  const auto vertex_signature = [](const auto& meshes) {
     std::vector<std::string> signature{};
     for (const Mesh& mesh : meshes) {
       std::vector<std::array<long long, 3>> vertices{};
@@ -675,7 +675,7 @@ bool reverse_input_has_equivalent_geometry(std::string& failure) {
     }
     return true;
   };
-  const auto marking_centers = [](const std::vector<DerivedMarking>& markings) {
+  const auto marking_centers = [](const auto& markings) {
     std::vector<Mesh> meshes{};
     for (const DerivedMarking& marking : markings) {
       Mesh mesh{};
@@ -993,6 +993,147 @@ bool generate_road_is_pure(std::string& failure) {
   const auto unsupported_after = persistence::SaveRoad(unsupported, 24);
   ROAD_CONTRACT_EXPECT(unsupported_after.ok && unsupported_after.value == unsupported_before.value,
                        "failed generate_road changed its authoritative input");
+  return true;
+}
+
+// Every kind of edit on a street grid.
+bool partial_generation_matches_the_whole(std::string& failure) {
+  constexpr int kColumns = 5;
+  constexpr int kRows = 4;
+  for (const bool local : {true, false}) {
+    RoadState state{};
+    const auto layout = road_fixture::AddLayout(
+        state, local ? road_fixture::LocalStreetLayout(0) : road_fixture::GutteredLayout(0));
+    const double width_m = local ? 30.0 : 60.0;
+    const double depth_m = local ? 13.0 : 40.0;
+    std::size_t kept = 0;
+    std::size_t made = 0;
+    SharedList<DerivedSegment> before{};
+    const auto matches = [&](std::string_view edit) {
+      const auto whole = generation::generate_road(state.graph());
+      if (!whole.ok || !(state.derived() == whole.value)) {
+        failure = std::string(edit) + ": partial generation differs from the whole";
+        return false;
+      }
+      for (const DerivedSegment& segment : state.derived().segments) {
+        const bool shared = std::any_of(before.begin(), before.end(), [&](const DerivedSegment& old) {
+          return &old == &segment;
+        });
+        ++(shared ? kept : made);
+      }
+      before = state.derived().segments;
+      return true;
+    };
+    std::map<std::pair<int, int>, RoadNodeId> nodes{};
+    const auto connect = [&](std::pair<int, int> a, std::pair<int, int> b) {
+      AddSegmentBetweenRequest request{};
+      const auto target = [&](std::pair<int, int> at) {
+        const auto found = nodes.find(at);
+        return RoadConnectionTarget{found == nodes.end() ? 0 : found->second, 0, 0.0};
+      };
+      const Path line = MakePath({MakeLine({a.first * width_m, a.second * depth_m},
+                                           {b.first * width_m, b.second * depth_m})});
+      const RoadConnectionTarget start = target(a);
+      const RoadConnectionTarget end = target(b);
+      const auto added =
+          start.node_id != 0 && end.node_id != 0
+              ? state.AddSegmentBetween({line, layout, start, end})
+              : (start.node_id != 0
+                     ? state.AddSegmentConnectedTo({line, layout, start.node_id})
+                     : (end.node_id != 0
+                            ? state.AddSegmentConnectedTo({line, layout, end.node_id, EndpointRole::kEnd})
+                            : state.AddSegment({line, layout})));
+      if (!added.ok) return added;
+      for (const RoadSegment& segment : state.graph().segments) {
+        if (segment.id != added.value) continue;
+        nodes[a] = segment.node_a;
+        nodes[b] = segment.node_b;
+      }
+      return added;
+    };
+    for (int row = 0; row < kRows; ++row) {
+      for (int column = 0; column < kColumns; ++column) {
+        for (const auto& [right, up] : {std::pair{1, 0}, std::pair{0, 1}}) {
+          if (column + right >= kColumns || row + up >= kRows) continue;
+          const auto added = connect({column, row}, {column + right, row + up});
+          ROAD_CONTRACT_EXPECT(added.ok, "grid: " + added.error);
+          ROAD_CONTRACT_EXPECT(matches("add"), failure);
+        }
+      }
+    }
+    kept = made = 0;
+    for (const auto& [at, by] : {std::pair{std::pair{2, 1}, Vec2d{1.5, 0.7}},
+                                 std::pair{std::pair{0, 0}, Vec2d{-2.0, 1.0}},
+                                 std::pair{std::pair{3, 2}, Vec2d{0.4, -1.1}}}) {
+      const auto moved = state.MoveNode(
+          {nodes[at], {at.first * width_m + by.x, at.second * depth_m + by.y}});
+      ROAD_CONTRACT_EXPECT(moved.ok, "move: " + moved.error);
+      ROAD_CONTRACT_EXPECT(matches("move"), failure);
+    }
+    ROAD_CONTRACT_EXPECT(kept > made, "moving a node made most of the network again");
+
+    const auto split = state.SplitSegmentAtDistance({state.graph().segments.front().id, width_m * 0.5});
+    ROAD_CONTRACT_EXPECT(split.ok, "split: " + split.error);
+    ROAD_CONTRACT_EXPECT(matches("split"), failure);
+    const auto deleted = state.DeleteSegment({state.graph().segments[6].id});
+    ROAD_CONTRACT_EXPECT(deleted.ok, "delete: " + deleted.error);
+    ROAD_CONTRACT_EXPECT(matches("delete"), failure);
+    const auto refused = state.MoveNode({nodes[{2, 1}], {2.0 * width_m, 0.01}});
+    ROAD_CONTRACT_EXPECT(!refused.ok, "a node moved onto its neighbour was accepted");
+    ROAD_CONTRACT_EXPECT(matches("refused move"), failure);
+
+    RoadLayoutTemplate wider = state.graph().layout_templates.front();
+    for (RoadLayoutStrip& strip : wider.strips) strip.width_m *= 1.02;
+    for (LaneBand& lane : wider.lane_bands) {
+      lane.lateral_start_m *= 1.02;
+      lane.lateral_end_m *= 1.02;
+    }
+    wider.alignment_offset_from_left_m *= 1.02;
+    const auto edited = state.EditRoadLayoutTemplate({wider});
+    ROAD_CONTRACT_EXPECT(edited.ok, "layout: " + edited.error);
+    ROAD_CONTRACT_EXPECT(matches("layout"), failure);
+    const auto loaded = RoadState::Load(state.Save().value);
+    ROAD_CONTRACT_EXPECT(loaded.ok && loaded.value.derived() == state.derived(),
+                         "the loaded road differs from the edited one");
+  }
+  return true;
+}
+
+// An added lane keeps the lanes beside it in place for the rest of its
+// corridor, so the far end depends on an edit it does not touch.
+bool partial_generation_carries_an_added_lane(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
+  const auto first = state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {240.0, 0.0})}), layout});
+  ROAD_CONTRACT_EXPECT(first.ok, first.error);
+  const auto matches = [&](std::string_view edit) {
+    const auto whole = generation::generate_road(state.graph());
+    if (whole.ok && state.derived() == whole.value) return true;
+    failure = std::string(edit) + ": partial generation differs from the whole";
+    return false;
+  };
+  AddLaneRequest lane{};
+  lane.corridor_id = state.graph().corridors.front().id;
+  lane.transition_start = SegmentPosition{first.value, 0.1};
+  lane.transition_complete = SegmentPosition{first.value, 0.3};
+  lane.lane_width_m = 3.0;
+  const auto added = state.AddLane(lane);
+  ROAD_CONTRACT_EXPECT(added.ok, added.error);
+  ROAD_CONTRACT_EXPECT(matches("add lane"), failure);
+  for (const double distance_m : {180.0, 120.0}) {
+    const auto split = state.SplitSegmentAtDistance({first.value, distance_m});
+    ROAD_CONTRACT_EXPECT(split.ok, split.error);
+    ROAD_CONTRACT_EXPECT(matches("split"), failure);
+  }
+  const std::vector<RoadNode> nodes = state.graph().nodes;
+  for (const RoadNode& node : nodes) {
+    const auto moved = state.MoveNode({node.id, {node.position.x + 1.0, node.position.y + 0.5}});
+    ROAD_CONTRACT_EXPECT(moved.ok, moved.error);
+    ROAD_CONTRACT_EXPECT(matches("move"), failure);
+  }
+  const auto deleted = state.DeleteSegment({state.graph().corridors.front().segments.back().segment_id});
+  ROAD_CONTRACT_EXPECT(deleted.ok, deleted.error);
+  ROAD_CONTRACT_EXPECT(matches("delete"), failure);
   return true;
 }
 
@@ -1876,8 +2017,8 @@ bool marking_invalid_interval_splits_polyline_runs(std::string& failure) {
     segment.sections.push_back(
         SectionEvaluation{77, distance, 1, {boundary}, {}});
   }
-  const auto markings = city::road::generation::derive_markings(
-      SavedRoadGraph{}, {segment}, {}, {});
+  const auto markings = city::road::generation::derive_segment_markings(
+      SavedRoadGraph{}, segment, {});
   std::ostringstream diagnostic;
   diagnostic << "ok=" << markings.ok << " runs=" << markings.value.size();
   for (std::size_t index = 0; index < markings.value.size(); ++index) {
@@ -2002,6 +2143,8 @@ int main(int argc, char** argv) {
       {"segment_shape_edit_does_not_move_endpoint_authority", segment_shape_edit_does_not_move_endpoint_authority},
       {"move_node_rederives_incident_alignment_endpoints", move_node_rederives_incident_alignment_endpoints},
       {"generate_road_is_pure", generate_road_is_pure},
+      {"partial_generation_matches_the_whole", partial_generation_matches_the_whole},
+      {"partial_generation_carries_an_added_lane", partial_generation_carries_an_added_lane},
       {"corridor_layout_template_is_extension_default_only",
        corridor_layout_template_is_extension_default_only},
       {"generate_is_deterministic", generate_is_deterministic},

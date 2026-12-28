@@ -12,8 +12,8 @@ namespace city::road {
 
 inline constexpr double kDefaultRoadCornerRadiusM = 4.0;
 
-struct Vec2d { double x = 0.0; double y = 0.0; };
-struct Vec3d { double x = 0.0; double y = 0.0; double z = 0.0; };
+struct Vec2d { double x = 0.0; double y = 0.0; bool operator==(const Vec2d&) const = default; };
+struct Vec3d { double x = 0.0; double y = 0.0; double z = 0.0; bool operator==(const Vec3d&) const = default; };
 
 enum class CommitFailureCategory : std::uint8_t {
   kNone = 0,
@@ -61,8 +61,8 @@ struct Result {
   }
 };
 
-struct BezierSpan { Vec2d p0{}; Vec2d p1{}; Vec2d p2{}; Vec2d p3{}; };
-struct Path { std::vector<BezierSpan> spans{}; };
+struct BezierSpan { Vec2d p0{}; Vec2d p1{}; Vec2d p2{}; Vec2d p3{}; bool operator==(const BezierSpan&) const = default; };
+struct Path { std::vector<BezierSpan> spans{}; bool operator==(const Path&) const = default; };
 
 using RoadNodeId = std::uint64_t;
 using RoadSegmentId = std::uint64_t;
@@ -289,6 +289,8 @@ struct RoadLayoutStrip {
   double cross_slope = 0.0;
   SurfaceStyleId style_id{};
   LaneSideMarkingPolicy side_marking{};
+
+  bool operator==(const RoadLayoutStrip&) const = default;
 };
 struct LaneBand {
   LaneId id = 0;
@@ -296,12 +298,16 @@ struct LaneBand {
   double lateral_start_m = 0.0;
   double lateral_end_m = 0.0;
   LaneTravelDirection direction = LaneTravelDirection::kAlongSegment;
+
+  bool operator==(const LaneBand&) const = default;
 };
 // Measured from the edge datum, the road-facing vertical face of whatever sits
 // there. Lateral runs the way the section does, left to right.
 struct ProfilePoint {
   double lateral_m = 0.0;
   double height_m = 0.0;
+
+  bool operator==(const ProfilePoint&) const = default;
 };
 // A boundary occupies no layout width: its contour reaches into the strips
 // beside it, which is what lets a gutter's top face come out of the walkway's
@@ -312,6 +318,8 @@ struct BoundaryProfile {
   std::vector<ProfilePoint> contour{};
   std::vector<SurfaceStyleId> segment_styles{};
   AutoMarkingPolicy marking{};
+
+  bool operator==(const BoundaryProfile&) const = default;
 };
 enum class RoadClass {
   kUnspecified,
@@ -332,11 +340,15 @@ struct RoadLayoutTemplate {
   // so a layout that never set it is rejected rather than silently centred.
   double alignment_offset_from_left_m =
       std::numeric_limits<double>::quiet_NaN();
+
+  bool operator==(const RoadLayoutTemplate&) const = default;
 };
-struct DistanceRef { DistanceRefKind kind = DistanceRefKind::kFromStart; double value = 0.0; };
+struct DistanceRef { DistanceRefKind kind = DistanceRefKind::kFromStart; double value = 0.0; bool operator==(const DistanceRef&) const = default; };
 struct RoadLayoutTransitionRule {
   RoadLayoutStripId strip_id = 0;
   TransitionAction action = TransitionAction::kContinue;
+
+  bool operator==(const RoadLayoutTransitionRule&) const = default;
 };
 
 } // namespace city::road

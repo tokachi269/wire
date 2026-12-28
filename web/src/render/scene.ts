@@ -11,7 +11,7 @@ import type {
 import type { ViewerSnapshot, ViewerStore, VisualPart } from "../store/viewer";
 import type { WorldPoint } from "../store/viewer";
 import type { RoadSnapInfo } from "../road";
-import type { RoadSegmentInput, RoadLayoutTemplateData } from "../road";
+import type { RoadMeshData, RoadSegmentInput, RoadLayoutTemplateData } from "../road";
 import roadAlbedoUrl from "../assets/road/materials/Asphalt025A_2K-JPG_Color.jpg";
 import roadNormalUrl from "../assets/road/materials/Asphalt025A_2K-JPG_NormalGL.jpg";
 import roadRoughnessUrl from "../assets/road/materials/Asphalt025A_2K-JPG_Roughness.jpg";
@@ -434,7 +434,6 @@ export class WireScene {
   private backboneNodes: ViewerSnapshot["supportNodes"] | null = null;
   private backboneEdges: ViewerSnapshot["backboneEdges"] | null = null;
   private guideSignature = "";
-  private roadContentSignature = "";
   private roadOverlaySignature = "";
   private contentRevision = -1;
   private poleSupportRender: boolean | null = null;
@@ -444,6 +443,7 @@ export class WireScene {
   private contentSolidSupportRender: boolean | null = null;
   private roadSurfaceMeshes: ViewerSnapshot["road"]["scene"]["surfaceMeshes"] | null = null;
   private roadMarkingMeshes: ViewerSnapshot["road"]["scene"]["markingMeshes"] | null = null;
+  private roadDrawn = new Map<RoadMeshData, THREE.Mesh>();
   private cameraFov: number | null = null;
   private readonly partMeshes = new Map<string, {
     mesh: THREE.Mesh;
@@ -1131,11 +1131,7 @@ export class WireScene {
     }
 
     if (this.roadContentSourcesChanged(snapshot)) {
-      const nextRoadContentSignature = this.sceneRoadContentSignature(snapshot);
-      if (this.roadContentSignature !== nextRoadContentSignature) {
-        this.roadContentSignature = nextRoadContentSignature;
-        this.rebuildRoadContent(snapshot);
-      }
+      this.syncRoadContent(snapshot);
     }
     const nextRoadOverlaySignature = this.sceneRoadOverlaySignature(snapshot);
     if (this.roadOverlaySignature !== nextRoadOverlaySignature) {
@@ -1178,25 +1174,6 @@ export class WireScene {
     return changed;
   }
 
-  private sceneRoadContentSignature(snapshot: ViewerSnapshot): string {
-    const arrayKey = (values?: Float64Array | Uint32Array) => {
-      if (values === undefined || values.length === 0) return "0:0";
-      const samples = Math.min(16, values.length);
-      let hash = 2166136261;
-      for (let i = 0; i < samples; i += 1) {
-        const index = Math.floor((i * (values.length - 1)) / Math.max(1, samples - 1));
-        hash = Math.imul(hash ^ Math.round(Number(values[index]) * 1000000), 16777619);
-      }
-      return `${values.length}:${hash >>> 0}`;
-    };
-    const meshKey = (mesh: { ownerSegmentId: number; material: string; vertices: Float64Array; indices: Uint32Array; normals?: Float64Array; uv0?: Float64Array }) =>
-      `${mesh.ownerSegmentId}:${mesh.material}:${arrayKey(mesh.vertices)}:${arrayKey(mesh.indices)}:${arrayKey(mesh.normals)}:${arrayKey(mesh.uv0)}`;
-    return [
-      ...snapshot.road.scene.surfaceMeshes.map(meshKey),
-      ...snapshot.road.scene.markingMeshes.map(meshKey)
-    ].join("|");
-  }
-
   private sceneRoadOverlaySignature(snapshot: ViewerSnapshot): string {
     const arrayKey = (values?: Float64Array | Uint32Array) => {
       if (values === undefined || values.length === 0) return "0:0";
@@ -1226,20 +1203,37 @@ export class WireScene {
     ].join("|");
   }
 
-  private rebuildRoadContent(snapshot: ViewerSnapshot): void {
-    this.disposeGroup(this.road);
+  // Core hands back the same object for a mesh it did not make again.
+  private syncRoadContent(snapshot: ViewerSnapshot): void {
+    const drawn = new Map<RoadMeshData, THREE.Mesh>();
+    const draw = (data: RoadMeshData, make: () => THREE.Mesh) => {
+      const kept = this.roadDrawn.get(data);
+      const mesh = kept ?? make();
+      if (kept === undefined) this.road.add(mesh);
+      drawn.set(data, mesh);
+    };
     for (const data of snapshot.road.scene.surfaceMeshes) {
-      const mesh = new THREE.Mesh(makeRoadMeshGeometry(data), makeRoadSurfaceMaterial(data.material));
-      mesh.receiveShadow = true;
-      mesh.castShadow = true;
-      this.road.add(mesh);
+      draw(data, () => {
+        const mesh = new THREE.Mesh(makeRoadMeshGeometry(data), makeRoadSurfaceMaterial(data.material));
+        mesh.receiveShadow = true;
+        mesh.castShadow = true;
+        return mesh;
+      });
     }
     for (const data of snapshot.road.scene.markingMeshes) {
-      const material = makeRoadSurfaceMaterial(data.material);
-      material.polygonOffset = true;
-      material.polygonOffsetFactor = -2;
-      this.road.add(new THREE.Mesh(makeRoadMeshGeometry(data), material));
+      draw(data, () => {
+        const material = makeRoadSurfaceMaterial(data.material);
+        material.polygonOffset = true;
+        material.polygonOffsetFactor = -2;
+        return new THREE.Mesh(makeRoadMeshGeometry(data), material);
+      });
     }
+    const gone = new THREE.Group();
+    for (const [data, mesh] of this.roadDrawn) {
+      if (!drawn.has(data)) gone.add(mesh);
+    }
+    this.disposeGroup(gone);
+    this.roadDrawn = drawn;
   }
 
   private rebuildRoadOverlay(snapshot: ViewerSnapshot): void {

@@ -241,10 +241,10 @@ export interface RoadMeshPayload {
   ownerSegmentId: number;
   material: string;
   uvMapping: "world" | "patch_quantized";
-  vertices: number[];
-  indices: number[];
-  normals: number[];
-  uv0: number[];
+  vertices: Float64Array;
+  indices: Uint32Array;
+  normals: Float64Array;
+  uv0: Float64Array;
   materialGroups: Array<{
     material: string;
     indexStart: number;

@@ -7,11 +7,14 @@
 #include "vertical.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <tuple>
+#include <unordered_map>
 
 namespace city::road::generation {
 namespace {
@@ -221,22 +224,23 @@ struct junction_corner_resolution {
   double second_setback_m = 0.0;
 };
 
+const DerivedSegment *segment_of(const SegmentIndex &segments,
+                                 RoadSegmentId segment_id) {
+  const auto found = segments.find(segment_id);
+  return found == segments.end() ? nullptr : found->second;
+}
+
 Result<junction_corner_resolution> resolve_junction_corner(
-    const SavedRoadGraph &graph, const std::vector<DerivedSegment> &segments,
+    const SavedRoadGraph &graph, const SegmentIndex &segments,
     const ordered_approach &first, const ordered_approach &second) {
   using Out = Result<junction_corner_resolution>;
   const RoadSegment *first_segment = find_segment(graph, first.key.segment_id);
-  const RoadSegment *second_segment = find_segment(graph, second.key.segment_id);
-  const auto find_derived = [&segments](RoadSegmentId id) {
-    const auto found =
-        std::find_if(segments.begin(), segments.end(),
-                     [id](const DerivedSegment &segment) {
-                       return segment.id == id;
-                     });
-    return found == segments.end() ? nullptr : &*found;
-  };
-  const DerivedSegment *first_derived = find_derived(first.key.segment_id);
-  const DerivedSegment *second_derived = find_derived(second.key.segment_id);
+  const RoadSegment *second_segment =
+      find_segment(graph, second.key.segment_id);
+  const DerivedSegment *first_derived =
+      segment_of(segments, first.key.segment_id);
+  const DerivedSegment *second_derived =
+      segment_of(segments, second.key.segment_id);
   if (first_segment == nullptr || second_segment == nullptr ||
       first_derived == nullptr || second_derived == nullptr) {
     return Out::Fail(CommitFailureCategory::kInternalError,
@@ -283,8 +287,8 @@ Result<junction_corner_resolution> resolve_junction_corner(
                      "road junction side-line intersection is not finite");
   }
 
-  const double angle = std::acos(std::clamp(
-      dot(first.tangent, second.tangent), -1.0, 1.0));
+  const double angle =
+      std::acos(std::clamp(dot(first.tangent, second.tangent), -1.0, 1.0));
   const double half_angle_tangent = std::tan(angle * 0.5);
   if (half_angle_tangent <= rules.parallel_sine_tolerance) {
     return Out::Fail(CommitFailureCategory::kNotImplemented,
@@ -303,7 +307,8 @@ Result<junction_corner_resolution> resolve_junction_corner(
       first_derived->length_m - first_sharp_setback_m;
   const double second_radius_room_m =
       second_derived->length_m - second_sharp_setback_m;
-  const double radius_room_m = std::min(first_radius_room_m, second_radius_room_m);
+  const double radius_room_m =
+      std::min(first_radius_room_m, second_radius_room_m);
   if (radius_room_m < -distance_epsilon) {
     return Out::Fail(CommitFailureCategory::kNotImplemented,
                      "road approach setback exceeds the segment length");
@@ -320,21 +325,15 @@ Result<junction_corner_resolution> resolve_junction_corner(
 }
 
 Result<junction_corner_resolution> resolve_degree_two_corner(
-    const SavedRoadGraph &graph, const std::vector<DerivedSegment> &segments,
+    const SavedRoadGraph &graph, const SegmentIndex &segments,
     const ordered_approach &first, const ordered_approach &second) {
   using Out = Result<junction_corner_resolution>;
-  const auto find_derived = [&segments](RoadSegmentId id) {
-    const auto found =
-        std::find_if(segments.begin(), segments.end(),
-                     [id](const DerivedSegment &segment) {
-                       return segment.id == id;
-                     });
-    return found == segments.end() ? nullptr : &*found;
-  };
   const RoadSegment *first_segment = find_segment(graph, first.key.segment_id);
   const RoadSegment *second_segment = find_segment(graph, second.key.segment_id);
-  const DerivedSegment *first_derived = find_derived(first.key.segment_id);
-  const DerivedSegment *second_derived = find_derived(second.key.segment_id);
+  const DerivedSegment *first_derived =
+      segment_of(segments, first.key.segment_id);
+  const DerivedSegment *second_derived =
+      segment_of(segments, second.key.segment_id);
   if (first_segment == nullptr || second_segment == nullptr ||
       first_derived == nullptr || second_derived == nullptr) {
     return Out::Fail(CommitFailureCategory::kInternalError,
@@ -393,25 +392,6 @@ const ResolvedApproach *approach_of(const ResolvedConnection &connection,
                      return approach.key == key;
                    });
   return found == connection.approaches.end() ? nullptr : &*found;
-}
-
-const DerivedSegment *segment_of(const std::vector<DerivedSegment> &segments,
-                                 RoadSegmentId segment_id) {
-  const auto found = std::find_if(segments.begin(), segments.end(),
-                                  [segment_id](const DerivedSegment &segment) {
-                                    return segment.id == segment_id;
-                                  });
-  return found == segments.end() ? nullptr : &*found;
-}
-
-const ResolvedConnection *connection_of(
-    const std::vector<ResolvedConnection> &connections, RoadNodeId node_id) {
-  const auto found = std::find_if(
-      connections.begin(), connections.end(),
-      [node_id](const ResolvedConnection &connection) {
-        return connection.node_id == node_id;
-      });
-  return found == connections.end() ? nullptr : &*found;
 }
 
 Result<internal::LaneSectionPosition>
@@ -659,7 +639,7 @@ bool has_setback_override(const SavedRoadGraph &graph, ApproachKey key) {
 }
 
 Result<bool> refit_approach_setback(const SavedRoadGraph &graph,
-                                    const std::vector<DerivedSegment> &segments,
+                                    const SegmentIndex &segments,
                                     approach_location location,
                                     double setback_m) {
   if (location.connection == nullptr ||
@@ -670,12 +650,8 @@ Result<bool> refit_approach_setback(const SavedRoadGraph &graph,
   const ResolvedApproach &current =
       location.connection->approaches[location.index];
   const RoadSegment *source = find_segment(graph, current.key.segment_id);
-  const auto derived =
-      std::find_if(segments.begin(), segments.end(),
-                   [&current](const DerivedSegment &segment) {
-                     return segment.id == current.key.segment_id;
-                   });
-  if (source == nullptr || derived == segments.end()) {
+  const DerivedSegment *derived = segment_of(segments, current.key.segment_id);
+  if (source == nullptr || derived == nullptr) {
     return Result<bool>::Fail(CommitFailureCategory::kInternalError,
                               "road approach fit source is missing");
   }
@@ -696,26 +672,191 @@ Result<bool> refit_approach_setback(const SavedRoadGraph &graph,
   return Result<bool>::Ok(true);
 }
 
-Result<bool> fit_short_segment_gates(
-    const SavedRoadGraph &graph, const std::vector<DerivedSegment> &segments,
-    std::vector<ResolvedConnection> &connections) {
-  for (const DerivedSegment &segment : segments) {
-    approach_location start{};
-    approach_location end{};
-    for (ResolvedConnection &connection : connections) {
-      for (std::size_t index = 0; index < connection.approaches.size();
-           ++index) {
-        const ResolvedApproach &approach = connection.approaches[index];
-        if (approach.key.segment_id != segment.id)
-          continue;
-        approach_location location{&connection, index};
-        if (approach.key.endpoint_role == EndpointRole::kStart) {
-          start = location;
-        } else {
-          end = location;
+} // namespace
+
+Result<std::optional<ResolvedConnection>>
+resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
+                   const SegmentIndex &segments) {
+  using Out = Result<std::optional<ResolvedConnection>>;
+  const NodeConnectionPolicyOverride *policy_override =
+      find_policy_override(graph, topo.node_id);
+  // Endpoints and lone nodes carry no connection entity at all.
+  if (topo.endpoints.size() <= 1 && policy_override == nullptr) {
+    return Out::Ok(std::nullopt);
+  }
+  ResolvedConnection connection{};
+  connection.node_id = topo.node_id;
+
+  std::vector<ordered_approach> ordered{};
+  ordered.reserve(topo.endpoints.size());
+  for (const NodeEndpoint &incident : topo.endpoints) {
+    const ApproachKey key{topo.node_id, incident.segment_id, incident.role};
+    const RoadSegment *segment = find_segment(graph, key.segment_id);
+    const DerivedSegment *derived = segment_of(segments, key.segment_id);
+    if (segment == nullptr || derived == nullptr) {
+      return Out::Fail(CommitFailureCategory::kInternalError,
+                       "road approach read model is missing");
+    }
+    const Result<Vec2d> tangent =
+        inward_tangent(*segment, derived->alignment, key);
+    if (!tangent.ok)
+      return Out::Fail(tangent.failure_category, tangent.error);
+    const RoadNode *node = find_node(graph, key.node_id);
+    const RoadNodeId other_id = key.endpoint_role == EndpointRole::kStart
+                                    ? segment->node_b
+                                    : segment->node_a;
+    const RoadNode *other = find_node(graph, other_id);
+    if (node == nullptr || other == nullptr) {
+      return Out::Fail(CommitFailureCategory::kInternalError,
+                       "road approach chord endpoint is missing");
+    }
+    const Vec2d chord = normalize(subtract(other->position, node->position));
+    ordered.push_back(
+        ordered_approach{key, tangent.value, chord, angle_key(tangent.value)});
+  }
+  std::sort(ordered.begin(), ordered.end(),
+            [](const ordered_approach &a, const ordered_approach &b) {
+              if (a.angle_key != b.angle_key)
+                return a.angle_key < b.angle_key;
+              return approach_key_less(a.key, b.key);
+            });
+  order_shared_tangents(ordered);
+  for (const ordered_approach &approach : ordered) {
+    connection.ordered_approaches.push_back(approach.key);
+  }
+  if (policy_override != nullptr) {
+    connection.applied_policy_override_id = policy_override->id;
+    if (policy_override->policy == NodeConnectionPolicy::kForcePassThrough) {
+      connection.kind = NodeConnectionKind::kPassThrough;
+    } else if (policy_override->policy == NodeConnectionPolicy::kForceCorner) {
+      connection.kind = NodeConnectionKind::kCorner;
+    } else {
+      connection.kind = NodeConnectionKind::kJunction;
+    }
+    connection.reason = "explicit policy override";
+  } else if (ordered.size() <= 1) {
+    connection.kind = NodeConnectionKind::kPassThrough;
+    connection.reason = "endpoint";
+  } else if (ordered.size() == 2) {
+    const bool straight = dot(ordered[0].tangent, ordered[1].tangent) <=
+                          -std::cos(rules.straight_tolerance_rad);
+    connection.kind = straight ? NodeConnectionKind::kPassThrough
+                               : NodeConnectionKind::kCorner;
+    connection.reason =
+        straight ? "two aligned approaches" : "two turning approaches";
+  } else if (ordered.size() <= rules.maximum_approaches) {
+    connection.kind = NodeConnectionKind::kJunction;
+    connection.reason = "three or four approaches";
+  } else {
+    connection.kind = NodeConnectionKind::kUnsupported;
+    connection.reason = "more than four approaches";
+    return Out::Fail(CommitFailureCategory::kNotImplemented,
+                     "road node has more than four approaches");
+  }
+
+  std::vector<junction_corner_resolution> junction_corners{};
+  if (connection.kind == NodeConnectionKind::kCorner) {
+    Result<junction_corner_resolution> resolved =
+        resolve_degree_two_corner(graph, segments, ordered[0], ordered[1]);
+    if (!resolved.ok) {
+      return Out::Fail(resolved.failure_category, resolved.error);
+    }
+    connection.corner_radius_m = resolved.value.corner.radius_m;
+    junction_corners.push_back(std::move(resolved.value));
+  } else if (connection.kind == NodeConnectionKind::kJunction) {
+    junction_corners.reserve(ordered.size());
+    connection.junction_corners.reserve(ordered.size());
+    for (std::size_t index = 0; index < ordered.size(); ++index) {
+      Result<junction_corner_resolution> resolved =
+          resolve_junction_corner(graph, segments, ordered[index],
+                                  ordered[(index + 1) % ordered.size()]);
+      if (!resolved.ok) {
+        return Out::Fail(resolved.failure_category, resolved.error);
+      }
+      connection.junction_corners.push_back(resolved.value.corner);
+      junction_corners.push_back(std::move(resolved.value));
+    }
+  }
+
+  double minimum_setback = std::numeric_limits<double>::infinity();
+  for (const ordered_approach &approach : ordered) {
+    const RoadSegment *segment = find_segment(graph, approach.key.segment_id);
+    const DerivedSegment *derived =
+        segment_of(segments, approach.key.segment_id);
+    if (segment == nullptr || derived == nullptr) {
+      return Out::Fail(CommitFailureCategory::kInternalError,
+                       "road approach source is missing");
+    }
+
+    double setback = 0.0;
+    if (connection.kind == NodeConnectionKind::kCorner) {
+      if (junction_corners.size() != 1) {
+        return Out::Fail(CommitFailureCategory::kInternalError,
+                         "road degree-two corner resolution is missing");
+      }
+      const junction_corner_resolution &corner = junction_corners.front();
+      if (corner.corner.first_approach == approach.key) {
+        setback = corner.first_setback_m;
+      } else if (corner.corner.second_approach == approach.key) {
+        setback = corner.second_setback_m;
+      } else {
+        return Out::Fail(CommitFailureCategory::kInternalError,
+                         "road degree-two corner approach is missing");
+      }
+    } else if (connection.kind == NodeConnectionKind::kJunction) {
+      setback = 0.0;
+      for (const junction_corner_resolution &corner : junction_corners) {
+        if (corner.corner.first_approach == approach.key) {
+          setback = std::max(setback, corner.first_setback_m);
+        } else if (corner.corner.second_approach == approach.key) {
+          setback = std::max(setback, corner.second_setback_m);
         }
       }
     }
+    if (!is_finite(setback) || setback < 0.0 ||
+        setback > derived->length_m + distance_epsilon) {
+      return Out::Fail(CommitFailureCategory::kNotImplemented,
+                       "road approach setback exceeds the segment length");
+    }
+    const RoadLayoutTemplateId endpoint_section =
+        endpoint_template_id(graph, *segment, approach.key);
+    if (endpoint_section == 0) {
+      return Out::Fail(CommitFailureCategory::kInvalidInput,
+                       "road approach endpoint section template is missing");
+    }
+    Result<ResolvedApproach> resolved = resolve_approach(
+        graph, *derived, approach.key, endpoint_section, setback, 0.0);
+    if (!resolved.ok)
+      return Out::Fail(resolved.failure_category, resolved.error);
+    connection.approaches.push_back(std::move(resolved.value));
+    if (connection.kind == NodeConnectionKind::kCorner)
+      minimum_setback = std::min(minimum_setback, setback);
+  }
+  if (connection.kind == NodeConnectionKind::kCorner) {
+    if (!std::isfinite(minimum_setback)) {
+      return Out::Fail(CommitFailureCategory::kInternalError,
+                       "road degree-two corner setback is missing");
+    }
+    connection.corner_control_m = minimum_setback * rules.curve_control_factor;
+  }
+  return Out::Ok(std::move(connection));
+}
+
+Result<bool>
+fit_short_segment_gates(const SavedRoadGraph &graph,
+                        const SegmentIndex &segments,
+                        std::vector<ResolvedConnection> &connections) {
+  std::unordered_map<RoadSegmentId, std::array<approach_location, 2>> gates{};
+  for (ResolvedConnection &connection : connections) {
+    for (std::size_t index = 0; index < connection.approaches.size(); ++index) {
+      const ApproachKey &key = connection.approaches[index].key;
+      gates[key.segment_id][key.endpoint_role == EndpointRole::kStart ? 0 : 1] =
+          approach_location{&connection, index};
+    }
+  }
+  for (const RoadSegment &source : graph.segments) {
+    const DerivedSegment &segment = *segments.at(source.id);
+    const auto [start, end] = gates[source.id];
 
     const auto setback_of = [](approach_location location) {
       return location.connection->approaches[location.index].resolved_setback_m;
@@ -747,8 +888,8 @@ Result<bool> fit_short_segment_gates(
         }
         const double scale =
             usable_length_m <= distance_epsilon ? 0.0 : usable_length_m / total;
-        Result<bool> fitted =
-            refit_approach_setback(graph, segments, start, start_setback * scale);
+        Result<bool> fitted = refit_approach_setback(graph, segments, start,
+                                                     start_setback * scale);
         if (!fitted.ok)
           return fitted;
         fitted =
@@ -783,325 +924,150 @@ Result<bool> fit_short_segment_gates(
     for (const ResolvedApproach &approach : connection.approaches)
       minimum_setback = std::min(minimum_setback, approach.resolved_setback_m);
     if (std::isfinite(minimum_setback))
-      connection.corner_control_m = minimum_setback * rules.curve_control_factor;
-  }
-  return Result<bool>::Ok(true);
-}
-
-} // namespace
-
-Result<std::vector<ResolvedConnection>>
-resolve_connections(const SavedRoadGraph &graph,
-                    const std::vector<NodeIncidence> &incidence,
-                    const std::vector<DerivedSegment> &segments) {
-  using Out = Result<std::vector<ResolvedConnection>>;
-  std::vector<ResolvedConnection> connections{};
-  connections.reserve(incidence.size());
-
-  for (const NodeIncidence &topo : incidence) {
-    const NodeConnectionPolicyOverride *policy_override =
-        find_policy_override(graph, topo.node_id);
-    // Endpoints and lone nodes carry no connection entity at all.
-    if (topo.endpoints.size() <= 1 && policy_override == nullptr) {
-      continue;
-    }
-    ResolvedConnection connection{};
-    connection.node_id = topo.node_id;
-
-    std::vector<ordered_approach> ordered{};
-    ordered.reserve(topo.endpoints.size());
-    for (const NodeEndpoint &incident : topo.endpoints) {
-      const ApproachKey key{topo.node_id, incident.segment_id, incident.role};
-      const RoadSegment *segment = find_segment(graph, key.segment_id);
-      const DerivedSegment *derived = nullptr;
-      for (const DerivedSegment &candidate : segments) {
-        if (candidate.id == key.segment_id)
-          derived = &candidate;
-      }
-      if (segment == nullptr || derived == nullptr) {
-        return Out::Fail(CommitFailureCategory::kInternalError,
-                         "road approach read model is missing");
-      }
-      const Result<Vec2d> tangent =
-          inward_tangent(*segment, derived->alignment, key);
-      if (!tangent.ok)
-        return Out::Fail(tangent.failure_category, tangent.error);
-      const RoadNode *node = find_node(graph, key.node_id);
-      const RoadNodeId other_id = key.endpoint_role == EndpointRole::kStart
-                                      ? segment->node_b
-                                      : segment->node_a;
-      const RoadNode *other = find_node(graph, other_id);
-      if (node == nullptr || other == nullptr) {
-        return Out::Fail(CommitFailureCategory::kInternalError,
-                         "road approach chord endpoint is missing");
-      }
-      const Vec2d chord = normalize(subtract(other->position, node->position));
-      ordered.push_back(ordered_approach{key, tangent.value, chord,
-                                         angle_key(tangent.value)});
-    }
-    std::sort(ordered.begin(), ordered.end(),
-              [](const ordered_approach &a, const ordered_approach &b) {
-                if (a.angle_key != b.angle_key)
-                  return a.angle_key < b.angle_key;
-                return approach_key_less(a.key, b.key);
-              });
-    order_shared_tangents(ordered);
-    for (const ordered_approach &approach : ordered) {
-      connection.ordered_approaches.push_back(approach.key);
-    }
-    if (policy_override != nullptr) {
-      connection.applied_policy_override_id = policy_override->id;
-      if (policy_override->policy == NodeConnectionPolicy::kForcePassThrough) {
-        connection.kind = NodeConnectionKind::kPassThrough;
-      } else if (policy_override->policy ==
-                 NodeConnectionPolicy::kForceCorner) {
-        connection.kind = NodeConnectionKind::kCorner;
-      } else {
-        connection.kind = NodeConnectionKind::kJunction;
-      }
-      connection.reason = "explicit policy override";
-    } else if (ordered.size() <= 1) {
-      connection.kind = NodeConnectionKind::kPassThrough;
-      connection.reason = "endpoint";
-    } else if (ordered.size() == 2) {
-      const bool straight = dot(ordered[0].tangent, ordered[1].tangent) <=
-                            -std::cos(rules.straight_tolerance_rad);
-      connection.kind = straight ? NodeConnectionKind::kPassThrough
-                                 : NodeConnectionKind::kCorner;
-      connection.reason =
-          straight ? "two aligned approaches" : "two turning approaches";
-    } else if (ordered.size() <= rules.maximum_approaches) {
-      connection.kind = NodeConnectionKind::kJunction;
-      connection.reason = "three or four approaches";
-    } else {
-      connection.kind = NodeConnectionKind::kUnsupported;
-      connection.reason = "more than four approaches";
-      return Out::Fail(CommitFailureCategory::kNotImplemented,
-                       "road node has more than four approaches");
-    }
-
-    std::vector<junction_corner_resolution> junction_corners{};
-    if (connection.kind == NodeConnectionKind::kCorner) {
-      Result<junction_corner_resolution> resolved =
-          resolve_degree_two_corner(graph, segments, ordered[0], ordered[1]);
-      if (!resolved.ok) {
-        return Out::Fail(resolved.failure_category, resolved.error);
-      }
-      connection.corner_radius_m = resolved.value.corner.radius_m;
-      junction_corners.push_back(std::move(resolved.value));
-    } else if (connection.kind == NodeConnectionKind::kJunction) {
-      junction_corners.reserve(ordered.size());
-      connection.junction_corners.reserve(ordered.size());
-      for (std::size_t index = 0; index < ordered.size(); ++index) {
-        Result<junction_corner_resolution> resolved = resolve_junction_corner(
-            graph, segments, ordered[index],
-            ordered[(index + 1) % ordered.size()]);
-        if (!resolved.ok) {
-          return Out::Fail(resolved.failure_category, resolved.error);
-        }
-        connection.junction_corners.push_back(resolved.value.corner);
-        junction_corners.push_back(std::move(resolved.value));
-      }
-    }
-
-    double minimum_setback = std::numeric_limits<double>::infinity();
-    for (const ordered_approach &approach : ordered) {
-      const RoadSegment *segment = find_segment(graph, approach.key.segment_id);
-      const DerivedSegment *derived = nullptr;
-      for (const DerivedSegment &candidate : segments) {
-        if (candidate.id == approach.key.segment_id)
-          derived = &candidate;
-      }
-      if (segment == nullptr || derived == nullptr) {
-        return Out::Fail(CommitFailureCategory::kInternalError, "road approach source is missing");
-      }
-
-      double setback = 0.0;
-      if (connection.kind == NodeConnectionKind::kCorner) {
-        if (junction_corners.size() != 1) {
-          return Out::Fail(CommitFailureCategory::kInternalError,
-                           "road degree-two corner resolution is missing");
-        }
-        const junction_corner_resolution &corner = junction_corners.front();
-        if (corner.corner.first_approach == approach.key) {
-          setback = corner.first_setback_m;
-        } else if (corner.corner.second_approach == approach.key) {
-          setback = corner.second_setback_m;
-        } else {
-          return Out::Fail(CommitFailureCategory::kInternalError,
-                           "road degree-two corner approach is missing");
-        }
-      } else if (connection.kind == NodeConnectionKind::kJunction) {
-        setback = 0.0;
-        for (const junction_corner_resolution &corner : junction_corners) {
-          if (corner.corner.first_approach == approach.key) {
-            setback = std::max(setback, corner.first_setback_m);
-          } else if (corner.corner.second_approach == approach.key) {
-            setback = std::max(setback, corner.second_setback_m);
-          }
-        }
-      }
-      if (!is_finite(setback) || setback < 0.0 ||
-          setback > derived->length_m + distance_epsilon) {
-        return Out::Fail(CommitFailureCategory::kNotImplemented,
-                         "road approach setback exceeds the segment length");
-      }
-      const RoadLayoutTemplateId endpoint_section =
-          endpoint_template_id(graph, *segment, approach.key);
-      if (endpoint_section == 0) {
-        return Out::Fail(CommitFailureCategory::kInvalidInput,
-                         "road approach endpoint section template is missing");
-      }
-      Result<ResolvedApproach> resolved = resolve_approach(
-          graph, *derived, approach.key, endpoint_section, setback, 0.0);
-      if (!resolved.ok)
-        return Out::Fail(resolved.failure_category, resolved.error);
-      connection.approaches.push_back(std::move(resolved.value));
-      if (connection.kind == NodeConnectionKind::kCorner)
-        minimum_setback = std::min(minimum_setback, setback);
-    }
-    if (connection.kind == NodeConnectionKind::kCorner) {
-      if (!std::isfinite(minimum_setback)) {
-        return Out::Fail(CommitFailureCategory::kInternalError,
-                         "road degree-two corner setback is missing");
-      }
       connection.corner_control_m =
           minimum_setback * rules.curve_control_factor;
-    }
-    connections.push_back(std::move(connection));
-  }
-  Result<bool> fitted = fit_short_segment_gates(graph, segments, connections);
-  if (!fitted.ok) {
-    return Out::Fail(fitted.failure_category, fitted.error);
-  }
-  return Out::Ok(std::move(connections));
-}
-
-Result<bool> resolve_connection_geometry(std::vector<ResolvedConnection> &connections,
-                                         const std::vector<DerivedSegment> &segments) {
-  for (ResolvedConnection &connection : connections) {
-    for (ResolvedApproach &approach : connection.approaches) {
-      const DerivedSegment *segment = nullptr;
-      for (const DerivedSegment &candidate : segments) {
-        if (candidate.id == approach.key.segment_id)
-          segment = &candidate;
-      }
-      const SectionEvaluation *section =
-          segment == nullptr
-              ? nullptr
-              : FindSectionAt(*segment, approach.gate_segment_distance_m);
-      if (section == nullptr) {
-        return Result<bool>::Fail(
-            CommitFailureCategory::kInternalError,
-            "road connection gate has no unique section evaluation");
-      }
-      approach.gate.boundaries = section->boundaries;
-    }
-
-    if (connection.kind == NodeConnectionKind::kPassThrough)
-      continue;
-    if (connection.kind == NodeConnectionKind::kCorner) {
-      if (connection.approaches.size() != 2) {
-        return Result<bool>::Fail(CommitFailureCategory::kInternalError,
-                                  "road corner approach order is invalid");
-      }
-      const ResolvedApproach *first = approach_of(
-          connection, connection.ordered_approaches[0]);
-      const ResolvedApproach *second = approach_of(
-          connection, connection.ordered_approaches[1]);
-      if (first == nullptr || second == nullptr) {
-        return Result<bool>::Fail(CommitFailureCategory::kInternalError,
-                                  "road corner approach is missing");
-      }
-      const DerivedSegment *first_segment = nullptr;
-      const DerivedSegment *second_segment = nullptr;
-      for (const DerivedSegment &candidate : segments) {
-        if (candidate.id == first->key.segment_id)
-          first_segment = &candidate;
-        if (candidate.id == second->key.segment_id)
-          second_segment = &candidate;
-      }
-      const SectionEvaluation *first_section =
-          first_segment == nullptr
-              ? nullptr
-              : FindSectionAt(*first_segment, first->gate_segment_distance_m);
-      const SectionEvaluation *second_section =
-          second_segment == nullptr
-              ? nullptr
-              : FindSectionAt(*second_segment, second->gate_segment_distance_m);
-      if (first_section == nullptr || second_section == nullptr) {
-        return Result<bool>::Fail(
-            CommitFailureCategory::kInternalError,
-            "road connection section read model is missing");
-      }
-      Result<ConnectionGeometry> geometry = internal::generate_connection_geometry(
-          connection.node_id, first->gate, second->gate, *first_section,
-          *second_section, connection.corner_control_m);
-      if (!geometry.ok)
-        return Result<bool>::Fail(geometry.failure_category, geometry.error);
-      connection.connection_geometry = std::move(geometry.value);
-      continue;
-    }
-    if (connection.kind != NodeConnectionKind::kJunction) {
-      return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
-                                "road connection decision is unsupported");
-    }
-
-    std::vector<ConnectionGate> gates{};
-    std::vector<const SectionEvaluation *> sections{};
-    for (const ApproachKey &key : connection.ordered_approaches) {
-      const ResolvedApproach *approach = approach_of(connection, key);
-      const DerivedSegment *segment = nullptr;
-      for (const DerivedSegment &candidate : segments) {
-        if (candidate.id == key.segment_id)
-          segment = &candidate;
-      }
-      if (approach == nullptr || segment == nullptr) {
-        return Result<bool>::Fail(CommitFailureCategory::kInternalError,
-                                  "road junction approach is missing");
-      }
-      gates.push_back(approach->gate);
-      sections.push_back(FindSectionAt(*segment, approach->gate_segment_distance_m));
-    }
-    Result<JunctionGeometry> geometry = internal::generate_junction_geometry(
-        connection.node_id, connection.ordered_approaches, gates, sections,
-        connection.junction_corners);
-    if (!geometry.ok)
-      return Result<bool>::Fail(geometry.failure_category, geometry.error);
-    connection.junction_geometry = std::move(geometry.value);
   }
   return Result<bool>::Ok(true);
 }
 
-Result<bool> derive_topology_paths(
+Result<bool> resolve_connection_geometry(ResolvedConnection &connection,
+                                         const SegmentIndex &segments) {
+  for (ResolvedApproach &approach : connection.approaches) {
+    const DerivedSegment *segment =
+        segment_of(segments, approach.key.segment_id);
+    const SectionEvaluation *section =
+        segment == nullptr
+            ? nullptr
+            : FindSectionAt(*segment, approach.gate_segment_distance_m);
+    if (section == nullptr) {
+      return Result<bool>::Fail(
+          CommitFailureCategory::kInternalError,
+          "road connection gate has no unique section evaluation");
+    }
+    approach.gate.boundaries = section->boundaries;
+  }
+
+  if (connection.kind == NodeConnectionKind::kPassThrough)
+    return Result<bool>::Ok(true);
+  if (connection.kind == NodeConnectionKind::kCorner) {
+    if (connection.approaches.size() != 2) {
+      return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                                "road corner approach order is invalid");
+    }
+    const ResolvedApproach *first =
+        approach_of(connection, connection.ordered_approaches[0]);
+    const ResolvedApproach *second =
+        approach_of(connection, connection.ordered_approaches[1]);
+    if (first == nullptr || second == nullptr) {
+      return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                                "road corner approach is missing");
+    }
+    const DerivedSegment *first_segment =
+        segment_of(segments, first->key.segment_id);
+    const DerivedSegment *second_segment =
+        segment_of(segments, second->key.segment_id);
+    const SectionEvaluation *first_section =
+        first_segment == nullptr
+            ? nullptr
+            : FindSectionAt(*first_segment, first->gate_segment_distance_m);
+    const SectionEvaluation *second_section =
+        second_segment == nullptr
+            ? nullptr
+            : FindSectionAt(*second_segment, second->gate_segment_distance_m);
+    if (first_section == nullptr || second_section == nullptr) {
+      return Result<bool>::Fail(
+          CommitFailureCategory::kInternalError,
+          "road connection section read model is missing");
+    }
+    Result<ConnectionGeometry> geometry =
+        internal::generate_connection_geometry(
+            connection.node_id, first->gate, second->gate, *first_section,
+            *second_section, connection.corner_control_m);
+    if (!geometry.ok)
+      return Result<bool>::Fail(geometry.failure_category, geometry.error);
+    connection.connection_geometry = std::move(geometry.value);
+    return Result<bool>::Ok(true);
+  }
+  if (connection.kind != NodeConnectionKind::kJunction) {
+    return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
+                              "road connection decision is unsupported");
+  }
+
+  std::vector<ConnectionGate> gates{};
+  std::vector<const SectionEvaluation *> sections{};
+  for (const ApproachKey &key : connection.ordered_approaches) {
+    const ResolvedApproach *approach = approach_of(connection, key);
+    const DerivedSegment *segment = segment_of(segments, key.segment_id);
+    if (approach == nullptr || segment == nullptr) {
+      return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                                "road junction approach is missing");
+    }
+    gates.push_back(approach->gate);
+    sections.push_back(
+        FindSectionAt(*segment, approach->gate_segment_distance_m));
+  }
+  Result<JunctionGeometry> geometry = internal::generate_junction_geometry(
+      connection.node_id, connection.ordered_approaches, gates, sections,
+      connection.junction_corners);
+  if (!geometry.ok)
+    return Result<bool>::Fail(geometry.failure_category, geometry.error);
+  connection.junction_geometry = std::move(geometry.value);
+  return Result<bool>::Ok(true);
+}
+
+Result<bool> validate_topology_connections(
     const SavedRoadGraph &graph,
-    const std::vector<ResolvedConnection> &connections,
-    const std::vector<DerivedSegment> &segments,
-    std::vector<DerivedLanePath> &lane_paths,
-    std::vector<DerivedBoundaryPath> &boundary_paths,
-    std::vector<DerivedSeparationArea> &separation_areas) {
-  lane_paths.clear();
-  boundary_paths.clear();
-  separation_areas.clear();
+    const std::vector<ResolvedConnection> &connections) {
+  const auto resolved = [&connections](RoadNodeId node_id) {
+    return std::any_of(connections.begin(), connections.end(),
+                       [node_id](const ResolvedConnection &connection) {
+                         return connection.node_id == node_id;
+                       });
+  };
   for (const LaneConnection &topology : graph.lane_connections) {
+    if (!resolved(internal::find_lane_endpoint(graph, topology.source).node_id))
+      return Result<bool>::Fail(
+          CommitFailureCategory::kInternalError,
+          "lane connection path input is missing from resolved road");
+  }
+  for (const BoundaryContinuation &topology : graph.boundary_continuations) {
+    if (!resolved(
+            internal::find_boundary_endpoint(graph, topology.source).node_id))
+      return Result<bool>::Fail(
+          CommitFailureCategory::kInternalError,
+          "boundary continuation path input is missing from resolved road");
+  }
+  return Result<bool>::Ok(true);
+}
+
+Result<TopologyPaths>
+derive_topology_paths(const SavedRoadGraph &graph,
+                      const ResolvedConnection &connection,
+                      const SegmentIndex &segments) {
+  using Out = Result<TopologyPaths>;
+  TopologyPaths paths{};
+  std::vector<DerivedLanePath> &lane_paths = paths.lane_paths;
+  std::vector<DerivedBoundaryPath> &boundary_paths = paths.boundary_paths;
+  const auto leaves_here = [&connection](RoadSegmentId segment_id,
+                                         EndpointRole endpoint_role) {
+    return approach_of(connection, ApproachKey{connection.node_id, segment_id,
+                                               endpoint_role}) != nullptr;
+  };
+  for (const LaneConnection &topology : graph.lane_connections) {
+    if (!leaves_here(topology.source.segment_id, topology.source.endpoint_role))
+      continue;
     const internal::LaneEndpointLookup source_lookup =
         internal::find_lane_endpoint(graph, topology.source);
     const internal::LaneEndpointLookup target_lookup =
         internal::find_lane_endpoint(graph, topology.target);
-    const ResolvedConnection *connection =
-        connection_of(connections, source_lookup.node_id);
     const ResolvedApproach *source =
-        connection == nullptr ? nullptr
-                              : approach_of(*connection,
-                                            ApproachKey{source_lookup.node_id,
-                                                        topology.source.segment_id,
-                                                        topology.source.endpoint_role});
+        approach_of(connection, ApproachKey{source_lookup.node_id,
+                                            topology.source.segment_id,
+                                            topology.source.endpoint_role});
     const ResolvedApproach *target =
-        connection == nullptr ? nullptr
-                              : approach_of(*connection,
-                                            ApproachKey{target_lookup.node_id,
-                                                        topology.target.segment_id,
-                                                        topology.target.endpoint_role});
+        approach_of(connection, ApproachKey{target_lookup.node_id,
+                                            topology.target.segment_id,
+                                            topology.target.endpoint_role});
     const DerivedSegment *source_segment =
         segment_of(segments, topology.source.segment_id);
     const DerivedSegment *target_segment =
@@ -1109,17 +1075,15 @@ Result<bool> derive_topology_paths(
     const SectionEvaluation *source_section =
         source_segment == nullptr || source == nullptr
             ? nullptr
-            : FindSectionAt(*source_segment,
-                            source->gate_segment_distance_m);
+            : FindSectionAt(*source_segment, source->gate_segment_distance_m);
     const SectionEvaluation *target_section =
         target_segment == nullptr || target == nullptr
             ? nullptr
-            : FindSectionAt(*target_segment,
-                            target->gate_segment_distance_m);
+            : FindSectionAt(*target_segment, target->gate_segment_distance_m);
     if (source_lookup.lane == nullptr || target_lookup.lane == nullptr ||
         source == nullptr || target == nullptr || source_section == nullptr ||
         target_section == nullptr) {
-      return Result<bool>::Fail(
+      return Out::Fail(
           CommitFailureCategory::kInternalError,
           "lane connection path input is missing from resolved road");
     }
@@ -1128,69 +1092,64 @@ Result<bool> derive_topology_paths(
     const Result<internal::LaneSectionPosition> target_position =
         lane_section_position(*target_lookup.lane, *target_section);
     if (!source_position.ok || !target_position.ok) {
-      return Result<bool>::Fail(
-          CommitFailureCategory::kInternalError,
-          "lane connection path cannot resolve a lane center");
+      return Out::Fail(CommitFailureCategory::kInternalError,
+                       "lane connection path cannot resolve a lane center");
     }
     Result<Path> resolved_path =
         topology.kind == LaneConnectionKind::kJunctionMovement
             ? resolve_junction_movement_path(
-                  *connection, *source, source_position.value.lateral_m,
-                  *target, target_position.value.lateral_m)
+                  connection, *source, source_position.value.lateral_m, *target,
+                  target_position.value.lateral_m)
             : Result<Path>::Ok(resolve_lane_transition_path(
                   *source, source_position.value.lateral_m, *target,
                   target_position.value.lateral_m));
     if (!resolved_path.ok) {
-      return Result<bool>::Fail(resolved_path.failure_category,
-                                resolved_path.error);
+      return Out::Fail(resolved_path.failure_category, resolved_path.error);
     }
     Path path = std::move(resolved_path.value);
     if (std::hypot(path.spans.front().p3.x - path.spans.front().p0.x,
                    path.spans.front().p3.y - path.spans.front().p0.y) <=
         distance_epsilon) {
-      lane_paths.push_back(DerivedLanePath{
-          topology.id, Path{},
-          {endpoint_lane_point(*source, source_position.value)}, 0.0,
-          std::numeric_limits<double>::infinity()});
+      lane_paths.push_back(
+          DerivedLanePath{topology.id,
+                          Path{},
+                          {endpoint_lane_point(*source, source_position.value)},
+                          0.0,
+                          std::numeric_limits<double>::infinity()});
       continue;
     }
     const Result<double> length = PathLength(path);
     if (!length.ok) {
-      return Result<bool>::Fail(length.failure_category, length.error);
+      return Out::Fail(length.failure_category, length.error);
     }
     const Result<std::vector<Vec3d>> points = sample_lane_path_points(
         path, length.value, endpoint_lane_point(*source, source_position.value),
         endpoint_lane_point(*target, target_position.value));
     if (!points.ok) {
-      return Result<bool>::Fail(points.failure_category, points.error);
+      return Out::Fail(points.failure_category, points.error);
     }
-    lane_paths.push_back(DerivedLanePath{
-        topology.id, std::move(path), std::move(points.value), length.value,
-        0.0});
+    lane_paths.push_back(DerivedLanePath{topology.id, std::move(path),
+                                         std::move(points.value), length.value,
+                                         0.0});
     lane_paths.back().minimum_radius_m =
         minimum_radius(lane_paths.back().centerline);
   }
 
-  for (const BoundaryContinuation &topology :
-       graph.boundary_continuations) {
+  for (const BoundaryContinuation &topology : graph.boundary_continuations) {
+    if (!leaves_here(topology.source.segment_id, topology.source.endpoint_role))
+      continue;
     const internal::BoundaryEndpointLookup source_lookup =
         internal::find_boundary_endpoint(graph, topology.source);
     const internal::BoundaryEndpointLookup target_lookup =
         internal::find_boundary_endpoint(graph, topology.target);
-    const ResolvedConnection *connection =
-        connection_of(connections, source_lookup.node_id);
     const ResolvedApproach *source =
-        connection == nullptr ? nullptr
-                              : approach_of(*connection,
-                                            ApproachKey{source_lookup.node_id,
-                                                        topology.source.segment_id,
-                                                        topology.source.endpoint_role});
+        approach_of(connection, ApproachKey{source_lookup.node_id,
+                                            topology.source.segment_id,
+                                            topology.source.endpoint_role});
     const ResolvedApproach *target =
-        connection == nullptr ? nullptr
-                              : approach_of(*connection,
-                                            ApproachKey{target_lookup.node_id,
-                                                        topology.target.segment_id,
-                                                        topology.target.endpoint_role});
+        approach_of(connection, ApproachKey{target_lookup.node_id,
+                                            topology.target.segment_id,
+                                            topology.target.endpoint_role});
     const DerivedSegment *source_segment =
         segment_of(segments, topology.source.segment_id);
     const DerivedSegment *target_segment =
@@ -1198,18 +1157,16 @@ Result<bool> derive_topology_paths(
     const SectionEvaluation *source_section =
         source_segment == nullptr || source == nullptr
             ? nullptr
-            : FindSectionAt(*source_segment,
-                            source->gate_segment_distance_m);
+            : FindSectionAt(*source_segment, source->gate_segment_distance_m);
     const SectionEvaluation *target_section =
         target_segment == nullptr || target == nullptr
             ? nullptr
-            : FindSectionAt(*target_segment,
-                            target->gate_segment_distance_m);
+            : FindSectionAt(*target_segment, target->gate_segment_distance_m);
     if (source_lookup.boundary == nullptr ||
         target_lookup.boundary == nullptr || source == nullptr ||
         target == nullptr || source_section == nullptr ||
         target_section == nullptr) {
-      return Result<bool>::Fail(
+      return Out::Fail(
           CommitFailureCategory::kInternalError,
           "boundary continuation path input is missing from resolved road");
     }
@@ -1218,63 +1175,61 @@ Result<bool> derive_topology_paths(
     const Result<double> target_lateral =
         boundary_lateral(topology.target.boundary_id, *target_section);
     if (!source_lateral.ok || !target_lateral.ok) {
-      return Result<bool>::Fail(
-          CommitFailureCategory::kInternalError,
-          "boundary continuation path cannot resolve a boundary");
+      return Out::Fail(CommitFailureCategory::kInternalError,
+                       "boundary continuation path cannot resolve a boundary");
     }
-    Path path = resolve_lane_transition_path(
-        *source, source_lateral.value, *target, target_lateral.value);
+    Path path = resolve_lane_transition_path(*source, source_lateral.value,
+                                             *target, target_lateral.value);
     if (std::hypot(path.spans.front().p3.x - path.spans.front().p0.x,
                    path.spans.front().p3.y - path.spans.front().p0.y) <=
         distance_epsilon) {
-      boundary_paths.push_back(
-          DerivedBoundaryPath{topology.id, Path{}, 0.0});
+      boundary_paths.push_back(DerivedBoundaryPath{topology.id, Path{}, 0.0});
       continue;
     }
     const Result<double> length = PathLength(path);
     if (!length.ok) {
-      return Result<bool>::Fail(length.failure_category, length.error);
+      return Out::Fail(length.failure_category, length.error);
     }
     boundary_paths.push_back(
         DerivedBoundaryPath{topology.id, std::move(path), length.value});
   }
-  for (const LaneConnection &connection : graph.lane_connections) {
-    if (connection.kind != LaneConnectionKind::kSplit)
+  for (const LaneConnection &split : graph.lane_connections) {
+    if (split.kind != LaneConnectionKind::kSplit ||
+        !leaves_here(split.source.segment_id, split.source.endpoint_role))
       continue;
     std::vector<const DerivedBoundaryPath *> sides{};
-    for (const BoundaryContinuation &boundary :
-         graph.boundary_continuations) {
-      if (boundary.source.segment_id != connection.source.segment_id ||
-          boundary.target.segment_id != connection.target.segment_id)
+    for (const BoundaryContinuation &boundary : graph.boundary_continuations) {
+      if (boundary.source.segment_id != split.source.segment_id ||
+          boundary.target.segment_id != split.target.segment_id)
         continue;
-      const auto path = std::find_if(
-          boundary_paths.begin(), boundary_paths.end(),
-          [&boundary](const DerivedBoundaryPath &candidate) {
-            return candidate.continuation_id == boundary.id;
-          });
+      const auto path =
+          std::find_if(boundary_paths.begin(), boundary_paths.end(),
+                       [&boundary](const DerivedBoundaryPath &candidate) {
+                         return candidate.continuation_id == boundary.id;
+                       });
       if (path != boundary_paths.end() && path->path.spans.size() == 1)
         sides.push_back(&*path);
     }
     if (sides.size() != 2)
       continue;
     DerivedSeparationArea area{};
-    area.connection_id = connection.id;
+    area.connection_id = split.id;
     constexpr int samples = 12;
     for (int index = 0; index <= samples; ++index) {
-      const Vec2d point = evaluate_span(
-          sides[0]->path.spans.front(),
-          static_cast<double>(index) / static_cast<double>(samples));
+      const Vec2d point = evaluate_span(sides[0]->path.spans.front(),
+                                        static_cast<double>(index) /
+                                            static_cast<double>(samples));
       area.perimeter.push_back(to3(point));
     }
     for (int index = samples; index >= 0; --index) {
-      const Vec2d point = evaluate_span(
-          sides[1]->path.spans.front(),
-          static_cast<double>(index) / static_cast<double>(samples));
+      const Vec2d point = evaluate_span(sides[1]->path.spans.front(),
+                                        static_cast<double>(index) /
+                                            static_cast<double>(samples));
       area.perimeter.push_back(to3(point));
     }
-    separation_areas.push_back(std::move(area));
+    paths.separation_areas.push_back(std::move(area));
   }
-  return Result<bool>::Ok(true);
+  return Out::Ok(std::move(paths));
 }
 
 } // namespace city::road::generation

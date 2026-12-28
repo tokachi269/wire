@@ -79,15 +79,6 @@ double surface_height(const std::vector<SectionBoundarySample> &boundaries,
   return boundaries.back().height_m;
 }
 
-const DerivedSegment *segment_of(const std::vector<DerivedSegment> &segments,
-                                 RoadSegmentId segment_id) {
-  const auto found = std::find_if(segments.begin(), segments.end(),
-                                  [segment_id](const DerivedSegment &segment) {
-                                    return segment.id == segment_id;
-                                  });
-  return found == segments.end() ? nullptr : &*found;
-}
-
 Result<Vec3d> segment_point(const DerivedSegment &segment,
                             double segment_distance_m,
                             double lateral_m) {
@@ -201,46 +192,6 @@ find_marked_gate_boundaries(const ConnectionGate &gate,
       matches.push_back(&boundary);
   }
   return matches;
-}
-
-// Classify the cases where a section transition cannot decide continuation by
-// boundary ID. Never rebind automatically to a nearby boundary.
-Result<bool> validate_transition_marking_mapping(const SavedRoadGraph &graph) {
-  for (const RoadSegment &segment : graph.segments) {
-    if (!segment.transition.has_value())
-      continue;
-    const RoadLayoutTransition *transition =
-        find_transition(graph, *segment.transition);
-    if (transition == nullptr) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "road segment transition is missing");
-    }
-    const RoadLayoutTemplate *from =
-        find_template(graph, transition->from_template);
-    const RoadLayoutTemplate *to =
-        find_template(graph, transition->to_template);
-    if (from == nullptr || to == nullptr) {
-      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                "road transition template is missing");
-    }
-    for (const BoundaryProfile &source_boundary : from->boundaries) {
-      const auto target = std::find_if(
-          to->boundaries.begin(), to->boundaries.end(),
-          [&source_boundary](const BoundaryProfile &candidate) {
-            return candidate.boundary_id == source_boundary.boundary_id;
-          });
-      if (target == to->boundaries.end())
-        continue;
-      if (target->role != source_boundary.role) {
-        return Result<bool>::Fail(
-            CommitFailureCategory::kNotImplemented,
-            "transition boundary " +
-                std::to_string(source_boundary.boundary_id) +
-                " changes role and cannot continue markings");
-      }
-    }
-  }
-  return Result<bool>::Ok(true);
 }
 
 struct approach_marks {
@@ -384,129 +335,118 @@ lateral_extent stopping_extent(const RoadLayoutTemplate &layout,
 // Segment lines follow the boundary of the same ID. A line begins where the
 // boundary appears and ends where it disappears; runs where the neighbouring
 // lane has collapsed carry no line at all.
-Result<bool> derive_segment_markings(const SavedRoadGraph &graph,
-                                     const std::vector<DerivedSegment> &segments,
-                                     const std::vector<ResolvedConnection> &connections,
-                                     std::vector<DerivedMarking> &markings) {
-  for (const DerivedSegment &segment : segments) {
-    std::vector<const ResolvedApproach *> marked{};
-    for (const ResolvedConnection &connection : connections) {
-      for (const ResolvedApproach &approach : connection.approaches) {
-        if (approach.key.segment_id == segment.id &&
-            (approach.stop_line_distance_m.has_value() ||
-             approach.crosswalk_distance_m.has_value()))
-          marked.push_back(&approach);
-      }
+Result<bool>
+derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
+                     const std::vector<ResolvedApproach> &approaches,
+                     std::vector<DerivedMarking> &markings) {
+  std::vector<const ResolvedApproach *> marked{};
+  for (const ResolvedApproach &approach : approaches) {
+    if (approach.stop_line_distance_m.has_value() ||
+        approach.crosswalk_distance_m.has_value())
+      marked.push_back(&approach);
+  }
+  const auto past_stop_line = [&](double distance_m, std::uint64_t boundary_id,
+                                  MarkingRole role) {
+    if (role != MarkingRole::kCenterLine && role != MarkingRole::kLaneSeparator)
+      return false;
+    return std::any_of(
+        marked.begin(), marked.end(), [&](const ResolvedApproach *approach) {
+          const double from_gate =
+              std::abs(distance_m - approach->gate_segment_distance_m);
+          const double line_end =
+              approach->stop_line_distance_m.has_value()
+                  ? std::abs(*approach->stop_line_distance_m -
+                             approach->gate_segment_distance_m)
+                  : kCrosswalkCenterM + crosswalk_half_length_m;
+          return from_gate < line_end - distance_epsilon &&
+                 !is_joined_at_gate(graph, approach->key, boundary_id, role);
+        });
+  };
+  std::map<std::pair<std::uint64_t, MarkingRole>, line_track> tracks{};
+  for (const double distance : segment.surface_segment_distances_m) {
+    const SectionEvaluation *section = FindSectionAt(segment, distance);
+    if (section == nullptr) {
+      return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                                "marking section sample is missing");
     }
-    const auto past_stop_line = [&](double distance_m,
-                                    std::uint64_t boundary_id,
-                                    MarkingRole role) {
-      if (role != MarkingRole::kCenterLine &&
-          role != MarkingRole::kLaneSeparator)
-        return false;
-      return std::any_of(
-          marked.begin(), marked.end(), [&](const ResolvedApproach *approach) {
-            const double from_gate =
-                std::abs(distance_m - approach->gate_segment_distance_m);
-            const double line_end =
-                approach->stop_line_distance_m.has_value()
-                    ? std::abs(*approach->stop_line_distance_m -
-                               approach->gate_segment_distance_m)
-                    : kCrosswalkCenterM + crosswalk_half_length_m;
-            return from_gate < line_end - distance_epsilon &&
-                   !is_joined_at_gate(graph, approach->key, boundary_id, role);
-          });
-    };
-    std::map<std::pair<std::uint64_t, MarkingRole>, line_track> tracks{};
-    for (const double distance : segment.surface_segment_distances_m) {
-      const SectionEvaluation *section = FindSectionAt(segment, distance);
-      if (section == nullptr) {
-        return Result<bool>::Fail(CommitFailureCategory::kInternalError,
-                                  "marking section sample is missing");
+    std::set<std::pair<std::uint64_t, MarkingRole>> active_groups{};
+    for (const SectionBoundarySample &boundary : section->boundaries) {
+      if (!boundary.marking.enabled)
+        continue;
+      const MarkingRole role =
+          role_from_boundary(boundary.role, boundary.marking);
+      if (past_stop_line(distance, boundary.boundary_id, role))
+        continue;
+      const MarkingOwner owner{MarkingOwner::Kind::kRoadSegment, segment.id, 0,
+                               0};
+      const MarkingTrackKey track_key{segment.id, boundary.boundary_id, role};
+      if (suppressed(graph,
+                     AutoMarkingKey{owner, role, track_key, std::nullopt})) {
+        continue;
       }
-      std::set<std::pair<std::uint64_t, MarkingRole>> active_groups{};
-      for (const SectionBoundarySample &boundary : section->boundaries) {
-        if (!boundary.marking.enabled)
-          continue;
-        const MarkingRole role =
-            role_from_boundary(boundary.role, boundary.marking);
-        if (past_stop_line(distance, boundary.boundary_id, role))
-          continue;
-        const MarkingOwner owner{MarkingOwner::Kind::kRoadSegment, segment.id, 0,
-                                 0};
-        const MarkingTrackKey track_key{segment.id, boundary.boundary_id, role};
-        if (suppressed(graph,
-                       AutoMarkingKey{owner, role, track_key, std::nullopt})) {
-          continue;
-        }
-        const auto group = std::pair{boundary.boundary_id, role};
-        auto [it, inserted] = tracks.emplace(group, line_track{});
-        if (inserted) {
-          it->second.style_id = boundary.marking.style_id;
-          it->second.role = role;
-        } else if (it->second.style_id != boundary.marking.style_id) {
-          return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
-                                    "conflicting marking policy on boundary");
-        }
-        const bool degenerate_adjacent_strip =
-            std::min(boundary.left_strip_width_m,
-                     boundary.right_strip_width_m) <= kDegenerateStripWidthM;
-        const bool visible_edge_boundary =
-            role == MarkingRole::kCarriagewayEdge &&
-            std::max(boundary.left_strip_width_m,
-                     boundary.right_strip_width_m) > kDegenerateStripWidthM;
-        if (degenerate_adjacent_strip && !visible_edge_boundary) {
-          finish_run(it->second);
-          continue;
-        }
-        Result<Vec3d> point =
-            segment_point(segment, distance, boundary.marking_lateral_m);
-        if (!point.ok)
-          return Result<bool>::Fail(point.failure_category, point.error);
-        it->second.active_run.push_back(point.value);
-        active_groups.insert(group);
+      const auto group = std::pair{boundary.boundary_id, role};
+      auto [it, inserted] = tracks.emplace(group, line_track{});
+      if (inserted) {
+        it->second.style_id = boundary.marking.style_id;
+        it->second.role = role;
+      } else if (it->second.style_id != boundary.marking.style_id) {
+        return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
+                                  "conflicting marking policy on boundary");
       }
-      for (auto &[group, track] : tracks) {
-        if (!active_groups.contains(group)) {
-          finish_run(track);
-        }
+      const bool degenerate_adjacent_strip =
+          std::min(boundary.left_strip_width_m, boundary.right_strip_width_m) <=
+          kDegenerateStripWidthM;
+      const bool visible_edge_boundary =
+          role == MarkingRole::kCarriagewayEdge &&
+          std::max(boundary.left_strip_width_m, boundary.right_strip_width_m) >
+              kDegenerateStripWidthM;
+      if (degenerate_adjacent_strip && !visible_edge_boundary) {
+        finish_run(it->second);
+        continue;
       }
+      Result<Vec3d> point =
+          segment_point(segment, distance, boundary.marking_lateral_m);
+      if (!point.ok)
+        return Result<bool>::Fail(point.failure_category, point.error);
+      it->second.active_run.push_back(point.value);
+      active_groups.insert(group);
     }
     for (auto &[group, track] : tracks) {
-      finish_run(track);
-      for (std::vector<Vec3d> &run : track.completed_runs) {
-        DerivedMarking marking{};
-        marking.owner =
-            MarkingOwner{MarkingOwner::Kind::kRoadSegment, segment.id, 0, 0};
-        marking.boundary_id = group.first;
-        marking.role = track.role;
-        marking.style_id = track.style_id;
-        marking.width_m = marking_width_m(track.style_id);
-        marking.points = std::move(run);
-        markings.push_back(std::move(marking));
+      if (!active_groups.contains(group)) {
+        finish_run(track);
       }
+    }
+  }
+  for (auto &[group, track] : tracks) {
+    finish_run(track);
+    for (std::vector<Vec3d> &run : track.completed_runs) {
+      DerivedMarking marking{};
+      marking.owner =
+          MarkingOwner{MarkingOwner::Kind::kRoadSegment, segment.id, 0, 0};
+      marking.boundary_id = group.first;
+      marking.role = track.role;
+      marking.style_id = track.style_id;
+      marking.width_m = marking_width_m(track.style_id);
+      marking.points = std::move(run);
+      markings.push_back(std::move(marking));
     }
   }
   return Result<bool>::Ok(true);
 }
 
 Result<bool> derive_manual_markings(const SavedRoadGraph &graph,
-                                    const std::vector<DerivedSegment> &segments,
+                                    const DerivedSegment &segment,
                                     std::vector<DerivedMarking> &markings) {
   for (const ManualLineMarking &source : graph.manual_lines) {
-    const DerivedSegment *segment =
-        segment_of(segments, source.owner_segment_id);
-    if (segment == nullptr) {
-      return Result<bool>::Fail(CommitFailureCategory::kInternalError,
-                                "manual line owner alignment is missing");
-    }
+    if (source.owner_segment_id != segment.id)
+      continue;
     DerivedMarking marking{};
     marking.owner = MarkingOwner{MarkingOwner::Kind::kManual, 0, 0, source.id};
     marking.role = MarkingRole::kFree;
     marking.style_id = source.style_id;
     marking.width_m = marking_width_m(source.style_id);
     for (const Vec2d local : FlattenPath(source.path)) {
-      Result<Vec3d> point = segment_point(*segment, local.x, local.y);
+      Result<Vec3d> point = segment_point(segment, local.x, local.y);
       if (!point.ok)
         return Result<bool>::Fail(point.failure_category, point.error);
       marking.points.push_back(point.value);
@@ -517,12 +457,8 @@ Result<bool> derive_manual_markings(const SavedRoadGraph &graph,
   }
 
   for (const ManualAreaMarking &source : graph.manual_areas) {
-    const DerivedSegment *segment =
-        segment_of(segments, source.owner_segment_id);
-    if (segment == nullptr) {
-      return Result<bool>::Fail(CommitFailureCategory::kInternalError,
-                                "manual area owner alignment is missing");
-    }
+    if (source.owner_segment_id != segment.id)
+      continue;
     const double half_width = source.width_m * 0.5;
     const double half_length = source.length_m * 0.5;
     const double c = std::cos(source.rotation_rad);
@@ -543,7 +479,7 @@ Result<bool> derive_manual_markings(const SavedRoadGraph &graph,
     marking.style_id = source.style_id;
     marking.width_m = marking_width_m(source.style_id);
     for (const Vec2d local : locals) {
-      Result<Vec3d> point = segment_point(*segment, local.x, local.y);
+      Result<Vec3d> point = segment_point(segment, local.x, local.y);
       if (!point.ok)
         return Result<bool>::Fail(point.failure_category, point.error);
       marking.polygon.push_back(point.value);
@@ -554,113 +490,109 @@ Result<bool> derive_manual_markings(const SavedRoadGraph &graph,
 }
 
 Result<bool>
-derive_connection_boundary_markings(
-    const SavedRoadGraph &graph,
-    const std::vector<ResolvedConnection> &connections,
-    std::vector<DerivedMarking> &markings) {
-  for (const ResolvedConnection &connection : connections) {
-    const std::vector<ResolvedBoundaryCurve> *curves = nullptr;
-    if (connection.kind == NodeConnectionKind::kCorner) {
-      curves = &connection.connection_geometry.boundary_curves;
-    } else if (connection.kind == NodeConnectionKind::kJunction) {
-      curves = &connection.junction_geometry.perimeter_curves;
-    } else {
+derive_connection_boundary_markings(const SavedRoadGraph &graph,
+                                    const ResolvedConnection &connection,
+                                    std::vector<DerivedMarking> &markings) {
+  const std::vector<ResolvedBoundaryCurve> *curves = nullptr;
+  if (connection.kind == NodeConnectionKind::kCorner) {
+    curves = &connection.connection_geometry.boundary_curves;
+  } else if (connection.kind == NodeConnectionKind::kJunction) {
+    curves = &connection.junction_geometry.perimeter_curves;
+  } else {
+    return Result<bool>::Ok(true);
+  }
+  const MarkingOwner owner{MarkingOwner::Kind::kJunction, 0, connection.node_id,
+                           0};
+  for (const ResolvedBoundaryCurve &curve : *curves) {
+    const BoundaryEndpointKey source_endpoint{
+        curve.source_approach.segment_id, curve.source_boundary_id,
+        curve.source_approach.endpoint_role};
+    const BoundaryEndpointKey target_endpoint{
+        curve.target_approach.segment_id, curve.target_boundary_id,
+        curve.target_approach.endpoint_role};
+    const bool explicitly_connected = std::any_of(
+        graph.boundary_continuations.begin(),
+        graph.boundary_continuations.end(),
+        [&source_endpoint, &target_endpoint](const auto &continuation) {
+          return (continuation.source == source_endpoint &&
+                  continuation.target == target_endpoint) ||
+                 (continuation.source == target_endpoint &&
+                  continuation.target == source_endpoint);
+        });
+    if (explicitly_connected || !curve.carries_marking)
+      continue;
+    const ResolvedApproach *source =
+        find_connection_approach(connection, curve.source_approach);
+    const ResolvedApproach *target =
+        find_connection_approach(connection, curve.target_approach);
+    if (source == nullptr || target == nullptr) {
+      return Result<bool>::Fail(
+          CommitFailureCategory::kInternalError,
+          "connection boundary marking approach is missing");
+    }
+    const std::vector<const SectionBoundarySample *> source_boundaries =
+        find_marked_gate_boundaries(source->gate, curve.source_boundary_id);
+    const std::vector<const SectionBoundarySample *> target_boundaries =
+        find_marked_gate_boundaries(target->gate, curve.target_boundary_id);
+    if (source_boundaries.size() > 1 || target_boundaries.size() > 1) {
+      return Result<bool>::Fail(
+          CommitFailureCategory::kNotImplemented,
+          "connection marking boundary is not uniquely mapped");
+    }
+    if (source_boundaries.empty() || target_boundaries.empty())
+      continue;
+    const SectionBoundarySample *source_boundary = source_boundaries.front();
+    const SectionBoundarySample *target_boundary = target_boundaries.front();
+    const MarkingRole source_role =
+        role_from_boundary(source_boundary->role, source_boundary->marking);
+    const MarkingRole target_role =
+        role_from_boundary(target_boundary->role, target_boundary->marking);
+    if (source_role != target_role || source_boundary->marking.style_id !=
+                                          target_boundary->marking.style_id) {
+      return Result<bool>::Fail(
+          CommitFailureCategory::kNotImplemented,
+          "connection marking role or style changes across the connection");
+    }
+    const MarkingTrackKey source_track{source->key.segment_id,
+                                       curve.source_boundary_id, source_role};
+    const MarkingTrackKey target_track{target->key.segment_id,
+                                       curve.target_boundary_id, target_role};
+    const MarkingOwner source_owner{MarkingOwner::Kind::kRoadSegment,
+                                    source->key.segment_id, 0, 0};
+    const MarkingOwner target_owner{MarkingOwner::Kind::kRoadSegment,
+                                    target->key.segment_id, 0, 0};
+    if (suppressed(graph, AutoMarkingKey{source_owner, source_role,
+                                         source_track, std::nullopt}) ||
+        suppressed(graph, AutoMarkingKey{target_owner, target_role,
+                                         target_track, std::nullopt})) {
       continue;
     }
-    const MarkingOwner owner{MarkingOwner::Kind::kJunction, 0,
-                             connection.node_id, 0};
-    for (const ResolvedBoundaryCurve &curve : *curves) {
-      const BoundaryEndpointKey source_endpoint{
-          curve.source_approach.segment_id, curve.source_boundary_id,
-          curve.source_approach.endpoint_role};
-      const BoundaryEndpointKey target_endpoint{
-          curve.target_approach.segment_id, curve.target_boundary_id,
-          curve.target_approach.endpoint_role};
-      const bool explicitly_connected = std::any_of(
-          graph.boundary_continuations.begin(),
-          graph.boundary_continuations.end(),
-          [&source_endpoint, &target_endpoint](const auto &continuation) {
-            return (continuation.source == source_endpoint &&
-                    continuation.target == target_endpoint) ||
-                   (continuation.source == target_endpoint &&
-                    continuation.target == source_endpoint);
-          });
-      if (explicitly_connected || !curve.carries_marking)
-        continue;
-      const ResolvedApproach *source =
-          find_connection_approach(connection, curve.source_approach);
-      const ResolvedApproach *target =
-          find_connection_approach(connection, curve.target_approach);
-      if (source == nullptr || target == nullptr) {
-        return Result<bool>::Fail(
-            CommitFailureCategory::kInternalError,
-            "connection boundary marking approach is missing");
-      }
-      const std::vector<const SectionBoundarySample *> source_boundaries =
-          find_marked_gate_boundaries(source->gate,
-                                      curve.source_boundary_id);
-      const std::vector<const SectionBoundarySample *> target_boundaries =
-          find_marked_gate_boundaries(target->gate,
-                                      curve.target_boundary_id);
-      if (source_boundaries.size() > 1 || target_boundaries.size() > 1) {
-        return Result<bool>::Fail(
-            CommitFailureCategory::kNotImplemented,
-            "connection marking boundary is not uniquely mapped");
-      }
-      if (source_boundaries.empty() || target_boundaries.empty())
-        continue;
-      const SectionBoundarySample *source_boundary = source_boundaries.front();
-      const SectionBoundarySample *target_boundary = target_boundaries.front();
-      const MarkingRole source_role =
-          role_from_boundary(source_boundary->role, source_boundary->marking);
-      const MarkingRole target_role =
-          role_from_boundary(target_boundary->role, target_boundary->marking);
-      if (source_role != target_role ||
-          source_boundary->marking.style_id !=
-              target_boundary->marking.style_id) {
-        return Result<bool>::Fail(
-            CommitFailureCategory::kNotImplemented,
-            "connection marking role or style changes across the connection");
-      }
-      const MarkingTrackKey source_track{
-          source->key.segment_id, curve.source_boundary_id, source_role};
-      const MarkingTrackKey target_track{
-          target->key.segment_id, curve.target_boundary_id, target_role};
-      const MarkingOwner source_owner{MarkingOwner::Kind::kRoadSegment,
-                                      source->key.segment_id, 0, 0};
-      const MarkingOwner target_owner{MarkingOwner::Kind::kRoadSegment,
-                                      target->key.segment_id, 0, 0};
-      if (suppressed(graph,
-                     AutoMarkingKey{source_owner, source_role, source_track,
-                                    std::nullopt}) ||
-          suppressed(graph,
-                     AutoMarkingKey{target_owner, target_role, target_track,
-                                    std::nullopt})) {
-        continue;
-      }
-      DerivedMarking marking{};
-      marking.owner = owner;
-      marking.boundary_id = curve.source_boundary_id;
-      marking.role = source_role;
-      marking.style_id = source_boundary->marking.style_id;
-      marking.width_m = marking_width_m(marking.style_id);
-      marking.points = curve.marking_points;
-      for (Vec3d &point : marking.points)
-        point.z += kMarkingElevationM;
-      if (marking.points.size() >= 2)
-        markings.push_back(std::move(marking));
-    }
+    DerivedMarking marking{};
+    marking.owner = owner;
+    marking.boundary_id = curve.source_boundary_id;
+    marking.role = source_role;
+    marking.style_id = source_boundary->marking.style_id;
+    marking.width_m = marking_width_m(marking.style_id);
+    marking.points = curve.marking_points;
+    for (Vec3d &point : marking.points)
+      point.z += kMarkingElevationM;
+    if (marking.points.size() >= 2)
+      markings.push_back(std::move(marking));
   }
   return Result<bool>::Ok(true);
 }
 
 Result<bool> derive_boundary_continuation_markings(
-    const SavedRoadGraph &graph,
-    const std::vector<ResolvedConnection> &connections,
+    const SavedRoadGraph &graph, const ResolvedConnection &connection,
     const std::vector<DerivedBoundaryPath> &boundary_paths,
     std::vector<DerivedMarking> &markings) {
   for (const BoundaryContinuation &continuation :
        graph.boundary_continuations) {
+    if (find_connection_approach(
+            connection,
+            ApproachKey{connection.node_id, continuation.source.segment_id,
+                        continuation.source.endpoint_role}) == nullptr)
+      continue;
     const auto path = std::find_if(
         boundary_paths.begin(), boundary_paths.end(),
         [&continuation](const DerivedBoundaryPath &candidate) {
@@ -677,23 +609,18 @@ Result<bool> derive_boundary_continuation_markings(
         internal::find_boundary_endpoint(graph, continuation.source);
     const internal::BoundaryEndpointLookup target_lookup =
         internal::find_boundary_endpoint(graph, continuation.target);
-    const auto connection = std::find_if(
-        connections.begin(), connections.end(),
-        [&source_lookup](const ResolvedConnection &candidate) {
-          return candidate.node_id == source_lookup.node_id;
-        });
-    if (source_lookup.boundary == nullptr || target_lookup.boundary == nullptr ||
-        connection == connections.end()) {
+    if (source_lookup.boundary == nullptr ||
+        target_lookup.boundary == nullptr) {
       return Result<bool>::Fail(
           CommitFailureCategory::kInternalError,
           "boundary continuation marking endpoint is missing");
     }
     const ResolvedApproach *source = find_connection_approach(
-        *connection,
+        connection,
         ApproachKey{source_lookup.node_id, continuation.source.segment_id,
                     continuation.source.endpoint_role});
     const ResolvedApproach *target = find_connection_approach(
-        *connection,
+        connection,
         ApproachKey{target_lookup.node_id, continuation.target.segment_id,
                     continuation.target.endpoint_role});
     if (source == nullptr || target == nullptr) {
@@ -780,81 +707,80 @@ Result<bool> derive_boundary_continuation_markings(
 }
 
 Result<bool> derive_junction_markings(const SavedRoadGraph &graph,
-                                      const std::vector<DerivedSegment> &segments,
-                                      const std::vector<ResolvedConnection> &connections,
+                                      const ResolvedConnection &connection,
+                                      const SegmentIndex &segments,
                                       std::vector<DerivedMarking> &markings) {
-  for (const ResolvedConnection &connection : connections) {
-    const MarkingOwner owner{MarkingOwner::Kind::kJunction, 0,
-                             connection.node_id, 0};
-    for (const ApproachKey &key : connection.ordered_approaches) {
-      const ResolvedApproach *approach =
-          find_connection_approach(connection, key);
-      if (approach == nullptr || (!approach->stop_line_distance_m.has_value() &&
-                                  !approach->crosswalk_distance_m.has_value()))
-        continue;
-      const DerivedSegment *segment = segment_of(segments, key.segment_id);
-      const RoadLayoutTemplate *layout =
-          find_template(graph, approach->endpoint_template_id);
-      if (segment == nullptr || layout == nullptr) {
-        return Result<bool>::Fail(CommitFailureCategory::kInternalError,
-                                  "junction marking approach is missing");
-      }
-      if (approach->stop_line_distance_m.has_value()) {
-        const double distance_m = *approach->stop_line_distance_m;
-        const SectionEvaluation *section = FindSectionAt(*segment, distance_m);
-        if (section == nullptr) {
-          return Result<bool>::Fail(CommitFailureCategory::kInternalError,
-                                    "stop line section is missing");
-        }
-        const lateral_extent extent =
-            stopping_extent(*layout, *section, key.endpoint_role);
-        if (extent.left_m < extent.right_m) {
-          DerivedMarking stop{};
-          stop.owner = owner;
-          stop.role = MarkingRole::kStopLine;
-          stop.style_id = builtin_marking_styles::kStopLine;
-          stop.width_m = marking_width_m(stop.style_id);
-          Result<std::vector<Vec3d>> points = cross_section_line(
-              *segment, distance_m, *section, extent.left_m, extent.right_m);
-          if (!points.ok)
-            return Result<bool>::Fail(points.failure_category, points.error);
-          stop.points = std::move(points.value);
-          markings.push_back(std::move(stop));
-        }
-      }
-      if (!approach->crosswalk_distance_m.has_value())
-        continue;
-      const double near_m =
-          *approach->crosswalk_distance_m - crosswalk_half_length_m;
-      const double far_m =
-          *approach->crosswalk_distance_m + crosswalk_half_length_m;
-      const SectionEvaluation *section = FindSectionAt(*segment, near_m);
+  const MarkingOwner owner{MarkingOwner::Kind::kJunction, 0, connection.node_id,
+                           0};
+  for (const ApproachKey &key : connection.ordered_approaches) {
+    const ResolvedApproach *approach =
+        find_connection_approach(connection, key);
+    if (approach == nullptr || (!approach->stop_line_distance_m.has_value() &&
+                                !approach->crosswalk_distance_m.has_value()))
+      continue;
+    const auto found = segments.find(key.segment_id);
+    const DerivedSegment *segment =
+        found == segments.end() ? nullptr : found->second;
+    const RoadLayoutTemplate *layout =
+        find_template(graph, approach->endpoint_template_id);
+    if (segment == nullptr || layout == nullptr) {
+      return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                                "junction marking approach is missing");
+    }
+    if (approach->stop_line_distance_m.has_value()) {
+      const double distance_m = *approach->stop_line_distance_m;
+      const SectionEvaluation *section = FindSectionAt(*segment, distance_m);
       if (section == nullptr) {
         return Result<bool>::Fail(CommitFailureCategory::kInternalError,
-                                  "crosswalk section is missing");
+                                  "stop line section is missing");
       }
-      const lateral_extent extent = carriageway_extent(*section);
-      for (double lateral = extent.left_m + kCrosswalkStripeHalfWidthM;
-           lateral + kCrosswalkStripeHalfWidthM <= extent.right_m;
-           lateral += kCrosswalkStripeStepM) {
-        DerivedMarking stripe{};
-        stripe.owner = owner;
-        stripe.role = MarkingRole::kCrosswalk;
-        stripe.style_id = builtin_marking_styles::kCrosswalk;
-        stripe.width_m = marking_width_m(stripe.style_id);
-        const double left_m = lateral - kCrosswalkStripeHalfWidthM;
-        const double right_m = lateral + kCrosswalkStripeHalfWidthM;
-        for (const Vec2d corner :
-             {Vec2d{near_m, left_m}, Vec2d{far_m, left_m},
-              Vec2d{far_m, right_m}, Vec2d{near_m, right_m}}) {
-          const Result<Vec3d> point =
-              segment_point(*segment, corner.x, corner.y);
-          if (!point.ok)
-            return Result<bool>::Fail(point.failure_category, point.error);
-          stripe.polygon.push_back(point.value);
-        }
-        markings.push_back(std::move(stripe));
+      const lateral_extent extent =
+          stopping_extent(*layout, *section, key.endpoint_role);
+      if (extent.left_m < extent.right_m) {
+        DerivedMarking stop{};
+        stop.owner = owner;
+        stop.role = MarkingRole::kStopLine;
+        stop.style_id = builtin_marking_styles::kStopLine;
+        stop.width_m = marking_width_m(stop.style_id);
+        Result<std::vector<Vec3d>> points = cross_section_line(
+            *segment, distance_m, *section, extent.left_m, extent.right_m);
+        if (!points.ok)
+          return Result<bool>::Fail(points.failure_category, points.error);
+        stop.points = std::move(points.value);
+        markings.push_back(std::move(stop));
       }
+    }
+    if (!approach->crosswalk_distance_m.has_value())
+      continue;
+    const double near_m =
+        *approach->crosswalk_distance_m - crosswalk_half_length_m;
+    const double far_m =
+        *approach->crosswalk_distance_m + crosswalk_half_length_m;
+    const SectionEvaluation *section = FindSectionAt(*segment, near_m);
+    if (section == nullptr) {
+      return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                                "crosswalk section is missing");
+    }
+    const lateral_extent extent = carriageway_extent(*section);
+    for (double lateral = extent.left_m + kCrosswalkStripeHalfWidthM;
+         lateral + kCrosswalkStripeHalfWidthM <= extent.right_m;
+         lateral += kCrosswalkStripeStepM) {
+      DerivedMarking stripe{};
+      stripe.owner = owner;
+      stripe.role = MarkingRole::kCrosswalk;
+      stripe.style_id = builtin_marking_styles::kCrosswalk;
+      stripe.width_m = marking_width_m(stripe.style_id);
+      const double left_m = lateral - kCrosswalkStripeHalfWidthM;
+      const double right_m = lateral + kCrosswalkStripeHalfWidthM;
+      for (const Vec2d corner :
+           {Vec2d{near_m, left_m}, Vec2d{far_m, left_m}, Vec2d{far_m, right_m},
+            Vec2d{near_m, right_m}}) {
+        const Result<Vec3d> point = segment_point(*segment, corner.x, corner.y);
+        if (!point.ok)
+          return Result<bool>::Fail(point.failure_category, point.error);
+        stripe.polygon.push_back(point.value);
+      }
+      markings.push_back(std::move(stripe));
     }
   }
   return Result<bool>::Ok(true);
@@ -864,37 +790,28 @@ Result<bool> derive_junction_markings(const SavedRoadGraph &graph,
 // inferred from angles, distance or approach order.
 Result<bool>
 derive_junction_override_markings(const SavedRoadGraph &graph,
-                                  const std::vector<ResolvedConnection> &connections,
+                                  const ResolvedConnection &connection,
                                   std::vector<DerivedMarking> &markings) {
   for (const JunctionMarkingOverride &override :
        graph.junction_marking_overrides) {
-    if (override.action != JunctionMarkingAction::kConnectToApproach)
+    if (override.node_id != connection.node_id ||
+        override.action != JunctionMarkingAction::kConnectToApproach)
       continue;
     if (!override.target.has_value()) {
       return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
                                 "junction marking override target is missing");
     }
-    const auto connection =
-        std::find_if(connections.begin(), connections.end(),
-                     [&override](const ResolvedConnection &candidate) {
-                       return candidate.node_id == override.node_id &&
-                              candidate.kind == NodeConnectionKind::kJunction;
-                     });
-    if (connection == connections.end()) {
-      return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
-                                "junction marking override has no junction");
-    }
     const auto approach_of = [&connection](const ApproachKey &key) {
-      return std::find_if(connection->approaches.begin(),
-                          connection->approaches.end(),
+      return std::find_if(connection.approaches.begin(),
+                          connection.approaches.end(),
                           [&key](const ResolvedApproach &approach) {
                             return approach.key == key;
                           });
     };
     const auto source = approach_of(override.source.approach);
     const auto target = approach_of(override.target->approach);
-    if (source == connection->approaches.end() ||
-        target == connection->approaches.end()) {
+    if (source == connection.approaches.end() ||
+        target == connection.approaches.end()) {
       return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
                                 "junction marking override gate is missing");
     }
@@ -921,20 +838,31 @@ derive_junction_override_markings(const SavedRoadGraph &graph,
   return Result<bool>::Ok(true);
 }
 
+Result<bool>
+validate_marking_styles(const std::vector<DerivedMarking> &markings) {
+  return std::all_of(markings.begin(), markings.end(),
+                     [](const DerivedMarking &marking) {
+                       return IsKnownMarkingStyle(marking.style_id);
+                     })
+             ? Result<bool>::Ok(true)
+             : Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                                  "derived marking style is unknown");
+}
+
 } // namespace
 
 Result<bool>
 resolve_approach_marks(const SavedRoadGraph &graph,
-                       const std::vector<DerivedSegment> &segments,
+                       const SegmentIndex &segments,
                        std::vector<ResolvedConnection> &connections) {
   struct marked_approach {
     ResolvedApproach *approach = nullptr;
     approach_marks marks{};
   };
   std::vector<marked_approach> marked{};
-  std::map<RoadSegmentId, std::pair<double, double>> surfaces{};
-  for (const DerivedSegment &segment : segments)
-    surfaces[segment.id] = {0.0, segment.length_m};
+  std::unordered_map<RoadSegmentId, std::pair<double, double>> surfaces{};
+  for (const auto &[id, segment] : segments)
+    surfaces[id] = {0.0, segment->length_m};
   for (ResolvedConnection &connection : connections) {
     std::vector<const ResolvedApproach *> approaches{};
     std::vector<const RoadLayoutTemplate *> layouts{};
@@ -975,32 +903,32 @@ resolve_approach_marks(const SavedRoadGraph &graph,
                                             std::nullopt, key});
       if (!marks.stop_line && !marks.crosswalk)
         continue;
-      const auto found = std::find_if(
-          connection.approaches.begin(), connection.approaches.end(),
-          [&key](const ResolvedApproach &approach) {
-            return approach.key == key;
-          });
+      const auto found = std::find_if(connection.approaches.begin(),
+                                      connection.approaches.end(),
+                                      [&key](const ResolvedApproach &approach) {
+                                        return approach.key == key;
+                                      });
       marked.push_back({&*found, marks});
     }
   }
   const double stop_half_m =
       0.5 * marking_width_m(builtin_marking_styles::kStopLine);
   const double crosswalk_end_m = kCrosswalkCenterM + crosswalk_half_length_m;
+  std::unordered_map<RoadSegmentId, int> marked_ends{};
+  for (const marked_approach &item : marked)
+    ++marked_ends[item.approach->key.segment_id];
   for (const marked_approach &item : marked) {
     ResolvedApproach &approach = *item.approach;
     const RoadSegmentId id = approach.key.segment_id;
-    const auto sharing = std::count_if(
-        marked.begin(), marked.end(), [id](const marked_approach &other) {
-          return other.approach->key.segment_id == id;
-        });
-    const double room_m = (surfaces[id].second - surfaces[id].first) /
-                          static_cast<double>(sharing);
+    const double room_m =
+        (surfaces[id].second - surfaces[id].first) / marked_ends[id];
     const double inward =
         approach.key.endpoint_role == EndpointRole::kStart ? 1.0 : -1.0;
-    const double least_m =
-        item.marks.stop_line
-            ? crosswalk_end_m + kLeastStopLineBeforeCrosswalkM + 2.0 * stop_half_m
-            : crosswalk_end_m;
+    const double least_m = item.marks.stop_line
+                               ? crosswalk_end_m +
+                                     kLeastStopLineBeforeCrosswalkM +
+                                     2.0 * stop_half_m
+                               : crosswalk_end_m;
     const bool crosswalk = item.marks.crosswalk && room_m >= least_m;
     if (crosswalk) {
       approach.crosswalk_distance_m =
@@ -1019,43 +947,95 @@ resolve_approach_marks(const SavedRoadGraph &graph,
   return Result<bool>::Ok(true);
 }
 
-Result<std::vector<DerivedMarking>>
-derive_markings(const SavedRoadGraph &graph,
-                const std::vector<DerivedSegment> &segments,
-                const std::vector<ResolvedConnection> &connections,
-                const std::vector<DerivedBoundaryPath> &boundary_paths) {
-  using Out = Result<std::vector<DerivedMarking>>;
-  const Result<bool> mapping = validate_transition_marking_mapping(graph);
-  if (!mapping.ok)
-    return Out::Fail(mapping.failure_category, mapping.error);
-
-  std::vector<DerivedMarking> markings{};
-  Result<bool> step = derive_segment_markings(graph, segments, connections, markings);
-  if (!step.ok)
-    return Out::Fail(step.failure_category, step.error);
-  step = derive_manual_markings(graph, segments, markings);
-  if (!step.ok)
-    return Out::Fail(step.failure_category, step.error);
-  step = derive_connection_boundary_markings(graph, connections, markings);
-  if (!step.ok)
-    return Out::Fail(step.failure_category, step.error);
-  step = derive_boundary_continuation_markings(
-      graph, connections, boundary_paths, markings);
-  if (!step.ok)
-    return Out::Fail(step.failure_category, step.error);
-  step = derive_junction_markings(graph, segments, connections, markings);
-  if (!step.ok)
-    return Out::Fail(step.failure_category, step.error);
-  step = derive_junction_override_markings(graph, connections, markings);
-  if (!step.ok)
-    return Out::Fail(step.failure_category, step.error);
-
-  for (const DerivedMarking &marking : markings) {
-    if (!IsKnownMarkingStyle(marking.style_id)) {
-      return Out::Fail(CommitFailureCategory::kInternalError, "derived marking style is unknown");
+// Classify the cases where a section transition cannot decide continuation by
+// boundary ID. Never rebind automatically to a nearby boundary.
+Result<bool>
+validate_marking_mapping(const SavedRoadGraph &graph,
+                         const std::vector<ResolvedConnection> &connections) {
+  for (const RoadSegment &segment : graph.segments) {
+    if (!segment.transition.has_value())
+      continue;
+    const RoadLayoutTransition *transition =
+        find_transition(graph, *segment.transition);
+    if (transition == nullptr) {
+      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                                "road segment transition is missing");
+    }
+    const RoadLayoutTemplate *from =
+        find_template(graph, transition->from_template);
+    const RoadLayoutTemplate *to =
+        find_template(graph, transition->to_template);
+    if (from == nullptr || to == nullptr) {
+      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                                "road transition template is missing");
+    }
+    for (const BoundaryProfile &source_boundary : from->boundaries) {
+      const auto target = std::find_if(
+          to->boundaries.begin(), to->boundaries.end(),
+          [&source_boundary](const BoundaryProfile &candidate) {
+            return candidate.boundary_id == source_boundary.boundary_id;
+          });
+      if (target == to->boundaries.end())
+        continue;
+      if (target->role != source_boundary.role) {
+        return Result<bool>::Fail(
+            CommitFailureCategory::kNotImplemented,
+            "transition boundary " +
+                std::to_string(source_boundary.boundary_id) +
+                " changes role and cannot continue markings");
+      }
     }
   }
-  return Out::Ok(std::move(markings));
+  for (const JunctionMarkingOverride &override :
+       graph.junction_marking_overrides) {
+    if (override.action == JunctionMarkingAction::kConnectToApproach &&
+        std::none_of(connections.begin(), connections.end(),
+                     [&override](const ResolvedConnection &connection) {
+                       return connection.node_id == override.node_id &&
+                              connection.kind == NodeConnectionKind::kJunction;
+                     })) {
+      return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
+                                "junction marking override has no junction");
+    }
+  }
+  return Result<bool>::Ok(true);
+}
+
+Result<std::vector<DerivedMarking>>
+derive_segment_markings(const SavedRoadGraph &graph,
+                        const DerivedSegment &segment,
+                        const std::vector<ResolvedApproach> &approaches) {
+  using Out = Result<std::vector<DerivedMarking>>;
+  std::vector<DerivedMarking> markings{};
+  Result<bool> step =
+      derive_segment_lines(graph, segment, approaches, markings);
+  if (step.ok)
+    step = derive_manual_markings(graph, segment, markings);
+  if (step.ok)
+    step = validate_marking_styles(markings);
+  return step.ok ? Out::Ok(std::move(markings))
+                 : Out::Fail(step.failure_category, step.error);
+}
+
+Result<std::vector<DerivedMarking>> derive_connection_markings(
+    const SavedRoadGraph &graph, const ResolvedConnection &connection,
+    const SegmentIndex &segments,
+    const std::vector<DerivedBoundaryPath> &boundary_paths) {
+  using Out = Result<std::vector<DerivedMarking>>;
+  std::vector<DerivedMarking> markings{};
+  Result<bool> step =
+      derive_connection_boundary_markings(graph, connection, markings);
+  if (step.ok)
+    step = derive_boundary_continuation_markings(graph, connection,
+                                                 boundary_paths, markings);
+  if (step.ok)
+    step = derive_junction_markings(graph, connection, segments, markings);
+  if (step.ok)
+    step = derive_junction_override_markings(graph, connection, markings);
+  if (step.ok)
+    step = validate_marking_styles(markings);
+  return step.ok ? Out::Ok(std::move(markings))
+                 : Out::Fail(step.failure_category, step.error);
 }
 
 } // namespace city::road::generation

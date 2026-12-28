@@ -1,6 +1,5 @@
 import {
   loadWireModule,
-  type RoadMeshPayload,
   type RoadAddLaneInput,
   type RoadSegmentResult,
   type RoadStateHandle,
@@ -702,8 +701,7 @@ export class WireBridge {
   }
 
   roadPreviewSegment(input: RoadSegmentInput): OperationResult & { meshes: RoadMeshData[] } {
-    const result = this.roadState.previewSegment(input);
-    return { ...result, meshes: result.meshes.map(copyRoadMesh) };
+    return this.roadState.previewSegment(input);
   }
 
   roadPreviewInterval(input: RoadSegmentInput): RoadIntervalPreview {
@@ -711,12 +709,7 @@ export class WireBridge {
   }
 
   roadScene(): RoadSceneData {
-    const scene = this.roadState.scene();
-    return {
-      ...scene,
-      surfaceMeshes: scene.surfaceMeshes.map(copyRoadMesh),
-      markingMeshes: scene.markingMeshes.map(copyRoadMesh)
-    };
+    return this.roadState.scene();
   }
 
   roadDeleteSegment(segmentId: number): OperationResult {
@@ -736,8 +729,7 @@ export class WireBridge {
     x: number,
     y: number
   ): OperationResult & { meshes: RoadMeshData[] } {
-    const result = this.roadState.previewMoveNode({ nodeId, x, y });
-    return { ...result, meshes: result.meshes.map(copyRoadMesh) };
+    return this.roadState.previewMoveNode({ nodeId, x, y });
   }
 
   roadEditSegment(segmentId: number, input: RoadSegmentInput): OperationResult {
@@ -745,8 +737,7 @@ export class WireBridge {
   }
 
   roadPreviewEditSegment(segmentId: number, input: RoadSegmentInput): OperationResult & { meshes: RoadMeshData[] } {
-    const result = this.roadState.previewEditSegment(segmentId, input);
-    return { ...result, meshes: result.meshes.map(copyRoadMesh) };
+    return this.roadState.previewEditSegment(segmentId, input);
   }
 
   roadAddRoadLayoutTemplate(
@@ -779,23 +770,6 @@ export class WireBridge {
     this.roadState.delete();
     this.state.delete();
   }
-}
-
-function copyRoadMesh(mesh: RoadMeshPayload): RoadMeshData {
-  return {
-    ownerSegmentId: mesh.ownerSegmentId,
-    material: mesh.material,
-    uvMapping: mesh.uvMapping ?? "world",
-    vertices: new Float64Array(mesh.vertices),
-    indices: new Uint32Array(mesh.indices),
-    normals: new Float64Array(mesh.normals ?? []),
-    uv0: new Float64Array(mesh.uv0 ?? []),
-    materialGroups: (mesh.materialGroups ?? []).map((group) => ({
-      material: group.material,
-      indexStart: group.indexStart,
-      indexCount: group.indexCount
-    }))
-  };
 }
 
 function emptyWireIntervalResult(

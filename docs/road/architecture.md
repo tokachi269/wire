@@ -198,6 +198,22 @@ authoritative graph
 
 失敗分類は全工程共通で、入力不正は`kInvalidInput`、現在の対応範囲外は`kNotImplemented`、正しい正本から派生が欠ける場合は`kInternalError`とする。保留機能のデータを持たない通常道路が、その機能の処理を理由に失敗してはならない。
 
+### 変わった範囲だけの作り直し
+
+生成結果は、区間ごとの部品と接続ごとの部品に分けて持つ。区間の部品は断面、車線の経路、線、面、terrain mask、接続の部品はgateの幾何、接続内の車線と境界の経路、線、面を持つ。`DerivedRoad`の一覧は部品の中身を共有して並べたもので、写しは作らない。
+
+`RoadState`の編集は、前回のgraphと部品を`generate_road`へ渡す。形状、接続の判定、停止線と横断歩道の位置は毎回全体を求める。そこから先は次の決まりで前回の部品を使う。
+
+- 区間: 形状、両端のapproach、区間のテンプレートとtransition、区間に付いた線・車線接続・境界継続・上書きが前回と等しければ、前回の部品を使う
+- 接続: 判定結果が前回と等しく、つながる区間がすべて前回の部品なら、前回の部品を使う
+- 境界を基準にするtransitionを含むcorridorは、1区間でも変われば全区間を作り直す
+
+影響が何区間先まで届くかを固定の数で決めない。短い区間のgate調整や停止線の割り振りで隣まで変わったときは、隣の入力が変わるので、同じ決まりで作り直される。
+
+viewerへは、変わっていない部品を前回と同じobjectで返す。viewerは同じobjectの描画を残し、変わった部品だけを描き直す。移動中の仮表示も、作り直した部品だけを重ねる。
+
+前回の部品を渡しても渡さなくても、同じgraphの結果は完全に一致する。`generate_road(graph)`は前回を持たない場合の呼び出しで、純粋関数であることは変わらない。
+
 ### derive_segments
 
 `CanonicalAlignment`、semantic distance、surface distance、`SectionEvaluation`を`DerivedSegment`が所有する。sampling planやsection tableを、独立して長期間保持する読み取り用モデルとして公開しない。

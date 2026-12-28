@@ -3843,6 +3843,9 @@ describe("road wasm smoke", () => {
     });
     expect(preview.ok, preview.error).toBe(true);
     expect(preview.meshes.length).toBeGreaterThan(0);
+    const unmoved = state.scene();
+    expect(unmoved.surfaceMeshes.length).toBe(before.surfaceMeshes.length);
+    unmoved.surfaceMeshes.forEach((mesh, index) => expect(mesh).toBe(before.surfaceMeshes[index]));
     expect(state.scene().nodes.find((node) => node.id === editable!.nodeBId))
       .toMatchObject({ x: 30, y: 0 });
 

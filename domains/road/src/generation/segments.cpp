@@ -100,6 +100,8 @@ Result<bool> append_semantic_distances(const SavedRoadGraph &graph,
   return Result<bool>::Ok(true);
 }
 
+} // namespace
+
 // A strip that appears or disappears across a transition must say how. The
 // rules travel with the saved transition, so generation is where they are read:
 // a lane tapers, a median gets an end cap, and nothing changes silently.
@@ -172,8 +174,6 @@ Result<bool> validate_transition_strip_actions(const SavedRoadGraph &graph) {
   return Result<bool>::Ok(true);
 }
 
-} // namespace
-
 std::vector<NodeIncidence> derive_node_incidence(const SavedRoadGraph &graph) {
   std::vector<NodeIncidence> incidence{};
   incidence.reserve(graph.nodes.size());
@@ -194,214 +194,218 @@ std::vector<NodeIncidence> derive_node_incidence(const SavedRoadGraph &graph) {
   return incidence;
 }
 
-Result<std::vector<DerivedSegment>>
-derive_segment_shapes(const SavedRoadGraph &graph) {
-  std::vector<DerivedSegment> segments{};
-  segments.reserve(graph.segments.size());
-  for (const RoadSegment &segment : graph.segments) {
-    const RoadNode *node_a = find_node(graph, segment.node_a);
-    const RoadNode *node_b = find_node(graph, segment.node_b);
-    if (node_a == nullptr || node_b == nullptr) {
-      return Result<std::vector<DerivedSegment>>::Fail(
-          CommitFailureCategory::kInvalidInput, "road segment endpoint node is missing");
-    }
-    Result<Path> alignment = DeriveCanonicalAlignment(
-        node_a->position, node_b->position, segment.shape);
-    if (!alignment.ok) {
-      return Result<std::vector<DerivedSegment>>::Fail(alignment.failure_category,
-                                                       alignment.error);
-    }
-    const Result<double> length = PathLength(alignment.value);
-    if (!length.ok) {
-      return Result<std::vector<DerivedSegment>>::Fail(length.failure_category,
-                                                       length.error);
-    }
-    DerivedSegment derived{};
-    derived.id = segment.id;
-    derived.alignment = std::move(alignment.value);
-    derived.length_m = length.value;
-    derived.start_elevation_m = node_a->elevation_m;
-    derived.end_elevation_m = node_b->elevation_m;
-    derived.surface_start_m = 0.0;
-    derived.surface_end_m = length.value;
-    segments.push_back(std::move(derived));
+Result<DerivedSegment> derive_segment_shape(const SavedRoadGraph &graph,
+                                            const RoadSegment &segment) {
+  using Out = Result<DerivedSegment>;
+  const RoadNode *node_a = find_node(graph, segment.node_a);
+  const RoadNode *node_b = find_node(graph, segment.node_b);
+  if (node_a == nullptr || node_b == nullptr) {
+    return Out::Fail(CommitFailureCategory::kInvalidInput,
+                     "road segment endpoint node is missing");
   }
-  return Result<std::vector<DerivedSegment>>::Ok(std::move(segments));
+  Result<Path> alignment = DeriveCanonicalAlignment(
+      node_a->position, node_b->position, segment.shape);
+  if (!alignment.ok) {
+    return Out::Fail(alignment.failure_category, alignment.error);
+  }
+  const Result<double> length = PathLength(alignment.value);
+  if (!length.ok) {
+    return Out::Fail(length.failure_category, length.error);
+  }
+  DerivedSegment derived{};
+  derived.id = segment.id;
+  derived.alignment = std::move(alignment.value);
+  derived.length_m = length.value;
+  derived.start_elevation_m = node_a->elevation_m;
+  derived.end_elevation_m = node_b->elevation_m;
+  derived.surface_start_m = 0.0;
+  derived.surface_end_m = length.value;
+  return Out::Ok(std::move(derived));
 }
 
-Result<bool> derive_segment_sections(const SavedRoadGraph &graph,
-                                     std::vector<DerivedSegment> &segments,
-                                     const std::vector<ResolvedConnection> &connections) {
-  const Result<bool> transition_actions = validate_transition_strip_actions(graph);
-  if (!transition_actions.ok)
-    return transition_actions;
+Result<DerivedSegment>
+derive_segment_sections(const SavedRoadGraph &graph,
+                        const DerivedSegment &shape,
+                        const std::vector<ResolvedApproach> &approaches) {
+  using Out = Result<DerivedSegment>;
+  DerivedSegment derived = shape;
+  const RoadSegment *segment = internal::find_segment(graph, derived.id);
+  if (segment == nullptr) {
+    return Out::Fail(CommitFailureCategory::kInternalError,
+                     "road segment source is missing");
+  }
+  const Result<bool> semantic =
+      append_semantic_distances(graph, *segment, derived);
+  if (!semantic.ok)
+    return Out::Fail(semantic.failure_category, semantic.error);
 
-  for (DerivedSegment &derived : segments) {
-    const RoadSegment *segment = internal::find_segment(graph, derived.id);
-    if (segment == nullptr) {
-      return Result<bool>::Fail(CommitFailureCategory::kInternalError,
-                                "road segment source is missing");
+  double surface_start = 0.0;
+  double surface_end = derived.length_m;
+  std::vector<double> mark_distances{};
+  for (const ResolvedApproach &approach : approaches) {
+    if (approach.key.endpoint_role == EndpointRole::kStart) {
+      surface_start = std::max(surface_start, approach.gate_segment_distance_m);
+    } else {
+      surface_end = std::min(surface_end, approach.gate_segment_distance_m);
     }
-    const Result<bool> semantic =
-        append_semantic_distances(graph, *segment, derived);
-    if (!semantic.ok)
-      return semantic;
-
-    double surface_start = 0.0;
-    double surface_end = derived.length_m;
-    std::vector<double> mark_distances{};
-    for (const ResolvedConnection &connection : connections) {
-      for (const ResolvedApproach &approach : connection.approaches) {
-        if (approach.key.segment_id != derived.id)
-          continue;
-        if (approach.key.endpoint_role == EndpointRole::kStart) {
-          surface_start = std::max(surface_start, approach.gate_segment_distance_m);
-        } else {
-          surface_end = std::min(surface_end, approach.gate_segment_distance_m);
-        }
-        if (approach.stop_line_distance_m.has_value())
-          mark_distances.push_back(*approach.stop_line_distance_m);
-        if (approach.crosswalk_distance_m.has_value()) {
-          mark_distances.push_back(*approach.crosswalk_distance_m -
-                                   crosswalk_half_length_m);
-          mark_distances.push_back(*approach.crosswalk_distance_m +
-                                   crosswalk_half_length_m);
-        }
-      }
-    }
-    if (surface_end < surface_start - distance_epsilon) {
-      return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
-                                "road segment connection gates overlap");
-    }
-    derived.surface_start_m = surface_start;
-    derived.surface_end_m = surface_end;
-    derived.semantic_segment_distances_m.push_back(surface_start);
-    derived.semantic_segment_distances_m.push_back(surface_end);
-    sort_unique_distances(derived.semantic_segment_distances_m);
-
-    derived.surface_segment_distances_m.clear();
-    for (const double distance : derived.semantic_segment_distances_m) {
-      if (distance >= surface_start - distance_epsilon &&
-          distance <= surface_end + distance_epsilon) {
-        derived.surface_segment_distances_m.push_back(distance);
-      }
-    }
-    const double surface_length = std::max(0.0, surface_end - surface_start);
-    const int intervals = std::max(
-        1, static_cast<int>(std::ceil(surface_length / surface_sample_step_m)));
-    for (int i = 0; i <= intervals; ++i) {
-      derived.surface_segment_distances_m.push_back(
-          surface_start + surface_length * static_cast<double>(i) / intervals);
-    }
-    derived.surface_segment_distances_m.insert(
-        derived.surface_segment_distances_m.end(), mark_distances.begin(),
-        mark_distances.end());
-    sort_unique_distances(derived.surface_segment_distances_m);
-
-    std::vector<double> distances = derived.semantic_segment_distances_m;
-    distances.insert(distances.end(), derived.surface_segment_distances_m.begin(),
-                    derived.surface_segment_distances_m.end());
-    sort_unique_distances(distances);
-    derived.sections.clear();
-    derived.sections.reserve(distances.size());
-    for (const double distance : distances) {
-      Result<SectionEvaluation> evaluated =
-          internal::section_at(graph, *segment, distance, derived.length_m);
-      if (!evaluated.ok) {
-        return Result<bool>::Fail(evaluated.failure_category, evaluated.error);
-      }
-      derived.sections.push_back(std::move(evaluated.value));
+    if (approach.stop_line_distance_m.has_value())
+      mark_distances.push_back(*approach.stop_line_distance_m);
+    if (approach.crosswalk_distance_m.has_value()) {
+      mark_distances.push_back(*approach.crosswalk_distance_m -
+                               crosswalk_half_length_m);
+      mark_distances.push_back(*approach.crosswalk_distance_m +
+                               crosswalk_half_length_m);
     }
   }
+  if (surface_end < surface_start - distance_epsilon) {
+    return Out::Fail(CommitFailureCategory::kNotImplemented,
+                     "road segment connection gates overlap");
+  }
+  derived.surface_start_m = surface_start;
+  derived.surface_end_m = surface_end;
+  derived.semantic_segment_distances_m.push_back(surface_start);
+  derived.semantic_segment_distances_m.push_back(surface_end);
+  sort_unique_distances(derived.semantic_segment_distances_m);
 
-  // A boundary-anchored section transition changes the section's lateral
-  // origin for the remainder of its corridor. Carry that resolved origin
-  // across semantic segment splits so a completed lane addition does not
-  // recenter lanes that existed before the transition.
-  for (const RoadCorridor &corridor : graph.corridors) {
-    const SectionEvaluation *previous_exit = nullptr;
-    std::optional<TransitionAnchor> carried_anchor{};
-    BoundaryId carried_boundary_id = 0;
-    for (const DirectedSegmentRef &ref : corridor.segments) {
-      auto derived_it = std::find_if(
-          segments.begin(), segments.end(), [&ref](const DerivedSegment &item) {
-            return item.id == ref.segment_id;
-          });
-      const RoadSegment *source = internal::find_segment(graph, ref.segment_id);
-      if (derived_it == segments.end() || source == nullptr ||
-          derived_it->sections.empty()) {
+  derived.surface_segment_distances_m.clear();
+  for (const double distance : derived.semantic_segment_distances_m) {
+    if (distance >= surface_start - distance_epsilon &&
+        distance <= surface_end + distance_epsilon) {
+      derived.surface_segment_distances_m.push_back(distance);
+    }
+  }
+  const double surface_length = std::max(0.0, surface_end - surface_start);
+  const int intervals = std::max(
+      1, static_cast<int>(std::ceil(surface_length / surface_sample_step_m)));
+  for (int i = 0; i <= intervals; ++i) {
+    derived.surface_segment_distances_m.push_back(
+        surface_start + surface_length * static_cast<double>(i) / intervals);
+  }
+  derived.surface_segment_distances_m.insert(
+      derived.surface_segment_distances_m.end(), mark_distances.begin(),
+      mark_distances.end());
+  sort_unique_distances(derived.surface_segment_distances_m);
+
+  std::vector<double> distances = derived.semantic_segment_distances_m;
+  distances.insert(distances.end(), derived.surface_segment_distances_m.begin(),
+                   derived.surface_segment_distances_m.end());
+  sort_unique_distances(distances);
+  derived.sections.clear();
+  derived.sections.reserve(distances.size());
+  for (const double distance : distances) {
+    Result<SectionEvaluation> evaluated =
+        internal::section_at(graph, *segment, distance, derived.length_m);
+    if (!evaluated.ok) {
+      return Out::Fail(evaluated.failure_category, evaluated.error);
+    }
+    derived.sections.push_back(std::move(evaluated.value));
+  }
+  return Out::Ok(std::move(derived));
+}
+
+bool carries_section_anchor(const SavedRoadGraph &graph,
+                            const RoadCorridor &corridor) {
+  return !graph.transitions.empty() &&
+         std::any_of(corridor.segments.begin(), corridor.segments.end(),
+                     [&graph](const DirectedSegmentRef &ref) {
+                       const RoadSegment *segment =
+                           internal::find_segment(graph, ref.segment_id);
+                       const RoadLayoutTransition *transition =
+                           segment == nullptr ||
+                                   !segment->transition.has_value()
+                               ? nullptr
+                               : find_transition(graph, *segment->transition);
+                       return transition != nullptr &&
+                              transition->anchor != TransitionAnchor::kCenter;
+                     });
+}
+
+// A boundary-anchored section transition changes the section's lateral
+// origin for the remainder of its corridor. Carry that resolved origin
+// across semantic segment splits so a completed lane addition does not
+// recenter lanes that existed before the transition.
+Result<bool> carry_section_anchor(
+    const SavedRoadGraph &graph, const RoadCorridor &corridor,
+    const std::unordered_map<RoadSegmentId, DerivedSegment *> &segments) {
+  const SectionEvaluation *previous_exit = nullptr;
+  std::optional<TransitionAnchor> carried_anchor{};
+  BoundaryId carried_boundary_id = 0;
+  for (const DirectedSegmentRef &ref : corridor.segments) {
+    const auto found = segments.find(ref.segment_id);
+    DerivedSegment *derived_it =
+        found == segments.end() ? nullptr : found->second;
+    const RoadSegment *source = internal::find_segment(graph, ref.segment_id);
+    if (derived_it == nullptr || source == nullptr ||
+        derived_it->sections.empty()) {
+      return Result<bool>::Fail(
+          CommitFailureCategory::kInternalError,
+          "road corridor section continuity source is missing");
+    }
+    if (source->transition.has_value()) {
+      const RoadLayoutTransition *transition =
+          find_transition(graph, *source->transition);
+      if (transition == nullptr) {
         return Result<bool>::Fail(
             CommitFailureCategory::kInternalError,
-            "road corridor section continuity source is missing");
+            "road corridor section transition is missing");
       }
-      if (source->transition.has_value()) {
-        const RoadLayoutTransition *transition =
-            find_transition(graph, *source->transition);
-        if (transition == nullptr) {
-          return Result<bool>::Fail(
-              CommitFailureCategory::kInternalError,
-              "road corridor section transition is missing");
-        }
-        if (transition->anchor == TransitionAnchor::kBoundary ||
-            transition->anchor == TransitionAnchor::kLeftEdge ||
-            transition->anchor == TransitionAnchor::kRightEdge) {
-          carried_anchor = transition->anchor;
-          carried_boundary_id = transition->anchor_boundary_id;
-        }
+      if (transition->anchor == TransitionAnchor::kBoundary ||
+          transition->anchor == TransitionAnchor::kLeftEdge ||
+          transition->anchor == TransitionAnchor::kRightEdge) {
+        carried_anchor = transition->anchor;
+        carried_boundary_id = transition->anchor_boundary_id;
       }
-      SectionEvaluation &entry =
-          ref.reversed ? derived_it->sections.back()
-                       : derived_it->sections.front();
-      if (previous_exit != nullptr && carried_anchor.has_value()) {
-        const auto anchor_lateral =
-            [carried_anchor, carried_boundary_id](
-                const SectionEvaluation &section) -> std::optional<double> {
-          if (*carried_anchor == TransitionAnchor::kLeftEdge)
-            return section.boundaries.front().lateral_m;
-          if (*carried_anchor == TransitionAnchor::kRightEdge)
-            return section.boundaries.back().lateral_m;
-          const auto boundary = std::find_if(
-              section.boundaries.begin(), section.boundaries.end(),
-              [carried_boundary_id](const SectionBoundarySample &item) {
-                return item.boundary_id == carried_boundary_id;
-              });
-          return boundary == section.boundaries.end()
-                     ? std::nullopt
-                     : std::optional<double>{boundary->lateral_m};
-        };
-        const std::optional<double> previous_lateral =
-            anchor_lateral(*previous_exit);
-        const std::optional<double> current_lateral = anchor_lateral(entry);
-        if (!previous_lateral.has_value() || !current_lateral.has_value()) {
-          return Result<bool>::Fail(
-              CommitFailureCategory::kInternalError,
-              "road corridor carried section anchor is missing");
-        }
-        const double shift = *previous_lateral - *current_lateral;
-        for (SectionEvaluation &section : derived_it->sections) {
-          for (SectionBoundarySample &boundary : section.boundaries) {
-            boundary.lateral_m += shift;
-          }
-        }
-      }
-      previous_exit = ref.reversed ? &derived_it->sections.front()
-                                   : &derived_it->sections.back();
     }
+    SectionEvaluation &entry = ref.reversed ? derived_it->sections.back()
+                                            : derived_it->sections.front();
+    if (previous_exit != nullptr && carried_anchor.has_value()) {
+      const auto anchor_lateral =
+          [carried_anchor, carried_boundary_id](
+              const SectionEvaluation &section) -> std::optional<double> {
+        if (*carried_anchor == TransitionAnchor::kLeftEdge)
+          return section.boundaries.front().lateral_m;
+        if (*carried_anchor == TransitionAnchor::kRightEdge)
+          return section.boundaries.back().lateral_m;
+        const auto boundary = std::find_if(
+            section.boundaries.begin(), section.boundaries.end(),
+            [carried_boundary_id](const SectionBoundarySample &item) {
+              return item.boundary_id == carried_boundary_id;
+            });
+        return boundary == section.boundaries.end()
+                   ? std::nullopt
+                   : std::optional<double>{boundary->lateral_m};
+      };
+      const std::optional<double> previous_lateral =
+          anchor_lateral(*previous_exit);
+      const std::optional<double> current_lateral = anchor_lateral(entry);
+      if (!previous_lateral.has_value() || !current_lateral.has_value()) {
+        return Result<bool>::Fail(
+            CommitFailureCategory::kInternalError,
+            "road corridor carried section anchor is missing");
+      }
+      const double shift = *previous_lateral - *current_lateral;
+      for (SectionEvaluation &section : derived_it->sections) {
+        for (SectionBoundarySample &boundary : section.boundaries) {
+          boundary.lateral_m += shift;
+        }
+      }
+    }
+    previous_exit = ref.reversed ? &derived_it->sections.front()
+                                 : &derived_it->sections.back();
   }
   return Result<bool>::Ok(true);
 }
 
 Result<std::vector<DerivedSegmentLanePath>>
 derive_segment_lane_paths(const SavedRoadGraph &graph,
-                          const std::vector<DerivedSegment> &segments) {
+                          const DerivedSegment &segment) {
   using Out = Result<std::vector<DerivedSegmentLanePath>>;
   std::vector<DerivedSegmentLanePath> paths{};
-  for (const DerivedSegment &segment : segments) {
-    const RoadSegment *source = internal::find_segment(graph, segment.id);
-    if (source == nullptr) {
-      return Out::Fail(CommitFailureCategory::kInternalError,
-                       "lane inspection source segment is missing");
-    }
+  const RoadSegment *source = internal::find_segment(graph, segment.id);
+  if (source == nullptr) {
+    return Out::Fail(CommitFailureCategory::kInternalError,
+                     "lane inspection source segment is missing");
+  }
     for (const SectionEvaluation &evaluation : segment.sections) {
       Result<RoadLayoutTemplate> section = internal::template_at(
           graph, *source, evaluation.segment_distance_m, segment.length_m);
@@ -419,9 +423,9 @@ derive_segment_lane_paths(const SavedRoadGraph &graph,
         if (!position.ok) {
           return Out::Fail(position.failure_category, position.error);
         }
-        auto found = std::find_if(
-            paths.begin(), paths.end(), [&segment, &lane](const auto &path) {
-              return path.segment_id == segment.id && path.lane_id == lane.id;
+        auto found =
+            std::find_if(paths.begin(), paths.end(), [&lane](const auto &path) {
+              return path.lane_id == lane.id;
             });
         if (found == paths.end()) {
           paths.push_back(DerivedSegmentLanePath{
@@ -437,7 +441,6 @@ derive_segment_lane_paths(const SavedRoadGraph &graph,
             frame.value, position.value.lateral_m, position.value.height_m));
       }
     }
-  }
   return Out::Ok(std::move(paths));
 }
 

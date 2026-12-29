@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { materializeFixedWiring } from "./fixedWiring";
+import { weathered, type Surface } from "./weathering";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
 import type {
@@ -808,8 +809,35 @@ export async function loadDefaultModelBootstrap(): Promise<ModelAssemblyBootstra
   return buildDefaultModelBootstrap(await loadModelAssets());
 }
 
+// Authored colours stand for clean parts; what they are made of decides how they age.
+const AGEING: ReadonlyArray<[RegExp, Surface]> = [
+  [/^mat_concrete/, "pole"],
+  [/^galv/, "galvanized"],
+  [/^(巻看板|看板|通学路|町名札)/, "sign"],
+  [/^(paint|変圧器|箱|クロージャ|スピーカー)/, "painted"]
+];
+
+function ageParts(scene: THREE.Group): void {
+  const seen = new Set<THREE.Material>();
+  scene.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) return;
+    for (const material of [node.material].flat() as THREE.Material[]) {
+      if (seen.has(material) || !(material instanceof THREE.MeshStandardMaterial)) continue;
+      seen.add(material);
+      const surface = AGEING.find(([name]) => name.test(material.name))?.[1];
+      if (surface === undefined) continue;
+      weathered(material, surface);
+      if (surface === "pole") {
+        material.map = null;
+        material.roughness = 0.9;
+      }
+    }
+  });
+}
+
 export async function loadGltfScene(url: string): Promise<THREE.Group> {
   const gltf = await new GLTFLoader().loadAsync(url);
+  ageParts(gltf.scene);
   return gltf.scene;
 }
 

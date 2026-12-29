@@ -1,4 +1,20 @@
 import * as THREE from "three";
+import { SUBURB, type StreetConditions } from "../street_conditions";
+
+// Shared by every material, so that one change shows everywhere.
+const conditions = {
+  uDeveloped: { value: SUBURB.developed },
+  uNow: { value: SUBURB.now },
+  uUpkeep: { value: SUBURB.upkeep },
+  uGreen: { value: SUBURB.green }
+};
+
+export function setWeatheringConditions(next: StreetConditions): void {
+  conditions.uDeveloped.value = next.developed;
+  conditions.uNow.value = next.now;
+  conditions.uUpkeep.value = next.upkeep;
+  conditions.uGreen.value = next.green;
+}
 
 export const NOISE_GLSL = /* glsl */ `
 float hash21(vec2 p) {
@@ -43,6 +59,27 @@ float jointLine(float at, float every, float halfWidth) {
 float streetDirt() {
   return mix(0.78, 1.14, layeredNoise(vSurfaceAt.xy * 0.45 + 53.0));
 }
+// Around a pole: at.x goes from 0 to 1 and meets itself, in this many cells.
+float roundNoise(vec2 at, float cells, float topic) {
+  float x = at.x * cells;
+  vec2 cell = vec2(floor(x), floor(at.y));
+  vec2 t = vec2(fract(x), fract(at.y));
+  t = t * t * (3.0 - 2.0 * t);
+  float next = mod(cell.x + 1.0, cells);
+  float here = mod(cell.x, cells);
+  return mix(mix(hash21(vec2(here, cell.y) + topic), hash21(vec2(next, cell.y) + topic), t.x),
+             mix(hash21(vec2(here, cell.y + 1.0) + topic), hash21(vec2(next, cell.y + 1.0) + topic), t.x), t.y);
+}
+// Even from 0 to 1 over a street, and nearly the same after a small move.
+float byPlace(vec2 where, float topic) {
+  return smoothstep(0.12, 0.88, valueNoise(where * 0.31 + topic * 17.3));
+}
+// Years since a thing was put up. Half of them have been replaced since.
+float yearsStanding(vec2 where, float topic) {
+  float years = max(uNow - uDeveloped, 0.0);
+  float kept = smoothstep(0.48, 0.52, byPlace(where, topic));
+  return years * mix(byPlace(where, topic + 0.5), 1.0, kept);
+}
 vec2 wallPlane(vec3 at, vec3 normal) {
   vec2 along = normalize(vec2(-normal.y, normal.x) + 1e-5);
   return vec2(dot(at.xy, along), at.z);
@@ -70,6 +107,69 @@ const SURFACES = {
       tone *= mix(1.0, 0.66, smoothstep(0.48, 0.78, streak));
     }
     diffuseColor.rgb *= tone * mix(vec3(0.97, 1.0, 0.98), vec3(1.02, 1.0, 0.97), blotch);
+  `,
+  // A spun concrete pole: smooth and pale when new, brown and streaked when old.
+  pole: /* glsl */ `
+    float old = smoothstep(6.0, 45.0, yearsStanding(vOrigin.xy, 1.0));
+    float seed = dot(vOrigin.xy, vec2(0.71, 0.53));
+    vec3 from = vSurfaceAt - vOrigin;
+    float round = atan(from.y, from.x) / 6.2832;
+    round = fract(round + 1.0);
+    vec3 tone = mix(vec3(0.375, 0.375, 0.362), vec3(0.290, 0.270, 0.234), old * mix(0.7, 1.0, byPlace(vOrigin.xy, 3.0)));
+    float up = from.z + seed;
+    float cloud = roundNoise(vec2(round, up * 0.55), 3.0, 1.0) * 0.6 + roundNoise(vec2(round, up * 1.7), 6.0, 2.0) * 0.4;
+    // A run fades out below where it began, so none goes the whole way down.
+    float streak = roundNoise(vec2(round, up * 0.45), 11.0, 3.0) * 0.6 + roundNoise(vec2(round, up * 0.9), 23.0, 4.0) * 0.4;
+    float level = layeredNoise(vec2(up * 2.6, round));
+    float mottle = roundNoise(vec2(round, up * 9.0), 14.0, 5.0) * 0.5 + roundNoise(vec2(round, up * 24.0), 37.0, 6.0) * 0.5;
+    tone *= mix(0.88, 1.10, cloud);
+    tone *= 1.0 - mix(0.05, 0.30, old) * smoothstep(0.52, 0.92, streak);
+    tone *= 1.0 - mix(0.02, 0.10, old) * smoothstep(0.58, 0.72, level);
+    tone *= 1.0 + mix(0.03, 0.10, old) * (mottle - 0.5);
+    // Splashed mud and shoes at the foot, torn notices at eye level.
+    float foot = exp(-max(from.z, 0.0) * 1.9);
+    tone *= 1.0 - mix(0.18, 0.5, old) * foot * mix(0.5, 1.0, mottle);
+    vec2 notice = vec2(round * 4.0, from.z / 0.34);
+    float stuck = step(0.80, hash21(floor(notice) + floor(vOrigin.xy))) * step(1.1, from.z) * step(from.z, 2.3);
+    vec2 inside = fract(notice);
+    float torn = stuck * smoothstep(0.35, 0.6, layeredNoise(notice * vec2(4.0, 5.0) + seed))
+      * step(0.12, inside.x) * step(inside.x, 0.86) * step(0.1, inside.y) * step(inside.y, 0.9);
+    tone = mix(tone, tone * 0.62 + vec3(0.012, 0.010, 0.006), torn * mix(0.35, 0.8, old));
+    // Not by the angle: where it starts over, its slope would draw a line.
+    tone *= mix(0.955, 1.045, fineNoise(wallPlane(vSurfaceAt, vSurfaceNormal) * 60.0));
+    diffuseColor.rgb = tone;
+  `,
+  // Zinc dulls unevenly, and rust starts from the old cut edges.
+  galvanized: /* glsl */ `
+    float old = smoothstep(10.0, 45.0, yearsStanding(vOrigin.xy, 7.0));
+    vec3 at = vSurfaceAt * vec3(1.0, 1.0, 0.6);
+    float cloud = layeredNoise(at.xy * 5.0 + at.z * 4.0);
+    float spot = layeredNoise(at.xy * 19.0 + at.z * 17.0 + 40.0);
+    diffuseColor.rgb = mix(vec3(0.40, 0.415, 0.42), vec3(0.235, 0.24, 0.235), old) * mix(0.82, 1.12, cloud);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.17, 0.085, 0.042),
+      old * 0.75 * smoothstep(0.60, 0.78, spot * 0.65 + cloud * 0.35));
+  `,
+  // Painted steel boxes and tanks: streaks from the lid, rust where paint fails.
+  painted: /* glsl */ `
+    float old = smoothstep(8.0, 45.0, yearsStanding(vOrigin.xy, 5.0));
+    vec2 face = wallPlane(vSurfaceAt, vSurfaceNormal);
+    float streak = layeredNoise(vec2(face.x * 14.0, face.y * 0.9) + vOrigin.xy);
+    float spot = layeredNoise(face * 23.0 + vOrigin.yx);
+    diffuseColor.rgb *= mix(1.0, mix(0.98, 0.62, smoothstep(0.42, 0.72, streak)), 0.35 + 0.65 * old)
+      * mix(1.0, 0.86, old);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.075, 0.035),
+      old * 0.7 * smoothstep(0.66, 0.80, spot * 0.6 + streak * 0.4));
+  `,
+  // Printed boards: sun takes the red first, rain leaves runs from the top edge.
+  sign: /* glsl */ `
+    float old = smoothstep(2.0, 40.0, yearsStanding(vOrigin.xy, 9.0));
+    vec2 face = wallPlane(vSurfaceAt, vSurfaceNormal);
+    float streak = layeredNoise(vec2(face.x * 17.0, face.y * 0.8) + vOrigin.xy);
+    float cloud = layeredNoise(face * 3.0 + vOrigin.yx);
+    vec3 pale = mix(vec3(dot(diffuseColor.rgb, vec3(0.333))), vec3(0.55, 0.55, 0.52), 0.35);
+    diffuseColor.rgb = mix(diffuseColor.rgb, pale, old * vec3(0.55, 0.38, 0.30));
+    diffuseColor.rgb *= mix(vec3(0.86, 0.86, 0.845), vec3(0.80, 0.785, 0.74), old) * mix(0.90, 1.05, cloud)
+      * mix(1.0, 0.72, smoothstep(0.50, 0.78, streak) * (0.25 + 0.75 * old));
   `,
   paving: /* glsl */ `
     float stain = layeredNoise(vSurfaceAt.xy * 2.3 + 11.0);
@@ -138,21 +238,33 @@ export type Surface = keyof typeof SURFACES;
 export function weathered<T extends THREE.MeshStandardMaterial>(material: T, surface: Surface): T {
   const hasUv = surface === "block" || surface === "precast" || surface === "wire_mesh";
   material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, conditions);
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>
         varying vec3 vSurfaceAt;
         varying vec3 vSurfaceNormal;
         varying vec2 vSurfaceUv;
+        varying vec3 vOrigin;
         ${hasUv ? "attribute vec2 uv0;" : ""}`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
-        vSurfaceAt = (modelMatrix * vec4(position, 1.0)).xyz;
-        vSurfaceNormal = normalize(mat3(modelMatrix) * normal);
+        mat4 surfaceFrame = modelMatrix;
+        #ifdef USE_INSTANCING
+          surfaceFrame = modelMatrix * instanceMatrix;
+        #endif
+        vSurfaceAt = (surfaceFrame * vec4(position, 1.0)).xyz;
+        vSurfaceNormal = normalize(mat3(surfaceFrame) * normal);
+        vOrigin = surfaceFrame[3].xyz;
         vSurfaceUv = ${hasUv ? "uv0" : "vec2(0.0)"};`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>
         varying vec3 vSurfaceAt;
         varying vec3 vSurfaceNormal;
         varying vec2 vSurfaceUv;
+        varying vec3 vOrigin;
+        uniform float uDeveloped;
+        uniform float uNow;
+        uniform float uUpkeep;
+        uniform float uGreen;
         ${SURFACE_GLSL}`)
       .replace("#include <color_fragment>", `#include <color_fragment>
         { ${SURFACES[surface]} }`);

@@ -364,8 +364,24 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
                  !is_joined_at_gate(graph, approach->key, boundary_id, role);
         });
   };
+  const auto on_a_crosswalk = [&marked](double distance_m) {
+    return std::ranges::any_of(marked, [distance_m](const ResolvedApproach *approach) {
+      return approach->crosswalk_distance_m.has_value() &&
+             std::abs(distance_m - *approach->crosswalk_distance_m) <
+                 approach->crosswalk_half_length_m - distance_epsilon;
+    });
+  };
   std::map<std::pair<std::uint64_t, MarkingRole>, line_track> tracks{};
+  std::optional<double> before_m{};
   for (const double distance : segment.surface_segment_distances_m) {
+    // A straight road may have no point between the two sides of a crosswalk.
+    if (before_m.has_value() && on_a_crosswalk(0.5 * (*before_m + distance))) {
+      for (auto &[group, track] : tracks) {
+        if (group.second == MarkingRole::kCarriagewayEdge)
+          finish_run(track);
+      }
+    }
+    before_m = distance;
     const SectionEvaluation *section = FindSectionAt(segment, distance);
     if (section == nullptr) {
       return Result<bool>::Fail(CommitFailureCategory::kInternalError,
@@ -393,6 +409,8 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
                    distance > opening.unlined_from_m + distance_epsilon &&
                    distance < opening.unlined_to_m - distance_epsilon;
           }))
+        continue;
+      if (role == MarkingRole::kCarriagewayEdge && on_a_crosswalk(distance))
         continue;
       const MarkingOwner owner{MarkingOwner::Kind::kRoadSegment, segment.id, 0,
                                0};

@@ -263,17 +263,17 @@ const centerLine = (laneCount: number): RoadSectionMarkingInput => ({
 });
 const LEAST_WIDTH_WITH_CENTER_LINE_M = 5.5;
 
-const junctionPaint: RoadJunctionPaintInput = {
+const junctionPaint = (laneCount: number): RoadJunctionPaintInput => ({
   stopLineStyle: "stop_line",
   crosswalkStyle: "crosswalk",
   stopLineWidthM: 0.45,
   stopLineFromMouthM: 0.3,
   stopLineBeforeCrosswalkM: 2,
   crosswalkFromMouthM: 0.6,
-  crosswalkDepthM: 2.8,
+  crosswalkDepthM: laneCount < 4 ? 3 : 4,
   stripeWidthM: 0.45,
   stripeGapM: 0.45
-};
+});
 
 /** The lines that belong between the strips of a section, by boundary. */
 export function roadSectionLines(
@@ -565,7 +565,7 @@ export function composeRoadSection(
       ...boundary,
       marking: open.has(boundary.id) ? undefined : lines.get(boundary.id)
     })),
-    junctionPaint,
+    junctionPaint: junctionPaint(carriageway.lanes.length),
     // Only strips carry layout width; a boundary's structure reaches into them.
     alignmentOffsetFromLeftM: strips.reduce((sum, strip) => sum + strip.widthM, 0) / 2
   };

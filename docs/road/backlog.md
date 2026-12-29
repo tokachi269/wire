@@ -26,7 +26,7 @@ L字溝・縁石・median edgeは、`BoundaryProfile`のcontourとして実装�
 - 車両のroute choice・右左折判断: 交通対応時の導出物。既存のlane幾何pathへ交通判断を混ぜない
 - アウトインアウト: 道路境界を動かす場合と車両経路だけを動かす場合を分けられていない
 - `BoundaryProfile`の丸み種別: 未使用のjoin欄を先に置かない。丸み編集を実装するときに追加する
-- `NodeConnectionPolicyOverride`の追加値: Auto / ForcePassThrough / ForceCorner / ForceJunction以外を先に定義しない
+- `NodeConnectionPolicyOverride`の追加値: 使う操作のない値を先に定義しない
 - 高架壁と地上curbの自動変換: 明示的な構造切替がなければunsupportedのままにする
 - 交通・信号・7方向以上の交差点・複雑車線分岐・短距離多重遷移・排水計算: 全てのphaseで対象外
 

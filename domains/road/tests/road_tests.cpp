@@ -8830,6 +8830,41 @@ bool road_class_decides_junction_stop_lines_and_crosswalks(std::string& failure)
   return true;
 }
 
+bool edge_lines_leave_the_crosswalk_clear(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  ROAD_TEST_EXPECT(state.AddSegment({MakePath({MakeLine({-60.0, 0.0}, {60.0, 0.0})}), layout}).ok &&
+                       state.AddSegment({MakePath({MakeLine({0.0, -60.0}, {0.0, 60.0})}), layout}).ok,
+                   "the roads do not cross");
+  const auto& junction = *road_test_view::junctions(state.derived()).front();
+  std::size_t crossed = 0;
+  std::size_t beyond = 0;
+  for (const auto& approach : junction.approaches) {
+    ROAD_TEST_EXPECT(approach.crosswalk_distance_m.has_value(), "a road has no crosswalk");
+    ++crossed;
+    const Vec3d out = approach.gate.tangent;
+    const double middle_m = std::abs(*approach.crosswalk_distance_m - approach.gate_segment_distance_m);
+    for (const DerivedMarking& marking : state.derived().markings) {
+      if (marking.role != MarkingRole::kCarriagewayEdge || marking.owner.segment_id != approach.key.segment_id) continue;
+      double least_m = 1e9;
+      double most_m = -1e9;
+      for (const Vec3d& point : marking.points) {
+        const double along_m = (point.x - approach.gate.position.x) * out.x + (point.y - approach.gate.position.y) * out.y;
+        least_m = std::min(least_m, along_m);
+        most_m = std::max(most_m, along_m);
+      }
+      ROAD_TEST_EXPECT(most_m < middle_m - approach.crosswalk_half_length_m + 1e-6 ||
+                           least_m > middle_m + approach.crosswalk_half_length_m - 1e-6,
+                       "an edge line runs over a crosswalk, from " + std::to_string(least_m) + " to " +
+                           std::to_string(most_m) + " m");
+      beyond += least_m > middle_m ? 1 : 0;
+    }
+  }
+  ROAD_TEST_EXPECT(crossed == 4 && beyond == 8, std::to_string(beyond) + " edge lines go on past " +
+                                                    std::to_string(crossed) + " crosswalks");
+  return true;
+}
+
 bool stop_lines_stand_back_from_the_crosswalk(std::string& failure) {
   for (const bool away : {false, true}) {
     for (const double length : {40.0, 14.0}) {
@@ -9236,6 +9271,7 @@ int main(int argc, char** argv) {
       {"a_road_class_is_required_and_saved", a_road_class_is_required_and_saved},
       {"road_class_decides_junction_stop_lines_and_crosswalks", road_class_decides_junction_stop_lines_and_crosswalks},
       {"stop_lines_stand_back_from_the_crosswalk", stop_lines_stand_back_from_the_crosswalk},
+      {"edge_lines_leave_the_crosswalk_clear", edge_lines_leave_the_crosswalk_clear},
       {"narrow_local_streets_cut_their_corners", narrow_local_streets_cut_their_corners},
       {"a_junction_surface_meets_the_crown_of_each_road", a_junction_surface_meets_the_crown_of_each_road},
       {"every_corner_state_keeps_its_shape", every_corner_state_keeps_its_shape},

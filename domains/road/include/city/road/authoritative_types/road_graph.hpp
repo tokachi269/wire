@@ -51,6 +51,31 @@ struct GradeBreak {
 
   bool operator==(const GradeBreak&) const = default;
 };
+// How a road that is not laid on the ground meets it.
+enum class StructureKind { kElevated, kCutting, kTunnel };
+// Nothing stands where the spacing is 0.
+struct PierRule {
+  double spacing_m = 0.0;
+  double column_width_m = 0.0;
+  // Between a column and the traffic below.
+  double clear_m = 0.0;
+  // How far beside the road the columns of a portal may stand.
+  double reach_m = 0.0;
+
+  bool operator==(const PierRule&) const = default;
+};
+// What a road carries with it where it leaves the ground, as registered by the
+// product. docs/road/architecture.md says how the contour is read.
+struct RoadStructure {
+  RoadStructureId id = 0;
+  StructureKind kind = StructureKind::kElevated;
+  std::vector<ProfilePoint> contour{};
+  SurfaceStyleId style_id{};
+  double headroom_below_m = 0.0;
+  PierRule piers{};
+
+  bool operator==(const RoadStructure&) const = default;
+};
 struct RoadSegment {
   RoadSegmentId id = 0;
   RoadNodeId node_a = 0;
@@ -60,6 +85,8 @@ struct RoadSegment {
   std::optional<RoadLayoutTransitionId> transition{};
   double corner_radius_m = kDefaultRoadCornerRadiusM;
   std::vector<GradeBreak> grade_breaks{};
+  // 0 on the ground.
+  RoadStructureId structure = 0;
 
   bool operator==(const RoadSegment&) const = default;
 };
@@ -171,7 +198,7 @@ struct JunctionMarkingOverride {
 };
 
 // The other rows each kind of row names, by which it can be found. The section a
-// segment uses is left out: one section is shared by a whole town.
+// segment uses is left out, and so is its structure: a whole town shares them.
 struct RoadRefs {
   template <typename Visit>
   void operator()(const RoadSegment& row, Visit visit) const {
@@ -237,6 +264,7 @@ struct SavedRoadGraph {
   RoadRows<RoadCorridor> corridors{};
   KeyedRows<RoadLayoutTemplate, ById> layout_templates{};
   KeyedRows<RoadLayoutTransition, ById> transitions{};
+  KeyedRows<RoadStructure, ById> structures{};
   RoadRows<LaneConnection> lane_connections{};
   RoadRows<BoundaryContinuation> boundary_continuations{};
   RoadRows<NodeConnectionPolicyOverride> connection_policy_overrides{};

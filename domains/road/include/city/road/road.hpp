@@ -71,6 +71,8 @@ public:
   [[nodiscard]] Result<bool> RemoveSideOverride(RemoveSideOverrideRequest request);
   [[nodiscard]] Result<RoadLayoutTemplateId> AddRoadLayoutTemplate(AddRoadLayoutTemplateRequest request);
   [[nodiscard]] Result<bool> EditRoadLayoutTemplate(EditRoadLayoutTemplateRequest request);
+  [[nodiscard]] Result<RoadStructureId> AddRoadStructure(AddRoadStructureRequest request);
+  [[nodiscard]] Result<bool> SetSegmentStructure(SetSegmentStructureRequest request);
   [[nodiscard]] Result<LaneId> AddLane(AddLaneRequest request);
   [[nodiscard]] Result<LaneId> EndLane(EndLaneRequest request);
   [[nodiscard]] Result<std::string> Save() const;

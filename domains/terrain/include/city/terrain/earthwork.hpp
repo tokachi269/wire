@@ -2,6 +2,7 @@
 
 #include "city/terrain/height_field.hpp"
 
+#include <array>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -17,6 +18,10 @@ struct Footprint {
   std::vector<Outline> pieces{};
   // The edges the ground has to meet, with the outside to the right.
   std::vector<std::vector<Point>> rims{};
+  // Every rim is met by a wall.
+  bool walled = false;
+  // Triangles the ground stays below without being hidden, counterclockwise.
+  std::vector<std::array<Point, 3>> ceilings{};
 
   bool operator==(const Footprint&) const = default;
 };

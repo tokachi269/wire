@@ -81,6 +81,8 @@ Result<bool> Apply(const OperationPlan& plan, SavedRoadGraph& authoritative, std
   if (!result.ok) return result;
   result = add_rows(authoritative.layout_templates, plan.add_layout_templates, "section");
   if (!result.ok) return result;
+  result = add_rows(authoritative.structures, plan.add_structures, "structure");
+  if (!result.ok) return result;
   result = add_rows(authoritative.transitions, plan.add_transitions, "transition");
   if (!result.ok) return result;
   result = add_rows(authoritative.lane_connections, plan.add_lane_connections, "lane connection");

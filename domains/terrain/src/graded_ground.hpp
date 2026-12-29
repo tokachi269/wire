@@ -55,11 +55,13 @@ private:
   struct Near {
     std::vector<const Edge*> edges{};
     std::vector<const Outline*> pieces{};
+    std::vector<const std::array<Point, 3>*> ceilings{};
   };
 
   [[nodiscard]] const Near& near(double x, double y) const;
   [[nodiscard]] double finished_outside(double x, double y) const;
   [[nodiscard]] double finished(double x, double y) const;
+  [[nodiscard]] double ceiling(double x, double y) const;
   [[nodiscard]] double natural(double x, double y) const;
   [[nodiscard]] bool decided_around(int column, int row) const;
 

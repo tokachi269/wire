@@ -96,7 +96,23 @@ XY上で道路が交差しても、それだけではjunctionを作らない。�
 
 道路の外に立つ物には、敷地との境の線だけを渡す。区間の左右は`RoadEdge`、角は隣り合う2本をつなぐ`RoadCornerEdge`とする。交差点の口には線がない。`RoadEdge`の各点は中心線に沿った距離を持つので、縁の上の場所は道の端からの距離で表せる。`RoadState::last_splits`は直前の操作が分けた区間を返し、区間のIDで物を持つ側はこれを読んで付け替える。道路は、縁に何が立っているかを知らない。塀などは[roadside](../roadside/architecture.md)が持つ。
 
-banking、bridge/tunnel幾何は別課題である。
+### 構造
+
+`RoadStructure`は、区間が地上にないときに、道の外側へ足す形と地面との関係を持つ。種類は高架、掘割、トンネルの3つで、種類が決めるのは地面との関係だけである。形は`contour`が決める。
+
+`contour`は、道の外端で路面の基準の高さにある点から始まり、外向きの離れと高さの列で表す。最後の点は外端の真下か真上に戻る。基準の高さは断面の`height_m`が0の高さで、歩道や縁石の段は含まない。
+
+| 判断 | 担当 | 入力 | 出力 |
+|---|---|---|---|
+| つながる場所の構造、各approachの先にある構造 | `resolve_connection` | graph | `ResolvedConnection`、`ResolvedApproach` |
+| 床版、壁高欄、トンネルの壁と天井 | `generation/structure` | 導出済みの区間と接続 | mesh |
+| 地面へ渡す範囲 | `generation/structure` | outline、構造 | `RoadFootprint` |
+| 橋脚の位置、上下の空き | `generation/overpass` | 升目、上下の部分 | `DerivedPier`、`DerivedHeadroom` |
+| 橋脚の下端、形 | viewer | `DerivedPier`、地面 | 描画 |
+
+高架とトンネルの縁には、道端の物が付く線(`RoadEdge`)を出さない。
+
+bankingは別課題である。
 
 `RoadNode.elevation_m`はauthoritative archiveへ保存する。evaluated Z sample、3D frame、mesh vertex Z、lane path point Z、marking ZはDerivedであり保存しない。
 

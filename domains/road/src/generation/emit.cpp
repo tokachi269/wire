@@ -81,6 +81,8 @@ void rebuild_normals(Mesh& mesh) {
     normal = normalize(normal);
 }
 
+} // namespace
+
 void finalize_mesh(Mesh& mesh, MeshUvMapping mapping) {
   mesh.uv_mapping = mapping;
   if (mesh.uv0.size() != mesh.vertices.size()) {
@@ -97,6 +99,8 @@ void finalize_mesh(Mesh& mesh, MeshUvMapping mapping) {
                           static_cast<std::uint32_t>(mesh.indices.size())});
   }
 }
+
+namespace {
 
 void append_triangle(Mesh &mesh, std::uint32_t a, std::uint32_t b,
                      std::uint32_t c) {

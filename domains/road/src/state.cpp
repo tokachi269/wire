@@ -330,7 +330,7 @@ Result<bool> check_part(const SavedRoadGraph& graph, const DerivedRoad& derived,
     return true;
   };
   for (const auto family :
-       {&DerivedRoad::segment_meshes, &DerivedRoad::marking_meshes,
+       {&DerivedRoad::segment_meshes, &DerivedRoad::marking_meshes, &DerivedRoad::structure_meshes,
         &DerivedRoad::connection_meshes, &DerivedRoad::junction_meshes}) {
     const auto* meshes = (derived.*family).of(owner);
     if (meshes != nullptr && !std::all_of(meshes->begin(), meshes->end(), valid_mesh)) {

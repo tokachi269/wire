@@ -24,6 +24,8 @@ struct OperationPlan {
   std::vector<RoadLayoutTemplate> add_layout_templates{};
   std::vector<RoadLayoutTemplate> replace_layout_templates{};
 
+  std::vector<RoadStructure> add_structures{};
+
   std::vector<RoadLayoutTransition> add_transitions{};
   std::vector<RoadLayoutTransitionId> remove_transitions{};
 

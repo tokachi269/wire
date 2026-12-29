@@ -124,6 +124,22 @@ Touched find_touched(const SavedRoadGraph &before,
   return touched;
 }
 
+// Stands in for the outline where the road does not lie on the ground.
+template <typename Part>
+void lift_off_ground(const RoadStructure &structure, Part &part) {
+  if (structure.kind == StructureKind::kCutting) {
+    part.outline.footprint.walled = true;
+    return;
+  }
+  RoadFootprint ground{};
+  ground.segment_id = part.outline.footprint.segment_id;
+  ground.node_id = part.outline.footprint.node_id;
+  if (structure.kind == StructureKind::kElevated)
+    ground.ceilings = part.structure.ceilings;
+  part.ground = std::move(ground);
+  part.outline.edges.clear();
+}
+
 Result<bool> finish_segment(const SavedRoadGraph &graph, SegmentPart &part) {
   Result<std::vector<DerivedSegmentLanePath>> lane_paths =
       derive_segment_lane_paths(graph, part.segment);
@@ -140,10 +156,19 @@ Result<bool> finish_segment(const SavedRoadGraph &graph, SegmentPart &part) {
     return Result<bool>::Fail(surface.failure_category, surface.error);
   part.surface = std::move(surface.value);
   Result<SegmentOutline> outline =
-      derive_segment_outline(part.segment, part.approaches);
+      derive_segment_outline(graph, part.segment, part.approaches);
   if (!outline.ok)
     return Result<bool>::Fail(outline.failure_category, outline.error);
   part.outline = std::move(outline.value);
+  if (const RoadStructure *structure = graph.structures.find(
+          graph.segments.find(part.segment.id)->structure)) {
+    Result<StructureOutput> made =
+        derive_segment_structure(*structure, part.segment, part.approaches);
+    if (!made.ok)
+      return Result<bool>::Fail(made.failure_category, made.error);
+    part.structure = std::move(made.value);
+    lift_off_ground(*structure, part);
+  }
   Result<std::vector<Mesh>> meshes = emit_markings(part.markings);
   if (!meshes.ok)
     return Result<bool>::Fail(meshes.failure_category, meshes.error);
@@ -173,7 +198,13 @@ Result<bool> finish_connection(const SavedRoadGraph &graph,
   if (!meshes.ok)
     return Result<bool>::Fail(meshes.failure_category, meshes.error);
   part.meshes = std::move(meshes.value);
-  part.outline = derive_connection_outline(part.connection, part.meshes);
+  part.outline = derive_connection_outline(graph, part.connection, part.meshes);
+  if (const RoadStructure *structure =
+          graph.structures.find(part.connection.structure)) {
+    part.structure = derive_connection_structure(*structure, part.connection,
+                                                 part.outline.footprint);
+    lift_off_ground(*structure, part);
+  }
   meshes = emit_markings(part.markings);
   if (!meshes.ok)
     return Result<bool>::Fail(meshes.failure_category, meshes.error);
@@ -400,6 +431,12 @@ Result<GeneratedRoad> generate_road(const SavedRoadGraph &graph,
                           const auto &item, bool present) {
     list.put(owner, part, &item, present ? 1 : 0);
   };
+  const auto put_ground = [&](PartOwner owner, const auto &part) {
+    const RoadFootprint &ground =
+        part->ground.has_value() ? *part->ground : part->outline.footprint;
+    put_one(derived.footprints, owner, part, ground,
+            !ground.pieces.empty() || !ground.ceilings.empty());
+  };
   const auto drop = [&derived](PartOwner owner) {
     derived.segments.erase(owner);
     derived.connections.erase(owner);
@@ -412,6 +449,7 @@ Result<GeneratedRoad> generate_road(const SavedRoadGraph &graph,
     derived.connection_meshes.erase(owner);
     derived.junction_meshes.erase(owner);
     derived.marking_meshes.erase(owner);
+    derived.structure_meshes.erase(owner);
     derived.footprints.erase(owner);
     derived.edges.erase(owner);
     derived.corner_edges.erase(owner);
@@ -438,8 +476,8 @@ Result<GeneratedRoad> generate_road(const SavedRoadGraph &graph,
     put(derived.markings, owner, part, part->markings);
     put(derived.segment_meshes, owner, part, part->surface.surface_meshes);
     put(derived.marking_meshes, owner, part, part->marking_meshes);
-    put_one(derived.footprints, owner, part, part->outline.footprint,
-            !part->outline.footprint.pieces.empty());
+    put(derived.structure_meshes, owner, part, part->structure.meshes);
+    put_ground(owner, part);
     put(derived.edges, owner, part, part->outline.edges);
   }
 
@@ -490,8 +528,8 @@ Result<GeneratedRoad> generate_road(const SavedRoadGraph &graph,
     put(derived.lane_paths, owner, part, part->paths.lane_paths);
     put(derived.boundary_paths, owner, part, part->paths.boundary_paths);
     put(derived.separation_areas, owner, part, part->paths.separation_areas);
-    put_one(derived.footprints, owner, part, part->outline.footprint,
-            !part->outline.footprint.pieces.empty());
+    put(derived.structure_meshes, owner, part, part->structure.meshes);
+    put_ground(owner, part);
     put(derived.corner_edges, owner, part, part->outline.edges);
     put(derived.markings, owner, part, part->markings);
     derived.junction_meshes.erase(owner);

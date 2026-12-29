@@ -300,11 +300,12 @@ Result<PlannedSegmentSplit> plan_segment_split(
       EvaluateElevation(*derived_source, segment_distance_m);
   plan.add_nodes.push_back(
       RoadNode{split_node, split.value.point, split_elevation,
-               find_node(graph, source->node_a)->follows_ground &&
+               source->structure == 0 &&
+                   find_node(graph, source->node_a)->follows_ground &&
                    find_node(graph, source->node_b)->follows_ground});
   RoadSegment second{second_id, split_node, source->node_b, second_shape.value,
                      source->layout_template, source->transition,
-                     source->corner_radius_m, std::move(second_breaks)};
+                     source->corner_radius_m, std::move(second_breaks), source->structure};
   if (remapped_transition.has_value()) {
     if (transition_moves_to_second) {
       second.layout_template = remapped_transition->from_template;
@@ -545,7 +546,7 @@ Result<RoadSegmentId> RoadState::AddSegment(AddSegmentRequest request) {
   }
   plan.add_segments.push_back(RoadSegment{
       segment_id, node_a, node_b, shape.value, layout_template,
-      std::nullopt, request.corner_radius_m});
+      std::nullopt, request.corner_radius_m, {}, request.structure});
   plan.add_corridors.push_back(RoadCorridor{
       corridor_id, layout_template,
       {DirectedSegmentRef{segment_id, false}}});
@@ -641,7 +642,7 @@ Result<RoadSegmentId> RoadState::ExtendCorridorFromEnd(
   plan.add_segments.push_back(
       RoadSegment{segment_id, endpoint->id, end_node, shape.value,
                   request.layout_template, std::nullopt,
-                  source->corner_radius_m});
+                  source->corner_radius_m, {}, request.structure});
   RoadCorridor replacement = *source_corridor;
   replacement.layout_template_id = request.layout_template;
   replacement.segments.push_back(DirectedSegmentRef{segment_id, false});
@@ -710,7 +711,7 @@ Result<RoadSegmentId> RoadState::AddSegmentConnectedTo(AddSegmentConnectedToRequ
       segment_id,
       connects_at_start ? connected_node : free_node,
       connects_at_start ? free_node : connected_node,
-      shape.value, layout_template, std::nullopt, request.corner_radius_m});
+      shape.value, layout_template, std::nullopt, request.corner_radius_m, {}, request.structure});
   plan.add_corridors.push_back(
       RoadCorridor{corridor_id, layout_template,
                    {DirectedSegmentRef{segment_id, false}}});
@@ -787,7 +788,7 @@ Result<RoadSegmentId> RoadState::AddSegmentConnectedToSegment(AddSegmentConnecte
       connects_at_start ? split.value.split_node_id : branch_free_node,
       connects_at_start ? branch_free_node : split.value.split_node_id,
       branch_shape.value, layout_template, std::nullopt,
-      request.corner_radius_m});
+      request.corner_radius_m, {}, request.structure});
   plan.add_corridors.push_back(
       RoadCorridor{branch_corridor_id, layout_template,
                    {DirectedSegmentRef{branch_id, false}}});
@@ -880,7 +881,7 @@ Result<RoadSegmentId> RoadState::AddSegmentBetween(
   const RoadCorridorId corridor_id = next_id++;
   plan.add_segments.push_back(RoadSegment{
       segment_id, start.value, end.value, shape.value,
-      request.layout_template, std::nullopt, request.corner_radius_m});
+      request.layout_template, std::nullopt, request.corner_radius_m, {}, request.structure});
   plan.fit_segments = {segment_id};
   plan.add_corridors.push_back(RoadCorridor{
       corridor_id, request.layout_template,

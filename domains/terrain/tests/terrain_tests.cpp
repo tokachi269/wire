@@ -228,6 +228,33 @@ bool neighbouring_tiles_meet_across_a_graded_road(std::string& failure) {
   return true;
 }
 
+bool ground_stays_below_a_ceiling(std::string& failure) {
+  HeightField field = level_ground();
+  Footprint bridge{};
+  // Rises from 1 m below the ground to 1 m above it.
+  bridge.ceilings = {{{{10.0, 10.0, -1.0}, {20.0, 10.0, 1.0}, {20.0, 20.0, 1.0}}},
+                     {{{10.0, 10.0, -1.0}, {20.0, 20.0, 1.0}, {10.0, 20.0, -1.0}}}};
+  const TileSurface surface = drawn(field, std::make_shared<const Footprint>(bridge));
+  for (const auto& [x, y, wanted] : {std::array{12.0, 15.0, -0.6}, {14.0, 12.0, -0.2}, {18.0, 15.0, 0.0},
+                                     {5.0, 15.0, 0.0}, {12.0, 25.0, 0.0}}) {
+    const std::vector<double> heights = heights_at(surface.ground, x, y);
+    TERRAIN_EXPECT(!heights.empty(), "a ceiling hides the ground");
+    for (const double height : heights)
+      TERRAIN_EXPECT(std::abs(height - wanted) < 1e-6, "the ground is not held below the ceiling");
+  }
+  return true;
+}
+
+bool a_walled_edge_has_no_slope(std::string& failure) {
+  const HeightField field = level_ground();
+  Footprint road = *level_road(-1.0);
+  road.walled = true;
+  const auto graded = grade_footprint(field, std::make_shared<const Footprint>(road));
+  for (const auto& rim : graded.rims)
+    for (const Edge& edge : rim) TERRAIN_EXPECT(edge.held, "a walled edge gives way to a slope");
+  return true;
+}
+
 bool ray_stops_at_the_first_ground_it_meets(std::string& failure) {
   HeightField field{};
   TERRAIN_EXPECT(!field.Pick({0.0, 0.0, 10.0}, {0.0, 0.0, -1.0}, 0.0).has_value(), "undecided ground was hit");
@@ -271,6 +298,8 @@ int main() {
       {"graded_ground_has_no_gaps", graded_ground_has_no_gaps},
       {"a_wall_tapers_into_the_slope_beside_it", a_wall_tapers_into_the_slope_beside_it},
       {"neighbouring_tiles_meet_across_a_graded_road", neighbouring_tiles_meet_across_a_graded_road},
+      {"ground_stays_below_a_ceiling", ground_stays_below_a_ceiling},
+      {"a_walled_edge_has_no_slope", a_walled_edge_has_no_slope},
       {"ray_stops_at_the_first_ground_it_meets", ray_stops_at_the_first_ground_it_meets},
       {"archive_round_trips", archive_round_trips},
   };

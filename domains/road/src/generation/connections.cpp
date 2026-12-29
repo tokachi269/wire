@@ -809,6 +809,39 @@ Result<ResolvedApproach> resolve_approach(const SavedRoadGraph &graph,
   return Result<ResolvedApproach>::Ok(std::move(approach));
 }
 
+// What meets at a node lies on the ground unless all of it is carried the same
+// way. A ramp parts from its road on whatever carries the road.
+void resolve_structure(const SavedRoadGraph &graph, ResolvedConnection &connection) {
+  const auto structure_of = [&graph](const ResolvedApproach &approach) {
+    return graph.segments.find(approach.key.segment_id)->structure;
+  };
+  const auto is_ramp = [&connection](const ResolvedApproach &approach) {
+    return connection.nose.has_value() && connection.nose->ramp == approach.key;
+  };
+  const RoadStructure *common = nullptr;
+  bool same = true;
+  for (const ResolvedApproach &approach : connection.approaches) {
+    if (is_ramp(approach))
+      continue;
+    const RoadStructure *structure = graph.structures.find(structure_of(approach));
+    same = same && structure != nullptr &&
+           (common == nullptr || common->kind == structure->kind);
+    if (common == nullptr || (structure != nullptr && structure->id < common->id))
+      common = structure;
+  }
+  connection.structure = same && common != nullptr ? common->id : 0;
+  for (ResolvedApproach &approach : connection.approaches) {
+    approach.structure_beyond = connection.structure;
+    if (is_ramp(approach) || (connection.kind != NodeConnectionKind::kPassThrough &&
+                              !connection.nose.has_value()))
+      continue;
+    for (const ResolvedApproach &other : connection.approaches) {
+      if (!is_ramp(other) && !(other.key == approach.key))
+        approach.structure_beyond = structure_of(other);
+    }
+  }
+}
+
 // The through road of three that meet at a ramp: the pair of the highest class,
 // then the widest, then the straightest.
 Result<ResolvedNose>
@@ -1170,6 +1203,7 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
     if (connection.kind == NodeConnectionKind::kCorner)
       minimum_setback = std::min(minimum_setback, setback);
   }
+  resolve_structure(graph, connection);
   if (connection.kind == NodeConnectionKind::kCorner) {
     if (!std::isfinite(minimum_setback)) {
       return Out::Fail(CommitFailureCategory::kInternalError,

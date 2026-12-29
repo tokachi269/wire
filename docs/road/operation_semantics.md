@@ -62,9 +62,27 @@ Add Lane、DeleteSegment、marking操作はnode elevationを変更しない。
 | FitToGround | 指定segmentの両端 | 指定segment |
 | SplitSegmentAtDistance | なし | なし。元の`GradeBreak`を位置で二つへ分ける |
 
+構造を持つsegment(高架、掘割、トンネル)は`GradeBreak`を持たない。取り直す操作では空にする。
+
 取り直すnodeは、つながる道路の上限勾配に収まる範囲で地面に最も近づける。動かさないnodeの標高は変えない。動かさないnodeの間で上限に収まる高さがない場合は、勾配の超過を最も小さくする高さにする。拒否はしない。
 
 `GradeBreak`は両端が地面に従うsegmentだけが持つ。間隔は、縦断曲線が重ならない長さ以上とする。
+
+### 構造
+
+segmentは構造のIDを1つ持つ。0は地上である。どの種類どうしでもつなげる。
+
+| 操作 | 構造の結果 |
+|---|---|
+| AddRoadStructure | 構造を登録し、Coreが決めたIDを返す。道路は変わらない。登録した構造は変更できない |
+| AddSegment、ExtendCorridorFromEnd、AddSegmentConnectedTo、AddSegmentConnectedToSegment、AddSegmentBetween | 新しいsegmentはrequestの構造を持つ。つなぐ先の構造は引き継がない |
+| SetSegmentStructure | 指定した全segmentの構造を替え、`GradeBreak`を取り直す。nodeの標高は変えない。1つでも存在しなければ全体を拒否する |
+| SplitSegmentAtDistance、途中への接続 | 両方のsegmentが元の構造を持つ。構造を持つsegmentのsplitで作るnodeは地面に従わない |
+| MoveNode、EditSegmentShape | 変わらない |
+| AddLane、EndLane | 変わらない。床版と天井は新しい幅になる |
+| FitToGround | 変わらない。両端のnodeだけが地面へ動く |
+| DeleteSegment | segmentと一緒に消える。残った道のつながる場所の構造は決め直す |
+| Save、Load | 保存する。構造を保存する前の道路は、全部を地上として開く |
 
 新規`RoadState`は`layout_templates`が空である。道路製品として提供する断面の一覧と具体値はWebが所有し(`web/src/road_templates.ts`)、新規workspaceの作成時と、左右の道端を選び替えて新しい組合せになったときに`AddRoadLayoutTemplate`で登録する。選び替えても、すでに引いた道路の断面は変わらない。
 

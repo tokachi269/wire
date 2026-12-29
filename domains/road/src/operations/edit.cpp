@@ -122,6 +122,34 @@ Result<bool> RoadState::FitToGround(FitToGroundRequest request) {
   return Execute(plan);
 }
 
+Result<RoadStructureId> RoadState::AddRoadStructure(AddRoadStructureRequest request) {
+  operations::OperationPlan plan{};
+  const RoadStructureId id = next_id_;
+  plan.next_id_after = next_id_ + 1;
+  request.structure.id = id;
+  plan.add_structures.push_back(std::move(request.structure));
+  const Result<bool> added = Execute(plan);
+  return added.ok ? Result<RoadStructureId>::Ok(id)
+                  : Result<RoadStructureId>::Fail(added.failure_category, added.error);
+}
+
+Result<bool> RoadState::SetSegmentStructure(SetSegmentStructureRequest request) {
+  operations::OperationPlan plan{};
+  plan.next_id_after = next_id_;
+  for (const RoadSegmentId segment_id : request.segment_ids) {
+    const RoadSegment* segment = find_segment(graph_, segment_id);
+    if (segment == nullptr) {
+      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                                "road segment does not exist");
+    }
+    RoadSegment replacement = *segment;
+    replacement.structure = request.structure;
+    plan.replace_segments.push_back(std::move(replacement));
+  }
+  plan.fit_segments = std::move(request.segment_ids);
+  return Execute(plan);
+}
+
 Result<bool> RoadState::DeleteSegment(DeleteSegmentRequest request) {
   const RoadSegmentId segment_id = request.segment_id;
   const RoadSegment* target = find_segment(graph_, segment_id);

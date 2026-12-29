@@ -19,6 +19,7 @@ struct AddSegmentRequest {
   // been decided, and the elevation above elsewhere.
   bool start_follows_ground = false;
   bool end_follows_ground = false;
+  RoadStructureId structure = 0;
 };
 struct AddSegmentConnectedToRequest {
   Path alignment{};
@@ -28,6 +29,7 @@ struct AddSegmentConnectedToRequest {
   double corner_radius_m = kDefaultRoadCornerRadiusM;
   std::optional<double> free_endpoint_elevation_m{};
   bool free_endpoint_follows_ground = false;
+  RoadStructureId structure = 0;
 };
 struct AddSegmentConnectedToSegmentRequest {
   Path alignment{};
@@ -38,6 +40,7 @@ struct AddSegmentConnectedToSegmentRequest {
   double corner_radius_m = kDefaultRoadCornerRadiusM;
   std::optional<double> free_endpoint_elevation_m{};
   bool free_endpoint_follows_ground = false;
+  RoadStructureId structure = 0;
 };
 struct RoadConnectionTarget {
   RoadNodeId node_id = 0;
@@ -50,6 +53,7 @@ struct AddSegmentBetweenRequest {
   RoadConnectionTarget start{};
   RoadConnectionTarget end{};
   double corner_radius_m = kDefaultRoadCornerRadiusM;
+  RoadStructureId structure = 0;
 };
 struct ExtendCorridorFromEndRequest {
   RoadCorridorId corridor_id = 0;
@@ -59,6 +63,7 @@ struct ExtendCorridorFromEndRequest {
   std::optional<SegmentShapeIntent> intent{};
   std::optional<double> end_elevation_m{};
   bool end_follows_ground = false;
+  RoadStructureId structure = 0;
 };
 struct SplitSegmentAtDistanceRequest {
   RoadSegmentId segment_id = 0;
@@ -81,6 +86,11 @@ struct AddSideOverrideRequest {
   double ramp_m = 0.0;
 };
 struct RemoveSideOverrideRequest { SideOverrideId id = 0; };
+struct AddRoadStructureRequest { RoadStructure structure{}; };
+struct SetSegmentStructureRequest {
+  std::vector<RoadSegmentId> segment_ids{};
+  RoadStructureId structure = 0;
+};
 struct AddRoadLayoutTemplateRequest { RoadLayoutTemplate layout_template{}; };
 struct EditRoadLayoutTemplateRequest { RoadLayoutTemplate layout_template{}; };
 struct AddLaneRequest {

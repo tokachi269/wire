@@ -20,4 +20,9 @@ generate_junction_geometry(RoadNodeId node_id,
                            const std::vector<const SectionEvaluation *> &sections,
                            const std::vector<ResolvedJunctionCorner> &corners);
 
+// At a lateral of the section, which looks along the segment and not away from
+// the node.
+[[nodiscard]] Vec3d gate_point_at(const ConnectionGate &gate, double section_lateral_m,
+                                  double height_m);
+
 } // namespace city::road::internal

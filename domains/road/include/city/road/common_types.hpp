@@ -79,6 +79,7 @@ using ManualMarkingId = std::uint64_t;
 using NodeConnectionPolicyOverrideId = std::uint64_t;
 using JunctionMarkingOverrideId = std::uint64_t;
 using SideOverrideId = std::uint64_t;
+using RoadStructureId = std::uint64_t;
 
 struct SurfaceStyleId {
   std::uint64_t value = 0;
@@ -97,6 +98,7 @@ inline constexpr SurfaceStyleId kAsphalt{1};
 inline constexpr SurfaceStyleId kSidewalk{2};
 inline constexpr SurfaceStyleId kCurb{3};
 inline constexpr SurfaceStyleId kMedian{4};
+inline constexpr SurfaceStyleId kConcrete{5};
 } // namespace builtin_surface_styles
 
 namespace builtin_marking_styles {

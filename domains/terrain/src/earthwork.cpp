@@ -141,6 +141,8 @@ Bounds reach_of(const Footprint& footprint) {
     for (const auto& [x, y] : piece) include(x, y);
   for (const auto& rim : footprint.rims)
     for (const Point& point : rim) include(point.x, point.y);
+  for (const auto& ceiling : footprint.ceilings)
+    for (const Point& point : ceiling) include(point.x, point.y);
   return bounds;
 }
 
@@ -165,6 +167,9 @@ GradedFootprint grade_footprint(const HeightField& field,
       edge.held = !slope_fits(field, between(edge.a, edge.b, 0.5),
                               {0.5 * (edge.out_a.first + edge.out_b.first),
                                0.5 * (edge.out_a.second + edge.out_b.second)});
+    }
+    if (graded.footprint->walled) {
+      for (Edge& edge : edges) edge.held = true;
     }
     drop_short_runs(edges, false);
     drop_short_runs(edges, true);
@@ -242,6 +247,12 @@ GradedGround::GradedGround(
       }
       file(bounds, 0.0, [&piece](Near& near) { near.pieces.push_back(&piece); });
     }
+    for (const auto& ceiling : graded->footprint->ceilings) {
+      const auto [left, right] = std::ranges::minmax(ceiling, {}, &Point::x);
+      const auto [low, high] = std::ranges::minmax(ceiling, {}, &Point::y);
+      file({left.x, low.y, right.x, high.y}, 0.0,
+           [&ceiling](Near& near) { near.ceilings.push_back(&ceiling); });
+    }
   }
 }
 
@@ -271,6 +282,20 @@ bool GradedGround::covered(double x, double y) const {
         }
         return true;
       });
+}
+
+double GradedGround::ceiling(double x, double y) const {
+  double lowest = std::numeric_limits<double>::infinity();
+  for (const std::array<Point, 3>* triangle : near(x, y).ceilings) {
+    const auto& [a, b, c] = *triangle;
+    const double from_a = side_of({b.x, b.y}, {c.x, c.y}, x, y);
+    const double from_b = side_of({c.x, c.y}, {a.x, a.y}, x, y);
+    const double from_c = side_of({a.x, a.y}, {b.x, b.y}, x, y);
+    const double all = from_a + from_b + from_c;
+    if (from_a < 0.0 || from_b < 0.0 || from_c < 0.0 || all <= 0.0) continue;
+    lowest = std::min(lowest, (a.z * from_a + b.z * from_b + c.z * from_c) / all);
+  }
+  return lowest;
 }
 
 double GradedGround::natural(double x, double y) const {
@@ -352,8 +377,9 @@ double GradedGround::at(int column, int row) {
     const double y = origin_y_ + row * kFineM;
     const double as_it_is = natural(x, y);
     node.height = as_it_is;
-    if (!near(x, y).edges.empty() && decided_around(column, row))
-      node.height = finished(x, y);
+    const Near& here = near(x, y);
+    if ((!here.edges.empty() || !here.ceilings.empty()) && decided_around(column, row))
+      node.height = std::min(finished(x, y), ceiling(x, y));
     node.changed = std::abs(node.height - as_it_is) > 1e-9;
     node.known = true;
   }

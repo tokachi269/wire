@@ -172,6 +172,7 @@ emit_segment_geometry(const DerivedSegment &segment);
 [[nodiscard]] Result<std::vector<Mesh>>
 emit_connection_geometry(const ResolvedConnection &connection);
 
+// As the road lies, whatever carries it.
 struct SegmentOutline {
   RoadFootprint footprint{};
   std::vector<RoadEdge> edges{};
@@ -182,12 +183,29 @@ struct ConnectionOutline {
 };
 
 [[nodiscard]] Result<SegmentOutline>
-derive_segment_outline(const DerivedSegment &segment,
-                         const std::vector<ResolvedApproach> &approaches);
+derive_segment_outline(const SavedRoadGraph &graph,
+                       const DerivedSegment &segment,
+                       const std::vector<ResolvedApproach> &approaches);
 
 [[nodiscard]] ConnectionOutline
-derive_connection_outline(const ResolvedConnection &connection,
-                            const std::vector<Mesh> &meshes);
+derive_connection_outline(const SavedRoadGraph &graph,
+                          const ResolvedConnection &connection,
+                          const std::vector<Mesh> &meshes);
+
+struct StructureOutput {
+  std::vector<Mesh> meshes{};
+  std::vector<std::array<Vec3d, 3>> ceilings{};
+};
+
+[[nodiscard]] Result<StructureOutput>
+derive_segment_structure(const RoadStructure &structure,
+                         const DerivedSegment &segment,
+                         const std::vector<ResolvedApproach> &approaches);
+
+[[nodiscard]] StructureOutput
+derive_connection_structure(const RoadStructure &structure,
+                            const ResolvedConnection &connection,
+                            const RoadFootprint &footprint);
 
 // What one segment produced, with the inputs that decided it.
 struct SegmentPart {
@@ -199,6 +217,9 @@ struct SegmentPart {
   std::vector<DerivedMarking> markings{};
   segment_output surface{};
   SegmentOutline outline{};
+  StructureOutput structure{};
+  // What the ground is asked for in place of the outline.
+  std::optional<RoadFootprint> ground{};
   std::vector<Mesh> marking_meshes{};
 };
 
@@ -212,6 +233,8 @@ struct ConnectionPart {
   std::vector<DerivedMarking> markings{};
   std::vector<Mesh> meshes{};
   ConnectionOutline outline{};
+  StructureOutput structure{};
+  std::optional<RoadFootprint> ground{};
   std::vector<Mesh> marking_meshes{};
 };
 

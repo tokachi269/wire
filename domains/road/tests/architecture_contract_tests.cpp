@@ -185,6 +185,7 @@ std::string derived_observation(const DerivedRoad& derived) {
   append_meshes(out, derived.marking_meshes);
   append_meshes(out, derived.connection_meshes);
   append_meshes(out, derived.junction_meshes);
+  append_meshes(out, derived.structure_meshes);
   return out.str();
 }
 
@@ -1458,6 +1459,299 @@ bool footprint_covers_the_road_and_its_rim_goes_all_round(std::string& failure) 
 }
 
 // Every kind of edit on a street grid.
+RoadLayoutTemplate of_class(RoadLayoutTemplate layout, RoadClass road_class) {
+  layout.road_class = road_class;
+  return layout;
+}
+
+RoadStructure bridge() {
+  RoadStructure made{};
+  made.kind = StructureKind::kElevated;
+  made.contour = {{0.0, 0.0}, {0.0, 0.9}, {0.25, 0.9}, {0.45, 0.0}, {0.45, -0.3}, {0.0, -1.2}};
+  made.style_id = builtin_surface_styles::kConcrete;
+  made.headroom_below_m = 4.5;
+  made.piers = {30.0, 2.0, 0.5, 15.0};
+  return made;
+}
+
+RoadStructure tunnel() {
+  RoadStructure made{};
+  made.kind = StructureKind::kTunnel;
+  made.contour = {{0.0, 0.0}, {0.0, 5.0}};
+  made.style_id = builtin_surface_styles::kConcrete;
+  return made;
+}
+
+RoadStructure cutting() {
+  RoadStructure made{};
+  made.kind = StructureKind::kCutting;
+  made.style_id = builtin_surface_styles::kConcrete;
+  return made;
+}
+
+double distance_to(const std::array<Vec3d, 3>& face, const Vec3d& at) {
+  const auto minus = [](const Vec3d& a, const Vec3d& b) { return Vec3d{a.x - b.x, a.y - b.y, a.z - b.z}; };
+  const auto dot = [](const Vec3d& a, const Vec3d& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+  double nearest = std::numeric_limits<double>::infinity();
+  for (std::size_t index = 0; index < 3; ++index) {
+    const Vec3d along = minus(face[(index + 1) % 3], face[index]);
+    const Vec3d off = minus(at, face[index]);
+    const double t = std::clamp(dot(off, along) / std::max(dot(along, along), 1e-12), 0.0, 1.0);
+    const Vec3d left = minus(off, {along.x * t, along.y * t, along.z * t});
+    nearest = std::min(nearest, std::sqrt(dot(left, left)));
+  }
+  const Vec3d u = minus(face[1], face[0]);
+  const Vec3d v = minus(face[2], face[0]);
+  const Vec3d w = minus(at, face[0]);
+  const Vec3d normal{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
+  const double square = dot(normal, normal);
+  if (square < 1e-12) return nearest;
+  const Vec3d uw{u.y * w.z - u.z * w.y, u.z * w.x - u.x * w.z, u.x * w.y - u.y * w.x};
+  const Vec3d wv{w.y * v.z - w.z * v.y, w.z * v.x - w.x * v.z, w.x * v.y - w.y * v.x};
+  const double b = dot(wv, normal) / square;
+  const double c = dot(uw, normal) / square;
+  if (b >= 0.0 && c >= 0.0 && b + c <= 1.0) nearest = std::min(nearest, std::abs(dot(w, normal)) / std::sqrt(square));
+  return nearest;
+}
+
+// A level network carried by one structure, as many ways as roads can meet.
+bool a_structure_is_closed_along_the_road(std::string& failure) {
+  constexpr double kLevelM = 6.0;
+  constexpr double kSlackM = 0.02;
+  for (const RoadStructure& kind : {bridge(), tunnel()}) {
+    for (const std::string shape : {"alone", "bent", "straight on", "corner", "wide corner", "junction", "ramp", "ramp on the other side"}) {
+      for (const bool reversed : {false, true}) {
+        const std::string label = (kind.kind == StructureKind::kTunnel ? "tunnel " : "bridge ") + shape +
+                                  (reversed ? " reversed: " : ": ");
+        const auto expect = [&](bool held, const std::string& why) {
+          if (!held) failure = label + why;
+          return held;
+        };
+        const bool ramps = shape.starts_with("ramp");
+        RoadState state{};
+        const auto layout = road_fixture::AddLayout(
+            state, ramps ? of_class(road_fixture::LocalStreetLayout(0, 8.0), RoadClass::kMotorway)
+                         : road_fixture::BidirectionalLayout(0));
+        const auto ramp = road_fixture::AddLayout(state, of_class(road_fixture::LocalStreetLayout(0, 4.0), RoadClass::kRamp));
+        const auto wide = road_fixture::AddLayout(state, road_fixture::ExtraLaneLayout(0));
+        const auto structure = state.AddRoadStructure({kind});
+        if (!expect(structure.ok, structure.error)) return false;
+        std::vector<Vec2d> free_ends{};
+        std::vector<Vec2d> facing{};
+        const auto draw = [&](BezierSpan line, RoadLayoutTemplateId with, RoadNodeId from, RoadNodeId to) {
+          if (reversed) {
+            line = MakeBezier(line.p3, line.p2, line.p1, line.p0);
+            std::swap(from, to);
+          }
+          const Path path = MakePath({line});
+          if (from == 0 && to == 0) {
+            AddSegmentRequest request{path, with};
+            request.start_elevation_m = request.end_elevation_m = kLevelM;
+            request.structure = structure.value;
+            return state.AddSegment(request);
+          }
+          AddSegmentConnectedToRequest request{path, with, from != 0 ? from : to,
+                                               from != 0 ? EndpointRole::kStart : EndpointRole::kEnd};
+          request.free_endpoint_elevation_m = kLevelM;
+          request.structure = structure.value;
+          return state.AddSegmentConnectedTo(request);
+        };
+        const auto node_at = [&](Vec2d at) -> RoadNodeId {
+          for (const RoadNode& node : state.graph().nodes)
+            if (std::hypot(node.position.x - at.x, node.position.y - at.y) < 1e-6) return node.id;
+          return 0;
+        };
+        const Vec2d west{-120.0, 0.0};
+        const Vec2d middle{0.0, 0.0};
+        const auto first = draw(shape == "bent" ? MakeBezier(west, {-70.0, 0.0}, {-30.0, 20.0}, {0.0, 70.0})
+                                                : MakeLine(west, middle), layout, 0, 0);
+        if (!expect(first.ok, first.error)) return false;
+        if (shape == "straight on" || shape == "junction" || ramps) {
+          const auto next = draw(MakeLine(middle, {120.0, 0.0}), layout, node_at(middle), 0);
+          if (!expect(next.ok, next.error)) return false;
+        }
+        if (shape == "corner" || shape == "wide corner" || shape == "junction") {
+          const auto next = draw(MakeLine(middle, {40.0, 80.0}), shape == "wide corner" ? wide : layout, node_at(middle), 0);
+          if (!expect(next.ok, next.error)) return false;
+        }
+        if (ramps) {
+          const auto next = draw(MakeLine(middle, {200.0, shape == "ramp" ? 45.0 : -45.0}), ramp, node_at(middle), 0);
+          if (!expect(next.ok, next.error)) return false;
+        }
+        for (const DerivedSegment& segment : state.derived().segments) {
+          for (const bool end : {false, true}) {
+            const RoadSegment& source = *state.graph().segments.find(segment.id);
+            if (state.graph().segments.count_referring(end ? source.node_b : source.node_a) != 1) continue;
+            const Vec2d at = end ? segment.alignment.spans.back().p3 : segment.alignment.spans.front().p0;
+            const Vec2d by = end ? segment.alignment.spans.back().p2 : segment.alignment.spans.front().p1;
+            const double length = std::hypot(at.x - by.x, at.y - by.y);
+            free_ends.push_back(at);
+            facing.push_back({(at.x - by.x) / length, (at.y - by.y) / length});
+          }
+        }
+        std::vector<std::array<Vec3d, 3>> faces{};
+        std::map<std::array<long long, 6>, std::pair<int, std::array<Vec3d, 2>>> edges{};
+        const auto place = [](const Vec3d& at) {
+          return std::array{std::llround(at.x * 1e4), std::llround(at.y * 1e4), std::llround(at.z * 1e4)};
+        };
+        for (const Mesh& mesh : state.derived().structure_meshes) {
+          for (std::size_t index = 0; index + 2 < mesh.indices.size(); index += 3) {
+            const std::array face{mesh.vertices[mesh.indices[index]], mesh.vertices[mesh.indices[index + 1]],
+                                  mesh.vertices[mesh.indices[index + 2]]};
+            faces.push_back(face);
+            for (std::size_t side = 0; side < 3; ++side) {
+              auto a = place(face[side]);
+              auto b = place(face[(side + 1) % 3]);
+              if (a == b) continue;
+              if (b < a) std::swap(a, b);
+              auto& edge = edges[{a[0], a[1], a[2], b[0], b[1], b[2]}];
+              ++edge.first;
+              edge.second = {face[side], face[(side + 1) % 3]};
+            }
+          }
+        }
+        if (!expect(!faces.empty(), "nothing was made")) return false;
+        for (const auto& [key, edge] : edges) {
+          if (edge.first != 1) continue;
+          const auto& [a, b] = edge.second;
+          // The top of the deck is left open under the paving. A ramp leans
+          // with the road it parts from.
+          if (std::min(a.z, b.z) > kLevelM - 0.25 && std::max(a.z, b.z) < kLevelM + kSlackM) continue;
+          // Two decks side by side meet inside. A missing face shows along its
+          // other sides.
+          if (std::hypot(a.x - b.x, a.y - b.y) < 1e-6) continue;
+          bool at_mouth = false;
+          for (std::size_t end = 0; end < free_ends.size(); ++end) {
+            const auto beyond = [&](const Vec3d& at) {
+              return (at.x - free_ends[end].x) * facing[end].x + (at.y - free_ends[end].y) * facing[end].y > -1e-3;
+            };
+            at_mouth = at_mouth || (beyond(a) && beyond(b));
+          }
+          if (kind.kind == StructureKind::kTunnel && at_mouth) continue;
+          const Vec3d half{(a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5};
+          int touching = 0;
+          for (const auto& face : faces) touching += distance_to(face, half) < kSlackM ? 1 : 0;
+          if (!expect(touching > 1, "open at " + std::to_string(half.x) + ", " + std::to_string(half.y) + ", " +
+                                        std::to_string(half.z)))
+            return false;
+        }
+        const RoadState carried = state;
+        std::vector<RoadSegmentId> all{};
+        for (const RoadSegment& segment : state.graph().segments) all.push_back(segment.id);
+        if (!expect(state.SetSegmentStructure({all, 0}).ok && state.derived().structure_meshes.empty(),
+                    "the structure stays without its road"))
+          return false;
+        if (!expect(state.derived().segment_meshes == carried.derived().segment_meshes &&
+                        state.derived().junction_meshes == carried.derived().junction_meshes &&
+                        state.derived().connection_meshes == carried.derived().connection_meshes,
+                    "a structure changes the road it carries"))
+          return false;
+        if (!expect(!state.derived().footprints.empty() && !state.derived().edges.empty() &&
+                        carried.derived().edges.empty() && carried.derived().corner_edges.empty(),
+                    "the ground and the plots are told the wrong thing"))
+          return false;
+        for (const RoadFootprint& footprint : carried.derived().footprints) {
+          if (!expect(footprint.pieces.empty() && footprint.rims.empty() &&
+                          kind.kind == StructureKind::kElevated,
+                      "a carried road shapes the ground"))
+            return false;
+          for (const auto& [a, b, c] : footprint.ceilings) {
+            if (!expect((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > -1e-9 && a.z < kLevelM - 1.2,
+                        "a ceiling faces the wrong way"))
+              return false;
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
+// docs/road/operation_semantics.md, the table of structures.
+bool a_structure_goes_where_its_road_goes(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  state.UseGround([](Vec2d at) { return std::optional<double>(-8.0 * std::exp(-at.x * at.x / 900.0)); });
+  const auto elevated = state.AddRoadStructure({bridge()});
+  const auto below = state.AddRoadStructure({tunnel()});
+  const auto cut = state.AddRoadStructure({cutting()});
+  ROAD_CONTRACT_EXPECT(elevated.ok && below.ok && cut.ok, "a structure was not registered");
+  AddSegmentRequest request{MakePath({MakeLine({-150.0, 0.0}, {150.0, 0.0})}), layout};
+  request.start_follows_ground = request.end_follows_ground = true;
+  const auto road = state.AddSegment(request);
+  ROAD_CONTRACT_EXPECT(road.ok, road.error);
+  const auto structure_of = [&](RoadSegmentId id) { return state.graph().segments.find(id)->structure; };
+  const auto lowest = [&] {
+    double z = 0.0;
+    for (const Mesh& mesh : state.derived().segment_meshes)
+      for (const Vec3d& at : mesh.vertices) z = std::min(z, at.z);
+    return z;
+  };
+  ROAD_CONTRACT_EXPECT(structure_of(road.value) == 0 && !state.graph().segments.front().grade_breaks.empty() && lowest() < -4.0,
+                       "a road on the ground does not follow it");
+  const auto nodes = state.graph().nodes;
+  ROAD_CONTRACT_EXPECT(state.SetSegmentStructure({{road.value}, elevated.value}).ok, "the road was not lifted");
+  ROAD_CONTRACT_EXPECT(structure_of(road.value) == elevated.value && lowest() > -0.5 && state.graph().nodes == nodes &&
+                           state.graph().segments.front().grade_breaks.empty(),
+                       "a bridge dips into the valley");
+  const RoadState whole = state;
+  const auto rest = state.SplitSegmentAtDistance({road.value, 150.0});
+  ROAD_CONTRACT_EXPECT(rest.ok && structure_of(road.value) == elevated.value && structure_of(rest.value) == elevated.value,
+                       "half a bridge is not a bridge");
+  const RoadNodeId middle = state.graph().segments.find(rest.value)->node_a;
+  ROAD_CONTRACT_EXPECT(state.MoveNode({middle, {0.0, 5.0}}).ok && lowest() > -0.5,
+                       "the middle of a bridge falls to the ground when it moves");
+  AddSegmentConnectedToRequest branch{MakePath({MakeLine({0.0, 5.0}, {0.0, 80.0})}), layout, middle};
+  branch.free_endpoint_elevation_m = 0.0;
+  const auto joined = state.AddSegmentConnectedTo(branch);
+  ROAD_CONTRACT_EXPECT(joined.ok && structure_of(joined.value) == 0, "a road takes over what it joins");
+  ROAD_CONTRACT_EXPECT(FindResolvedConnection(state.derived(), middle)->structure == 0,
+                       "a junction with the ground hangs in the air");
+  ROAD_CONTRACT_EXPECT(state.SetSegmentStructure({{joined.value}, elevated.value}).ok &&
+                           FindResolvedConnection(state.derived(), middle)->structure == elevated.value,
+                       "a junction of bridges lies on the ground");
+  ROAD_CONTRACT_EXPECT(state.SetSegmentStructure({{joined.value}, below.value}).ok &&
+                           FindResolvedConnection(state.derived(), middle)->structure == 0,
+                       "a bridge and a tunnel share a structure");
+  ROAD_CONTRACT_EXPECT(state.SetSegmentStructure({{joined.value}, cut.value}).ok, "a cutting was refused");
+  const auto* walled = state.derived().footprints.of({PartOwner::Kind::kSegment, joined.value});
+  ROAD_CONTRACT_EXPECT(walled != nullptr && walled->begin()->walled && !walled->begin()->pieces.empty(),
+                       "a cutting has slopes");
+  const auto loaded = RoadState::Load(state.Save().value);
+  ROAD_CONTRACT_EXPECT(loaded.ok && loaded.value.graph().structures == state.graph().structures &&
+                           loaded.value.derived() == state.derived(),
+                       "a saved structure does not open");
+  std::string old = whole.Save().value;
+  std::string kept{};
+  std::istringstream lines(old);
+  for (std::string line; std::getline(lines, line);)
+    if (!line.starts_with("structure.") && line.find(".structure=") == std::string::npos) kept += line + "\n";
+  const auto opened = RoadState::Load(kept);
+  ROAD_CONTRACT_EXPECT(opened.ok && opened.value.graph().segments.front().structure == 0,
+                       "a road saved before structures does not open: " + opened.error);
+  ROAD_CONTRACT_EXPECT(state.DeleteSegment({joined.value}).ok &&
+                           FindResolvedConnection(state.derived(), middle)->structure == elevated.value,
+                       "a bridge stays cut where a road left it");
+  ROAD_CONTRACT_EXPECT(expect_failed_unchanged(state, [&] { return state.SetSegmentStructure({{road.value, 999999}, 0}); },
+                                               "a missing road", failure), failure);
+  ROAD_CONTRACT_EXPECT(expect_failed_unchanged(state, [&] { return state.SetSegmentStructure({{road.value}, 999999}); },
+                                               "a missing structure", failure), failure);
+  for (const auto& spoil : std::vector<std::function<void(RoadStructure&)>>{
+           [](RoadStructure& item) { item.contour.pop_back(); },
+           [](RoadStructure& item) { item.contour.clear(); },
+           [](RoadStructure& item) { item.contour[1].lateral_m = -0.1; },
+           [](RoadStructure& item) { item.contour.back().height_m = 1.0; },
+           [](RoadStructure& item) { item.style_id = {}; },
+           [](RoadStructure& item) { item.piers.column_width_m = 0.0; },
+           [](RoadStructure& item) { item.headroom_below_m = -1.0; }}) {
+    RoadStructure broken = bridge();
+    spoil(broken);
+    ROAD_CONTRACT_EXPECT(expect_failed_unchanged(state, [&] { return state.AddRoadStructure({broken}); },
+                                                 "a broken structure", failure), failure);
+  }
+  return true;
+}
+
 bool partial_generation_matches_the_whole(std::string& failure) {
   constexpr int kColumns = 5;
   constexpr int kRows = 4;
@@ -1543,6 +1837,16 @@ bool partial_generation_matches_the_whole(std::string& failure) {
           {nodes[at], {at.first * width_m, at.second * depth_m}, elevation_m});
       ROAD_CONTRACT_EXPECT(raised.ok, "raise: " + raised.error);
       ROAD_CONTRACT_EXPECT(matches("raise"), failure);
+    }
+
+    const auto lifted = state.AddRoadStructure({bridge()});
+    const auto sunk = state.AddRoadStructure({tunnel()});
+    ROAD_CONTRACT_EXPECT(lifted.ok && sunk.ok, "structures: " + lifted.error + sunk.error);
+    for (const auto& [at, structure] : {std::pair{3, lifted.value}, std::pair{4, lifted.value}, std::pair{12, sunk.value},
+                                        std::pair{3, RoadStructureId{0}}, std::pair{4, sunk.value}}) {
+      const auto carried = state.SetSegmentStructure({{state.graph().segments[static_cast<std::size_t>(at)].id}, structure});
+      ROAD_CONTRACT_EXPECT(carried.ok, "structure: " + carried.error);
+      ROAD_CONTRACT_EXPECT(matches("structure"), failure);
     }
 
     const auto split = state.SplitSegmentAtDistance({state.graph().segments.front().id, width_m * 0.5});
@@ -2112,11 +2416,6 @@ std::vector<Vec3d> tears(const DerivedRoad& road, Vec2d around, double within_m)
       torn.push_back(middle);
   }
   return torn;
-}
-
-RoadLayoutTemplate of_class(RoadLayoutTemplate layout, RoadClass road_class) {
-  layout.road_class = road_class;
-  return layout;
 }
 
 // A ramp drawn every way it can be against the road it joins.
@@ -3742,6 +4041,8 @@ int main(int argc, char** argv) {
       {"road_cuts_through_a_cliff", road_cuts_through_a_cliff},
       {"only_an_edit_moves_a_road_to_new_ground", only_an_edit_moves_a_road_to_new_ground},
       {"partial_generation_matches_the_whole", partial_generation_matches_the_whole},
+      {"a_structure_is_closed_along_the_road", a_structure_is_closed_along_the_road},
+      {"a_structure_goes_where_its_road_goes", a_structure_goes_where_its_road_goes},
       {"a_side_override_lowers_the_edge_it_names", a_side_override_lowers_the_edge_it_names},
       {"the_lower_of_two_openings_shows", the_lower_of_two_openings_shows},
       {"a_side_override_stays_with_its_road", a_side_override_stays_with_its_road},

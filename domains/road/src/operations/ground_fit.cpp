@@ -174,6 +174,8 @@ void keep_breaks(const std::vector<double>& line, std::size_t from,
 find_breaks(const SavedRoadGraph& graph, const RoadSegment& segment,
             const Ground& ground) {
   using Out = Result<std::vector<GradeBreak>>;
+  // What bridges a valley or passes through a hill does not follow them.
+  if (segment.structure != 0) return Out::Ok({});
   const RoadNode* start = internal::find_node(graph, segment.node_a);
   const RoadNode* end = internal::find_node(graph, segment.node_b);
   const Result<Course> course = course_of(graph, segment);

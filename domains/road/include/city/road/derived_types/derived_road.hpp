@@ -94,8 +94,8 @@ struct Mesh {
 
   bool operator==(const Mesh&) const = default;
 };
-// Where one segment or connection hides the ground, and the edges the ground
-// beside it has to meet.
+// What one segment or connection asks of the ground: where it hides it, the
+// edges the ground beside it has to meet, and what it has to stay below.
 struct RoadFootprint {
   // One of the two; the other is 0.
   RoadSegmentId segment_id = 0;
@@ -104,6 +104,10 @@ struct RoadFootprint {
   std::vector<std::vector<Vec2d>> pieces{};
   // With the outside to the right.
   std::vector<std::vector<Vec3d>> rims{};
+  // The ground meets the rims with walls and no slopes.
+  bool walled = false;
+  // Counterclockwise.
+  std::vector<std::array<Vec3d, 3>> ceilings{};
 
   bool operator==(const RoadFootprint&) const = default;
 };
@@ -349,6 +353,8 @@ struct ResolvedApproach {
   // How far from the gate the road keeps the grade it has there.
   double held_m = 0.0;
   std::optional<SideOpening> opening{};
+  // Of the road on the other side of the gate.
+  RoadStructureId structure_beyond = 0;
   ConnectionGate gate{};
 
   bool operator==(const ResolvedApproach&) const = default;
@@ -433,6 +439,7 @@ struct ResolvedConnection {
   NodeConnectionKind kind = NodeConnectionKind::kUnsupported;
   NodeConnectionPolicyOverrideId applied_policy_override_id = 0;
   std::string reason{};
+  RoadStructureId structure = 0;
   // Degree-two corners have one pair. Junction radii are resolved per adjacent
   // approach pair and never collapsed into a connection-wide value.
   double corner_radius_m = 0.0;
@@ -517,6 +524,7 @@ struct DerivedRoad {
   SharedList<Mesh> connection_meshes{};
   SharedList<Mesh> junction_meshes{};
   SharedList<Mesh> marking_meshes{};
+  SharedList<Mesh> structure_meshes{};
   SharedList<RoadFootprint> footprints{};
   SharedList<RoadEdge> edges{};
   SharedList<RoadCornerEdge> corner_edges{};

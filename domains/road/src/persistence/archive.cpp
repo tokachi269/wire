@@ -657,6 +657,27 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     }
   }
 
+  const auto structures = pointers_to(graph.structures);
+  writer.UInt("structure.count", structures.size());
+  for (std::size_t i = 0; i < structures.size(); ++i) {
+    const RoadStructure& item = *structures[i];
+    const std::string prefix = "structure." + std::to_string(i);
+    writer.UInt(prefix + ".id", item.id);
+    writer.Int(prefix + ".kind", static_cast<int>(item.kind));
+    writer.UInt(prefix + ".style_id", item.style_id.value);
+    writer.Double(prefix + ".headroom_below_m", item.headroom_below_m);
+    writer.Double(prefix + ".pier.spacing_m", item.piers.spacing_m);
+    writer.Double(prefix + ".pier.column_width_m", item.piers.column_width_m);
+    writer.Double(prefix + ".pier.clear_m", item.piers.clear_m);
+    writer.Double(prefix + ".pier.reach_m", item.piers.reach_m);
+    writer.UInt(prefix + ".point.count", item.contour.size());
+    for (std::size_t j = 0; j < item.contour.size(); ++j) {
+      const std::string point_prefix = prefix + ".point." + std::to_string(j);
+      writer.Double(point_prefix + ".lateral_m", item.contour[j].lateral_m);
+      writer.Double(point_prefix + ".height_m", item.contour[j].height_m);
+    }
+  }
+
   const auto segments = pointers_to(graph.segments);
   writer.UInt("segment.count", segments.size());
   for (std::size_t i = 0; i < segments.size(); ++i) {
@@ -668,6 +689,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     writer.UInt(prefix + ".section_template", segment.layout_template);
     writer.UInt(prefix + ".transition", segment.transition.value_or(0));
     writer.Double(prefix + ".corner_radius_m", segment.corner_radius_m);
+    writer.UInt(prefix + ".structure", segment.structure);
     writer.Int(prefix + ".shape.intent", static_cast<int>(segment.shape.intent));
     write_vec2(writer, prefix + ".shape.start_handle", segment.shape.start_handle);
     write_vec2(writer, prefix + ".shape.end_handle", segment.shape.end_handle);
@@ -1161,6 +1183,43 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
       return repeated("junction_marking_override");
   }
 
+  // Every road saved before structures lies on the ground.
+  const bool has_structures = reader.Has("structure.count");
+  Result<std::size_t> structure_count =
+      has_structures ? require_count("structure.count") : Result<std::size_t>::Ok(0);
+  if (!structure_count.ok)
+    return Result<LoadedRoad>::Fail(structure_count.failure_category, structure_count.error);
+  for (std::size_t i = 0; i < structure_count.value; ++i) {
+    const std::string prefix = "structure." + std::to_string(i);
+    const Result<std::uint64_t> id = reader.RequireU64(prefix + ".id");
+    const Result<StructureKind> kind = enum_value<StructureKind>(reader, prefix + ".kind", 0, 2);
+    const Result<std::uint64_t> style = reader.RequireU64(prefix + ".style_id");
+    const Result<double> headroom = reader.RequireDouble(prefix + ".headroom_below_m");
+    const Result<double> spacing = reader.RequireDouble(prefix + ".pier.spacing_m");
+    const Result<double> column = reader.RequireDouble(prefix + ".pier.column_width_m");
+    const Result<double> clear = reader.RequireDouble(prefix + ".pier.clear_m");
+    const Result<double> reach = reader.RequireDouble(prefix + ".pier.reach_m");
+    for (const Result<double>& read : {headroom, spacing, column, clear, reach}) {
+      if (!read.ok) return Result<LoadedRoad>::Fail(read.failure_category, read.error);
+    }
+    if (!id.ok) return Result<LoadedRoad>::Fail(id.failure_category, id.error);
+    if (!kind.ok) return Result<LoadedRoad>::Fail(kind.failure_category, kind.error);
+    if (!style.ok) return Result<LoadedRoad>::Fail(style.failure_category, style.error);
+    RoadStructure structure{id.value, kind.value, {}, SurfaceStyleId{style.value}, headroom.value,
+                            PierRule{spacing.value, column.value, clear.value, reach.value}};
+    const Result<std::size_t> point_count = require_count(prefix + ".point.count");
+    if (!point_count.ok) return Result<LoadedRoad>::Fail(point_count.failure_category, point_count.error);
+    for (std::size_t j = 0; j < point_count.value; ++j) {
+      const std::string point_prefix = prefix + ".point." + std::to_string(j);
+      const Result<double> lateral = reader.RequireDouble(point_prefix + ".lateral_m");
+      const Result<double> height = reader.RequireDouble(point_prefix + ".height_m");
+      if (!lateral.ok) return Result<LoadedRoad>::Fail(lateral.failure_category, lateral.error);
+      if (!height.ok) return Result<LoadedRoad>::Fail(height.failure_category, height.error);
+      structure.contour.push_back({lateral.value, height.value});
+    }
+    if (!loaded.graph.structures.insert(std::move(structure))) return repeated("structure");
+  }
+
   Result<std::size_t> segment_count = require_count("segment.count");
   if (!segment_count.ok) return Result<LoadedRoad>::Fail(segment_count.failure_category, segment_count.error);
   for (std::size_t i = 0; i < segment_count.value; ++i) {
@@ -1194,6 +1253,11 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
                         transition.value == 0 ? std::nullopt
                                               : std::optional<RoadLayoutTransitionId>(transition.value),
                         corner_radius.value};
+    if (has_structures) {
+      const Result<std::uint64_t> structure = reader.RequireU64(prefix + ".structure");
+      if (!structure.ok) return Result<LoadedRoad>::Fail(structure.failure_category, structure.error);
+      segment.structure = structure.value;
+    }
     Result<std::size_t> knot_count = require_count(prefix + ".shape.knot.count");
     if (!knot_count.ok) return Result<LoadedRoad>::Fail(knot_count.failure_category, knot_count.error);
     for (std::size_t j = 0; j < knot_count.value; ++j) {

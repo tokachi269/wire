@@ -17,6 +17,7 @@ add_library(
   src/generation/emit.cpp
   src/generation/lay_along.cpp
   src/generation/footprint.cpp
+  src/generation/structure.cpp
   src/generation/vertical.cpp
   src/geometry/geometry.cpp
   src/geometry/section.cpp

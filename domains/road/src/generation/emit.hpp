@@ -28,6 +28,9 @@ struct junction_output {
   std::vector<Mesh> surface_meshes{};
 };
 
+// Fills in the normals and the material group.
+void finalize_mesh(Mesh &mesh, MeshUvMapping mapping);
+
 [[nodiscard]] Result<segment_output> emit_segment(const segment_input &input);
 [[nodiscard]] Result<std::vector<Mesh>>
 emit_connection(const ConnectionGeometry &input);

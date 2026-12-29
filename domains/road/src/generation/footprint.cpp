@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 
+#include "../geometry/junction.hpp"
 #include "../geometry/section.hpp"
 #include "vertical.hpp"
 
@@ -90,10 +91,18 @@ cut_at_seams(const std::vector<std::vector<Vec3d>> &rims, const Seams &seams) {
   return kept;
 }
 
+const RoadStructure *off_ground(const SavedRoadGraph &graph, RoadStructureId id) {
+  const RoadStructure *structure = graph.structures.find(id);
+  return structure == nullptr || structure->kind == StructureKind::kCutting
+             ? nullptr
+             : structure;
+}
+
 } // namespace
 
 Result<SegmentOutline>
-derive_segment_outline(const DerivedSegment &segment,
+derive_segment_outline(const SavedRoadGraph &graph,
+                       const DerivedSegment &segment,
                        const std::vector<ResolvedApproach> &approaches) {
   using Out = Result<SegmentOutline>;
   const auto connected = [&approaches](EndpointRole role) {
@@ -102,7 +111,21 @@ derive_segment_outline(const DerivedSegment &segment,
                          return approach.key.endpoint_role == role;
                        });
   };
+  const auto beyond = [&](EndpointRole role) -> const RoadStructure * {
+    for (const ResolvedApproach &approach : approaches) {
+      if (approach.key.endpoint_role == role)
+        return off_ground(graph, approach.structure_beyond);
+    }
+    return nullptr;
+  };
+  // The ground goes on past the end below a bridge and ends there.
+  const auto runs_on = [&](EndpointRole role) {
+    const RoadStructure *structure = beyond(role);
+    return connected(role) && (structure == nullptr ||
+                               structure->kind != StructureKind::kElevated);
+  };
   std::vector<std::vector<Vec3d>> rows{};
+  std::array<std::array<Vec3d, 2>, 2> ends{};
   std::vector<Vec2d> tangents{};
   // Where a ramp lies against each row, the road stops at its asphalt.
   std::vector<std::pair<Vec3d, Vec3d>> paved{};
@@ -122,6 +145,14 @@ derive_segment_outline(const DerivedSegment &segment,
     if (section->boundaries.front().lateral_m > section->boundaries.back().lateral_m)
       std::reverse(row.begin(), row.end());
     const auto span = internal::find_paved_span(section->surface_styles);
+    const std::array outer{
+        place_on_frame(frame.value, std::min(section->boundaries.front().lateral_m,
+                                             section->boundaries.back().lateral_m), 0.0),
+        place_on_frame(frame.value, std::max(section->boundaries.front().lateral_m,
+                                             section->boundaries.back().lateral_m), 0.0)};
+    if (rows.empty())
+      ends[0] = outer;
+    ends[1] = outer;
     paved.push_back(span.has_value() ? std::pair{row[span->first], row[span->last + 1]}
                                      : std::pair{row.front(), row.back()});
     rows.push_back(std::move(row));
@@ -186,14 +217,14 @@ derive_segment_outline(const DerivedSegment &segment,
                              segment.length_m});
   std::reverse(left.begin(), left.end());
   footprint.rims.push_back(std::move(right));
-  if (!connected(EndpointRole::kEnd)) {
+  if (!runs_on(EndpointRole::kEnd)) {
     std::vector<Vec3d> &rim = footprint.rims.back();
     rim.insert(rim.end(), rows.back().begin() + 1, rows.back().end());
     rim.insert(rim.end(), left.begin() + 1, left.end());
   } else {
     footprint.rims.push_back(std::move(left));
   }
-  if (!connected(EndpointRole::kStart)) {
+  if (!runs_on(EndpointRole::kStart)) {
     // The left side ends where the start of the road begins.
     std::vector<Vec3d> &rim = footprint.rims.back();
     rim.insert(rim.end(), rows.front().rbegin() + 1, rows.front().rend());
@@ -205,10 +236,24 @@ derive_segment_outline(const DerivedSegment &segment,
   }
   if (!seams.empty())
     footprint.rims = cut_at_seams(footprint.rims, seams);
+  // The ground above a tunnel begins at its ceiling.
+  for (const EndpointRole role : {EndpointRole::kStart, EndpointRole::kEnd}) {
+    const RoadStructure *tunnel = beyond(role);
+    if (tunnel == nullptr || tunnel->kind != StructureKind::kTunnel)
+      continue;
+    std::vector<Vec3d> rim{ends[role == EndpointRole::kStart ? 0 : 1].begin(),
+                           ends[role == EndpointRole::kStart ? 0 : 1].end()};
+    for (Vec3d &point : rim)
+      point.z += tunnel->contour.back().height_m;
+    if (role == EndpointRole::kStart)
+      std::reverse(rim.begin(), rim.end());
+    footprint.rims.push_back(std::move(rim));
+  }
   return Out::Ok(std::move(outline));
 }
 
-ConnectionOutline derive_connection_outline(const ResolvedConnection &connection,
+ConnectionOutline derive_connection_outline(const SavedRoadGraph &graph,
+                                            const ResolvedConnection &connection,
                                             const std::vector<Mesh> &meshes) {
   ConnectionOutline outline{};
   RoadFootprint &footprint = outline.footprint;
@@ -269,9 +314,8 @@ ConnectionOutline derive_connection_outline(const ResolvedConnection &connection
         continue;
       for (const SectionBoundarySample *outer :
            {&approach.gate.boundaries.front(), &approach.gate.boundaries.back()}) {
-        const Vec2d corner = internal::add(
-            flat(approach.gate.position),
-            internal::scale(flat(approach.gate.lateral), outer->lateral_m));
+        const Vec2d corner =
+            flat(internal::gate_point_at(approach.gate, outer->lateral_m, 0.0));
         if (internal::magnitude(subtract(corner, flat(point))) < kOuterCornerM)
           return &approach.key;
       }
@@ -318,6 +362,27 @@ ConnectionOutline derive_connection_outline(const ResolvedConnection &connection
            to->endpoint_role == EndpointRole::kStart ? RoadSide::kRight : RoadSide::kLeft,
            rim});
     }
+    footprint.rims.push_back(std::move(rim));
+  }
+  for (const ResolvedApproach &approach : connection.approaches) {
+    const RoadStructure *structure = off_ground(
+        graph, graph.segments.find(approach.key.segment_id)->structure);
+    if (footprint.pieces.empty() || structure == nullptr ||
+        off_ground(graph, connection.structure) != nullptr ||
+        (connection.nose.has_value() && !(connection.nose->ramp == approach.key)))
+      continue;
+    const double up_m = structure->kind == StructureKind::kTunnel
+                            ? structure->contour.back().height_m
+                            : 0.0;
+    const double first_m = approach.gate.boundaries.front().lateral_m;
+    const double last_m = approach.gate.boundaries.back().lateral_m;
+    std::vector<Vec3d> rim{};
+    for (const double lateral_m : {std::min(first_m, last_m), std::max(first_m, last_m)}) {
+      rim.push_back(internal::gate_point_at(approach.gate, lateral_m, 0.0));
+      rim.back().z += up_m;
+    }
+    if (approach.key.endpoint_role == EndpointRole::kEnd)
+      std::reverse(rim.begin(), rim.end());
     footprint.rims.push_back(std::move(rim));
   }
   return outline;

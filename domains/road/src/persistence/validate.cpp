@@ -40,6 +40,7 @@ bool finite(const SegmentShape& shape) {
 template <typename Visit>
 void for_each_id_table(Visit visit) {
   visit(&SavedRoadGraph::layout_templates);
+  visit(&SavedRoadGraph::structures);
   visit(&SavedRoadGraph::nodes);
   visit(&SavedRoadGraph::transitions);
   visit(&SavedRoadGraph::segments);
@@ -245,11 +246,41 @@ Result<bool> check(const SavedRoadGraph& graph, const RoadLayoutTransition& tran
   return Result<bool>::Ok(true);
 }
 
+Result<bool> check(const SavedRoadGraph& graph, const RoadStructure& structure) {
+  if (!owns_id(graph, structure.id)) return id_taken("structure");
+  const auto fail = [](const char* what) {
+    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput, what);
+  };
+  if (static_cast<int>(structure.kind) < 0 || static_cast<int>(structure.kind) > 2 ||
+      !IsSurfaceStyle(structure.style_id))
+    return fail("road structure is of no known kind");
+  const PierRule& piers = structure.piers;
+  for (const double value : {structure.headroom_below_m, piers.spacing_m, piers.column_width_m, piers.clear_m,
+                             piers.reach_m}) {
+    if (!finite(value) || value < 0.0) return fail("road structure has a negative size");
+  }
+  if (piers.spacing_m > 0.0 && (structure.kind != StructureKind::kElevated || !(piers.column_width_m > 0.0)))
+    return fail("road structure has piers that cannot stand");
+  if (structure.contour.empty() && structure.kind == StructureKind::kCutting) return Result<bool>::Ok(true);
+  if (structure.contour.size() < 2) return fail("road structure has no shape");
+  for (const ProfilePoint& point : structure.contour) {
+    if (!finite(point.lateral_m) || !finite(point.height_m) || point.lateral_m < 0.0)
+      return fail("road structure reaches into the road");
+  }
+  const ProfilePoint& first = structure.contour.front();
+  const ProfilePoint& last = structure.contour.back();
+  const bool closes = structure.kind == StructureKind::kElevated ? last.height_m < 0.0 : last.height_m > 0.0;
+  if (first.lateral_m != 0.0 || first.height_m != 0.0 || last.lateral_m != 0.0 || !closes)
+    return fail("road structure does not begin and end at the edge of the road");
+  return Result<bool>::Ok(true);
+}
+
 Result<bool> check(const SavedRoadGraph& graph, const RoadSegment& segment) {
   if (!owns_id(graph, segment.id)) return id_taken("segment");
   if (!graph.nodes.contains(segment.node_a) ||
       !graph.nodes.contains(segment.node_b) ||
       !graph.layout_templates.contains(segment.layout_template) ||
+      (segment.structure != 0 && !graph.structures.contains(segment.structure)) ||
       (segment.transition.has_value() &&
        !graph.transitions.contains(*segment.transition)) ||
       !finite(segment.shape) || !finite(segment.corner_radius_m) ||

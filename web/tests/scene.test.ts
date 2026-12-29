@@ -19,6 +19,7 @@ import {
   setPoleRotation
 } from "../src/render/scene";
 import { modelAssetCache } from "../src/render/modelAssets";
+import { WireCells } from "../src/render/wireCells";
 import { wirePatternAssetCache } from "../src/render/wirePatternAssets";
 import { createViewerSnapshot } from "../src/store/viewer";
 import { WireBridge } from "../src/bridge/wire";
@@ -337,7 +338,8 @@ describe("scene part reuse", () => {
     }]);
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
-    scene.partMeshes = new Map();
+    scene.wireShapes = new Map();
+    scene.wireCells = new WireCells();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
     scene.pendingModelKeys = new Set();
@@ -396,17 +398,16 @@ describe("scene part reuse", () => {
       total: 2, reused: 0, rebuilt: 2, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
-    const first = scene.partMeshes.get("edge:1:lane:0").mesh;
-    const second = scene.partMeshes.get("edge:2:lane:0").mesh;
+    const first = scene.wireShapes.get("edge:1:lane:0").geometry;
+    const second = scene.wireShapes.get("edge:2:lane:0").geometry;
     snapshot.logs.push("unrelated store update");
     expect(scene.syncContent(snapshot)).toBe(false);
     expect(scene.contentSyncStats).toMatchObject({
       total: 2, reused: 2, rebuilt: 0, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
-    expect(scene.partMeshes.get("edge:1:lane:0").mesh).toBe(first);
+    expect(scene.wireShapes.get("edge:1:lane:0").geometry).toBe(first);
 
-    const firstGeometry = first.geometry;
     // A redrawn part comes back as a new object; the rest keep theirs.
     snapshot.parts[0] = {
       info: { ...snapshot.parts[0].info, sourceVersion: "11" },
@@ -417,12 +418,11 @@ describe("scene part reuse", () => {
       total: 2, reused: 1, rebuilt: 1, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
-    expect(scene.partMeshes.get("edge:1:lane:0").mesh).toBe(first);
-    expect(scene.partMeshes.get("edge:1:lane:0").mesh.geometry).toBe(firstGeometry);
-    expect(scene.partMeshes.get("edge:2:lane:0").mesh).toBe(second);
-    first.geometry.computeBoundingBox();
+    expect(scene.wireShapes.get("edge:1:lane:0").geometry).toBe(first);
+    expect(scene.wireShapes.get("edge:2:lane:0").geometry).toBe(second);
+    first.computeBoundingBox();
     const center = new THREE.Vector3();
-    first.geometry.boundingBox!.getCenter(center);
+    first.boundingBox!.getCenter(center);
     expect(center.y).toBeCloseTo(2, 2);
 
     snapshot.parts[0] = {
@@ -430,9 +430,9 @@ describe("scene part reuse", () => {
       samples: new Float64Array([0, 3, 0, 10, 3, 0])
     };
     expect(scene.syncContent(snapshot)).toBe(true);
-    expect(scene.partMeshes.get("edge:1:lane:0").mesh).toBe(first);
-    first.geometry.computeBoundingBox();
-    first.geometry.boundingBox!.getCenter(center);
+    expect(scene.wireShapes.get("edge:1:lane:0").geometry).toBe(first);
+    first.computeBoundingBox();
+    first.boundingBox!.getCenter(center);
     expect(center.y).toBeCloseTo(3, 2);
 
     snapshot.parts.splice(1, 1);
@@ -450,7 +450,8 @@ describe("scene part reuse", () => {
     }]);
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
-    scene.partMeshes = new Map();
+    scene.wireShapes = new Map();
+    scene.wireCells = new WireCells();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
     scene.pendingModelKeys = new Set();
@@ -487,22 +488,28 @@ describe("scene part reuse", () => {
     ];
 
     expect(scene.syncContent(snapshot)).toBe(true);
-    const mainMaterial = scene.partMeshes.get("main").mesh.material as THREE.MeshStandardMaterial;
-    const supportA = scene.partMeshes.get("support-a").mesh.material as THREE.MeshStandardMaterial;
-    const supportB = scene.partMeshes.get("support-b").mesh.material as THREE.MeshStandardMaterial;
-    expect(supportA).not.toBe(supportB);
-    expect(Math.max(mainMaterial.color.r, mainMaterial.color.g, mainMaterial.color.b)).toBeLessThan(0.2);
-    expect(supportA.color.getHex()).toBe(mainMaterial.color.getHex());
-    expect(supportB.color.getHex()).not.toBe(supportA.color.getHex());
+    const drawnAt = (y: number): number[] => {
+      for (const { geometry } of scene.wireCells.group.children as THREE.Mesh[]) {
+        const at = geometry.getAttribute("position");
+        for (let index = 0; index < at.count; index += 1) {
+          if (Math.abs(at.getY(index) - y) < 0.1) {
+            return [...geometry.getAttribute("color").array.slice(index * 4, index * 4 + 4)];
+          }
+        }
+      }
+      throw new Error(`nothing is drawn at ${y}`);
+    };
+    expect(Math.max(...drawnAt(0).slice(0, 3))).toBeLessThan(0.2);
+    expect(drawnAt(1)).toEqual(drawnAt(0));
+    expect(drawnAt(2)).not.toEqual(drawnAt(1));
 
     snapshot.parts[1] = {
       info: { ...snapshot.parts[1].info, sourceVersion: "2" },
       samples: snapshot.parts[1].samples
     };
     expect(scene.syncContent(snapshot)).toBe(true);
-    const rebuiltSupportA = scene.partMeshes.get("support-a").mesh.material as THREE.MeshStandardMaterial;
-    expect(rebuiltSupportA).not.toBe(supportB);
-    expect(rebuiltSupportA.color.getHex()).toBe(supportA.color.getHex());
+    expect(drawnAt(1)).toEqual(drawnAt(0));
+    expect(drawnAt(2)).not.toEqual(drawnAt(1));
     patternSpy.mockRestore();
   });
 });
@@ -583,7 +590,8 @@ describe("scene geometry from wasm", () => {
 
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
-    scene.partMeshes = new Map();
+    scene.wireShapes = new Map();
+    scene.wireCells = new WireCells();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
     scene.pendingModelKeys = new Set();
@@ -597,10 +605,10 @@ describe("scene geometry from wasm", () => {
     expect(new Set(hvKeys).size).toBe(3);
 
     const centers = hvKeys.map((key) => {
-      const mesh = scene.partMeshes.get(key).mesh as THREE.Mesh;
-      mesh.geometry.computeBoundingBox();
+      const geometry = scene.wireShapes.get(key).geometry as THREE.BufferGeometry;
+      geometry.computeBoundingBox();
       const center = new THREE.Vector3();
-      mesh.geometry.boundingBox!.getCenter(center);
+      geometry.boundingBox!.getCenter(center);
       return center;
     });
     const centerYs = centers.map((center) => center.y).sort((a, b) => a - b);
@@ -636,7 +644,8 @@ describe("scene model reuse", () => {
 
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
-    scene.partMeshes = new Map();
+    scene.wireShapes = new Map();
+    scene.wireCells = new WireCells();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
     scene.pendingModelKeys = new Set();
@@ -704,7 +713,8 @@ describe("scene model reuse", () => {
 
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
-    scene.partMeshes = new Map();
+    scene.wireShapes = new Map();
+    scene.wireCells = new WireCells();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
     scene.pendingModelKeys = new Set();
@@ -750,7 +760,8 @@ describe("scene model reuse", () => {
     }]);
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
-    scene.partMeshes = new Map();
+    scene.wireShapes = new Map();
+    scene.wireCells = new WireCells();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
     scene.pendingModelKeys = new Set();
@@ -796,8 +807,9 @@ describe("scene model reuse", () => {
     }];
 
     expect(scene.syncContent(snapshot)).toBe(true);
-    expect(scene.partMeshes.size).toBe(1);
-    expect(scene.content.children).toHaveLength(1);
+    expect(scene.wireShapes.size).toBe(1);
+    expect(scene.wireCells.group.children).toHaveLength(1);
+    expect(scene.content.children).toHaveLength(0);
     expect(scene.pendingModelKeys.size).toBe(0);
     expect(scene.modelObjects.size).toBe(0);
     expect(scene.modelBatches.size).toBe(0);
@@ -852,7 +864,8 @@ describe("scene model reuse", () => {
     };
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
-    scene.partMeshes = new Map();
+    scene.wireShapes = new Map();
+    scene.wireCells = new WireCells();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
     scene.pendingModelKeys = new Set();
@@ -892,7 +905,8 @@ describe("scene model reuse", () => {
 
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
-    scene.partMeshes = new Map();
+    scene.wireShapes = new Map();
+    scene.wireCells = new WireCells();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
     scene.pendingModelKeys = new Set();

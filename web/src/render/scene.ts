@@ -28,7 +28,8 @@ import {
 import { materializeWirePattern } from "./wirePatternAssets";
 import { Litter } from "./litter";
 import { Daylight } from "./sky";
-import { setViewScale, setWireRadius, THIN_LAYER, thinWire } from "./thinWire";
+import { setViewScale } from "./thinWire";
+import { WireCells } from "./wireCells";
 import { setAsphaltScan, weathered } from "./weathering";
 import { colorFromRgba } from "./wireColor";
 
@@ -557,11 +558,11 @@ export class WireScene {
   private roadPiers: RoadPierData[] | null = null;
   private piersDrawn = new Map<RoadPierData, { feet: string; mesh: THREE.Mesh }>();
   private cameraFov: number | null = null;
-  private readonly partMeshes = new Map<string, {
-    mesh: THREE.Mesh;
+  private readonly wireShapes = new Map<string, {
+    geometry: THREE.BufferGeometry;
     drawn: VisualPart;
-    materialKey: string;
   }>();
+  private readonly wireCells = new WireCells();
   private readonly modelObjects = new Map<string, {
     modelKey: string;
     version: string;
@@ -602,6 +603,7 @@ export class WireScene {
   ) {
     this.scene.add(this.backbone);
     this.scene.add(this.content);
+    this.content.add(this.wireCells.group);
     this.scene.add(this.guide);
     this.scene.add(this.snapPreview);
     this.scene.add(this.road);
@@ -846,6 +848,8 @@ export class WireScene {
       for (const { material } of this.modelMeshSources(asset)) [material].flat().forEach((one) => fitted.add(one));
     }
     for (const material of fitted) stock.add(new THREE.InstancedMesh(shape, material, 1));
+    const coloured = shape.clone().setAttribute("color", new THREE.BufferAttribute(new Float32Array(16), 4));
+    stock.add(new THREE.Mesh(coloured, this.wireCells.material));
     return stock;
   }
 
@@ -855,10 +859,10 @@ export class WireScene {
     this.resizeObserver?.disconnect();
     this.detachInput?.();
     this.unsubscribe();
-    for (const item of this.partMeshes.values()) this.disposeContentMesh(item.mesh);
+    this.wireCells.dispose();
     for (const batch of this.modelBatches.values()) this.disposeModelBatch(batch);
     for (const item of this.poleMeshes.values()) this.disposePoleObject(item);
-    this.partMeshes.clear();
+    this.wireShapes.clear();
     this.modelObjects.clear();
     this.modelBatches.clear();
     this.poleMeshes.clear();
@@ -1886,17 +1890,15 @@ export class WireScene {
       visiblePartCount += 1;
       const key = part.info.partKey;
       nextPartKeys.add(key);
-      const previous = this.partMeshes.get(key);
+      const previous = this.wireShapes.get(key);
       // A part the core did not rebuild arrives as the object it drew before.
       if (previous?.drawn === part) {
         reused += 1;
         continue;
       }
       if (part.samples.length < 6) {
-        if (previous !== undefined) {
-          this.disposeContentMesh(previous.mesh);
-          this.partMeshes.delete(key);
-        }
+        this.wireCells.drop(key);
+        this.wireShapes.delete(key);
         changed = true;
         continue;
       }
@@ -1908,46 +1910,28 @@ export class WireScene {
       } catch (error) {
         console.error(`[wire] pattern asset unavailable for ${key}: ${String(error)}`);
         if (previous !== undefined) {
-          this.disposeContentMesh(previous.mesh);
-          this.partMeshes.delete(key);
+          this.wireCells.drop(key);
+          this.wireShapes.delete(key);
           changed = true;
         }
         continue;
       }
-      const materialKey = `${part.info.supplementalKind}:${part.info.materialStyle}:${part.info.colorRgba}`;
-      if (previous !== undefined && this.updateSampledTubeGeometry(previous.mesh.geometry, renderedSamples, radius)) {
-        if (previous.materialKey !== materialKey) {
-          this.disposeMeshMaterial(previous.mesh);
-          previous.mesh.material = this.makePartMaterial(part, radius);
-          previous.materialKey = materialKey;
-        }
-        setWireRadius(previous.mesh.material, radius);
-        previous.drawn = part;
-        rebuilt += 1;
-        changed = true;
-        continue;
-      }
-      if (previous !== undefined) {
-        this.disposeContentMesh(previous.mesh);
-        this.partMeshes.delete(key);
-      }
-      const geometry = makeSampledTubeGeometry(renderedSamples, radius);
-      const material = this.makePartMaterial(part, radius);
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.layers.set(THIN_LAYER);
-      mesh.receiveShadow = true;
-      this.content.add(mesh);
-      this.partMeshes.set(key, { mesh, drawn: part, materialKey });
+      const held = previous !== undefined &&
+        this.updateSampledTubeGeometry(previous.geometry, renderedSamples, radius);
+      const geometry = held ? previous.geometry : makeSampledTubeGeometry(renderedSamples, radius);
+      this.wireCells.put(key, { geometry, radiusM: radius, ...colorFromRgba(part.info.colorRgba) });
+      this.wireShapes.set(key, { geometry, drawn: part });
       rebuilt += 1;
       changed = true;
     }
-    for (const [key, previous] of [...this.partMeshes]) {
+    for (const key of [...this.wireShapes.keys()]) {
       if (nextPartKeys.has(key)) continue;
-      this.disposeContentMesh(previous.mesh);
-      this.partMeshes.delete(key);
+      this.wireCells.drop(key);
+      this.wireShapes.delete(key);
       removed += 1;
       changed = true;
     }
+    this.wireCells.update();
 
     let modelReused = 0;
     let modelUpdated = 0;
@@ -2100,10 +2084,6 @@ export class WireScene {
     return changed;
   }
 
-  private makePartMaterial(part: ViewerSnapshot["parts"][number], radiusM: number): THREE.Material {
-    return thinWire(this.makeWireMaterial(part.info.colorRgba), radiusM);
-  }
-
   private updateSampledTubeGeometry(geometry: THREE.BufferGeometry, samples: Float64Array, radius: number): boolean {
     const position = geometry.getAttribute("position");
     const normal = geometry.getAttribute("normal");
@@ -2133,30 +2113,6 @@ export class WireScene {
     geometry.computeBoundingSphere();
     geometry.computeBoundingBox();
     return true;
-  }
-
-  private makeWireMaterial(colorRgba: number): THREE.MeshStandardMaterial {
-    const appearance = colorFromRgba(colorRgba);
-    return new THREE.MeshStandardMaterial({
-      color: appearance.color,
-      metalness: 0.12,
-      roughness: 0.58,
-      opacity: appearance.opacity,
-      transparent: appearance.opacity < 1
-    });
-  }
-
-  private disposeContentMesh(mesh: THREE.Mesh): void {
-    mesh.geometry.dispose();
-    this.disposeMeshMaterial(mesh);
-    this.content.remove(mesh);
-  }
-
-  private disposeMeshMaterial(mesh: THREE.Mesh): void {
-    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    for (const material of materials) {
-      material.dispose();
-    }
   }
 
   private makeModelBatch(asset: LoadedModelAsset, wanted: number): ModelBatch {

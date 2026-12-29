@@ -250,7 +250,7 @@ const SURFACES = {
     vec3 from = vSurfaceAt - vOrigin;
     float round = atan(from.y, from.x) / 6.2832;
     round = fract(round + 1.0);
-    vec3 tone = mix(vec3(0.352, 0.345, 0.325), mix(vec3(0.290, 0.274, 0.252), vec3(0.292, 0.236, 0.156), byPlace(vOrigin.xy, 3.0)), bare);
+    vec3 tone = mix(vec3(0.352, 0.345, 0.325), mix(vec3(0.290, 0.274, 0.252), vec3(0.286, 0.243, 0.182), byPlace(vOrigin.xy, 3.0)), bare);
     float up = from.z + seed;
     float cloud = roundNoise(vec2(round, up * 0.55), 3.0, 1.0) * 0.6 + roundNoise(vec2(round, up * 1.7), 6.0, 2.0) * 0.4;
     // A run fades out below where it began, so none goes the whole way down.

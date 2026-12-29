@@ -2683,9 +2683,15 @@ std::vector<Vec3d> tears(const DerivedRoad& road, Vec2d around, double within_m)
   std::vector<std::array<Vec3d, 3>> faces{};
   for (const auto* list : {&road.segment_meshes, &road.connection_meshes, &road.junction_meshes}) {
     for (const Mesh& mesh : *list) {
-      for (std::size_t index = 0; index + 2 < mesh.indices.size(); index += 3)
-        faces.push_back({mesh.vertices[mesh.indices[index]], mesh.vertices[mesh.indices[index + 1]],
-                         mesh.vertices[mesh.indices[index + 2]]});
+      for (std::size_t index = 0; index + 2 < mesh.indices.size(); index += 3) {
+        const std::array face{mesh.vertices[mesh.indices[index]], mesh.vertices[mesh.indices[index + 1]],
+                              mesh.vertices[mesh.indices[index + 2]]};
+        const auto [low_x, high_x] = std::minmax({face[0].x, face[1].x, face[2].x});
+        const auto [low_y, high_y] = std::minmax({face[0].y, face[1].y, face[2].y});
+        if (low_x < around.x + within_m + 1.0 && high_x > around.x - within_m - 1.0 &&
+            low_y < around.y + within_m + 1.0 && high_y > around.y - within_m - 1.0)
+          faces.push_back(face);
+      }
     }
   }
   const auto covered = [&faces](Vec2d at, double z) {
@@ -4310,6 +4316,217 @@ bool seeded_operation_sequences_preserve_contracts(std::string& failure) {
   return true;
 }
 
+// docs/road/operation_semantics.md, drawing across another road.
+bool a_road_drawn_across_another_joins_it(std::string& failure) {
+  enum class Draw { kAlone, kExtend, kFromNode, kFromSegment, kBetween };
+  struct Other {
+    std::vector<double> at_x;
+    double height_m;
+    double node_y;  // Where the other roads are parted beforehand, or 0.
+    std::size_t joins;
+  };
+  constexpr std::array draws{Draw::kAlone, Draw::kExtend, Draw::kFromNode, Draw::kFromSegment, Draw::kBetween};
+  const std::array others{
+      Other{{100.0}, 0.0, 0.0, 1},         Other{{100.0}, 0.9, 0.0, 1},
+      Other{{100.0}, 1.1, 0.0, 0},         Other{{100.0}, 7.0, 0.0, 0},
+      Other{{100.0}, 0.0, 2.0, 1},         Other{{70.0, 130.0}, 0.0, 0.0, 2},
+      Other{{60.0, 100.0, 140.0}, 0.0, 2.0, 3},
+  };
+  std::size_t index = 0;
+  for (const Draw draw : draws) {
+    for (const Other& other : others) {
+      for (const bool downwards : {false, true}) {
+        // Straight and curved each meet every other road, both ways up.
+        const bool curved = downwards == (draw == Draw::kExtend || draw == Draw::kFromSegment);
+        const std::string name = "case " + std::to_string(index++) + ": ";
+        RoadState state{};
+        const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+        const auto add_line = [&](Vec2d a, Vec2d b, double height_m) {
+          AddSegmentRequest request{MakePath({MakeLine(a, b)}), layout};
+          request.start_elevation_m = request.end_elevation_m = height_m;
+          return state.AddSegment(request);
+        };
+        const Vec2d start{0.0, 0.0};
+        const Vec2d end{200.0, 0.0};
+        RoadConnectionTarget from{};
+        RoadConnectionTarget to{};
+        if (draw == Draw::kExtend || draw == Draw::kFromNode || draw == Draw::kBetween) {
+          const auto before = add_line({-60.0, 0.0}, start, 0.0);
+          ROAD_CONTRACT_EXPECT(before.ok, name + before.error);
+          from.node_id = state.graph().segments.find(before.value)->node_b;
+        } else if (draw == Draw::kFromSegment) {
+          const auto before = add_line({0.0, -60.0}, {0.0, 60.0}, 0.0);
+          ROAD_CONTRACT_EXPECT(before.ok, name + before.error);
+          from.segment_id = before.value;
+          from.segment_distance_m = 60.0;
+        }
+        if (draw == Draw::kBetween) {
+          const auto after = add_line({200.0, -60.0}, {200.0, 60.0}, 0.0);
+          ROAD_CONTRACT_EXPECT(after.ok, name + after.error);
+          to.segment_id = after.value;
+          to.segment_distance_m = 60.0;
+        }
+        std::set<RoadSegmentId> crossed{};
+        for (const double x : other.at_x) {
+          const double y = downwards ? 70.0 : -70.0;
+          const auto across = add_line({x, y}, {x, -y}, other.height_m);
+          ROAD_CONTRACT_EXPECT(across.ok, name + across.error);
+          crossed.insert(across.value);
+          if (other.node_y == 0.0) continue;
+          const auto rest = state.SplitSegmentAtDistance({across.value, std::abs(other.node_y - y)});
+          ROAD_CONTRACT_EXPECT(rest.ok, name + rest.error);
+          crossed.insert(rest.value);
+        }
+        const RoadState before = state;
+
+        const Path path = MakePath({curved ? MakeBezier(start, {70.0, 6.0}, {130.0, -6.0}, end) : MakeLine(start, end)});
+        const auto drawn = [&] {
+          switch (draw) {
+            case Draw::kAlone: return state.AddSegment({path, layout});
+            case Draw::kExtend:
+              return state.ExtendCorridorFromEnd(
+                  {FindCorridorForSegment(state.graph(), state.graph().segments.front().id)->id, from.node_id, path,
+                   layout});
+            case Draw::kFromNode: return state.AddSegmentConnectedTo({path, layout, from.node_id});
+            case Draw::kFromSegment:
+              return state.AddSegmentConnectedToSegment({path, layout, from.segment_id, from.segment_distance_m});
+            default: return state.AddSegmentBetween({path, layout, from, to});
+          }
+        }();
+        ROAD_CONTRACT_EXPECT(drawn.ok, name + drawn.error);
+
+        std::vector<const RoadNode*> junctions{};
+        for (const RoadNode& node : state.graph().nodes)
+          if (state.graph().segments.referring(node.id).size() == 4) junctions.push_back(&node);
+        ROAD_CONTRACT_EXPECT(junctions.size() == other.joins,
+                             name + std::to_string(junctions.size()) + " junctions");
+        std::ranges::sort(junctions, {}, [](const RoadNode* node) { return node->position.x; });
+        for (std::size_t each = 0; each < junctions.size(); ++each) {
+          // The curve strays less than 2 m from the straight line.
+          const RoadNode& node = *junctions[each];
+          ROAD_CONTRACT_EXPECT(std::abs(node.position.x - other.at_x[each]) < 1e-6 &&
+                                   node.elevation_m == other.height_m &&
+                                   (other.node_y != 0.0 ? std::abs(node.position.y - other.node_y) < 1e-6
+                                                        : std::abs(node.position.y) < (curved ? 2.0 : 1e-6)),
+                               name + "joined at " + std::to_string(node.position.x) + ", " +
+                                   std::to_string(node.position.y));
+        }
+        const RoadCorridor* corridor = FindCorridorForSegment(state.graph(), drawn.value);
+        const std::size_t earlier = draw == Draw::kExtend ? 1 : 0;
+        ROAD_CONTRACT_EXPECT(corridor != nullptr && corridor->segments.size() == earlier + other.joins + 1 &&
+                                 corridor->segments[earlier].segment_id == drawn.value,
+                             name + "the pieces are not one road");
+        for (std::size_t each = earlier; each + 1 < corridor->segments.size(); ++each) {
+          const RoadSegment& piece = *state.graph().segments.find(corridor->segments[each].segment_id);
+          const RoadSegment& next = *state.graph().segments.find(corridor->segments[each + 1].segment_id);
+          ROAD_CONTRACT_EXPECT(piece.node_b == next.node_a && piece.node_b == junctions[each - earlier]->id,
+                               name + "the pieces are out of order");
+        }
+        const std::size_t parted = other.node_y == 0.0 ? other.joins : 0;
+        ROAD_CONTRACT_EXPECT(
+            static_cast<std::size_t>(std::ranges::count_if(state.last_splits(), [&](const SegmentSplit& split) {
+              return crossed.contains(split.segment_id);
+            })) == parted &&
+                std::ranges::none_of(state.last_splits(),
+                                     [&](const SegmentSplit& split) { return split.segment_id == drawn.value; }),
+            name + "the splits were told wrongly");
+        for (const double x : other.at_x)
+          ROAD_CONTRACT_EXPECT(tears(state.derived(), {x, 0.0}, 25.0).empty() || other.joins == 0,
+                               name + "the junction is torn");
+        // Each holds for a state, however it was reached.
+        if (index % 2 == 0) {
+          const auto whole = generation::generate_road(state.graph());
+          ROAD_CONTRACT_EXPECT(whole.ok && state.derived() == whole.value, name + "differs from the whole");
+        } else {
+          const auto loaded = RoadState::Load(state.Save().value);
+          ROAD_CONTRACT_EXPECT(loaded.ok && loaded.value.derived() == state.derived(), name + "changes when opened");
+        }
+        if (other.joins == 0) {
+          for (const RoadSegmentId id : crossed)
+            ROAD_CONTRACT_EXPECT(*state.graph().segments.find(id) == *before.graph().segments.find(id),
+                                 name + "a road at another height was touched");
+        }
+      }
+    }
+  }
+  return true;
+}
+
+bool crossing_one_road_twice_is_one_operation(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  const auto main = state.AddSegment({MakePath({MakeLine({-150.0, 0.0}, {150.0, 0.0})}), layout});
+  ROAD_CONTRACT_EXPECT(main.ok, main.error);
+  const auto drawn = state.AddSegment(
+      {MakePath({MakeBezier({-60.0, -70.0}, {-60.0, 110.0}, {60.0, 110.0}, {60.0, -70.0})}), layout});
+  ROAD_CONTRACT_EXPECT(drawn.ok, drawn.error);
+  std::size_t junctions = 0;
+  for (const RoadNode& node : state.graph().nodes) {
+    if (state.graph().segments.referring(node.id).size() != 4) continue;
+    ++junctions;
+    ROAD_CONTRACT_EXPECT(std::abs(node.position.y) < 1e-6, "joined off the main road");
+  }
+  ROAD_CONTRACT_EXPECT(junctions == 2 && state.graph().segments.size() == 6 && state.last_splits().size() == 2,
+                       std::to_string(junctions) + " junctions, " + std::to_string(state.last_splits().size()) + " splits");
+  const auto whole = generation::generate_road(state.graph());
+  ROAD_CONTRACT_EXPECT(whole.ok && state.derived() == whole.value, "differs from the whole");
+  return true;
+}
+
+bool a_crossing_without_room_refuses_the_road(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  ROAD_CONTRACT_EXPECT(state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {200.0, 0.0})}), layout}).ok, "no main road");
+  const auto refused = [&](const char* name, Vec2d a, Vec2d b) {
+    return expect_failed_unchanged(
+        state, [&] { return state.AddSegment({MakePath({MakeLine(a, b)}), layout}); }, name, failure);
+  };
+  if (!refused("a crossing at a slight angle", {40.0, -4.0}, {160.0, 4.0})) return false;
+  if (!refused("a road shorter than the other is wide", {100.0, -2.0}, {100.0, 2.0})) return false;
+
+  // An end that only pokes out over the other road stops at it.
+  for (const double past_m : {0.01, 1.0, 3.0}) {
+    for (const bool at_start : {false, true}) {
+      RoadState drawn = state;
+      const Vec2d far{100.0, -60.0};
+      const Vec2d past{100.0, past_m};
+      const auto road = drawn.AddSegment({MakePath({at_start ? MakeLine(past, far) : MakeLine(far, past)}), layout});
+      ROAD_CONTRACT_EXPECT(road.ok, road.error);
+      const RoadSegment& piece = *drawn.graph().segments.find(road.value);
+      const RoadNode& met = *drawn.graph().nodes.find(at_start ? piece.node_a : piece.node_b);
+      ROAD_CONTRACT_EXPECT(drawn.graph().nodes.size() == 4 && drawn.graph().segments.size() == 3 &&
+                               drawn.graph().segments.referring(met.id).size() == 3 &&
+                               std::abs(met.position.x - 100.0) < 1e-6 && std::abs(met.position.y) < 1e-6,
+                           "the road did not stop at the one it met");
+      const auto whole = generation::generate_road(drawn.graph());
+      ROAD_CONTRACT_EXPECT(whole.ok && drawn.derived() == whole.value, "stopping differs from the whole");
+    }
+  }
+  return true;
+}
+
+// Roads that follow the ground lie on the same ground, even when a gentle class
+// keeps one of them well off it.
+bool roads_that_follow_the_ground_always_meet(std::string& failure) {
+  for (const bool on_ground : {true, false}) {
+    RoadState state{};
+    const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+    state.UseGround([](Vec2d at) { return std::optional<double>(0.02 * at.y); });
+    AddSegmentRequest first{MakePath({MakeLine({0.0, 0.0}, {200.0, 0.0})}), layout};
+    first.start_follows_ground = first.end_follows_ground = true;
+    ROAD_CONTRACT_EXPECT(state.AddSegment(first).ok, "no first road");
+    state.UseGround([](Vec2d at) { return std::optional<double>(3.0 + 0.02 * at.y); });
+    AddSegmentRequest second{MakePath({MakeLine({100.0, -100.0}, {100.0, 100.0})}), layout};
+    second.start_elevation_m = second.end_elevation_m = 3.0;
+    second.start_follows_ground = second.end_follows_ground = on_ground;
+    const auto drawn = state.AddSegment(second);
+    ROAD_CONTRACT_EXPECT(drawn.ok, drawn.error);
+    ROAD_CONTRACT_EXPECT(state.graph().segments.size() == (on_ground ? 4u : 2u),
+                         on_ground ? "two roads on the ground were left apart" : "a raised road was pulled down");
+  }
+  return true;
+}
+
 struct Test {
   const char* name;
   bool (*run)(std::string&);
@@ -4341,6 +4558,10 @@ int main(int argc, char** argv) {
       {"a_structure_is_closed_along_the_road", a_structure_is_closed_along_the_road},
       {"a_structure_goes_where_its_road_goes", a_structure_goes_where_its_road_goes},
       {"a_column_stands_clear_of_the_road_below", a_column_stands_clear_of_the_road_below},
+      {"a_road_drawn_across_another_joins_it", a_road_drawn_across_another_joins_it},
+      {"crossing_one_road_twice_is_one_operation", crossing_one_road_twice_is_one_operation},
+      {"a_crossing_without_room_refuses_the_road", a_crossing_without_room_refuses_the_road},
+      {"roads_that_follow_the_ground_always_meet", roads_that_follow_the_ground_always_meet},
       {"the_ground_has_an_edge_where_a_road_leaves_it", the_ground_has_an_edge_where_a_road_leaves_it},
       {"a_side_override_lowers_the_edge_it_names", a_side_override_lowers_the_edge_it_names},
       {"the_lower_of_two_openings_shows", the_lower_of_two_openings_shows},

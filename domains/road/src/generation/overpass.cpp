@@ -66,6 +66,16 @@ std::set<Cell> cells_of(const RoadFootprint &outline, double grown_by) {
   return cells;
 }
 
+std::set<PartOwner> owners_in(const RoadParts &parts, const std::set<Cell> &cells) {
+  std::set<PartOwner> owners{};
+  for (const Cell &cell : cells) {
+    for (auto row = parts.laid_in.lower_bound({cell, {PartOwner::Kind::kSegment, 0}});
+         row != parts.laid_in.end() && row->cell == cell; ++row)
+      owners.insert(row->owner);
+  }
+  return owners;
+}
+
 // One part of the road as it lies over or under another.
 struct Layer {
   PartOwner owner{};
@@ -340,6 +350,33 @@ Result<std::vector<DerivedPier>> stand_piers(const Layer &layer,
 
 } // namespace
 
+std::vector<RoadSegmentId> segments_beside(const SavedRoadGraph &graph,
+                                           const RoadParts &parts, const Path &path) {
+  const std::vector<Vec2d> points = FlattenPath(path);
+  std::set<Cell> cells{};
+  for (std::size_t index = 0; index + 1 < points.size(); ++index) {
+    const Vec2d along = subtract(points[index + 1], points[index]);
+    const int count = 1 + static_cast<int>(internal::magnitude(along) / kCellM);
+    for (int part = 0; part < count; ++part) {
+      const auto at = [&](int step) {
+        return internal::add(points[index], internal::scale(along, static_cast<double>(step) / count));
+      };
+      add_cells(Box::around(std::array{at(part), at(part + 1)}), cells);
+    }
+  }
+  std::set<RoadSegmentId> found{};
+  for (const PartOwner &owner : owners_in(parts, cells)) {
+    if (owner.kind == PartOwner::Kind::kSegment) {
+      found.insert(owner.id);
+      continue;
+    }
+    // The centre lines go on to the node under the surface of the connection.
+    for (const RoadSegment *segment : graph.segments.referring(owner.id))
+      found.insert(segment->id);
+  }
+  return {found.begin(), found.end()};
+}
+
 Result<bool> update_overpasses(const SavedRoadGraph &graph,
                                const RoadParts &before, RoadParts &parts,
                                DerivedRoad &derived) {
@@ -372,29 +409,20 @@ Result<bool> update_overpasses(const SavedRoadGraph &graph,
   for (const LaidIn &row : entered)
     parts.laid_in.insert(row);
 
-  const auto owners_in = [&parts](const std::set<Cell> &cells) {
-    std::set<PartOwner> owners{};
-    for (const Cell &cell : cells) {
-      for (auto row = parts.laid_in.lower_bound({cell, {PartOwner::Kind::kSegment, 0}});
-           row != parts.laid_in.end() && row->cell == cell; ++row)
-        owners.insert(row->owner);
-    }
-    return owners;
-  };
   // A column may stand beside its road, in the next cell.
   std::set<Cell> near = changed;
   for (const auto &[x, y] : changed)
     for (int dx = -1; dx <= 1; ++dx)
       for (int dy = -1; dy <= 1; ++dy)
         near.insert({x + dx, y + dy});
-  for (const PartOwner &owner : owners_in(near)) {
+  for (const PartOwner &owner : owners_in(parts, near)) {
     const Layer layer = layer_of(graph, parts, owner);
     if (!layer.raised())
       continue;
     const double beside_m =
         layer.structure->piers.reach_m + layer.structure->piers.column_width_m;
     std::vector<Layer> others{};
-    for (const PartOwner &other : owners_in(cells_of(*layer.outline, beside_m))) {
+    for (const PartOwner &other : owners_in(parts, cells_of(*layer.outline, beside_m))) {
       if (other == owner)
         continue;
       Layer found = layer_of(graph, parts, other);

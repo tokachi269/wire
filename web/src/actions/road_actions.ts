@@ -686,6 +686,9 @@ export class RoadActions {
     }
     this.ctx.refreshRoadside();
     const scene = this.ctx.bridge.roadScene();
+    // A road that meets another just before the pointer ends there.
+    const node = scene.nodes.find(({ id }) => id === result.endNodeId);
+    const end = node ? { x: node.x, y: node.y } : endpoint;
     this.ctx.store.update((snapshot) => ({
       ...snapshot,
       ground: { ...snapshot.ground, tiles: this.ctx.bridge.groundTiles() },
@@ -694,7 +697,7 @@ export class RoadActions {
         ? withRoadEnd({
             ...snapshot.road,
             phase: "end",
-            draftStart: endpoint,
+            draftStart: end,
             draftStartNodeId: result.endNodeId ?? 0,
             draftStartSegmentId: 0,
             draftStartSegmentDistanceM: 0,
@@ -708,7 +711,7 @@ export class RoadActions {
             previewRequest: null,
             previewIssue: "",
             lastError: ""
-          }, endpoint)
+          }, end)
         : {
             ...snapshot.road,
             phase: "start",

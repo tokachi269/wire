@@ -76,6 +76,30 @@ describe("roadside fences", () => {
     expect(fences().filter((fence) => kept.includes(fence))).toHaveLength(5);
   });
 
+  it("opens where a road is drawn across, and the road goes on from its far end", () => {
+    road.addViewportPoint([30, -6, 0]);
+    road.addViewportPoint([30, 6, 0]);
+    road.setOperation("draw");
+    road.addViewportPoint([30, -50, 0]);
+    expect(road.addViewportPoint([30, 50, 0]).kind).toBe("commit-succeeded");
+    expect(fences()).toHaveLength(4);
+    expect(road.addViewportPoint([80, 90, 0]).kind).toBe("commit-succeeded");
+    road.cancelSession();
+    const { corridors, nodes } = bridge.roadScene();
+    expect(corridors.map((corridor) => corridor.segments.length)).toEqual([2, 3]);
+    expect(nodes).toHaveLength(6);
+  });
+
+  it("goes on from the road it met when the pointer fell just past it", () => {
+    road.setOperation("draw");
+    road.addViewportPoint([30, -50, 0]);
+    expect(road.addViewportPoint([30, 2, 0]).kind).toBe("commit-succeeded");
+    expect(ctx.readSnapshot().road.draftStart.y).toBeCloseTo(0);
+    expect(road.addViewportPoint([30, 60, 0]).kind).toBe("commit-succeeded");
+    road.cancelSession();
+    expect(bridge.roadScene().nodes).toHaveLength(5);
+  });
+
   it("stands on the wall that holds a cut", () => {
     const ground = new GroundActions(ctx);
     ground.setBrush({ radiusM: 200, stepM: 6 });

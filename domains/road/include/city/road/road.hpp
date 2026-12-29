@@ -80,6 +80,8 @@ public:
 
 private:
   [[nodiscard]] Result<bool> Execute(const operations::OperationPlan& plan);
+  // Executes a plan that adds `drawn`, and joins it to the roads it crosses.
+  [[nodiscard]] Result<bool> Draw(const operations::OperationPlan& plan, RoadSegmentId drawn);
 
   SavedRoadGraph graph_{};
   DerivedRoad derived_{};

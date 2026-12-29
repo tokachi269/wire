@@ -4,6 +4,8 @@ add_library(
   src/state.cpp
   src/geometry/alignment.cpp
   src/operations/create.cpp
+  src/operations/crossings.cpp
+  src/operations/split.cpp
   src/operations/edit.cpp
   src/operations/layout_template.cpp
   src/operations/change_lanes.cpp

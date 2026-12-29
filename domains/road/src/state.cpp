@@ -1,10 +1,12 @@
 #include "city/road/road.hpp"
 
 #include "generation/generation.hpp"
+#include "generation/overpass.hpp"
 #include "geometry/geometry.hpp"
 #include "geometry/section.hpp"
 #include "lookup.hpp"
 #include "geometry/alignment.hpp"
+#include "operations/crossings.hpp"
 #include "operations/ground_fit.hpp"
 #include "operations/operation_plan.hpp"
 #include "persistence/archive.hpp"
@@ -117,8 +119,28 @@ Result<bool> RoadState::Execute(const operations::OperationPlan& plan) {
   return Result<bool>::Ok(true);
 }
 
-
-
+Result<bool> RoadState::Draw(const operations::OperationPlan& plan, RoadSegmentId drawn) {
+  RoadState trial = *this;
+  const Result<bool> added = trial.Execute(plan);
+  if (!added.ok) return added;
+  std::vector<SegmentSplit> splits = trial.splits_;
+  for (bool complete = false; !complete;) {
+    std::vector<RoadSegmentId> beside = generation::segments_beside(
+        trial.graph_, *trial.parts_, *FindCanonicalAlignment(trial.derived_, drawn));
+    std::erase(beside, drawn);
+    const auto crossings = operations::plan_crossings(trial.graph_, trial.derived_, drawn, beside,
+                                                      plan.fit_nodes, trial.next_id_);
+    if (!crossings.ok) return Result<bool>::Fail(crossings.failure_category, crossings.error);
+    complete = crossings.value.complete;
+    if (crossings.value.plan.replace_segments.empty()) break;
+    const Result<bool> joined = trial.Execute(crossings.value.plan);
+    if (!joined.ok) return joined;
+    splits.insert(splits.end(), trial.splits_.begin(), trial.splits_.end());
+  }
+  trial.splits_ = std::move(splits);
+  *this = std::move(trial);
+  return Result<bool>::Ok(true);
+}
 
 Result<std::string> RoadState::Save() const {
   return persistence::SaveRoad(graph_, next_id_);

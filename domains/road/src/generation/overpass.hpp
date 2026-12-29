@@ -11,4 +11,8 @@ namespace city::road::generation {
                                              RoadParts &parts,
                                              DerivedRoad &derived);
 
+// The segments that may meet the path in plan.
+[[nodiscard]] std::vector<RoadSegmentId>
+segments_beside(const SavedRoadGraph &graph, const RoadParts &parts, const Path &path);
+
 } // namespace city::road::generation

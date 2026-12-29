@@ -25,6 +25,14 @@ inline constexpr int kCurveSamples = 24;
 [[nodiscard]] Vec2d path_end(const Path& path);
 [[nodiscard]] Result<bool> validate_no_self_intersection(const Path& path);
 
+// Where one path passes over another, by the distance along each.
+struct PathCrossing {
+  double first_m = 0.0;
+  double second_m = 0.0;
+  Vec2d point{};
+};
+[[nodiscard]] std::vector<PathCrossing> path_crossings(const Path& first, const Path& second);
+
 struct PathSplit {
   Path before{};
   Path after{};

@@ -90,7 +90,7 @@ splitはsplit前vertical profileをそのsegment distanceで評価し、新し�
 
 corridor extensionは既存終端node elevationを新segment startへ継承し、end elevation指定がなければ水平延長として同じ値を使う。Add Laneは断面幅とlane topologyだけを変え、node elevationやsegment vertical profileを変更しない。
 
-XY上で道路が交差しても、それだけではjunctionを作らない。接続はnode共有または明示操作だけで決まる。高さが違う道路を位置近接やXY交差から同一nodeへbindしない。junction / connectionのgateはapproachの3D frameから得る。
+接続はnode共有だけで決まる。道を足す操作は、同じ高さの道を横切る場所にnodeを作って両方の道を結ぶ。条件は[operation_semantics.md](operation_semantics.md)の「道を横切って引く」にある。保存した後の道路から、位置の近さやXY上の交差でつながりを推測することはない。高さが違う道路は結ばず、立体交差のまま残す。junction / connectionのgateはapproachの3D frameから得る。
 
 切土、盛土、擁壁は[terrain](../terrain/architecture.md)が導出する。roadは区間と接続ごとに`RoadFootprint`を渡す。中身は地面を隠す範囲(凸な多角形)と、地面が合わせる外側の縁(道路の外を右に見る折れ線)である。端がつながっていない区間は、端も縁に含める。
 
@@ -129,6 +129,7 @@ bankingは別課題である。
 | `kCurveSamples` 24、`kConnectionCurveSamples` 8、`kJunctionCurveSamples` 6 | `geometry/alignment.hpp` / `geometry/junction.cpp` | アルゴリズム定数 | 派生幾何を決めるため、変更するとlocalityテストのbit一致契約が壊れる。表示品質設定ではない |
 | `kMarkingElevationM` 0.025 | `generation/markings.cpp` | アルゴリズム定数 | z-fighting回避。生成結果の一部として保存互換に関わる |
 接続segmentに一律の最小長は置かない。`resolve_connections`が断面幅・角度・接続種別から必要setbackを導出し、segment長を超えるapproachまたは両端gateが重なるsegmentだけを`kNotImplemented`として拒否する。
+| `kSameLevelM` 1.0 | `operations/crossings.cpp` | 製品規則 | 横切った道を同じ高さとみなす差。立体交差に要る空きよりずっと小さい |
 | `kSnapDistancePointToleranceM` 0.6 | `operations/create.cpp` | 製品規則 | 明示snap距離と入力endpointの一致許容。UIのsnap半径ではなく、Coreが受け取った2値の整合検査 |
 | 保存された断面・車線幅・境界寸法 | `SavedRoadGraph` | 保存された具体値 | workspaceを再現するために必要。Webが作った値でも確定後はCoreが保存する |
 

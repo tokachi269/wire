@@ -2777,23 +2777,16 @@ public:
     val output = road_result_value(result.ok, result.error, result.failure_category);
     if (result.ok) {
       output.set("segmentId", static_cast<double>(result.value));
-      const auto segment = std::find_if(
-          state_->graph().segments.begin(), state_->graph().segments.end(),
-          [&result](const city::road::RoadSegment& item) {
-            return item.id == result.value;
-          });
-      const city::road::RoadNodeId output_end_node_id =
-          segment == state_->graph().segments.end() ? 0 : segment->node_b;
-      output.set("endNodeId", static_cast<double>(output_end_node_id));
       const city::road::RoadCorridor* corridor =
           city::road::FindCorridorForSegment(state_->graph(), result.value);
-      const auto names = [&input](const char* target) {
-        const val id = input[target];
-        return !id.isUndefined() && id.as<std::uint64_t>() != 0;
-      };
-      const bool connected_at_end = names("endNodeId") || names("endSegmentId");
-      output.set("corridorId", static_cast<double>(
-          connected_at_end || corridor == nullptr ? 0 : corridor->id));
+      // The road ends with its last piece when it was cut where it crossed others.
+      const city::road::RoadSegment* last =
+          corridor == nullptr ? nullptr
+                              : state_->graph().segments.find(corridor->segments.back().segment_id);
+      output.set("endNodeId", static_cast<double>(last == nullptr ? 0 : last->node_b));
+      const bool open_end =
+          last != nullptr && state_->graph().segments.referring(last->node_b).size() == 1;
+      output.set("corridorId", static_cast<double>(open_end ? corridor->id : 0));
     }
     return output;
   }

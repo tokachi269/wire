@@ -4780,13 +4780,14 @@ bool split_crossing_owners_are_rejected_atomically(std::string& failure) {
 }
 
 bool split_semantics_have_one_internal_planner(std::string& failure) {
-  const std::filesystem::path source =
-      std::filesystem::current_path() / "domains" / "road" / "src" /
-      "operations" / "create.cpp";
-  if (!std::filesystem::exists(source)) return true;
-  std::ifstream in(source);
-  const std::string text((std::istreambuf_iterator<char>(in)),
-                         std::istreambuf_iterator<char>());
+  std::string text{};
+  for (const char* file : {"create.cpp", "split.cpp"}) {
+    const std::filesystem::path source =
+        std::filesystem::current_path() / "domains" / "road" / "src" / "operations" / file;
+    if (!std::filesystem::exists(source)) return true;
+    std::ifstream in(source);
+    text.append(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
   const auto occurrences = [&text](std::string_view needle) {
     std::size_t count = 0;
     for (std::size_t at = text.find(needle); at != std::string::npos;

@@ -214,7 +214,7 @@ def check_road_architecture(root: Path) -> list[str]:
     # 7. Public operations do not call one another.
     operation_names = re.findall(r"Result<[^>]+> RoadState::(\w+)\(", road_source)
     public_operations = {
-        name for name in operation_names if name not in {"Execute", "Save", "Load"}
+        name for name in operation_names if name not in {"Execute", "Draw", "Save", "Load"}
     }
     for name in sorted(public_operations):
         body_start = road_source.find(f"RoadState::{name}(")

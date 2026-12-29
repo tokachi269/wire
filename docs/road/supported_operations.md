@@ -48,6 +48,8 @@ profileは道路の外端にも置ける。歩道のない道路の側溝はこ�
 
 1回で描くintervalは2本の既存道路を接続できる。両端は既存nodeまたは既存segment上の明示距離を指定し、両segmentのsplitと接続segmentをatomicにcommitする。同じsource segment上の2点を接続する操作は未対応である。
 
+同じ高さの道を横切って引くと、横切った場所が全部交差点になる。交差点を作れない場所が1つでもあれば、引く操作全体を理由付きで拒否する。結果は`operation_semantics.md`の「道を横切って引く」にある。
+
 道路の分岐と合流は、ランプの断面を本線の途中へつなぐ操作で作る。条件は`operation_semantics.md`の「分かれ目の状態」にある。車線どうしのつながりを選ぶ操作はなく、再開する条件は`backlog.md`に記載する。junction内のlane connectionは引き続きCoreが導出する。
 
 ## sessionの動作

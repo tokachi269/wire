@@ -245,6 +245,81 @@ void shift_manual_line_distance(ManualLineMarking& marking, double delta_m) {
   return Result<bool>::Ok(true);
 }
 
+namespace {
+
+struct ParameterPair {
+  double first = 0.0;
+  double second = 0.0;
+};
+
+// Closes in on where the curves themselves meet, from where their chords do.
+[[nodiscard]] ParameterPair refine_crossing(const BezierSpan& a, const BezierSpan& b, ParameterPair at) {
+  for (int iteration = 0; iteration < 8; ++iteration) {
+    const Vec2d miss = subtract(span_eval(b, at.second), span_eval(a, at.first));
+    if (magnitude(miss) <= distance_epsilon) break;
+    const Vec2d along_a = span_derivative(a, at.first);
+    const Vec2d along_b = span_derivative(b, at.second);
+    const double turn = cross(along_a, along_b);
+    if (std::abs(turn) <= distance_epsilon) break;
+    at.first = std::clamp(at.first + cross(miss, along_b) / turn, 0.0, 1.0);
+    at.second = std::clamp(at.second + cross(miss, along_a) / turn, 0.0, 1.0);
+  }
+  return at;
+}
+
+[[nodiscard]] std::vector<ParameterPair> span_crossings(const BezierSpan& a, const BezierSpan& b) {
+  const auto apart = [&](double Vec2d::*axis) {
+    const auto [a_low, a_high] = std::minmax({a.p0.*axis, a.p1.*axis, a.p2.*axis, a.p3.*axis});
+    const auto [b_low, b_high] = std::minmax({b.p0.*axis, b.p1.*axis, b.p2.*axis, b.p3.*axis});
+    return a_high < b_low || b_high < a_low;
+  };
+  std::vector<ParameterPair> found{};
+  if (apart(&Vec2d::x) || apart(&Vec2d::y)) return found;
+  const int a_steps = IsLinearSpan(a) ? 1 : kCurveSamples;
+  const int b_steps = IsLinearSpan(b) ? 1 : kCurveSamples;
+  for (int i = 0; i < a_steps; ++i) {
+    const Vec2d from_a = span_eval(a, static_cast<double>(i) / a_steps);
+    const Vec2d along_a = subtract(span_eval(a, static_cast<double>(i + 1) / a_steps), from_a);
+    for (int j = 0; j < b_steps; ++j) {
+      const Vec2d from_b = span_eval(b, static_cast<double>(j) / b_steps);
+      const Vec2d along_b = subtract(span_eval(b, static_cast<double>(j + 1) / b_steps), from_b);
+      const double turn = cross(along_a, along_b);
+      if (std::abs(turn) <= distance_epsilon) continue;
+      const Vec2d between = subtract(from_b, from_a);
+      const double s = cross(between, along_b) / turn;
+      const double t = cross(between, along_a) / turn;
+      if (s < -1e-9 || s > 1.0 + 1e-9 || t < -1e-9 || t > 1.0 + 1e-9) continue;
+      found.push_back(refine_crossing(a, b, {std::clamp((i + s) / a_steps, 0.0, 1.0),
+                                             std::clamp((j + t) / b_steps, 0.0, 1.0)}));
+    }
+  }
+  return found;
+}
+
+} // namespace
+
+std::vector<PathCrossing> path_crossings(const Path& first, const Path& second) {
+  std::vector<PathCrossing> crossings{};
+  double first_m = 0.0;
+  for (const BezierSpan& a : first.spans) {
+    double second_m = 0.0;
+    for (const BezierSpan& b : second.spans) {
+      for (const ParameterPair& at : span_crossings(a, b)) {
+        const PathCrossing found{first_m + span_length_between(a, 0.0, at.first),
+                                 second_m + span_length_between(b, 0.0, at.second), span_eval(b, at.second)};
+        // Neighbouring chords share the point where they meet.
+        const bool known = std::ranges::any_of(crossings, [&found](const PathCrossing& each) {
+          return std::abs(each.first_m - found.first_m) < 1e-3 && std::abs(each.second_m - found.second_m) < 1e-3;
+        });
+        if (!known) crossings.push_back(found);
+      }
+      second_m += span_length(b);
+    }
+    first_m += span_length(a);
+  }
+  return crossings;
+}
+
 [[nodiscard]] Vec2d path_start(const Path& path) {
   return span_start(path.spans.front());
 }

@@ -771,7 +771,9 @@ function actionBridge(overrides: BridgeOverrides = {}): WireBridge {
       roadLayoutTemplates: [],
       editableSegments: [],
       surfaceMeshes: [],
-      markingMeshes: []
+      markingMeshes: [],
+      piers: [],
+      lowPlaces: []
     }),
     roadUndoSegment: () => ({ ok: true, error: "" }),
     roadDeleteSegment: () => ({ ok: true, error: "" }),

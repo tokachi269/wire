@@ -1811,6 +1811,105 @@ bool a_structure_is_closed_along_the_road(std::string& failure) {
   return true;
 }
 
+// docs/road/operation_semantics.md, the states of a pier.
+bool a_column_stands_clear_of_the_road_below(std::string& failure) {
+  const auto widened = [](RoadLayoutTemplate layout, StripFunction function, double width_m) {
+    double all_m = 0.0;
+    for (auto& strip : layout.strips) {
+      if (strip.function == function) strip.width_m = width_m;
+      all_m += strip.width_m;
+    }
+    for (auto& lane : layout.lane_bands) {
+      if (function != StripFunction::kCarriageway) continue;
+      lane.lateral_start_m *= width_m / 3.0;
+      lane.lateral_end_m *= width_m / 3.0;
+    }
+    layout.alignment_offset_from_left_m = all_m * 0.5;
+    return layout;
+  };
+  const RoadLayoutTemplate street = road_fixture::BidirectionalLayout(0);
+  enum class Way { kNowhere, kAcross, kAlong };
+  struct Case {
+    const char* name;
+    Way way;
+    RoadLayoutTemplate layout;
+    std::optional<RoadStructure> structure;
+    double height_m;
+    std::size_t columns;
+    // Of the second pier, from its usual place and from the middle of the road.
+    double least_shift_m;
+    double most_shift_m;
+    double tightest_m;
+  };
+  const std::array cases{
+      Case{"nothing", Way::kNowhere, street, {}, 0.0, 1, 0.0, 0.0, 9.0},
+      Case{"a street across", Way::kAcross, street, {}, 0.0, 1, 4.5, 6.0, 9.0},
+      Case{"a bridge across", Way::kAcross, street, bridge(), 1.0, 1, 6.5, 8.0, 9.0},
+      Case{"a cutting across", Way::kAcross, street, cutting(), 0.0, 1, 6.5, 8.0, 9.0},
+      Case{"a tunnel across", Way::kAcross, street, tunnel(), -9.0, 1, 0.0, 0.0, 9.0},
+      Case{"a street above", Way::kAcross, street, bridge(), 16.0, 1, 0.0, 0.0, 9.0},
+      Case{"a low bridge", Way::kAcross, street, {}, 4.0, 1, 4.5, 6.0, 2.8},
+      Case{"a wide median along", Way::kAlong,
+           widened(road_fixture::MedianLayout(0), StripFunction::kMedian, 4.0), {}, 0.0, 1, 0.0, 0.0, 9.0},
+      Case{"a street along", Way::kAlong, street, {}, 0.0, 2, 0.0, 0.0, 9.0},
+      Case{"a wide road along", Way::kAlong, widened(street, StripFunction::kCarriageway, 25.0), {}, 0.0, 0, 0.0, 0.0,
+           9.0},
+  };
+  for (const Case& each : cases) {
+    const std::string name = std::string(each.name) + ": ";
+    RoadState state{};
+    const auto expect_whole = [&](const char* edit) {
+      const auto whole = generation::generate_road(state.graph());
+      if (whole.ok && state.derived() == whole.value) return true;
+      failure = name + edit + " differs from the whole";
+      return false;
+    };
+    const auto deck = road_fixture::AddLayout(state, street);
+    AddSegmentRequest above{MakePath({MakeLine({0.0, 0.0}, {120.0, 0.0})}), deck};
+    above.start_elevation_m = above.end_elevation_m = 8.0;
+    above.structure = state.AddRoadStructure({bridge()}).value;
+    const auto over = state.AddSegment(above);
+    ROAD_CONTRACT_EXPECT(over.ok, name + over.error);
+    const DerivedRoad alone = state.derived();
+    ROAD_CONTRACT_EXPECT(alone.piers.size() == 4 && std::ranges::all_of(alone.piers, [](const DerivedPier& pier) {
+                           return pier.columns_m == std::vector<double>{0.0} && std::abs(pier.position.z - 6.8) < 1e-6;
+                         }),
+                         name + "the piers of a road over nothing");
+    if (each.way == Way::kNowhere) continue;
+
+    const Path line = each.way == Way::kAcross ? MakePath({MakeLine({45.0, -40.0}, {45.0, 40.0})})
+                                               : MakePath({MakeLine({-20.0, 0.0}, {140.0, 0.0})});
+    AddSegmentRequest lower{line, road_fixture::AddLayout(state, each.layout)};
+    lower.start_elevation_m = lower.end_elevation_m = each.height_m;
+    if (each.structure.has_value()) lower.structure = state.AddRoadStructure({*each.structure}).value;
+    const auto under = state.AddSegment(lower);
+    ROAD_CONTRACT_EXPECT(under.ok, name + under.error);
+    if (!expect_whole("adding it")) return false;
+    const auto* piers = state.derived().piers.of({PartOwner::Kind::kSegment, over.value});
+    ROAD_CONTRACT_EXPECT(piers != nullptr && piers->count == 4, name + "the piers were lost");
+    const DerivedPier& pier = *std::next(piers->begin());
+    const double shift_m = std::abs(pier.distance_m - 45.0);
+    ROAD_CONTRACT_EXPECT(pier.columns_m.size() == each.columns && shift_m >= each.least_shift_m - 1e-6 &&
+                             shift_m <= each.most_shift_m + 1e-6,
+                         name + std::to_string(pier.columns_m.size()) + " columns, moved " + std::to_string(shift_m));
+    for (const double column_m : pier.columns_m)
+      ROAD_CONTRACT_EXPECT(each.columns == 1 ? column_m == 0.0 : std::abs(column_m) >= 6.0,
+                           name + "a column stands at " + std::to_string(column_m));
+    const auto* tight = state.derived().headrooms.of({PartOwner::Kind::kSegment, over.value});
+    ROAD_CONTRACT_EXPECT((tight != nullptr) == (each.tightest_m < 4.5), name + "the room below was misjudged");
+    if (tight != nullptr)
+      ROAD_CONTRACT_EXPECT(tight->begin()->below.id == under.value && tight->begin()->wanted_m == 4.5 &&
+                               std::abs(tight->begin()->clear_m - each.tightest_m) < 0.15,
+                           name + "the room below is " + std::to_string(tight->begin()->clear_m));
+
+    ROAD_CONTRACT_EXPECT(state.DeleteSegment({under.value}).ok && state.derived().piers == alone.piers &&
+                             state.derived().headrooms.empty(),
+                         name + "the piers remember a road that is gone");
+    if (!expect_whole("deleting it")) return false;
+  }
+  return true;
+}
+
 // docs/road/operation_semantics.md, the table of structures.
 bool a_structure_goes_where_its_road_goes(std::string& failure) {
   RoadState state{};
@@ -4241,6 +4340,7 @@ int main(int argc, char** argv) {
       {"partial_generation_matches_the_whole", partial_generation_matches_the_whole},
       {"a_structure_is_closed_along_the_road", a_structure_is_closed_along_the_road},
       {"a_structure_goes_where_its_road_goes", a_structure_goes_where_its_road_goes},
+      {"a_column_stands_clear_of_the_road_below", a_column_stands_clear_of_the_road_below},
       {"the_ground_has_an_edge_where_a_road_leaves_it", the_ground_has_an_edge_where_a_road_leaves_it},
       {"a_side_override_lowers_the_edge_it_names", a_side_override_lowers_the_edge_it_names},
       {"the_lower_of_two_openings_shows", the_lower_of_two_openings_shows},

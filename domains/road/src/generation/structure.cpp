@@ -17,8 +17,6 @@ using internal::cross;
 using internal::flat;
 using internal::subtract;
 
-// Between the underside of a road and the ground cleared below it.
-constexpr double kGroundBelowM = 0.05;
 constexpr double kAtGateM = 0.05;
 
 // The edge of the road at the level the contour is measured from, with the

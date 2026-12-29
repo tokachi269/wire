@@ -27,6 +27,8 @@ import type {
   VariationSettings
 } from "../model";
 import type { RoadSegmentInput } from "../road";
+import type { RoadLowPlaceData } from "../road";
+import type { RoadPierData } from "../road_piers";
 import type { RoadCarrier, RoadStructureInput } from "../road_structures";
 import type { RoadClass, RoadEdgeOpening, RoadRunShapeInput, RoadSectionInput, RoadSectionMarkingInput } from "../road_templates";
 
@@ -316,6 +318,8 @@ export interface RoadScenePayload {
   }>;
   surfaceMeshes: RoadMeshPayload[];
   markingMeshes: RoadMeshPayload[];
+  piers: RoadPierData[];
+  lowPlaces: RoadLowPlaceData[];
   approaches: RoadApproachLayoutPayload[];
   junctions: RoadJunctionPayload[];
 }

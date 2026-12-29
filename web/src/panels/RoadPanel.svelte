@@ -21,6 +21,7 @@
 
   let { actions, snapshot }: Props = $props();
 
+  const lowPlaces = $derived(snapshot.road.scene.lowPlaces);
   const carrier = $derived(
     (snapshot.road.operation === "edit"
       ? snapshot.road.scene.editableSegments.find((segment) => segment.id === snapshot.road.selectedEditSegmentId)
@@ -101,6 +102,10 @@
     onchange={(event) => actions.selectRoadCarrier(event.currentTarget.value as RoadCarrier)}>
     {#each ROAD_CARRIERS as item}<option value={item.key}>{item.label}</option>{/each}
   </select></label>
+  {#if lowPlaces.length > 0}
+    <p class="hint">Too low over a road in {lowPlaces.length} place{lowPlaces.length === 1 ? "" : "s"}:
+      {Math.max(0, Math.min(...lowPlaces.map((place) => place.clearM))).toFixed(1)} m of {lowPlaces[0].wantedM} m.</p>
+  {/if}
 
   <label><span>Junction corner radius (m)</span><input type="number" min="0" step="0.1"
     value={snapshot.road.junctionCornerRadiusM}

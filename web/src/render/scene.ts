@@ -14,6 +14,7 @@ import { GROUND_TILE_CELLS, GROUND_TILE_M, type GroundTileData } from "../ground
 import type { RoadSnapInfo } from "../road";
 import type { FenceData } from "../roadside";
 import type { RoadMeshData, RoadSegmentInput, RoadLayoutTemplateData } from "../road";
+import { pierFeet, pierMesh, type RoadPierData } from "../road_piers";
 import roadAlbedoUrl from "../assets/road/materials/Asphalt025A_2K-JPG_Color.jpg";
 import roadNormalUrl from "../assets/road/materials/Asphalt025A_2K-JPG_NormalGL.jpg";
 import roadRoughnessUrl from "../assets/road/materials/Asphalt025A_2K-JPG_Roughness.jpg";
@@ -533,6 +534,8 @@ export class WireScene {
   private roadSurfaceMeshes: ViewerSnapshot["road"]["scene"]["surfaceMeshes"] | null = null;
   private roadMarkingMeshes: ViewerSnapshot["road"]["scene"]["markingMeshes"] | null = null;
   private roadDrawn = new Map<RoadMeshData, THREE.Mesh>();
+  private roadPiers: RoadPierData[] | null = null;
+  private piersDrawn = new Map<RoadPierData, { feet: string; mesh: THREE.Mesh }>();
   private cameraFov: number | null = null;
   private readonly partMeshes = new Map<string, {
     mesh: THREE.Mesh;
@@ -1289,7 +1292,8 @@ export class WireScene {
       this.rebuildGuide(snapshot);
     }
 
-    if (this.groundTiles !== snapshot.ground.tiles) {
+    const groundChanged = this.groundTiles !== snapshot.ground.tiles;
+    if (groundChanged) {
       this.groundTiles = snapshot.ground.tiles;
       this.syncGround(snapshot.ground.tiles);
     }
@@ -1301,6 +1305,10 @@ export class WireScene {
 
     if (this.roadContentSourcesChanged(snapshot)) {
       this.syncRoadContent(snapshot);
+    }
+    if (groundChanged || this.roadPiers !== snapshot.road.scene.piers) {
+      this.roadPiers = snapshot.road.scene.piers;
+      this.syncPiers(snapshot.road.scene.piers);
     }
     const nextRoadOverlaySignature = this.sceneRoadOverlaySignature(snapshot);
     if (this.roadOverlaySignature !== nextRoadOverlaySignature) {
@@ -1498,6 +1506,30 @@ export class WireScene {
     }
     this.disposeGroup(gone);
     this.roadDrawn = drawn;
+  }
+
+  private syncPiers(piers: RoadPierData[]): void {
+    const drawn: typeof this.piersDrawn = new Map();
+    const gone = new THREE.Group();
+    for (const pier of piers) {
+      if (pier.columnsM.length === 0) continue;
+      const feetM = pierFeet(pier).map(([x, y]) => this.groundHeight(x, y));
+      const feet = feetM.map((foot) => foot.toFixed(2)).join();
+      let kept = this.piersDrawn.get(pier);
+      if (kept?.feet !== feet) {
+        const mesh = new THREE.Mesh(makeRoadMeshGeometry(pierMesh(pier, feetM)), makeRoadSurfaceMaterial(pier.material));
+        mesh.receiveShadow = true;
+        mesh.castShadow = true;
+        this.road.add(mesh);
+        kept = { feet, mesh };
+      }
+      drawn.set(pier, kept);
+    }
+    for (const [pier, { mesh }] of this.piersDrawn) {
+      if (drawn.get(pier)?.mesh !== mesh) gone.add(mesh);
+    }
+    this.disposeGroup(gone);
+    this.piersDrawn = drawn;
   }
 
   private rebuildRoadOverlay(snapshot: ViewerSnapshot): void {

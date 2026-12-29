@@ -84,6 +84,19 @@ segmentは構造のIDを1つ持つ。0は地上である。どの種類どうし
 | DeleteSegment | segmentと一緒に消える。残った道のつながる場所の構造は決め直す |
 | Save、Load | 保存する。構造を保存する前の道路は、全部を地上として開く |
 
+橋脚は保存しない。高架の区間ごとに、標準の位置から次の順に試し、最初に置けた形にする。
+
+| 状態 | 条件 | 結果 |
+|---|---|---|
+| `P1` | 標準の位置で、床版の中央が下の道路の車道から離れている | 中央に1本 |
+| `P2` | `P1`が置けず、間隔の0.45倍以内で前後へ動かせば離れる | 一番近い位置で、中央に1本 |
+| `P3` | `P2`が置けず、床版の両外側に、構造の`reach_m`以内で離れた場所がある | 両外側に2本の門型 |
+| `P4` | どれも置けない | 柱のない場所として返す |
+
+離れているとは、柱の外側から車道の端まで構造の`clear_m`以上あることを指す。下が地上の区間なら、歩道と中央分離帯には立ててよい。下が交差点、高架、掘割なら、その道路の全体を避ける。nodeを共有する道とトンネルは避けない。交差点の口の内側には置かない。
+
+下の道路を動かす、足す、消す操作でも、上の高架の橋脚と空きを決め直す。
+
 新規`RoadState`は`layout_templates`が空である。道路製品として提供する断面の一覧と具体値はWebが所有し(`web/src/road_templates.ts`)、新規workspaceの作成時と、左右の道端を選び替えて新しい組合せになったときに`AddRoadLayoutTemplate`で登録する。選び替えても、すでに引いた道路の断面は変わらない。
 
 Loadは保存済みの断面をそのまま使い、Web presetを再注入しない。テンプレートIDは互換性判定には使わず、接続可否はendpointの実断面で判定する。ADD LANEが作る変更後断面はCoreが作る。
@@ -188,12 +201,12 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
   Straight segmentの正本はcornerのために曲げず、丸みはnode所有のderived connectorだけに置く。
 - Corner内の境界markingは同じ掃引済み境界curveを使用して両segmentの線を接続する。境界配列順やworld位置で対応を推測しない。
 - 自動車専用道路とランプだけが集まるdegree 3は分かれ目(`kNose`)とする(次の「分かれ目の状態」)。
-- それ以外のdegree 3/4の自動decisionは対応範囲ならJunction。自動junctionの存在は保存しない。
+- それ以外のdegree 3〜6の自動decisionは対応範囲ならJunction。自動junctionの存在は保存しない。
 - Junctionの断面側はテンプレートIDで分岐せず、各approachの左右についてroad outer、任意のcurb、
   任意のshoulder境界、carriageway edgeを境界roleとstrip adjacencyから一度だけ解決する。
   片側歩道なし、shoulderあり、curbなしも同じ規則で扱う。同じ側にcarriageway edge候補が複数あり
   意味を一意に解けない断面だけをunsupportedとする。
-- degree 3/4の角度検査は接線順で隣接するapproachの道路本体chord角だけを検査する。
+- degree 3〜6の角度検査は接線順で隣接するapproachの道路本体chord角だけを検査する。
   非隣接approachをdegree 2 cornerの45–135度制限へ通さない。同じ接線から別方向へ
   分かれるBezier approachは、接線から見てchordが向く側の順に並べる。引いた順で左右を決めると
   路面がねじれるので、stable IDはchordの側も同じときだけ使う。
@@ -404,7 +417,7 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
 - branchへ明示した2本のBoundaryContinuationから有限なseparation areaを派生する。lane centerから境界を推測しない。
 - Mergeはbranch lane centerから明示したmainline lane centerへG1接続する。laneごとの接続pathを作り、mainline approach全体を横移動させる入力にはしない。
 - 対向断面のbranchは選択した`LaneEndpointKey`と境界だけをSplitへ載せる。反対方向laneはContinuationのまま維持し、median境界をbranchへ暗黙流用しない。
-- `JunctionMovement`はdegree 3/4のjunctionでだけsupportedとする。同一source laneから複数target laneを明示できるが、source退出・target進入・同一nodeを満たさない接続は検証、junction以外へのmovement指定はunsupportedとする。
+- `JunctionMovement`はdegree 3〜6のjunctionでだけsupportedとする。同一source laneから複数target laneを明示できるが、source退出・target進入・同一nodeを満たさない接続は検証、junction以外へのmovement指定はunsupportedとする。
 - movement幾何はsource/target gate上のlane centerをG1 cubicで結ぶ。直進のminimum radiusは正の無限大を許可し、turnは有限かつ正のradiusを要求する。
 - Split/Mergeの接続白線は対応する`DerivedBoundaryPath`へ追従する。Splitではsource marking policy、Mergeではtarget marking policyを接続区間へ使い、線専用の自由Bezierやlane centerからの境界推測を行わない。
 - ViewerのAddLaneは方向・側、変化開始位置、3車線完成位置を順に選択し、raw `SegmentPosition`をCoreへ渡す。same-corridor / distinct-position / one-segment taper validityはCoreが判定する。既存nodeや追加の終端入力を要求しない。開始から完成への向きでユーザーの操作方向が決まり、完成断面はその方向のcorridor終端まで維持される。開始と完成が別segmentの場合は現在unsupportedで、ユーザーは同じsegment内にtaperを置く。固定する断面境界または外端はCoreが決める。raw lane/boundary/template IDは通常UIへ出さない。BranchLane / MergeLaneはCore payloadのlane pathをhoverし、選択した`LaneEndpointKey`をpreviewと確定の両方へ同一値で渡す。

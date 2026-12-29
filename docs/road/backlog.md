@@ -27,7 +27,7 @@ L字溝・縁石・median edgeは、`BoundaryProfile`のcontourとして実装�
 - `BoundaryProfile`の丸み種別: 未使用のjoin欄を先に置かない。丸み編集を実装するときに追加する
 - `NodeConnectionPolicyOverride`の追加値: Auto / ForcePassThrough / ForceCorner / ForceJunction以外を先に定義しない
 - 高架壁と地上curbの自動変換: 明示的な構造切替がなければunsupportedのままにする
-- 交通・信号・5叉路以上の自動整形・複雑車線分岐・短距離多重遷移・排水計算: 全てのphaseで対象外
+- 交通・信号・7方向以上の交差点・複雑車線分岐・短距離多重遷移・排水計算: 全てのphaseで対象外
 
 ## 保存互換性
 

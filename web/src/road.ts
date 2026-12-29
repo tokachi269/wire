@@ -3,6 +3,7 @@ import {
   roadSectionPartsLabel,
   type RoadClass
 } from "./road_templates";
+import type { RoadPierData } from "./road_piers";
 import { roadStructure, type RoadCarrier, type RoadStructureInput } from "./road_structures";
 
 export type RoadToolMode = "line" | "bezier";
@@ -62,6 +63,13 @@ export interface RoadMeshData {
   }>;
 }
 
+/** Where a raised road leaves less room above another than it should. */
+export interface RoadLowPlaceData {
+  position: [number, number, number];
+  clearM: number;
+  wantedM: number;
+}
+
 export interface RoadSceneData {
   segmentCount: number;
   roadLayoutTemplateCount: number;
@@ -78,6 +86,8 @@ export interface RoadSceneData {
   editableSegments: RoadEditableSegmentData[];
   surfaceMeshes: RoadMeshData[];
   markingMeshes: RoadMeshData[];
+  piers: RoadPierData[];
+  lowPlaces: RoadLowPlaceData[];
   approaches: RoadApproachLayoutData[];
   junctions: RoadJunctionData[];
 }
@@ -404,6 +414,8 @@ export function emptyRoadScene(): RoadSceneData {
     editableSegments: [],
     surfaceMeshes: [],
     markingMeshes: [],
+    piers: [],
+    lowPlaces: [],
     approaches: [],
     junctions: []
   };

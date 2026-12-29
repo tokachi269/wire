@@ -265,6 +265,31 @@ template <typename Point>
   return result;
 }
 
+[[nodiscard]] val road_point_value(const city::road::Vec3d& point) {
+  val value = val::array();
+  value.call<void>("push", point.x);
+  value.call<void>("push", point.y);
+  value.call<void>("push", point.z);
+  return value;
+}
+
+[[nodiscard]] val road_pier_value(const city::road::DerivedPier& pier) {
+  val left = val::array();
+  left.call<void>("push", pier.left.x);
+  left.call<void>("push", pier.left.y);
+  val columns = val::array();
+  for (const double column_m : pier.columns_m) columns.call<void>("push", column_m);
+  val result = val::object();
+  result.set("segmentId", static_cast<double>(pier.segment_id));
+  result.set("position", road_point_value(pier.position));
+  result.set("left", left);
+  result.set("deckWidthM", pier.deck_width_m);
+  result.set("columnWidthM", pier.column_width_m);
+  result.set("material", road_material_key(city::road::RenderStyleFromSurface(pier.style_id)));
+  result.set("columnsM", columns);
+  return result;
+}
+
 [[nodiscard]] val road_preview_meshes(const city::road::RoadState& state) {
   val meshes = val::array();
   const auto append = [&meshes](const auto& source) {
@@ -3076,7 +3101,18 @@ public:
     val marking_meshes = val::array();
     values_.append(marking_meshes, derived.marking_meshes, road_mesh_value);
     marking_meshes = marking_meshes.call<val>("flat");
+    val piers = val::array();
+    values_.append(piers, derived.piers, road_pier_value);
+    piers = piers.call<val>("flat");
     values_.keep_only_used();
+    val low_places = val::array();
+    for (const auto& headroom : derived.headrooms) {
+      val item = val::object();
+      item.set("position", road_point_value(headroom.at));
+      item.set("clearM", headroom.clear_m);
+      item.set("wantedM", headroom.wanted_m);
+      low_places.call<void>("push", item);
+    }
     val approaches = val::array();
     const auto approach_values = [&graph](const city::road::ResolvedConnection& connection) {
       val values = val::array();
@@ -3199,6 +3235,8 @@ public:
     result.set("editableSegments", editable_segments);
     result.set("surfaceMeshes", surface_meshes);
     result.set("markingMeshes", marking_meshes);
+    result.set("piers", piers);
+    result.set("lowPlaces", low_places);
     result.set("approaches", approaches);
     return result;
   }

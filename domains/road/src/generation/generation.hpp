@@ -192,6 +192,9 @@ derive_connection_outline(const SavedRoadGraph &graph,
                           const ResolvedConnection &connection,
                           const std::vector<Mesh> &meshes);
 
+// Between the underside of a road and the ground cleared below it.
+inline constexpr double kGroundBelowM = 0.05;
+
 struct StructureOutput {
   std::vector<Mesh> meshes{};
   std::vector<std::array<Vec3d, 3>> ceilings{};
@@ -244,9 +247,20 @@ template <typename Part> struct PartRow {
 
   bool operator==(const PartRow &) const = default;
 };
+// A part, by one of the 64 m squares it lies in.
+struct LaidIn {
+  std::pair<int, int> cell{};
+  PartOwner owner{};
+
+  auto operator<=>(const LaidIn &) const = default;
+};
+struct AsKey {
+  [[nodiscard]] const LaidIn &operator()(const LaidIn &row) const { return row; }
+};
 struct RoadParts {
   KeyedRows<PartRow<SegmentPart>, ById> segments{};
   KeyedRows<PartRow<ConnectionPart>, ById> connections{};
+  KeyedRows<LaidIn, AsKey> laid_in{};
 };
 
 struct PreviousRoad {

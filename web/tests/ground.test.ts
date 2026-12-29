@@ -132,6 +132,11 @@ describe("ground tool", () => {
     road.addViewportPoint([100, 60, 0]);
     road.cancelSession();
     expect(drawn()).toEqual(["elevated", "ground"]);
+    const piers = bridge.roadScene().piers;
+    expect(piers.map((pier) => [pier.material, pier.columnsM])).toEqual(piers.map(() => ["concrete", [0]]));
+    expect(piers.length).toBe(3);
+    expect(piers[0].position[2]).toBeCloseTo(5.8, 1);
+    expect(bridge.roadScene().lowPlaces).toEqual([]);
 
     const [first, second] = bridge.roadScene().editableSegments.map((segment) => segment.id);
     change(second, "elevated");

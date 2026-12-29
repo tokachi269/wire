@@ -238,6 +238,7 @@ authoritative graph
 | `LinkedRows` | `KeyedRows`に、参照しているIDから引く索引を足したもの。`segments.referring(node_id)`はそのnodeに付く区間を返す。索引は行と一緒に更新され、別に保存しない |
 | `SavedRoadGraph` | 全ての一覧を上の入れ物で持つ |
 | `DerivedRoad` | 区間か接続を持ち主とする部品ごとに持つ。作り直した部品だけを置き換える |
+| `RoadParts.laid_in` | 部品を、入っている64 m四方の升目から引く。上下に重なる道を探すのに使う。作り直した部品の行だけを書き換える |
 
 総当たりで探すと、本数の2乗で遅くなる。node、区間、接続を探すときは、IDか索引で引く。例外は、共有している断面を編集したときと、保存データを開いたときで、どちらも影響が全体に及ぶ。
 
@@ -441,7 +442,7 @@ segment間の接続白線は`DerivedBoundaryPath`を唯一の幾何入力とす�
 
 authoritativeに保存するのは`ApproachGeometryOverride`のmanual setback / manual lateral shiftだけである。全フィールドがAutoの空overrideは保存しない。単独segmentとdegree 1 endpointにはconnection/overrideを要求しない。
 
-degree 2のCorner/PassThrough、degree 3/4のJunctionでだけ`ResolvedConnection`を導出する。
+degree 2のCorner/PassThrough、degree 3〜6のJunctionでだけ`ResolvedConnection`を導出する。
 
 - extension: 既存segmentの`ApproachKey`は不変で、新segment endpointに新しい`ApproachKey`を作る。
   既存manualフィールドは維持し、Autoフィールドは最新auto値へ追従する。

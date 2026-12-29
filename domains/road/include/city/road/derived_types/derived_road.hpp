@@ -519,6 +519,35 @@ struct DerivedMarking {
   bool operator==(const DerivedMarking&) const = default;
 };
 
+// What holds a raised road up at one place. docs/road/street_design.md says how
+// the place is chosen.
+struct DerivedPier {
+  RoadSegmentId segment_id = 0;
+  double distance_m = 0.0;
+  // Of the middle of the road's underside.
+  Vec3d position{};
+  Vec2d left{};
+  double deck_width_m = 0.0;
+  double column_width_m = 0.0;
+  SurfaceStyleId style_id{};
+  // Of each column, from the middle towards the left. None where the road below
+  // leaves no place for one.
+  std::vector<double> columns_m{};
+
+  bool operator==(const DerivedPier&) const = default;
+};
+// Where a raised road leaves less room above another than its structure asks.
+struct DerivedHeadroom {
+  PartOwner above{};
+  PartOwner below{};
+  // On the lower road, where the room is least.
+  Vec3d at{};
+  double clear_m = 0.0;
+  double wanted_m = 0.0;
+
+  bool operator==(const DerivedHeadroom&) const = default;
+};
+
 struct DerivedRoad {
   SharedList<DerivedSegment> segments{};
   SharedList<ResolvedConnection> connections{};
@@ -535,6 +564,8 @@ struct DerivedRoad {
   SharedList<RoadFootprint> footprints{};
   SharedList<RoadEdge> edges{};
   SharedList<RoadCornerEdge> corner_edges{};
+  SharedList<DerivedPier> piers{};
+  SharedList<DerivedHeadroom> headrooms{};
 
   bool operator==(const DerivedRoad&) const = default;
 };

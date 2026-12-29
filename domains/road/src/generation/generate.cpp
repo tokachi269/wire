@@ -6,6 +6,7 @@
 #include <unordered_set>
 
 #include "../lookup.hpp"
+#include "overpass.hpp"
 
 namespace city::road::generation {
 namespace {
@@ -538,6 +539,10 @@ Result<GeneratedRoad> generate_road(const SavedRoadGraph &graph,
         part, part->meshes);
     put(derived.marking_meshes, owner, part, part->marking_meshes);
   }
+  step = update_overpasses(graph, previous == nullptr ? RoadParts{} : previous->parts,
+                           parts, derived);
+  if (!step.ok)
+    return fail(step);
   road.parts = std::make_shared<const RoadParts>(std::move(parts));
   road.segments = std::move(between);
   road.segments.insert(touched.segments.begin(), touched.segments.end());

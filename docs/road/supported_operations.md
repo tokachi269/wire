@@ -8,7 +8,7 @@
 
 保存済みworkspaceを開き直す場合はarchive内の断面を使い、catalogを再登録しない。
 
-次は通常対応する構成であり、製品要件を理由に拒否してはならない。単独の直線道路またはBezier道路、独立した道路の反復作成、degree 2のpass-throughまたはcorner、T字・十字を含む対応済みdegree 3/4 junction。endpoint延長は明示されたendpoint IDを使い、segmentへの分岐は明示されたsegment IDとsegment内距離を使う。
+次は通常対応する構成であり、製品要件を理由に拒否してはならない。単独の直線道路またはBezier道路、独立した道路の反復作成、degree 2のpass-throughまたはcorner、T字・十字を含む対応済みdegree 3〜6 junction。endpoint延長は明示されたendpoint IDを使い、segmentへの分岐は明示されたsegment IDとsegment内距離を使う。
 
 回帰テストは、直線・Bezier道路を繰り返し描くsession、Enter、Escape、toolの切り替え、確定拒否後の再試行、endpoint延長、T字・十字生成、斜めjunction、実際のWASMによるsceneの更新を対象とする。
 

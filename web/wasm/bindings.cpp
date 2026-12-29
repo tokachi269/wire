@@ -59,6 +59,8 @@ using city::wire::Vec3d;
 [[nodiscard]] std::string wire_build_source_hash() { return WIRE_BUILD_SOURCE_HASH; }
 [[nodiscard]] std::string wire_build_version() { return WIRE_BUILD_VERSION; }
 
+constexpr std::array<std::string_view, 3> road_area_bay_keys{"parallel", "angled", "sawtooth"};
+
 [[nodiscard]] val road_result_value(bool ok,
                                     const std::string& error,
                                     city::road::CommitFailureCategory failure_category = city::road::CommitFailureCategory::kNone,
@@ -292,6 +294,92 @@ template <typename Point>
   return result;
 }
 
+[[nodiscard]] val road_area_ring_value(const city::road::AreaRing& ring, const city::road::JunctionPlane& plane) {
+  val points = val::array();
+  for (const auto& point : ring.points) {
+    val item = val::object();
+    item.set("x", point.position.x);
+    item.set("y", point.position.y);
+    item.set("z", plane.origin.z + (point.position.x - plane.origin.x) * plane.gradient.x +
+                      (point.position.y - plane.origin.y) * plane.gradient.y);
+    item.set("radiusM", point.radius_m);
+    val mouths = val::array();
+    for (const auto node_id : point.mouths) mouths.call<void>("push", static_cast<double>(node_id));
+    item.set("mouths", mouths);
+    val bays = val::null();
+    if (point.bays.kind != city::road::AreaBayKind::kNone) {
+      bays = val::object();
+      bays.set("kind", std::string(road_area_bay_keys[static_cast<std::size_t>(point.bays.kind) - 1]));
+      bays.set("count", point.bays.count);
+      bays.set("startM", point.bays.start_m);
+      bays.set("lengthM", point.bays.length_m);
+      bays.set("widthM", point.bays.width_m);
+      bays.set("angleRad", point.bays.angle_rad);
+      bays.set("reversed", point.bays.reversed);
+      bays.set("lineWidthM", point.bays.paint.width_m);
+    }
+    item.set("bays", bays);
+    points.call<void>("push", item);
+  }
+  val result = val::object();
+  result.set("points", points);
+  result.set("edgeTemplateId", static_cast<double>(ring.edge_template));
+  result.set("edgeSide", ring.edge_side == city::road::RoadSide::kLeft ? "left" : "right");
+  return result;
+}
+
+[[nodiscard]] val road_area_value(const city::road::RoadArea& area, const city::road::JunctionPlane& plane) {
+  val islands = val::array();
+  for (const auto& island : area.islands) islands.call<void>("push", road_area_ring_value(island, plane));
+  val result = val::object();
+  result.set("id", static_cast<double>(area.id));
+  result.set("outline", road_area_ring_value(area.outline, plane));
+  result.set("islands", islands);
+  result.set("elevationM", area.elevation_m);
+  return result;
+}
+
+[[nodiscard]] city::road::AreaRing road_area_ring(const val& input) {
+  city::road::AreaRing ring{};
+  const val points = input["points"];
+  for (unsigned at = 0; at < points["length"].as<unsigned>(); ++at) {
+    const val item = points[at];
+    city::road::AreaPoint point{};
+    point.position = {item["x"].as<double>(), item["y"].as<double>()};
+    point.radius_m = item["radiusM"].as<double>();
+    for (unsigned mouth = 0; mouth < item["mouths"]["length"].as<unsigned>(); ++mouth)
+      point.mouths.push_back(item["mouths"][mouth].as<city::road::RoadNodeId>());
+    const val bays = item["bays"];
+    if (!bays.isNull()) {
+      const auto key = std::ranges::find(road_area_bay_keys, bays["kind"].as<std::string>());
+      point.bays.kind = static_cast<city::road::AreaBayKind>(key - road_area_bay_keys.begin() + 1);
+      point.bays.count = bays["count"].as<unsigned>();
+      point.bays.start_m = bays["startM"].as<double>();
+      point.bays.length_m = bays["lengthM"].as<double>();
+      point.bays.width_m = bays["widthM"].as<double>();
+      point.bays.angle_rad = bays["angleRad"].as<double>();
+      point.bays.reversed = bays["reversed"].as<bool>();
+      point.bays.style_id = city::road::builtin_marking_styles::kWhiteSolid;
+      point.bays.paint = {bays["lineWidthM"].as<double>()};
+    }
+    ring.points.push_back(std::move(point));
+  }
+  ring.edge_template = input["edgeTemplateId"].as<city::road::RoadLayoutTemplateId>();
+  ring.edge_side = input["edgeSide"].as<std::string>() == "left" ? city::road::RoadSide::kLeft
+                                                               : city::road::RoadSide::kRight;
+  return ring;
+}
+
+[[nodiscard]] city::road::RoadArea road_area(const val& input) {
+  city::road::RoadArea area{};
+  area.id = input["id"].as<city::road::RoadAreaId>();
+  area.outline = road_area_ring(input["outline"]);
+  for (unsigned at = 0; at < input["islands"]["length"].as<unsigned>(); ++at)
+    area.islands.push_back(road_area_ring(input["islands"][at]));
+  area.elevation_m = input["elevationM"].as<double>();
+  return area;
+}
+
 [[nodiscard]] val road_preview_meshes(const city::road::RoadState& state) {
   val meshes = val::array();
   const auto append = [&meshes](const auto& source) {
@@ -301,6 +389,7 @@ template <typename Point>
   append(state.derived().segment_meshes);
   append(state.derived().connection_meshes);
   append(state.derived().junction_meshes);
+  append(state.derived().area_meshes);
   append(state.derived().marking_meshes);
   return meshes;
 }
@@ -2463,7 +2552,8 @@ public:
     std::unordered_map<std::uint64_t, const city::road::RoadFootprint*> of_segment{};
     std::unordered_map<std::uint64_t, const city::road::RoadFootprint*> of_node{};
     for (const auto& footprint : derived.footprints)
-      (footprint.segment_id != 0 ? of_segment[footprint.segment_id] : of_node[footprint.node_id]) = &footprint;
+      if (footprint.segment_id != 0) of_segment[footprint.segment_id] = &footprint;
+      else if (footprint.node_id != 0) of_node[footprint.node_id] = &footprint;
 
     val list = val::array();
     std::vector<DrawnFence> drawn{};
@@ -3140,6 +3230,7 @@ public:
     values_.append(surface_meshes, derived.segment_meshes, shaped);
     values_.append(surface_meshes, derived.connection_meshes, shaped);
     values_.append(surface_meshes, derived.junction_meshes, shaped);
+    values_.append(surface_meshes, derived.area_meshes, shaped);
     values_.append(surface_meshes, derived.structure_meshes, shaped);
     surface_meshes = surface_meshes.call<val>("flat");
     val marking_meshes = val::array();
@@ -3149,6 +3240,9 @@ public:
     values_.append(piers, derived.piers, road_pier_value);
     piers = piers.call<val>("flat");
     values_.keep_only_used();
+    val areas = val::array();
+    for (const auto& area : derived.areas)
+      areas.call<void>("push", road_area_value(*graph.areas.find(area.id), area.plane));
     val low_places = val::array();
     for (const auto& headroom : derived.headrooms) {
       val item = val::object();
@@ -3281,6 +3375,7 @@ public:
     result.set("markingMeshes", marking_meshes);
     result.set("piers", piers);
     result.set("lowPlaces", low_places);
+    result.set("areas", areas);
     result.set("approaches", approaches);
     return result;
   }
@@ -3322,21 +3417,36 @@ public:
         input["nodeId"].as<city::road::RoadNodeId>(),
         city::road::Vec2d{input["x"].as<double>(), input["y"].as<double>()}});
     val result = road_result_value(moved.ok, moved.error, moved.failure_category);
-    val meshes = val::array();
-    if (moved.ok) {
-      for (const auto family :
-           {&city::road::DerivedRoad::segment_meshes,
-            &city::road::DerivedRoad::connection_meshes,
-            &city::road::DerivedRoad::junction_meshes,
-            &city::road::DerivedRoad::structure_meshes}) {
-        (trial.derived().*family).parts().for_each_change(
-            (state_->derived().*family).parts(), [&meshes](const auto*, const auto* now) {
-              if (now == nullptr) return;
-              for (const auto& mesh : *now) meshes.call<void>("push", road_mesh_value(mesh));
-            });
+    result.set("meshes", moved.ok ? changed_meshes(trial.derived()) : val::array());
+    return result;
+  }
+
+  // An area without an ID is new.
+  val set_area(const val& input) {
+    const city::road::RoadArea area = road_area(input);
+    return change_area([&] {
+      if (area.id != 0) {
+        const auto edited = state_->EditRoadArea({area});
+        return edited.ok ? city::road::Result<city::road::RoadAreaId>::Ok(area.id)
+                         : city::road::Result<city::road::RoadAreaId>::Fail(edited.failure_category, edited.error);
       }
-    }
-    result.set("meshes", meshes);
+      return state_->AddRoadArea({area});
+    });
+  }
+
+  val remove_area(std::uint64_t area_id) {
+    return change_area([&] {
+      const auto removed = state_->RemoveRoadArea({area_id});
+      return removed.ok ? city::road::Result<city::road::RoadAreaId>::Ok(area_id)
+                        : city::road::Result<city::road::RoadAreaId>::Fail(removed.failure_category, removed.error);
+    });
+  }
+
+  val preview_area(const val& input) const {
+    city::road::RoadState trial = *state_;
+    const auto edited = trial.EditRoadArea({road_area(input)});
+    val result = road_result_value(edited.ok, edited.error, edited.failure_category);
+    result.set("meshes", edited.ok ? changed_meshes(trial.derived()) : val::array());
     return result;
   }
 
@@ -3447,11 +3557,11 @@ public:
     }
     const auto plan = city::road::PlanStreets(request);
     if (!plan.ok) return road_result_value(false, plan.error, plan.failure_category);
-    auto before = std::make_unique<StreetsUndo>(StreetsUndo{*state_, roadside_, posts_});
+    auto before = std::make_unique<Undo>(Undo{*state_, roadside_, posts_});
     const auto laid = city::road::LayStreets(*state_, plan.value, [this] { follow_roads(); });
     before->graph_after = state_->graph();
     before->roadside_after = roadside_.Save();
-    if (laid.laid > 0) streets_undo_ = std::move(before);
+    if (laid.laid > 0) undo_ = std::move(before);
     val output = road_result_value(laid.laid > 0, laid.refused.empty() ? std::string{} : laid.refused.front().why,
                                    city::road::CommitFailureCategory::kInvalidInput);
     output.set("laid", static_cast<double>(laid.laid));
@@ -3469,14 +3579,15 @@ public:
     return output;
   }
 
-  // Streets laid together go together, while nothing has been changed since.
+  // Streets laid together go together, and an area goes back to what it was,
+  // while nothing has been changed since.
   val undo_segment() {
-    if (streets_undo_ != nullptr && state_->graph() == streets_undo_->graph_after &&
-        roadside_.Save() == streets_undo_->roadside_after) {
-      *state_ = std::move(streets_undo_->roads);
-      roadside_ = std::move(streets_undo_->roadside);
-      posts_ = std::move(streets_undo_->posts);
-      streets_undo_.reset();
+    if (undo_ != nullptr && state_->graph() == undo_->graph_after &&
+        roadside_.Save() == undo_->roadside_after) {
+      *state_ = std::move(undo_->roads);
+      roadside_ = std::move(undo_->roadside);
+      posts_ = std::move(undo_->posts);
+      undo_.reset();
       read_ground();
       return road_result_value(true, {});
     }
@@ -3490,7 +3601,7 @@ public:
   }
 
   val clear() {
-    streets_undo_.reset();
+    undo_.reset();
     state_ = std::make_unique<city::road::RoadState>();
     roadside_ = {};
     posts_.Restart();
@@ -3517,7 +3628,7 @@ public:
       if (!beside.ok)
         return road_result_value(false, beside.error, city::road::CommitFailureCategory::kInvalidInput);
     }
-    streets_undo_.reset();
+    undo_.reset();
     roadside_ = std::move(roadside);
     posts_.Restart();
     *state_ = loaded.value;
@@ -3824,6 +3935,33 @@ private:
   }
 
   // After every edit that can part or remove a road.
+  template <typename Change> val change_area(const Change& change) {
+    auto before = std::make_unique<Undo>(Undo{*state_, roadside_, posts_});
+    const auto changed = change();
+    val result = road_result_value(changed.ok, changed.error, changed.failure_category);
+    if (!changed.ok) return result;
+    before->graph_after = state_->graph();
+    before->roadside_after = roadside_.Save();
+    undo_ = std::move(before);
+    result.set("areaId", static_cast<double>(changed.value));
+    return result;
+  }
+
+  val changed_meshes(const city::road::DerivedRoad& now) const {
+    val meshes = val::array();
+    for (const auto family :
+         {&city::road::DerivedRoad::segment_meshes, &city::road::DerivedRoad::connection_meshes,
+          &city::road::DerivedRoad::junction_meshes, &city::road::DerivedRoad::area_meshes,
+          &city::road::DerivedRoad::structure_meshes}) {
+      (now.*family).parts().for_each_change(
+          (state_->derived().*family).parts(), [&meshes](const auto*, const auto* made) {
+            if (made == nullptr) return;
+            for (const auto& mesh : *made) meshes.call<void>("push", road_mesh_value(mesh));
+          });
+    }
+    return meshes;
+  }
+
   void follow_roads() {
     city::roadside::RoadChange change{};
     for (const auto& split : state_->last_splits())
@@ -3850,7 +3988,7 @@ private:
     return width_m;
   }
 
-  struct StreetsUndo {
+  struct Undo {
     city::road::RoadState roads{};
     city::roadside::RoadsideState roadside{};
     city::roadside::PostHistory posts{};
@@ -3858,7 +3996,7 @@ private:
     std::string roadside_after{};
   };
 
-  std::unique_ptr<StreetsUndo> streets_undo_{};
+  std::unique_ptr<Undo> undo_{};
   std::unique_ptr<city::road::RoadState> state_;
   city::roadside::RoadsideState roadside_{};
   city::roadside::PostHistory posts_{};
@@ -3907,6 +4045,9 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("setCornerCut", &RoadStateBinding::set_corner_cut)
       .function("settlePoles", &RoadStateBinding::settle_poles)
       .function("layStreets", &RoadStateBinding::lay_streets)
+      .function("setArea", &RoadStateBinding::set_area)
+      .function("removeArea", &RoadStateBinding::remove_area)
+      .function("previewArea", &RoadStateBinding::preview_area)
       .function("undoSegment", &RoadStateBinding::undo_segment)
       .function("clear", &RoadStateBinding::clear)
       .function("saveState", &RoadStateBinding::save_state)

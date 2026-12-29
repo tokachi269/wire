@@ -12,6 +12,7 @@ import type { ViewerSnapshot, ViewerStore, VisualPart } from "../store/viewer";
 import type { WorldPoint } from "../store/viewer";
 import { GROUND_TILE_CELLS, GROUND_TILE_M, type GroundTileData } from "../ground";
 import type { RoadSnapInfo } from "../road";
+import { areaHandles } from "../road_areas";
 import type { FenceData } from "../roadside";
 import type { RoadMeshData, RoadSegmentInput, RoadLayoutTemplateData } from "../road";
 import { pierFeet, pierMesh, type RoadPierData } from "../road_piers";
@@ -1061,6 +1062,10 @@ export class WireScene {
   private roadEditAboveGround(index: number): number {
     const road = this.snapshot?.road;
     if (road === undefined) return 0;
+    if (road.selectedArea !== null) {
+      const { x, y, z } = areaHandles(road.selectedArea)[index];
+      return z - this.groundHeight(x, y);
+    }
     const above = [road.selectedEditNodeAId, road.selectedEditNodeBId].map((id) => {
       const node = road.scene.nodes.find((item) => item.id === id);
       return node === undefined ? 0 : node.z - this.groundHeight(node.x, node.y);
@@ -1068,18 +1073,26 @@ export class WireScene {
     return THREE.MathUtils.lerp(above[0], above[1], index / Math.max(1, road.editPoints.length - 1));
   }
 
+  private roadHandles(): ReadonlyArray<{ x: number; y: number }> {
+    const road = this.snapshot?.road;
+    if (road === undefined) return [];
+    return road.selectedArea !== null ? areaHandles(road.selectedArea) : road.editPoints;
+  }
+
   private roadEditHandlePosition(index: number): THREE.Vector3 {
-    const { x, y } = this.snapshot!.road.editPoints[index];
+    const { x, y } = this.roadHandles()[index];
     return new THREE.Vector3(x, y, this.groundHeight(x, y) + this.roadEditAboveGround(index) + 0.12);
   }
 
   private pickRoadEditHandle(clientX: number, clientY: number): number | null {
     const road = this.snapshot?.road;
-    if (road?.operation !== "edit" || road.selectedEditSegmentId === 0) return null;
+    const area = road?.operation === "area" && road.selectedArea !== null && road.areaChoice === "area";
+    if (!area && (road?.operation !== "edit" || road.selectedEditSegmentId === 0)) return null;
+    const handles = this.roadHandles();
     const bounds = this.renderer.domElement.getBoundingClientRect();
     const pointer = new THREE.Vector2(clientX - bounds.left, clientY - bounds.top);
     let best: { index: number; distance: number } | null = null;
-    for (let index = 0; index < road.editPoints.length; index += 1) {
+    for (let index = 0; index < handles.length; index += 1) {
       const projected = this.projectToCanvas(this.roadEditHandlePosition(index), bounds);
       if (projected === null) continue;
       const distance = projected.distanceTo(pointer);
@@ -1387,7 +1400,8 @@ export class WireScene {
         `${snapshot.road.laneTransitionStartSegmentId}:${snapshot.road.laneTransitionStartT}:` +
         `${snapshot.road.laneTransitionCompleteSegmentId}:${snapshot.road.laneTransitionCompleteT}`,
       `edit:${snapshot.road.operation}:${snapshot.road.selectedEditSegmentId}:` +
-        snapshot.road.editPoints.map((point) => `${point.x}:${point.y}`).join("|")
+        snapshot.road.editPoints.map((point) => `${point.x}:${point.y}`).join("|"),
+      `area:${JSON.stringify(snapshot.road.selectedArea)}`
     ].join("|");
   }
 
@@ -1758,6 +1772,17 @@ export class WireScene {
       );
       line.renderOrder = 80;
       this.roadPreview.add(line);
+    }
+    if (snapshot.road.selectedArea !== null) {
+      this.roadHandles().forEach((_, index) => {
+        const handle = new THREE.Mesh(
+          new THREE.SphereGeometry(0.4, 12, 8),
+          new THREE.MeshBasicMaterial({ color: 0xffb13b, depthTest: false })
+        );
+        handle.position.copy(this.roadEditHandlePosition(index));
+        handle.renderOrder = 70;
+        this.roadEditHandles.add(handle);
+      });
     }
     if (snapshot.road.operation === "edit" && snapshot.road.selectedEditSegmentId !== 0) {
       snapshot.road.editPoints.forEach((_, index) => {

@@ -3,12 +3,13 @@ import {
   roadSectionPartsLabel,
   type RoadClass
 } from "./road_templates";
+import type { AreaChoice, RoadAreaData } from "./road_areas";
 import type { RoadPierData } from "./road_piers";
 import { roadStructure, type RoadCarrier, type RoadStructureInput } from "./road_structures";
 
 export type RoadToolMode = "line" | "bezier";
 export type RoadToolPhase = "start" | "end";
-export type RoadOperation = "draw" | "edit" | "delete" | "add-lane" | "fence" | "opening" | "junction" | "streets";
+export type RoadOperation = "draw" | "edit" | "delete" | "add-lane" | "fence" | "opening" | "junction" | "streets" | "area";
 
 export type JunctionPriority = "auto" | "one_road_passes" | "all_stop";
 export type CornerCut = "auto" | "none" | "cut";
@@ -94,6 +95,7 @@ export interface RoadSceneData {
   markingMeshes: RoadMeshData[];
   piers: RoadPierData[];
   lowPlaces: RoadLowPlaceData[];
+  areas: RoadAreaData[];
   approaches: RoadApproachLayoutData[];
   junctions: RoadJunctionData[];
 }
@@ -247,7 +249,10 @@ export interface RoadToolState {
   roadJunctionCornerRadiusDefaults: Record<number, number>;
   junctionCornerRadiusM: number;
   junctionChoice: JunctionChoice;
-  /** The ends of the first side of an area to fill with streets, as far as clicked. */
+  areaChoice: AreaChoice;
+  /** The area whose corners can be dragged, with the drag so far. */
+  selectedArea: RoadAreaData | null;
+  /** The ends of the first side of an area to fill or to pave, as far as clicked. */
   streetCorners: RoadPoint[];
   streetSeed: number;
   manualLineOffsetM: number;
@@ -315,6 +320,8 @@ export function createRoadToolState(): RoadToolState {
     roadJunctionCornerRadiusDefaults: {},
     junctionCornerRadiusM: 4,
     junctionChoice: { of: "junction", priority: "one_road_passes" },
+    areaChoice: "area",
+    selectedArea: null,
     streetCorners: [],
     streetSeed: 1,
     manualLineOffsetM: 0,
@@ -429,6 +436,7 @@ export function emptyRoadScene(): RoadSceneData {
     markingMeshes: [],
     piers: [],
     lowPlaces: [],
+    areas: [],
     approaches: [],
     junctions: []
   };

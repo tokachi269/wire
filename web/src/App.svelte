@@ -4,32 +4,36 @@
     ArrowDownToLine,
     ArrowUpToLine,
     BrickWall,
+    Bus,
     Cable,
     CarFront,
-    CircleDashed,
-    CornerDownRight,
     Check,
     CheckCheck,
+    CircleDashed,
+    CornerDownRight,
     Equal,
     Eraser,
     Fence,
+    Grid2x2,
+    Grid3x3,
+    LandPlot,
     ListPlus,
     Magnet,
     Minus,
+    Mountain,
     MoveHorizontal,
     OctagonX,
-    RotateCcw,
-    Split,
-    TriangleRight,
-    Mountain,
-    PenLine,
     Pencil,
+    PenLine,
     Road,
+    RotateCcw,
+    Rows3,
+    Slash,
     Spline,
+    Split,
     SquareDashed,
-    Grid2x2,
-    Grid3x3,
     Trash2,
+    TriangleRight,
     Undo2,
     Waves,
     X
@@ -42,6 +46,7 @@
   import SelectionInspector from "./panels/SelectionInspector.svelte";
   import { buildInfo } from "./buildInfo";
   import { categoryShort, drawIssueText } from "./labels";
+  import type { AreaChoice } from "./road_areas";
   import type { JunctionChoice } from "./road";
   import { CommitFailureCategory, type CommitFailure, type GenerationTiming } from "./model";
   import {
@@ -59,6 +64,17 @@
     { label: "Corner: cut", choice: { of: "corner", cut: "cut" }, icon: TriangleRight }
   ];
   const isJunctionChoice = (a: JunctionChoice, b: JunctionChoice) => JSON.stringify(a) === JSON.stringify(b);
+
+  const AREA_CHOICES: { label: string; title: string; choice: AreaChoice; icon: typeof Split }[] = [
+    { label: "Lay or shape an area", choice: "area", icon: LandPlot,
+      title: "Click the end of a road, or both ends of one side and then how deep it goes. Click an area to drag its corners" },
+    { label: "Island", title: "Island with a kerb, where you click in an area", choice: "island", icon: SquareDashed },
+    { label: "Vehicles along the kerb", title: "Vehicles along the edge you click. Click again to turn them", choice: "parallel", icon: Rows3 },
+    { label: "Vehicles at an angle", title: "Vehicles at an angle to the edge you click. Click again to turn them", choice: "angled", icon: Slash },
+    { label: "Sawtooth bus stands", title: "Bus stands cut into the edge of an island. Click again to turn them", choice: "sawtooth", icon: Bus },
+    { label: "No vehicles", title: "Clear the edge you click of vehicles", choice: "no-bays", icon: Eraser },
+    { label: "Remove", title: "Remove the island or the area you click", choice: "remove", icon: Trash2 }
+  ];
 
   interface Props {
     actions: ViewerActions;
@@ -460,6 +476,19 @@
             aria-label="Fill with streets" title="Fill an area with streets. Click both ends of one side, then how deep it goes"
             onclick={() => actions.setRoadOperation("streets")}
           ><Grid3x3 size={19} aria-hidden="true" /></button>
+          <button class:active={snapshot.road.operation === "area"} type="button"
+            aria-label="Open area" title="Open area, such as a bus square"
+            onclick={() => actions.setRoadOperation("area")}
+          ><LandPlot size={19} aria-hidden="true" /></button>
+        </div>
+      {/if}
+      {#if snapshot.activeTool === "road" && snapshot.road.operation === "area"}
+        <div class="tool-group road-area-tools">
+          {#each AREA_CHOICES as { label, title, choice, icon: Icon } (choice)}
+            <button class:active={snapshot.road.areaChoice === choice} type="button"
+              aria-label={label} {title} onclick={() => actions.setAreaChoice(choice)}
+            ><Icon size={19} aria-hidden="true" /></button>
+          {/each}
         </div>
       {/if}
       {#if snapshot.activeTool === "road" && snapshot.road.operation === "junction"}

@@ -40,6 +40,7 @@ import type { CornerCut, JunctionPriority, RoadMeshData, RoadSceneData, RoadSegm
 import type { GroundEditInput, GroundTileData } from "../ground";
 import type { RoadStructureInput } from "../road_structures";
 import type { RefusedStreet, StreetPlanInput } from "../street_kinds";
+import type { RoadAreaData } from "../road_areas";
 import type { FenceChoice, FenceData } from "../roadside";
 import type { PackedChanges, PackedList, RoadIntervalPreview, TerrainStateHandle } from "./wasm";
 import {
@@ -772,6 +773,18 @@ export class WireBridge {
 
   roadUpdateRoadLayoutTemplate(input: RoadSectionEditInput): OperationResult {
     return this.roadState.updateRoadLayoutTemplate(input);
+  }
+
+  setArea(area: RoadAreaData): OperationResult & { areaId?: number } {
+    return this.roadState.setArea(area);
+  }
+
+  removeArea(areaId: number): OperationResult {
+    return this.roadState.removeArea(areaId);
+  }
+
+  previewArea(area: RoadAreaData): OperationResult & { meshes: RoadMeshData[] } {
+    return this.roadState.previewArea(area);
   }
 
   layStreets(input: StreetPlanInput): OperationResult & { laid?: number; refused?: RefusedStreet[] } {

@@ -26,9 +26,10 @@ import type {
   VisualSettings,
   VariationSettings
 } from "../model";
-import type { CornerCut, JunctionPriority, RoadLowPlaceData, RoadSegmentInput } from "../road";
+import type { CornerCut, JunctionPriority, RoadLowPlaceData, RoadMeshData, RoadSegmentInput } from "../road";
 import type { RoadPierData } from "../road_piers";
 import type { RefusedStreet, StreetPlanInput } from "../street_kinds";
+import type { RoadAreaData } from "../road_areas";
 import type { RoadCarrier, RoadStructureInput } from "../road_structures";
 import type { RoadClass, RoadEdgeOpening, RoadRunShapeInput, RoadSectionInput, RoadSectionMarkingInput } from "../road_templates";
 
@@ -320,6 +321,7 @@ export interface RoadScenePayload {
   markingMeshes: RoadMeshPayload[];
   piers: RoadPierData[];
   lowPlaces: RoadLowPlaceData[];
+  areas: RoadAreaData[];
   approaches: RoadApproachLayoutPayload[];
   junctions: RoadJunctionPayload[];
 }
@@ -456,6 +458,9 @@ export interface RoadStateHandle {
   setJunctionPriority(x: number, y: number, priority: JunctionPriority): OperationResult;
   setCornerCut(x: number, y: number, cut: CornerCut): OperationResult;
   settlePoles(wire: WireStateHandle): boolean;
+  setArea(area: RoadAreaData): OperationResult & { areaId?: number };
+  removeArea(areaId: number): OperationResult;
+  previewArea(area: RoadAreaData): OperationResult & { meshes: RoadMeshData[] };
   layStreets(input: StreetPlanInput): OperationResult & { laid?: number; refused?: RefusedStreet[] };
   undoSegment(): OperationResult;
   clear(): OperationResult;

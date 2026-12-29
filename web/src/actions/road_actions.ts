@@ -26,6 +26,27 @@ import {
   type RoadSideKey
 } from "../road_templates";
 import { RESIDENTIAL_STREETS, streetArea, streetAreaOutline, type StreetArea } from "../street_kinds";
+import {
+  AREA_EDGE_PRESET,
+  areaAhead,
+  areaAt,
+  cornersAhead,
+  cornersFrom,
+  edgeLine,
+  islandCorners,
+  looseEnd,
+  newArea,
+  outlineOf,
+  ringAt,
+  withBays,
+  withHandle,
+  withIsland,
+  withMouth,
+  withoutIsland,
+  type AreaChoice,
+  type LooseEnd,
+  type RoadAreaData
+} from "../road_areas";
 import { ROAD_CARRIERS, roadStructure, type RoadCarrier } from "../road_structures";
 import type { DrawActionResult, WorldPoint } from "../store/viewer";
 import { ViewerActionContext } from "./context";
@@ -90,6 +111,7 @@ export class RoadActions {
         operation,
         phase: "start",
         streetCorners: [],
+        selectedArea: null,
         markingDraftSegmentId: 0,
         hoveredDeleteSegmentId: 0,
         hoveredLaneSegmentId: 0,
@@ -117,6 +139,11 @@ export class RoadActions {
 
   previewEditHandle(handleIndex: number, point: WorldPoint): void {
     const road = this.ctx.readSnapshot().road;
+    if (road.selectedArea !== null) {
+      const selectedArea = withHandle(road.selectedArea, handleIndex, { x: point[0], y: point[1] });
+      this.applyPreview({ ...road, selectedArea }, this.ctx.bridge.previewArea(selectedArea));
+      return;
+    }
     if (road.operation !== "edit" || road.selectedEditSegmentId === 0 || handleIndex >= road.editPoints.length) return;
     const editPoints = road.editPoints.map((value, index) => index === handleIndex ? { x: point[0], y: point[1] } : value);
     const endpoint = handleIndex === 0 || handleIndex === road.editPoints.length - 1;
@@ -140,6 +167,10 @@ export class RoadActions {
 
   commitEditHandle(): void {
     const road = this.ctx.readSnapshot().road;
+    if (road.selectedArea !== null) {
+      this.setArea(road.selectedArea);
+      return;
+    }
     if (road.operation !== "edit" || road.selectedEditSegmentId === 0 ||
         road.activeEditPointIndex < 0) return;
     const handleIndex = road.activeEditPointIndex;
@@ -295,6 +326,14 @@ export class RoadActions {
     this.ctx.store.update((current) => ({ ...current, road: { ...current.road, junctionChoice } }));
   }
 
+  setAreaChoice(areaChoice: AreaChoice): void {
+    this.ctx.store.update((current) => ({
+      ...current,
+      roadside: { ...current.roadside, stretch: null },
+      road: { ...current.road, areaChoice, streetCorners: [], lastError: "" }
+    }));
+  }
+
   setConnectToFirstNode(value: boolean): void {
     this.ctx.store.update((current) => ({
       ...current,
@@ -333,6 +372,7 @@ export class RoadActions {
       return { kind: "operation-applied" };
     }
     if (current.operation === "streets") return this.addStreetCorner(current, target);
+    if (current.operation === "area") return this.editArea(current, target, targetElevationM, snap);
     if (current.operation !== "draw") {
       this.applyOperation(current, target, snap);
       return { kind: "operation-applied" };
@@ -364,6 +404,11 @@ export class RoadActions {
       this.layStreets(area, road.streetSeed);
       return { kind: "operation-applied" };
     }
+    return this.addCorner(road, target);
+  }
+
+  private addCorner(road: RoadToolState, target: RoadPoint): DrawActionResult {
+    const [from, to] = road.streetCorners;
     if (to !== undefined || (from !== undefined && sameRoadPoint(from, target)))
       return { kind: "ignored", reasonCode: "road_endpoint_matches_anchor" };
     this.ctx.store.update((snapshot) => ({
@@ -371,6 +416,99 @@ export class RoadActions {
       road: { ...snapshot.road, streetCorners: [...road.streetCorners, target], lastError: "" }
     }));
     return { kind: "anchor-accepted" };
+  }
+
+  private editArea(road: RoadToolState, target: RoadPoint, elevationM: number, snap?: RoadSnapInfo): DrawActionResult {
+    const here = areaAt(road.scene, target);
+    const applied: DrawActionResult = { kind: "operation-applied" };
+    if (road.areaChoice === "area") {
+      const [from, to] = road.streetCorners;
+      const end = from === undefined ? this.looseEndAt(road, snap) : null;
+      if (end !== null) {
+        const ahead = areaAhead(road.scene, end);
+        if (ahead !== null) this.setArea(withMouth(ahead.area, ahead.edge, end.nodeId));
+        else this.addArea(cornersAhead(end, this.areaEdgeWidthM()), end.z, end);
+        return applied;
+      }
+      if (from === undefined && here !== null) {
+        this.selectArea(here);
+        return applied;
+      }
+      const corners = from !== undefined && to !== undefined ? cornersFrom(from, to, target) : null;
+      if (corners !== null) {
+        this.addArea(corners, elevationM, null);
+        return applied;
+      }
+      return this.addCorner(road, target);
+    }
+    if (here === null) {
+      this.rejectInput("road area", "Select an area", "road_area_not_selected");
+      return applied;
+    }
+    if (road.areaChoice === "remove") {
+      const rest = withoutIsland(here, target);
+      if (rest !== null) {
+        this.setArea(rest);
+        return applied;
+      }
+      this.finish(this.ctx.bridge.removeArea(here.id), "road area");
+      return applied;
+    }
+    const edited = road.areaChoice === "island"
+      ? withIsland(here, target)
+      : withBays(here, road.scene, target, road.areaChoice === "no-bays" ? null : road.areaChoice);
+    if (edited === null)
+      this.rejectInput("road area", "No vehicle fits along this edge", "road_area_edge_too_short");
+    else this.setArea(edited);
+    return applied;
+  }
+
+  private looseEndAt(road: RoadToolState, snap?: RoadSnapInfo): LooseEnd | null {
+    return snap === undefined || snap.nodeId === 0
+      ? null
+      : looseEnd(road.scene, snap.nodeId, road.junctionCornerRadiusM);
+  }
+
+  private areaEdgeWidthM(): number {
+    return ROAD_TEMPLATE_PRESETS.find((item) => item.key === AREA_EDGE_PRESET)!.section.strips[0].widthM;
+  }
+
+  private addArea(corners: readonly RoadPoint[], elevationM: number, end: LooseEnd | null): void {
+    const edgeTemplateId = this.sectionOf(ROAD_TEMPLATE_PRESETS.find((item) => item.key === AREA_EDGE_PRESET)!);
+    if (edgeTemplateId !== null) this.setArea(newArea(corners, edgeTemplateId, elevationM, end));
+  }
+
+  private setArea(area: RoadAreaData): void {
+    const result = this.ctx.bridge.setArea(area);
+    this.finish(result, "road area");
+    const id = result.ok ? result.areaId : area.id;
+    this.selectArea(this.ctx.bridge.roadScene().areas.find((item) => item.id === id) ?? null);
+  }
+
+  private selectArea(selectedArea: RoadAreaData | null): void {
+    this.ctx.store.update((snapshot) => ({
+      ...snapshot,
+      road: { ...snapshot.road, selectedArea, streetCorners: [], previewMeshes: [], previewState: "none", previewRequest: null }
+    }));
+  }
+
+  private areaOutline(road: RoadToolState, point: WorldPoint, snap?: RoadSnapInfo): Float64Array | null {
+    const target = { x: point[0], y: point[1] };
+    const here = areaAt(road.scene, target);
+    if (road.areaChoice === "area") {
+      const [from, to] = road.streetCorners;
+      if (from === undefined) {
+        const end = this.looseEndAt(road, snap);
+        if (end === null || areaAhead(road.scene, end) !== null) return null;
+        return outlineOf(cornersAhead(end, this.areaEdgeWidthM()), end.z);
+      }
+      return outlineOf((to === undefined ? null : cornersFrom(from, to, target)) ?? [from, to ?? target], point[2]);
+    }
+    if (here === null) return null;
+    const z = here.outline.points[0].z;
+    if (road.areaChoice === "island") return outlineOf(islandCorners(here, target), z);
+    if (road.areaChoice === "remove") return outlineOf(ringAt(here, target), z);
+    return outlineOf(edgeLine(here, target), z);
   }
 
   private layStreets(area: StreetArea, seed: number): void {
@@ -435,6 +573,11 @@ export class RoadActions {
       const stretch = area !== null
         ? streetAreaOutline(area, point[2])
         : Float64Array.from([from.x, from.y, point[2], (to ?? target).x, (to ?? target).y, point[2]]);
+      this.ctx.store.update((snapshot) => ({ ...snapshot, roadside: { ...snapshot.roadside, stretch } }));
+      return;
+    }
+    if (current.operation === "area") {
+      const stretch = this.areaOutline(current, point, snap);
       this.ctx.store.update((snapshot) => ({ ...snapshot, roadside: { ...snapshot.roadside, stretch } }));
       return;
     }
@@ -898,6 +1041,7 @@ export class RoadActions {
         selectedLaneSegmentId: 0,
         laneEditStage: "select",
         scene,
+        selectedArea: scene.areas.find((area) => area.id === snapshot.road.selectedArea?.id) ?? null,
         previewMeshes: [],
         previewState: "none",
         previewRequest: null,

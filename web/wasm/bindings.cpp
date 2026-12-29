@@ -23,6 +23,7 @@
 #include "city/wire/model_descriptor.hpp"
 #include "city/road/road.hpp"
 #include "city/road/run_shape.hpp"
+#include "city/road/street_plan.hpp"
 #include "city/roadside/roadside.hpp"
 #include "city/terrain/earthwork.hpp"
 
@@ -3428,7 +3429,57 @@ public:
     return road_result_value(result.ok, result.error, result.failure_category);
   }
 
+  val lay_streets(const val& input) {
+    city::road::StreetPlanRequest request{};
+    request.corner = {input["cornerX"].as<double>(), input["cornerY"].as<double>()};
+    request.along = {input["alongX"].as<double>(), input["alongY"].as<double>()};
+    request.length_m = input["lengthM"].as<double>();
+    request.depth_m = input["depthM"].as<double>();
+    request.seed = static_cast<std::uint64_t>(input["seed"].as<double>());
+    const val ranks = input["ranks"];
+    for (unsigned at = 0; at < ranks["length"].as<unsigned>(); ++at) {
+      city::road::StreetRank rank{ranks[at]["longM"].as<double>(), ranks[at]["shortM"].as<double>()};
+      const val choices = ranks[at]["choices"];
+      for (unsigned index = 0; index < choices["length"].as<unsigned>(); ++index)
+        rank.choices.push_back({choices[index]["roadLayoutTemplateId"].as<city::road::RoadLayoutTemplateId>(),
+                                choices[index]["cornerRadiusM"].as<double>(), choices[index]["weight"].as<double>()});
+      request.ranks.push_back(std::move(rank));
+    }
+    const auto plan = city::road::PlanStreets(request);
+    if (!plan.ok) return road_result_value(false, plan.error, plan.failure_category);
+    auto before = std::make_unique<StreetsUndo>(StreetsUndo{*state_, roadside_, posts_});
+    const auto laid = city::road::LayStreets(*state_, plan.value, [this] { follow_roads(); });
+    before->graph_after = state_->graph();
+    before->roadside_after = roadside_.Save();
+    if (laid.laid > 0) streets_undo_ = std::move(before);
+    val output = road_result_value(laid.laid > 0, laid.refused.empty() ? std::string{} : laid.refused.front().why,
+                                   city::road::CommitFailureCategory::kInvalidInput);
+    output.set("laid", static_cast<double>(laid.laid));
+    val refused = val::array();
+    for (const auto& [street, why] : laid.refused) {
+      val item = val::object();
+      item.set("startX", street.start.x);
+      item.set("startY", street.start.y);
+      item.set("endX", street.end.x);
+      item.set("endY", street.end.y);
+      item.set("why", why);
+      refused.call<void>("push", item);
+    }
+    output.set("refused", refused);
+    return output;
+  }
+
+  // Streets laid together go together, while nothing has been changed since.
   val undo_segment() {
+    if (streets_undo_ != nullptr && state_->graph() == streets_undo_->graph_after &&
+        roadside_.Save() == streets_undo_->roadside_after) {
+      *state_ = std::move(streets_undo_->roads);
+      roadside_ = std::move(streets_undo_->roadside);
+      posts_ = std::move(streets_undo_->posts);
+      streets_undo_.reset();
+      read_ground();
+      return road_result_value(true, {});
+    }
     if (state_->graph().segments.empty()) {
       return road_result_value(true, {});
     }
@@ -3439,6 +3490,7 @@ public:
   }
 
   val clear() {
+    streets_undo_.reset();
     state_ = std::make_unique<city::road::RoadState>();
     roadside_ = {};
     posts_.Restart();
@@ -3465,6 +3517,7 @@ public:
       if (!beside.ok)
         return road_result_value(false, beside.error, city::road::CommitFailureCategory::kInvalidInput);
     }
+    streets_undo_.reset();
     roadside_ = std::move(roadside);
     posts_.Restart();
     *state_ = loaded.value;
@@ -3797,6 +3850,15 @@ private:
     return width_m;
   }
 
+  struct StreetsUndo {
+    city::road::RoadState roads{};
+    city::roadside::RoadsideState roadside{};
+    city::roadside::PostHistory posts{};
+    city::road::SavedRoadGraph graph_after{};
+    std::string roadside_after{};
+  };
+
+  std::unique_ptr<StreetsUndo> streets_undo_{};
   std::unique_ptr<city::road::RoadState> state_;
   city::roadside::RoadsideState roadside_{};
   city::roadside::PostHistory posts_{};
@@ -3844,6 +3906,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("setJunctionPriority", &RoadStateBinding::set_junction_priority)
       .function("setCornerCut", &RoadStateBinding::set_corner_cut)
       .function("settlePoles", &RoadStateBinding::settle_poles)
+      .function("layStreets", &RoadStateBinding::lay_streets)
       .function("undoSegment", &RoadStateBinding::undo_segment)
       .function("clear", &RoadStateBinding::clear)
       .function("saveState", &RoadStateBinding::save_state)

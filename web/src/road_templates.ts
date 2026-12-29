@@ -306,10 +306,12 @@ export function roadSectionLines(
 
 export type RoadCarriagewayKey =
   | "local-street"
+  | "one-way-street"
   | "two-lane"
   | "three-lane"
   | "median-two-lane"
   | "four-lane"
+  | "median-four-lane"
   | "six-lane"
   | "motorway-two-lane"
   | "ramp";
@@ -411,6 +413,25 @@ const medianTwoLane: RoadCarriageway = {
   ]
 };
 
+const fourLane = lanes("JP 4 lane", "arterial", [20, 30], [40, 50], dividers(200, 210, 220));
+
+/** Wide enough for a turning lane to be taken out of the median. */
+const medianFourLane: RoadCarriageway = {
+  ...fourLane,
+  label: "JP 4 lane / median",
+  strips: [
+    ...fourLane.strips.slice(0, 2),
+    { id: 25, function: "median", widthM: 4.0, crossSlope: 0.0, surfaceStyle: "median" },
+    ...fourLane.strips.slice(2)
+  ],
+  boundaries: [
+    ...dividers(200),
+    { id: 240, role: "median_edge", profile: curb("right", 0.2, 0.12) },
+    { id: 250, role: "median_edge", profile: curb("left", 0.2, 0.12) },
+    ...dividers(220)
+  ]
+};
+
 /** All one way, so it falls to one side and its shoulders differ. */
 function oneWay(carriageway: RoadCarriageway, besideTrafficM: number, farM: number): RoadCarriageway {
   const crossSlope = carriageway.strips[0].crossSlope;
@@ -430,10 +451,12 @@ const carriageways: Record<RoadCarriagewayKey, RoadCarriageway> = {
     2.0,
     3
   ),
+  "one-way-street": lanes("JP one-way street", "local", [], [33], [], 4.0, 3),
   "two-lane": twoLane,
   "three-lane": threeLane,
   "median-two-lane": medianTwoLane,
-  "four-lane": lanes("JP 4 lane", "arterial", [20, 30], [40, 50], dividers(200, 210, 220)),
+  "four-lane": fourLane,
+  "median-four-lane": medianFourLane,
   "six-lane": lanes(
     "JP 6 lane",
     "arterial",
@@ -681,8 +704,11 @@ export const ROAD_TEMPLATE_PRESETS: readonly RoadTemplatePreset[] = [
   preset("median-two-lane", "JP 2 lane / median", "median-two-lane", "sidewalk", "sidewalk"),
   preset("shouldered-two-lane", "JP 2 lane / shoulder", "two-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
   preset("shouldered-four-lane", "JP 4 lane / shoulder", "four-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
+  preset("median-four-lane", "JP 4 lane / median", "median-four-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
   preset("shouldered-six-lane", "JP 6 lane / shoulder", "six-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
   preset("local-street", "JP local street", "local-street", "gutter", "gutter"),
+  preset("one-way-street", "JP one-way street", "one-way-street", "gutter", "gutter"),
+  preset("side-road", "JP one-way side road", "one-way-street", "sidewalk", "gutter"),
   preset("motorway-two-lane", "JP motorway 2 lane", "motorway-two-lane", "shoulder", "shoulder"),
   preset("ramp", "JP ramp", "ramp", "shoulder", "shoulder")
 ];

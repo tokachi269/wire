@@ -65,10 +65,30 @@ double area_m2(const std::vector<Vec3d> &round) {
   for (std::size_t index = 0; index < round.size(); ++index)
     twice += internal::cross(internal::subtract(flat(round[index]), flat(round.front())),
                              internal::subtract(flat(round[(index + 1) % round.size()]), flat(round.front())));
-  return std::abs(twice) * 0.5;
+  return twice * 0.5;
+}
+
+bool crosses(const Vec3d &a, const Vec3d &b, const Vec3d &c, const Vec3d &d) {
+  if (at_same_place(a, c) || at_same_place(a, d) || at_same_place(b, c) || at_same_place(b, d))
+    return false;
+  const auto turn = [](const Vec3d &from, const Vec3d &to, const Vec3d &point) {
+    return internal::cross(internal::subtract(flat(to), flat(from)), internal::subtract(flat(point), flat(from)));
+  };
+  return turn(a, b, c) * turn(a, b, d) <= 0.0 && turn(c, d, a) * turn(c, d, b) <= 0.0;
+}
+
+bool leaves(const std::vector<Vec3d> &line, const std::vector<Vec3d> &round) {
+  for (std::size_t step = 1; step < line.size(); ++step) {
+    for (std::size_t index = 0; index < round.size(); ++index) {
+      if (crosses(line[step - 1], line[step], round[index], round[(index + 1) % round.size()]))
+        return true;
+    }
+  }
+  return false;
 }
 
 // Cuts the surface along a line whose ends are both corners of one of its parts.
+// Beside a bend the line may stray over a corner's kerb, and then cuts nothing.
 void cut_along(std::vector<ResolvedSurfaceRegion> &regions, const std::vector<Vec3d> &line) {
   for (std::size_t index = 0; index < regions.size(); ++index) {
     const std::vector<Vec3d> &round = regions[index].perimeter;
@@ -94,7 +114,7 @@ void cut_along(std::vector<ResolvedSurfaceRegion> &regions, const std::vector<Ve
     ahead.insert(ahead.end(), line.rbegin() + 1, line.rend() - 1);
     behind.insert(behind.end(), line.begin() + 1, line.end() - 1);
     // The line may run along the edge of the surface itself.
-    if (area_m2(ahead) <= kLeastPartM2 || area_m2(behind) <= kLeastPartM2)
+    if (area_m2(ahead) <= kLeastPartM2 || area_m2(behind) <= kLeastPartM2 || leaves(line, round))
       continue;
     regions[index].perimeter = std::move(ahead);
     regions.push_back({regions[index].style, std::move(behind)});

@@ -3169,7 +3169,7 @@ describe("road wasm smoke", () => {
     const road = createEmptyRoadState();
     try {
       const carriageways: RoadCarriagewayKey[] = [
-        "local-street", "two-lane", "three-lane", "median-two-lane", "four-lane", "six-lane",
+        "local-street", "one-way-street", "two-lane", "three-lane", "median-two-lane", "four-lane", "median-four-lane", "six-lane",
         "motorway-two-lane", "ramp"
       ];
       const parts = carriageways.flatMap((carriageway) =>

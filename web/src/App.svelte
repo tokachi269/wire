@@ -28,6 +28,7 @@
     Spline,
     SquareDashed,
     Grid2x2,
+    Grid3x3,
     Trash2,
     Undo2,
     Waves,
@@ -455,6 +456,10 @@
             aria-label="Junction" title="Choose who stops at a junction, and how its corners are cut"
             onclick={() => actions.setRoadOperation("junction")}
           ><Split size={19} aria-hidden="true" /></button>
+          <button class:active={snapshot.road.operation === "streets"} type="button"
+            aria-label="Fill with streets" title="Fill an area with streets. Click both ends of one side, then how deep it goes"
+            onclick={() => actions.setRoadOperation("streets")}
+          ><Grid3x3 size={19} aria-hidden="true" /></button>
         </div>
       {/if}
       {#if snapshot.activeTool === "road" && snapshot.road.operation === "junction"}

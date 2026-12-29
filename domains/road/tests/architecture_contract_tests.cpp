@@ -1,4 +1,5 @@
 #include "city/road/road.hpp"
+#include "city/road/street_plan.hpp"
 
 #include "derived_view.hpp"
 #include "fixtures/layouts.hpp"
@@ -6,6 +7,7 @@
 #include "run_tests.hpp"
 #include "../src/generation/generation.hpp"
 #include "../src/generation/vertical.hpp"
+#include "../src/geometry/triangulate.hpp"
 #include "../src/lookup.hpp"
 #include "../src/persistence/archive.hpp"
 
@@ -2911,6 +2913,220 @@ bool the_choice_at_a_junction_decides_who_stops(std::string& failure) {
   return true;
 }
 
+bool any_simple_shape_can_be_filled(std::string& failure) {
+  using Rings = std::vector<std::vector<Vec2d>>;
+  const auto circle = [](Vec2d at, double radius_m, int points, bool hole) {
+    std::vector<Vec2d> ring{};
+    for (int index = 0; index < points; ++index) {
+      const double turn = (hole ? -2.0 : 2.0) * std::numbers::pi * index / points;
+      ring.push_back({at.x + radius_m * std::cos(turn), at.y + radius_m * std::sin(turn)});
+    }
+    return ring;
+  };
+  std::vector<Vec2d> comb{{0.0, 0.0}, {21.0, 0.0}};
+  for (int tooth = 5; tooth >= 0; --tooth) {
+    for (const Vec2d at : {Vec2d{4.0 * tooth + 1.0, 10.0}, Vec2d{4.0 * tooth, 10.0}, Vec2d{4.0 * tooth, 1.0}, Vec2d{4.0 * tooth - 3.0, 1.0}})
+      if (tooth > 0 || at.y > 5.0) comb.push_back(at);
+  }
+  const std::vector<Vec2d> square{{0.0, 0.0}, {20.0, 0.0}, {20.0, 5.0}, {20.0, 9.0}, {20.0, 20.0}, {0.0, 20.0}};
+  const std::map<std::string, std::pair<Rings, bool>> shapes{
+      {"square with points along a side", {{square}, true}},
+      {"ell", {{{{0.0, 0.0}, {20.0, 0.0}, {20.0, 5.0}, {5.0, 5.0}, {5.0, 20.0}, {0.0, 20.0}}}, true}},
+      {"comb", {{comb}, true}},
+      {"circle", {{circle({0.0, 0.0}, 9.0, 48, false)}, true}},
+      {"one hole", {{square, circle({10.0, 10.0}, 6.0, 24, true)}, true}},
+      {"two holes", {{square, circle({5.0, 5.0}, 3.0, 16, true), circle({14.0, 13.0}, 4.0, 16, true)}, true}},
+      {"bow tie", {{{{0.0, 0.0}, {20.0, 0.0}, {0.0, 20.0}, {18.0, 24.0}}}, false}},
+      {"clockwise", {{circle({0.0, 0.0}, 9.0, 12, true)}, false}},
+      {"hole through the edge", {{square, circle({19.0, 10.0}, 6.0, 24, true)}, false}}};
+  for (const auto& [name, shape] : shapes) {
+    const auto& [rings, fills] = shape;
+    std::vector<Vec2d> points{};
+    double wanted_m2 = 0.0;
+    // Every side is walked once each way, but for those of the rings.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> sides{};
+    const auto walk = [&sides](std::uint32_t from, std::uint32_t to, int times) {
+      sides[std::minmax(from, to)] += from < to ? times : -times;
+    };
+    for (const auto& ring : rings) {
+      const auto first = static_cast<std::uint32_t>(points.size());
+      for (std::uint32_t index = 0; index < ring.size(); ++index) {
+        const Vec2d& a = ring[index];
+        const Vec2d& b = ring[(index + 1) % ring.size()];
+        wanted_m2 += (a.x * b.y - b.x * a.y) * 0.5;
+        walk(first + index, first + (index + 1) % static_cast<std::uint32_t>(ring.size()), -1);
+      }
+      points.insert(points.end(), ring.begin(), ring.end());
+    }
+    const auto triangles = city::road::internal::triangulate(rings);
+    ROAD_CONTRACT_EXPECT(triangles.has_value() == fills, name + (fills ? " was not filled" : " was filled"));
+    if (!fills) continue;
+    double filled_m2 = 0.0;
+    for (const auto& triangle : *triangles) {
+      const Vec2d a = points[triangle[0]];
+      const Vec2d b = points[triangle[1]];
+      const Vec2d c = points[triangle[2]];
+      const double area = ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) * 0.5;
+      ROAD_CONTRACT_EXPECT(area > 0.0, name + " has a triangle that looks down");
+      filled_m2 += area;
+      for (int side = 0; side < 3; ++side)
+        walk(triangle[side], triangle[(side + 1) % 3], 1);
+    }
+    ROAD_CONTRACT_EXPECT(std::abs(filled_m2 - wanted_m2) < 1e-6, name + " is not covered once");
+    for (const auto& [side, left] : sides)
+      ROAD_CONTRACT_EXPECT(left == 0, name + " has an open side inside");
+  }
+  return true;
+}
+
+bool a_road_may_bend_where_others_cross_it(std::string& failure) {
+  for (const bool shouldered : {false, true}) {
+    for (const bool both : {false, true}) {
+      for (const double bend_m : {-3.0, -1.5, -0.7, -0.2, 0.2, 0.7, 1.5, 3.0}) {
+        for (const double along_m : {-1.5, 0.0, 1.5}) {
+          RoadState state{};
+          const auto main = road_fixture::AddLayout(state, shouldered ? road_fixture::ShoulderedLayout(0)
+                                                                      : road_fixture::MedianLayout(0));
+          const auto side = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+          const auto first = state.AddSegment({MakePath({MakeLine({-60.0, 0.0}, {0.0, 0.0})}), main});
+          const RoadNodeId node = state.graph().segments.find(first.value)->node_b;
+          const auto beyond = state.AddSegmentConnectedTo({MakePath({MakeLine({0.0, 0.0}, {60.0, 0.0})}), main, node});
+          const auto left = state.AddSegmentConnectedTo({MakePath({MakeLine({0.0, 0.0}, {2.0, -50.0})}), side, node});
+          ROAD_CONTRACT_EXPECT(beyond.ok && left.ok, beyond.error + left.error);
+          if (both)
+            ROAD_CONTRACT_EXPECT(state.AddSegmentConnectedTo({MakePath({MakeLine({0.0, 0.0}, {-2.0, 50.0})}), side, node}).ok,
+                                 "the road could not be crossed");
+          const auto moved = state.MoveNode({node, {along_m, bend_m}});
+          ROAD_CONTRACT_EXPECT(moved.ok, std::string(shouldered ? "shouldered" : "divided") + (both ? " crossing" : " fork") +
+                                             " moved by " + std::to_string(along_m) + ", " + std::to_string(bend_m) + ": " + moved.error);
+        }
+      }
+    }
+  }
+  return true;
+}
+
+// The sites beside the road stay where they are, and the lane gives back what
+// it took.
+bool a_turning_lane_comes_out_of_the_median(std::string& failure) {
+  int taken = 0;
+  for (const double median_m : {5.0, 3.5}) {
+    for (const auto direction : {LaneTravelDirection::kAlongSegment, LaneTravelDirection::kAgainstSegment}) {
+      for (const RoadSide side : {RoadSide::kLeft, RoadSide::kRight}) {
+        const bool inward = (direction == LaneTravelDirection::kAlongSegment) == (side == RoadSide::kRight);
+        const bool narrows = inward && median_m > 4.0;
+        const std::string where = "median " + std::to_string(median_m) + (inward ? ", beside it: " : ", outside: ");
+        RoadState state{};
+        RoadLayoutTemplate section = road_fixture::MedianLayout(0);
+        for (RoadLayoutStrip& strip : section.strips)
+          if (strip.function == StripFunction::kMedian) strip.width_m = median_m;
+        section.alignment_offset_from_left_m = road_fixture::CentredAlignmentOffset(section);
+        const auto id = road_fixture::AddLayout(state, section);
+        const auto first = state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {100.0, 0.0})}), id});
+        ROAD_CONTRACT_EXPECT(first.ok, where + first.error);
+        const RoadCorridorId corridor = FindCorridorForSegment(state.graph(), first.value)->id;
+        const auto second = state.ExtendCorridorFromEnd(
+            {corridor, state.graph().segments.find(first.value)->node_b, MakePath({MakeLine({100.0, 0.0}, {200.0, 0.0})}), id});
+        ROAD_CONTRACT_EXPECT(second.ok, where + second.error);
+        const auto width_at = [&](RoadSegmentId segment, bool at_end) {
+          const DerivedSegment& derived = *FindDerivedSegment(state.derived(), segment);
+          const auto& ends = (at_end ? derived.sections.back() : derived.sections.front()).boundaries;
+          return ends.back().lateral_m - ends.front().lateral_m;
+        };
+        const double before_m = width_at(first.value, false);
+        const auto added = state.AddLane({corridor, direction, side, {first.value, 0.3}, {first.value, 0.6}, 3.0});
+        ROAD_CONTRACT_EXPECT(added.ok, where + added.error);
+        const double wider_m = narrows ? 0.0 : 3.0;
+        ROAD_CONTRACT_EXPECT(std::abs(width_at(first.value, true) - before_m - wider_m) < 1e-9,
+                             where + "the road went from " + std::to_string(before_m) + " to " +
+                                 std::to_string(width_at(first.value, true)) + " m");
+        taken += narrows;
+        const auto torn = tears(state.derived(), {100.0, 0.0}, 90.0);
+        ROAD_CONTRACT_EXPECT(torn.empty(), where + "torn beside the new lane");
+        const auto ended = state.EndLane({corridor, direction, side, {second.value, 0.3}, {second.value, 0.6}});
+        ROAD_CONTRACT_EXPECT(ended.ok, where + ended.error);
+        ROAD_CONTRACT_EXPECT(std::abs(width_at(second.value, true) - before_m) < 1e-9 &&
+                                 state.graph().corridors.find(corridor)->layout_template_id == id,
+                             where + "the road did not go back to what it was");
+        const auto whole = generation::generate_road(state.graph());
+        ROAD_CONTRACT_EXPECT(whole.ok && whole.value == state.derived(), where + "partial generation differs from the whole");
+      }
+    }
+  }
+  ROAD_CONTRACT_EXPECT(taken == 2, "no lane was taken out of a median");
+  return true;
+}
+
+// The same operations a hand uses, so nothing may tell the two apart after.
+bool planned_streets_are_drawn_as_by_hand(std::string& failure) {
+  std::vector<std::string> drawings{};
+  for (const std::uint64_t seed : {1u, 2u, 3u, 4u}) {
+    for (const double heading : {seed % 2 == 0 ? 0.7 : 0.0}) {
+      const std::string where = "seed " + std::to_string(seed) + ", heading " + std::to_string(heading) + ": ";
+      RoadState state{};
+      const auto wide = road_fixture::AddLayout(state, road_fixture::MedianLayout(0));
+      const auto middle = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+      const auto narrow = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+      const auto broad = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0, 6.0));
+      StreetPlanRequest request{};
+      request.corner = {30.0, -20.0};
+      request.along = {std::cos(heading), std::sin(heading)};
+      request.length_m = 420.0;
+      request.depth_m = 260.0;
+      request.ranks = {{400.0, 300.0, {{wide, 6.0, 1.0}}},
+                       {200.0, 130.0, {{middle, 5.0, 1.0}}},
+                       {90.0, 36.0, {{narrow, 3.0, 2.0}, {broad, 3.0, 1.0}}}};
+      request.seed = seed;
+      const auto plan = PlanStreets(request);
+      ROAD_CONTRACT_EXPECT(plan.ok, where + plan.error);
+      ROAD_CONTRACT_EXPECT(plan.value.size() > 12, where + "only " + std::to_string(plan.value.size()) + " streets");
+      const LaidStreets laid = LayStreets(state, plan.value);
+      ROAD_CONTRACT_EXPECT(laid.refused.empty() && laid.laid == plan.value.size(),
+                           where + std::to_string(laid.refused.size()) + " of " + std::to_string(plan.value.size()) +
+                               " refused: " + laid.refused.front().why);
+      std::map<RoadNodeId, int> met{};
+      for (const RoadSegment& segment : state.graph().segments) {
+        ++met[segment.node_a];
+        ++met[segment.node_b];
+      }
+      int crossings = 0;
+      int sides = 0;
+      for (const auto& [node, roads] : met) {
+        const Vec2d at = state.graph().nodes.find(node)->position;
+        ROAD_CONTRACT_EXPECT(roads > 1, where + "a street ends loose at " + std::to_string(at.x) + ", " + std::to_string(at.y));
+        crossings += roads == 4;
+        sides += roads == 3;
+      }
+      ROAD_CONTRACT_EXPECT(crossings > 0 && sides > crossings / 2, where + std::to_string(crossings) + " crossings and " +
+                                                                      std::to_string(sides) + " side streets");
+      const auto whole = generation::generate_road(state.graph());
+      ROAD_CONTRACT_EXPECT(whole.ok && whole.value == state.derived(), where + "partial generation differs from the whole");
+      const auto saved = state.Save();
+      const auto loaded = RoadState::Load(saved.value);
+      ROAD_CONTRACT_EXPECT(loaded.ok && loaded.value.derived() == state.derived(), where + "the streets were not saved");
+      drawings.push_back(saved.value);
+      const auto again = PlanStreets(request);
+      for (std::size_t index = 0; index < plan.value.size(); ++index)
+        ROAD_CONTRACT_EXPECT(again.value[index].start.x == plan.value[index].start.x &&
+                                 again.value[index].end.y == plan.value[index].end.y,
+                             where + "the plan changes from one time to the next");
+      int moved = 0;
+      int asked = 0;
+      for (const auto& [node, roads] : met) {
+        if (++asked > 12) break;
+        const Vec2d at = state.graph().nodes.find(node)->position;
+        moved += state.MoveNode({node, {at.x + 1.5, at.y - 1.0}}).ok;
+      }
+      ROAD_CONTRACT_EXPECT(moved >= 10, where + "only " + std::to_string(moved) + " junctions can be moved");
+    }
+  }
+  std::ranges::sort(drawings);
+  ROAD_CONTRACT_EXPECT(std::ranges::adjacent_find(drawings) == drawings.end(), "two seeds drew the same streets");
+  StreetPlanRequest nothing{};
+  ROAD_CONTRACT_EXPECT(!PlanStreets(nothing).ok, "streets were planned over no ground");
+  return true;
+}
+
 // Its islands go round with it.
 bool a_divided_road_turns_a_corner(std::string& failure) {
   for (const double degrees : {0.0, 15.0, 45.0, 90.0, 120.0}) {
@@ -4976,6 +5192,10 @@ int main(int argc, char** argv) {
       {"a_road_passes_the_streets_that_give_way", a_road_passes_the_streets_that_give_way},
       {"the_choice_at_a_junction_decides_who_stops", the_choice_at_a_junction_decides_who_stops},
       {"a_divided_road_turns_a_corner", a_divided_road_turns_a_corner},
+      {"planned_streets_are_drawn_as_by_hand", planned_streets_are_drawn_as_by_hand},
+      {"a_road_may_bend_where_others_cross_it", a_road_may_bend_where_others_cross_it},
+      {"any_simple_shape_can_be_filled", any_simple_shape_can_be_filled},
+      {"a_turning_lane_comes_out_of_the_median", a_turning_lane_comes_out_of_the_median},
       {"a_ramp_parts_from_a_road_with_shoulders", a_ramp_parts_from_a_road_with_shoulders},
       {"a_ramp_parts_from_a_plain_road", a_ramp_parts_from_a_plain_road},
       {"a_ramp_parts_from_a_divided_road", a_ramp_parts_from_a_divided_road},

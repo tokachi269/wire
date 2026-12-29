@@ -5,6 +5,7 @@
 
 #include "../geometry/geometry.hpp"
 #include "../geometry/section.hpp"
+#include "../geometry/triangulate.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -430,14 +431,24 @@ Result<bool> append_fan_polygon(Mesh& mesh,
   std::vector<Vec3d> ordered = perimeter;
   if (area < 0.0)
     std::reverse(ordered.begin(), ordered.end());
+  const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices.size());
   const std::optional<Vec2d> middle = fan_centre(ordered);
   if (!middle.has_value()) {
-    return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
-                              "junction surface has no place that sees all of its edge");
+    std::vector<Vec2d> ring{};
+    for (const Vec3d& point : ordered)
+      ring.push_back(internal::flat(point));
+    const auto triangles = internal::triangulate({ring});
+    if (!triangles.has_value())
+      return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
+                                "the edge of the junction surface crosses itself");
+    for (const Vec3d& point : ordered)
+      append_vertex(mesh, point, world_uv(point));
+    for (const auto& [a, b, c] : *triangles)
+      append_triangle(mesh, base + a, base + b, base + c);
+    return Result<bool>::Ok(true);
   }
   const Vec3d center{middle->x, middle->y, height_within(ordered, *middle)};
 
-  const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices.size());
   append_vertex(mesh, center, world_uv(center));
   for (const Vec3d& point : ordered)
     append_vertex(mesh, point, world_uv(point));

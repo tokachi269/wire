@@ -286,6 +286,8 @@ struct SavedRoadGraph {
   RoadRows<ManualLineMarking> manual_lines{};
   RoadRows<ManualAreaMarking> manual_areas{};
   RoadRows<SideOverride> side_overrides{};
+
+  bool operator==(const SavedRoadGraph&) const = default;
 };
 
 } // namespace city::road

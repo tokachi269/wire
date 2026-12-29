@@ -57,6 +57,8 @@ tool modeとpreviewは保存しない。adapterはrequestへ型変換するだ�
 - ADD LANEが作る変更後断面はCoreが作る。これはWeb presetではない。
 - テンプレートIDは互換性判定に使わない。接続可否はendpointの実断面で判定する。
 
+街路網の等級ごとの街区の大きさ、使う断面と割合もWebが所有する。正本は`web/src/street_kinds.ts`。Coreの`PlanStreets`は渡された等級から引く街路の一覧を作るだけで、道路の状態を読まない。`LayStreets`がその一覧を公開の追加操作へ渡す。
+
 `RoadState`は断面を持たない状態から始まる。存在しないテンプレートIDで道路を作る要求は従来どおり明示的に失敗し、Coreが既定断面を補うことはない。
 
 ### Vertical profile

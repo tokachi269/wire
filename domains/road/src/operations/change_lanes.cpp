@@ -273,6 +273,21 @@ struct LaneSectionIds {
   return next_id;
 }
 
+// What the Road Structure Ordinance asks of a median in a city street.
+constexpr double kLeastMedianM = 1.0;
+
+// The strip on the side of a lane its direction grows to, if it is a median.
+[[nodiscard]] RoadLayoutStrip* median_beside(RoadLayoutTemplate& section,
+                                             std::size_t strip_index,
+                                             RoadSide side) {
+  if (side == RoadSide::kLeft ? strip_index + 1 == section.strips.size()
+                              : strip_index == 0)
+    return nullptr;
+  RoadLayoutStrip& beside =
+      section.strips[side == RoadSide::kLeft ? strip_index + 1 : strip_index - 1];
+  return beside.function == StripFunction::kMedian ? &beside : nullptr;
+}
+
 [[nodiscard]] Result<RoadLayoutTemplate> make_extended_lane_section(
     const RoadLayoutTemplate& base, LaneTravelDirection direction,
     RoadSide side, double lane_width_m,
@@ -288,6 +303,12 @@ struct LaneSectionIds {
   }
 
   RoadLayoutTemplate extended = base;
+  // A turning lane takes its width from the median, so the sites stay put.
+  RoadLayoutStrip* median =
+      median_beside(extended, selected.value.strip_index, side);
+  const bool from_median =
+      median != nullptr && median->width_m - lane_width_m >= kLeastMedianM;
+  if (from_median) median->width_m -= lane_width_m;
   RoadLayoutStrip strip = base.strips[selected.value.strip_index];
   strip.id = ids.strip_id;
   strip.width_m = lane_width_m;
@@ -310,7 +331,7 @@ struct LaneSectionIds {
         extended.strips.begin() + selected.value.strip_index, strip);
     extended.boundaries.insert(
         extended.boundaries.begin() + selected.value.strip_index + 1, divider);
-    extended.alignment_offset_from_left_m += lane_width_m;
+    if (!from_median) extended.alignment_offset_from_left_m += lane_width_m;
   }
   extended.lane_bands.push_back(
       LaneBand{ids.lane_id, ids.strip_id, 0.0, lane_width_m, direction});
@@ -577,7 +598,7 @@ struct PlannedLaneChange {
 }
 
 [[nodiscard]] Result<std::optional<ChangedSection>> section_without_lane(
-    const RoadLayoutTemplate& base, LaneTravelDirection direction,
+    const SavedRoadGraph& graph, const RoadLayoutTemplate& base, LaneTravelDirection direction,
     RoadSide side, std::optional<LaneId>& ended) {
   using Out = Result<std::optional<ChangedSection>>;
   if (ended.has_value() &&
@@ -616,6 +637,18 @@ struct PlannedLaneChange {
                        static_cast<std::ptrdiff_t>(strip_index));
   section.boundaries.erase(section.boundaries.begin() +
                            static_cast<std::ptrdiff_t>(divider_index));
+  // A lane that was taken from the median goes back to it. Only the section the
+  // road had before can tell.
+  RoadLayoutTemplate restored = section;
+  if (RoadLayoutStrip* median = median_beside(
+          restored, last_side ? strip_index - 1 : strip_index, side)) {
+    median->width_m += base.strips[strip_index].width_m;
+    restored.alignment_offset_from_left_m = base.alignment_offset_from_left_m;
+    if (std::ranges::any_of(graph.layout_templates, [&](const RoadLayoutTemplate& item) {
+          return internal::equivalent_section_definition(item, restored);
+        }))
+      section = std::move(restored);
+  }
   return Out::Ok(ChangedSection{std::move(section), fixed});
 }
 } // namespace
@@ -686,9 +719,9 @@ Result<LaneId> RoadState::EndLane(EndLaneRequest request) {
       graph_, derived_,
       {request.corridor_id, request.direction, request.side,
        request.transition_start, request.transition_complete},
-      [&ended](const RoadLayoutTemplate& base, LaneTravelDirection direction,
-               RoadSide side) {
-        return section_without_lane(base, direction, side, ended);
+      [&](const RoadLayoutTemplate& base, LaneTravelDirection direction,
+          RoadSide side) {
+        return section_without_lane(graph_, base, direction, side, ended);
       },
       plan, next_id);
   if (!planned.ok)

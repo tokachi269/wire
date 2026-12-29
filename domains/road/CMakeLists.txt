@@ -26,8 +26,10 @@ add_library(
   src/geometry/geometry.cpp
   src/geometry/section.cpp
   src/geometry/junction.cpp
+  src/geometry/triangulate.cpp
   src/operations/operation_plan.cpp
   src/operations/ground_fit.cpp
+  src/operations/street_plan.cpp
   src/persistence/archive.cpp
   src/persistence/validate.cpp
 )

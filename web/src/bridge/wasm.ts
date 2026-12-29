@@ -28,6 +28,7 @@ import type {
 } from "../model";
 import type { CornerCut, JunctionPriority, RoadLowPlaceData, RoadSegmentInput } from "../road";
 import type { RoadPierData } from "../road_piers";
+import type { RefusedStreet, StreetPlanInput } from "../street_kinds";
 import type { RoadCarrier, RoadStructureInput } from "../road_structures";
 import type { RoadClass, RoadEdgeOpening, RoadRunShapeInput, RoadSectionInput, RoadSectionMarkingInput } from "../road_templates";
 
@@ -455,6 +456,7 @@ export interface RoadStateHandle {
   setJunctionPriority(x: number, y: number, priority: JunctionPriority): OperationResult;
   setCornerCut(x: number, y: number, cut: CornerCut): OperationResult;
   settlePoles(wire: WireStateHandle): boolean;
+  layStreets(input: StreetPlanInput): OperationResult & { laid?: number; refused?: RefusedStreet[] };
   undoSegment(): OperationResult;
   clear(): OperationResult;
   saveState(): string;

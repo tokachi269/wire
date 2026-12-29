@@ -537,6 +537,10 @@ export class ModelAssetCache {
     return (kind === undefined ? this.authored.get(modelKey) : this.loaded.get(kind)) ?? null;
   }
 
+  loadedModels(): LoadedModelAsset[] {
+    return [...this.loaded.values(), ...this.authored.values()];
+  }
+
   private scene(url: string): Promise<THREE.Group> {
     let pending = this.scenes.get(url);
     if (pending === undefined) {

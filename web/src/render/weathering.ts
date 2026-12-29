@@ -1,12 +1,17 @@
 import * as THREE from "three";
 import { SUBURB, type StreetConditions } from "../street_conditions";
 
+// Direct3D unrolls a loop whose length it knows, and then takes seconds to
+// translate each shader when a page first opens. This one it cannot know.
+export const NOISE_LAYERS = 5;
+
 // Shared by every material, so that one change shows everywhere.
 const conditions = {
   uDeveloped: { value: SUBURB.developed },
   uNow: { value: SUBURB.now },
   uUpkeep: { value: SUBURB.upkeep },
   uGreen: { value: SUBURB.green },
+  uNoiseLayers: { value: NOISE_LAYERS },
   uAsphalt: { value: null as THREE.Texture | null }
 };
 
@@ -23,6 +28,7 @@ export function setWeatheringConditions(next: StreetConditions): void {
 }
 
 export const NOISE_GLSL = /* glsl */ `
+uniform int uNoiseLayers;
 float hash21(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
   q += dot(q, q.yzx + 33.33);
@@ -38,7 +44,7 @@ float valueNoise(vec2 p) {
 float layeredNoise(vec2 p) {
   float sum = 0.0;
   float size = 0.5;
-  for (int layer = 0; layer < 5; layer++) {
+  for (int layer = 0; layer < uNoiseLayers; layer++) {
     sum += size * valueNoise(p);
     p = mat2(1.6, 1.2, -1.2, 1.6) * p + 7.3;
     size *= 0.5;

@@ -5,7 +5,7 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { clearSky, CLOUDY_DAY, dustPerKm, type Light, type Weather } from "../daylight";
 import { THIN_LAYER } from "./thinWire";
-import { NOISE_GLSL } from "./weathering";
+import { NOISE_GLSL, NOISE_LAYERS } from "./weathering";
 
 // Under a whole deck of cloud, in light mist: two and a half kilometres can be seen.
 const CLOUDED_HAZE = new THREE.Color(0.68, 0.735, 0.81);
@@ -146,7 +146,7 @@ export class Daylight {
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
     private readonly scene: THREE.Scene,
-    camera: THREE.PerspectiveCamera
+    private readonly camera: THREE.PerspectiveCamera
   ) {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NeutralToneMapping;
@@ -211,6 +211,7 @@ export class Daylight {
       vertexShader: skyVertex,
       fragmentShader: skyFragment,
       uniforms: {
+        uNoiseLayers: { value: NOISE_LAYERS },
         uHaze: { value: this.fog.color },
         uClear: { value: clear },
         uSun: { value: new THREE.Vector3(...air.sun) },
@@ -246,6 +247,24 @@ export class Daylight {
   setSize(width: number, height: number): void {
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.composer.setSize(width, height);
+  }
+
+  /** Has the shaders of these things translated all at once and off the main thread. */
+  async translate(things: THREE.Object3D, litBy: THREE.Scene = this.scene): Promise<void> {
+    // A shader is made for the target it draws to.
+    this.renderer.setRenderTarget(this.composer.readBuffer);
+    const ready = this.renderer.compileAsync(things, this.camera, litBy);
+    this.renderer.setRenderTarget(null);
+    await ready;
+  }
+
+  async translatePasses(): Promise<void> {
+    const { gtaoMaterial, pdMaterial, normalMaterial, blendMaterial } = this.corners;
+    const quad = new THREE.PlaneGeometry(2, 2);
+    const passes = new THREE.Scene();
+    for (const material of [gtaoMaterial, pdMaterial, normalMaterial, blendMaterial]) passes.add(new THREE.Mesh(quad, material));
+    await this.translate(passes, passes);
+    quad.dispose();
   }
 
   render(lookingAt: THREE.Vector3): void {

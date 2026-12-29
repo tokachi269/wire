@@ -296,7 +296,9 @@ export const defaultRoadMaterialTextureDefinition: RoadMaterialTextureDefinition
 };
 
 const roadTextureSets = new Map<string, RoadTextureSet>();
-const roadTextureLoader = new THREE.TextureLoader();
+// An image element is unpacked while it is sent to the GPU, which stops the view.
+const roadImageLoader = new THREE.ImageBitmapLoader()
+  .setOptions({ imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" });
 
 function roadTextureSeed(material: string): number {
   let seed = 2166136261;
@@ -338,7 +340,12 @@ function loadRoadTexture(
     texture.userData.sourceUrl = url;
     return texture;
   }
-  const texture = configureRoadTexture(roadTextureLoader.load(url), colorSpace);
+  const texture = configureRoadTexture(new THREE.Texture(), colorSpace);
+  texture.flipY = false;
+  roadImageLoader.load(url, (image) => {
+    texture.image = image;
+    texture.needsUpdate = true;
+  });
   texture.userData.sourceUrl = url;
   return texture;
 }
@@ -479,6 +486,8 @@ export class WireScene {
   private readonly guide = new THREE.Group();
   private readonly snapPreview = new THREE.Group();
   private readonly road = new THREE.Group();
+  private readonly roadWear = new THREE.Group();
+  private readonly stock: THREE.Group;
   private readonly roadPreview = new THREE.Group();
   private readonly roadEditHandles = new THREE.Group();
   private readonly snapPreviewRing = new THREE.Mesh(
@@ -519,6 +528,7 @@ export class WireScene {
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
   private readonly litter = new Litter();
   private readonly daylight: Daylight;
+  private disposed = false;
   private readonly unsubscribe: () => void;
   private frame = 0;
   private resizeObserver: ResizeObserver | null = null;
@@ -595,6 +605,8 @@ export class WireScene {
     this.scene.add(this.guide);
     this.scene.add(this.snapPreview);
     this.scene.add(this.road);
+    this.road.add(this.roadWear);
+    this.stock = this.makeStock();
     this.scene.add(this.litter.group);
     this.scene.add(this.roadPreview);
     this.scene.add(this.roadEditHandles);
@@ -805,10 +817,40 @@ export class WireScene {
     this.resizeObserver = new ResizeObserver(() => this.resize(host));
     this.resizeObserver.observe(host);
     this.resize(host);
+    this.litter.update(this.camera.position);
+    void this.startDrawing();
+  }
+
+  private async startDrawing(): Promise<void> {
+    // The shader of what lies on the road takes several times as long as any other.
+    this.road.remove(this.roadWear);
+    const first = Promise.all([this.daylight.translate(this.scene), this.daylight.translatePasses()]);
+    const rest = this.daylight.translate(this.stock);
+    await first.catch(() => undefined);
+    if (this.disposed) return;
     this.frame = requestAnimationFrame(this.animate);
+    await rest.catch(() => undefined);
+    if (!this.disposed) this.road.add(this.roadWear);
+  }
+
+  /** One of each thing a street can hold, so that drawing the first of its kind does not stop the view. */
+  private makeStock(): THREE.Group {
+    const stock = new THREE.Group();
+    const shape = new THREE.PlaneGeometry();
+    const flat = ["asphalt", "road_marking", "curb", "concrete", "paving"].map(makeRoadSurfaceMaterial);
+    for (const material of [...flat, makeRoadWearMaterial(), this.fenceBlockMaterial, this.fenceMeshMaterial, this.wallMaterial, this.groundMaterial]) {
+      stock.add(new THREE.Mesh(shape, material));
+    }
+    const fitted = new Set<THREE.Material>();
+    for (const asset of modelAssetCache.loadedModels()) {
+      for (const { material } of this.modelMeshSources(asset)) [material].flat().forEach((one) => fitted.add(one));
+    }
+    for (const material of fitted) stock.add(new THREE.InstancedMesh(shape, material, 1));
+    return stock;
   }
 
   dispose(): void {
+    this.disposed = true;
     cancelAnimationFrame(this.frame);
     this.resizeObserver?.disconnect();
     this.detachInput?.();
@@ -825,6 +867,7 @@ export class WireScene {
     this.disposeGroup(this.backbone);
     this.disposeGroup(this.guide);
     this.disposeGroup(this.snapPreview);
+    this.disposeGroup(this.roadWear);
     this.disposeGroup(this.road);
     this.disposeGroup(this.roadPreview);
     this.disposeGroup(this.roadEditHandles);
@@ -1527,10 +1570,10 @@ export class WireScene {
   // Core hands back the same object for a mesh it did not make again.
   private syncRoadContent(snapshot: ViewerSnapshot): void {
     const drawn = new Map<RoadMeshData | RoadWearData, THREE.Mesh>();
-    const draw = (data: RoadMeshData | RoadWearData, make: () => THREE.Mesh) => {
+    const draw = (data: RoadMeshData | RoadWearData, make: () => THREE.Mesh, group = this.road) => {
       const kept = this.roadDrawn.get(data);
       const mesh = kept ?? make();
-      if (kept === undefined) this.road.add(mesh);
+      if (kept === undefined) group.add(mesh);
       drawn.set(data, mesh);
     };
     for (const data of snapshot.road.scene.surfaceMeshes) {
@@ -1555,7 +1598,7 @@ export class WireScene {
         const mesh = new THREE.Mesh(makeRoadWearGeometry(data), makeRoadWearMaterial());
         mesh.receiveShadow = true;
         return mesh;
-      });
+      }, this.roadWear);
     }
     const gone = new THREE.Group();
     for (const [data, mesh] of this.roadDrawn) {

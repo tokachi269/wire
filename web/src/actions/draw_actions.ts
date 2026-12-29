@@ -7,12 +7,7 @@ import {
 } from "../profile/defaultBundlePreset";
 import type { RouteVariationControls } from "../model";
 import { sideOfRoad } from "../road";
-
-function newRouteSeed(): number {
-  const words = new Uint32Array(2);
-  globalThis.crypto.getRandomValues(words);
-  return words[0] * 0x200000 + (words[1] & 0x1fffff);
-}
+import { newRouteSeed } from "./draw_defaults";
 
 export class DrawActions {
 

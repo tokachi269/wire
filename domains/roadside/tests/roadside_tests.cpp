@@ -689,6 +689,123 @@ bool posts_keep_to_the_road_whatever_is_done(std::string& failure) {
   return true;
 }
 
+constexpr RowRules kRow{{0.19, 0.2, 0.25, 3.0}, 30.0, 2.0, 1.0, 1.5, 8.0};
+
+// Roads end to end along x, with a mouth `mouth_m` wide between them.
+std::vector<RowEdge> roads_in_line(const std::vector<double>& lengths, double mouth_m, bool backward) {
+  std::vector<RowEdge> edges{};
+  double from = 0.0;
+  for (std::size_t index = 0; index < lengths.size(); ++index) {
+    EdgeLine edge = straight(lengths[index]);
+    edge.key.road = index + 1;
+    for (Point& point : edge.points) point.x += from;
+    from += lengths[index] + mouth_m;
+    edges.push_back({{edge, 0.0}, !backward, {}});
+  }
+  if (backward) std::ranges::reverse(edges);
+  return edges;
+}
+
+bool a_row_of_posts_is_spaced_along_the_road(std::string& failure) {
+  for (const std::vector<double>& lengths : std::vector<std::vector<double>>{
+           {200.0}, {31.0}, {55.0, 90.0, 40.0}, {20.0, 20.0, 20.0, 20.0, 20.0}}) {
+    for (const bool backward : {false, true}) {
+      const auto edges = roads_in_line(lengths, 8.0, backward);
+      const auto posts = plan_row(edges, kRow);
+      const std::string where = std::to_string(lengths.size()) + " roads" + (backward ? " backward: " : ": ");
+      ROADSIDE_EXPECT(posts.size() >= 2, where + "no row");
+      const double first = edges.front().edge.line.points.front().x;
+      const double last = edges.back().edge.line.points.back().x;
+      ROADSIDE_EXPECT(near(posts.front().x, backward ? edges.front().edge.line.points.back().x - 2.0 : first + 2.0) &&
+                          near(posts.back().x, backward ? edges.back().edge.line.points.front().x + 2.0 : last - 2.0),
+                      where + "the row does not reach both ends");
+      for (const Point& post : posts) {
+        ROADSIDE_EXPECT(std::ranges::any_of(edges, [&](const RowEdge& edge) {
+                          const auto& line = edge.edge.line;
+                          return post.x >= line.points.front().x + 2.0 - 1e-6 && post.x <= line.points.back().x - 2.0 + 1e-6;
+                        }),
+                        where + "a post stands in a mouth at " + std::to_string(post.x));
+        ROADSIDE_EXPECT(near(post.y, -2.0 + 0.19), where + "a post stands off its line");
+      }
+      for (std::size_t index = 1; index < posts.size(); ++index) {
+        const double gap = std::abs(posts[index].x - posts[index - 1].x);
+        ROADSIDE_EXPECT(gap >= 8.0 && gap <= 45.0, where + "a gap of " + std::to_string(gap) + " m");
+      }
+    }
+  }
+  ROADSIDE_EXPECT(plan_row(roads_in_line({9.0}, 0.0, false), kRow).size() == 1, "a short road has more than one post");
+  ROADSIDE_EXPECT(plan_row(roads_in_line({3.0}, 0.0, false), kRow).empty(), "a post stands where there is no room");
+  return true;
+}
+
+bool a_row_of_posts_keeps_to_a_bend_and_off_a_driveway(std::string& failure) {
+  EdgeLine bend{{1, Side::kRight}, {}, {}, 0.0};
+  for (int step = 0; step <= 90; ++step) {
+    const double angle = step * 3.14159265358979 / 180.0;
+    bend.points.push_back({40.0 * std::sin(angle), 40.0 - 40.0 * std::cos(angle), 0.0});
+    bend.along_m.push_back(40.0 * angle);
+  }
+  bend.road_length_m = bend.along_m.back();
+  const auto posts = plan_row({{{bend, 0.0}, true, {}}}, kRow);
+  for (std::size_t index = 1; index < posts.size(); ++index) {
+    const Point middle{(posts[index].x + posts[index - 1].x) * 0.5, (posts[index].y + posts[index - 1].y) * 0.5, 0.0};
+    const auto spot = spot_beside(bend, middle.x, middle.y);
+    ROADSIDE_EXPECT(spot && std::abs(spot->inset_m - 0.19) < 1.1, "a wire cuts the bend");
+  }
+  auto edges = roads_in_line({200.0}, 0.0, false);
+  const auto free = plan_row(edges, kRow);
+  for (std::size_t index = 1; index + 1 < free.size(); ++index)
+    edges.front().kept_clear.emplace_back(free[index].x - 2.0, free[index].x + 2.0);
+  const auto moved = plan_row(edges, kRow);
+  ROADSIDE_EXPECT(moved.size() == free.size(), "a driveway takes a post away");
+  for (const Point& post : moved)
+    for (const auto& [from, to] : edges.front().kept_clear)
+      ROADSIDE_EXPECT(post.x <= from + 1e-6 || post.x >= to - 1e-6, "a post stands in a driveway");
+  return true;
+}
+
+bool a_row_of_posts_joins_the_wires_it_meets(std::string& failure) {
+  constexpr JoinRules rules{30.0, 4.0};
+  const std::vector<Post> holders{{1, {-20.0, 20.0, 0.0}}, {2, {10.0, 20.0, 0.0}}};
+  const std::vector<Line> across{{holders[0], holders[1]}};
+  const auto ahead = [&](double x, const std::vector<Line>& lines, const std::vector<Post>& posts) {
+    return join_ahead({x, 0.0, 0.0}, {x, 1.0, 0.0}, lines, posts, rules);
+  };
+  const auto between = ahead(-5.0, across, holders);
+  ROADSIDE_EXPECT(between && !between->object && near(between->at.x, -5.0) && near(between->at.y, 20.0),
+                  "the row does not join between two posts");
+  const auto at_post = ahead(7.0, across, holders);
+  ROADSIDE_EXPECT(at_post && at_post->object == 2, "the post beside the crossing is not used");
+  auto branched = holders;
+  branched.push_back({3, {-4.0, 20.0, 0.0}});
+  const auto shared = ahead(-5.0, across, branched);
+  ROADSIDE_EXPECT(shared && shared->object == 3, "a branch already there is not shared");
+  const auto past = ahead(16.0, across, holders);
+  ROADSIDE_EXPECT(past && past->object == 2, "the nearest post ahead is not joined");
+  ROADSIDE_EXPECT(!ahead(80.0, across, holders), "a row joins a wire far away");
+  const auto behind = join_ahead({-5.0, 0.0, 0.0}, {-5.0, -1.0, 0.0}, across, holders, rules);
+  ROADSIDE_EXPECT(!behind, "a row joins a wire behind it");
+  const std::vector<Line> beside{{{1, {-3.0, -10.0, 0.0}}, {2, {-3.0, 40.0, 0.0}}}};
+  ROADSIDE_EXPECT(!ahead(-3.0, beside, {}), "a row joins a wire that runs along it");
+
+  const RowPart whole{{{-5.0, -30.0, 0.0}, {-5.0, 0.0, 0.0}, {-5.0, 35.0, 0.0}}, std::nullopt, Point{-5.0, 40.0, 0.0}};
+  const auto parts = part_where_crossed(whole, across);
+  ROADSIDE_EXPECT(parts.size() == 2 && parts[0].posts.size() == 2 && parts[1].posts.size() == 1,
+                  "the row is not parted at the wire");
+  ROADSIDE_EXPECT(!parts[0].before && parts[0].after && parts[1].before && parts[1].after == whole.after,
+                  "a part looks the wrong way");
+  for (const auto& [from, toward] : {std::pair{parts[0].posts.back(), *parts[0].after},
+                                     std::pair{parts[1].posts.front(), *parts[1].before}}) {
+    const auto join = join_ahead(from, toward, across, holders, rules);
+    ROADSIDE_EXPECT(join && near(join->at.x, -5.0) && near(join->at.y, 20.0), "the parts do not meet on the wire");
+  }
+  ROADSIDE_EXPECT(part_where_crossed(whole, {}).size() == 1, "a row is parted by nothing");
+  const auto wide = part_where_crossed({{{-5.0, -15.0, 0.0}, {-5.0, 25.0, 0.0}}, std::nullopt, std::nullopt}, across);
+  ROADSIDE_EXPECT(wide.size() == 2 && join_ahead(wide[0].posts.back(), *wide[0].after, across, holders, rules),
+                  "a part does not reach the wire that parted it");
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -708,6 +825,9 @@ int main() {
       {"a_corner_is_closed_only_by_matching_fences", a_corner_is_closed_only_by_matching_fences},
       {"archive_round_trips", archive_round_trips},
       {"posts_follow_the_road_through_their_owners_history", posts_follow_the_road_through_their_owners_history},
+      {"a_row_of_posts_is_spaced_along_the_road", a_row_of_posts_is_spaced_along_the_road},
+      {"a_row_of_posts_keeps_to_a_bend_and_off_a_driveway", a_row_of_posts_keeps_to_a_bend_and_off_a_driveway},
+      {"a_row_of_posts_joins_the_wires_it_meets", a_row_of_posts_joins_the_wires_it_meets},
       {"posts_keep_to_the_road_whatever_is_done", posts_keep_to_the_road_whatever_is_done},
   };
   int failures = 0;

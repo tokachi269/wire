@@ -6,6 +6,12 @@ export type BundlePlacementDefaultResolver = (
   count: number
 ) => DefaultBundlePlacementInfo;
 
+export function newRouteSeed(): number {
+  const words = new Uint32Array(2);
+  globalThis.crypto.getRandomValues(words);
+  return words[0] * 0x200000 + (words[1] & 0x1fffff);
+}
+
 export function bundlePlacementDefault(
   template: BundleTemplateInfo,
   poleTypeId: number | null,

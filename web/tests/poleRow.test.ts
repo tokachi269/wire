@@ -1,0 +1,176 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { ViewerActionContext } from "../src/actions/context";
+import { PoleRowActions } from "../src/actions/pole_row_actions";
+import { RoadActions } from "../src/actions/road_actions";
+import { WireBridge } from "../src/bridge/wire";
+import { roadStructure } from "../src/road_structures";
+import { ROAD_TEMPLATE_PRESETS } from "../src/road_templates";
+import { ViewerStore, type WorldPoint } from "../src/store/viewer";
+
+type Place = [number, number];
+
+describe("poles along a road", () => {
+  let bridge: WireBridge;
+  let ctx: ViewerActionContext;
+  let rows: PoleRowActions;
+  let sections: Map<string, number>;
+
+  const road = (preset: string, ...line: Place[]): void => {
+    if (!sections.has(preset)) {
+      const { section } = ROAD_TEMPLATE_PRESETS.find((item) => item.key === preset)!;
+      sections.set(preset, bridge.roadAddRoadLayoutTemplate(section).roadLayoutTemplateId!);
+    }
+    ctx.store.update((current) => ({
+      ...current, road: { ...current.road, selectedRoadLayoutTemplateId: sections.get(preset)! }
+    }));
+    const actions = new RoadActions(ctx);
+    line.forEach((at, index) =>
+      expect(actions.addViewportPoint([...at, 0]).kind).toBe(index === 0 ? "anchor-accepted" : "commit-succeeded"));
+    actions.cancelSession();
+  };
+  const poles = () => ctx.readSnapshot().poles;
+  const lay = (x: number, y: number) => rows.lay([x, y, 0] as WorldPoint);
+  /** Each support with the supports its lines lead to, midair ones included. */
+  const graph = () => {
+    const { supportNodes, backboneEdges } = ctx.readSnapshot();
+    const held = new Map(supportNodes.map((node) => [node.id, new Set<string>()]));
+    for (const edge of backboneEdges) {
+      held.get(edge.nodeAId)!.add(edge.nodeBId);
+      held.get(edge.nodeBId)!.add(edge.nodeAId);
+    }
+    return { nodes: supportNodes, held };
+  };
+  const midair = () => graph().nodes.filter((node) => node.poleId === "0");
+  /** How many separate nets the lines make. */
+  const nets = (): number => {
+    const { nodes, held } = graph();
+    const at = new Map(nodes.map((node) => [node.id, node]));
+    // A branch from part way along a line belongs to that line.
+    for (const branch of midair()) {
+      for (const edge of ctx.readSnapshot().backboneEdges) {
+        const [a, b] = [at.get(edge.nodeAId)!, at.get(edge.nodeBId)!];
+        const long = Math.hypot(b.x - a.x, b.y - a.y);
+        const by = Math.hypot(branch.x - a.x, branch.y - a.y) + Math.hypot(branch.x - b.x, branch.y - b.y);
+        if (branch.id === a.id || branch.id === b.id || by > long + 0.01) continue;
+        held.get(branch.id)!.add(a.id);
+        held.get(a.id)!.add(branch.id);
+      }
+    }
+    const seen = new Set<string>();
+    let count = 0;
+    for (const start of held.keys()) {
+      if (seen.has(start)) continue;
+      count += 1;
+      const left = [start];
+      while (left.length > 0) {
+        const node = left.pop()!;
+        if (seen.has(node)) continue;
+        seen.add(node);
+        left.push(...held.get(node)!);
+      }
+    }
+    return count;
+  };
+
+  const begin = async () => {
+    sections = new Map();
+    bridge = await WireBridge.create();
+    ctx = new ViewerActionContext(bridge, new ViewerStore());
+    rows = new PoleRowActions(ctx);
+  };
+  beforeEach(begin);
+
+  it("stands them along one side, at the kerb", () => {
+    road("urban-two-lane", [0, 0], [200, 0]);
+    expect(lay(100, 8).kind).toBe("operation-applied");
+    expect(poles().length).toBeGreaterThanOrEqual(6);
+    const ys = new Set(poles().map((pole) => pole.positionY.toFixed(2)));
+    expect(ys.size).toBe(1);
+    expect(poles()[0].positionY).toBeGreaterThan(0);
+    const xs = poles().map((pole) => pole.positionX).sort((a, b) => a - b);
+    const gaps = xs.slice(1).map((x, index) => x - xs[index]);
+    expect(Math.min(...gaps)).toBeGreaterThan(20);
+    expect(Math.max(...gaps)).toBeLessThan(40);
+    expect(new Set(gaps.map((gap) => gap.toFixed(1))).size).toBeGreaterThan(1);
+  });
+
+  it("puts one line on a side, and takes the whole of it back at once", () => {
+    road("urban-two-lane", [0, 0], [200, 0]);
+    lay(100, 8);
+    const count = poles().length;
+    expect(lay(150, 8)).toEqual({ kind: "commit-rejected", reasonCode: "pole_row_has_line" });
+    expect(poles()).toHaveLength(count);
+    expect(lay(100, 300)).toEqual({ kind: "commit-rejected", reasonCode: "pole_row_no_road" });
+    expect(lay(100, -8).kind).toBe("operation-applied");
+    expect(poles().length).toBeGreaterThan(count * 1.5);
+    expect(bridge.undoLastEdit().ok).toBe(true);
+    ctx.refreshScene();
+    expect(poles()).toHaveLength(count);
+  });
+
+  // Where the side street comes in, and which road is given its poles first.
+  const arrivals = [60, 75, 90, 100, 115].flatMap((x) => [[x, "main"], [x, "side"]] as const);
+  for (const [x, first] of arrivals) {
+    it(`branches off the main line at a side street ${x} m along, the ${first} first`, () => {
+      const main: Place = [20, 8];
+      const side: Place = [x + 3, 60];
+      const clicks = first === "main" ? [main, side] : [side, main];
+      road("urban-two-lane", [0, 0], [200, 0]);
+      road("local-street", [x, 120], [x, -1]);
+      for (const at of clicks) {
+        expect([lay(...at), ctx.readSnapshot().lastCommitFailure]).toEqual([{ kind: "operation-applied" }, null]);
+      }
+      expect(nets()).toBe(1);
+      expect(midair().length).toBeLessThanOrEqual(1);
+      const junctions = [...graph().held.values()].filter((held) => held.size === 3).length;
+      expect(junctions + midair().length).toBeGreaterThanOrEqual(1);
+    });
+  }
+
+  for (const x of [60, 77, 100]) {
+    it(`is parted where it crosses a line ${x} m along, and both parts join it there`, () => {
+      road("urban-two-lane", [0, 0], [200, 0]);
+      road("local-street", [x, 100], [x, -100]);
+      expect(lay(20, 8).kind).toBe("operation-applied");
+      expect(lay(x + 3, 60).kind).toBe("operation-applied");
+      expect(nets()).toBe(1);
+      expect(midair().length).toBeLessThanOrEqual(1);
+      const across = poles().filter((pole) => Math.abs(pole.positionX - x) < 4 && Math.abs(pole.positionY) > 5);
+      expect(across.some((pole) => pole.positionY < 0) && across.some((pole) => pole.positionY > 0)).toBe(true);
+    });
+  }
+
+  it("joins every street of a block into one net, whatever the order", async () => {
+    const clicks: Place[] = [[20, 8], [20, 95], [43, 50], [103, 50], [163, 50]];
+    for (const order of [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [2, 0, 4, 1, 3]]) {
+      await begin();
+      road("urban-two-lane", [0, 0], [200, 0]);
+      road("local-street", [0, 90], [200, 90]);
+      for (const x of [40, 100, 160]) road("local-street", [x, 91], [x, -1]);
+      for (const at of order) expect(lay(...clicks[at]).kind).toBe("operation-applied");
+      expect([order, nets()]).toEqual([order, 1]);
+    }
+  });
+
+  it.each(["elevated", "tunnel", "cutting"] as const)("stops before a road that is %s", (carrier) => {
+    road("urban-two-lane", [0, 0], [100, 0], [200, 0]);
+    const deck = bridge.roadScene().editableSegments.find((segment) => segment.points.some((point) => point.x > 150))!;
+    expect(bridge.roadSetSegmentStructure(deck.id, roadStructure(carrier)).ok).toBe(true);
+    ctx.refreshRoadside();
+    expect(lay(150, 8).kind).toBe("commit-rejected");
+    expect(lay(50, 8).kind).toBe("operation-applied");
+    expect(Math.max(...poles().map((pole) => pole.positionX))).toBeLessThan(100);
+  });
+
+  it("stands one pole on a short street only where there is a line to join", () => {
+    road("urban-two-lane", [0, 0], [200, 0]);
+    road("local-street", [100, 16], [100, -1]);
+    expect(lay(103, 12)).toEqual({ kind: "commit-rejected", reasonCode: "pole_row_short" });
+    expect(poles()).toHaveLength(0);
+    expect(lay(20, 8).kind).toBe("operation-applied");
+    const count = poles().length;
+    expect(lay(103, 12).kind).toBe("operation-applied");
+    expect(poles()).toHaveLength(count + 1);
+    expect(nets()).toBe(1);
+  });
+});

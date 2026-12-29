@@ -20,6 +20,24 @@ export interface SignData {
   seed: number;
 }
 
+/** Poles in a row, as triples. What an end looks towards is null where the row simply ends. */
+export interface PoleRowPart {
+  points: Float64Array;
+  before: Float64Array | null;
+  after: Float64Array | null;
+}
+
+export type PoleRow =
+  | { ok: true; parts: PoleRowPart[] }
+  | { ok: false; error: string; reasonCode: string };
+
+/** A line that ended at a mouth and now reaches a new row. */
+export interface PoleRowTail {
+  nodeId: string;
+  from: Float64Array;
+  toward: Float64Array;
+}
+
 export function signsFrom(values: Float64Array): SignData[] {
   return Array.from({ length: values.length / 9 }, (_, index) => {
     const [x, y, z, towardX, towardY, outwardX, outwardY, poleRadiusM, seed] = values.subarray(index * 9);

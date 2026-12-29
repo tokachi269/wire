@@ -14,10 +14,11 @@ import type {
   VariationSettings,
   VisualSettings
 } from "../model";
-import type { ActiveTool, DrawActionResult, SelectionKind, ViewerStore, WorldPoint } from "../store/viewer";
+import type { ActiveTool, DrawActionResult, SelectionKind, ViewerStore, WireOperation, WorldPoint } from "../store/viewer";
 import type { WorkspaceCache } from "../store/workspace";
 import { ViewerActionContext } from "./context";
 import { DrawActions } from "./draw_actions";
+import { PoleRowActions } from "./pole_row_actions";
 import { DrawSessionController, type DrawPick } from "./draw_session";
 import { SelectionActions } from "./selection_actions";
 import type { GroundOperation, GroundToolState } from "../ground";
@@ -33,6 +34,7 @@ import { WorkspaceActions } from "./workspace_actions";
 export class ViewerActions {
   private readonly ctx: ViewerActionContext;
   private readonly draw: DrawActions;
+  private readonly poleRows: PoleRowActions;
   private readonly drawSession: DrawSessionController;
   private readonly selection: SelectionActions;
   private readonly road: RoadActions;
@@ -48,6 +50,7 @@ export class ViewerActions {
   ) {
     this.ctx = new ViewerActionContext(bridge, store, workspaceCache);
     this.draw = new DrawActions(this.ctx);
+    this.poleRows = new PoleRowActions(this.ctx);
     this.selection = new SelectionActions(this.ctx);
     this.road = new RoadActions(this.ctx);
     this.ground = new GroundActions(this.ctx);
@@ -74,12 +77,22 @@ export class ViewerActions {
           undo: () => this.ground.undo()
         },
         wire: {
-          primary: (point, pick) => this.draw.primaryViewportPoint(point, wirePick(pick)),
+          primary: (point, pick) => this.laysRows()
+            ? this.poleRows.lay(point)
+            : this.draw.primaryViewportPoint(point, wirePick(pick)),
           confirm: () => this.draw.confirmSession(),
-          preview: (point, pick) => this.draw.previewViewportPoint(point, wirePick(pick)),
-          leave: () => this.draw.clearPreview(),
+          preview: (point, pick) => this.laysRows()
+            ? this.poleRows.preview(point)
+            : this.draw.previewViewportPoint(point, wirePick(pick)),
+          leave: () => {
+            this.poleRows.clear();
+            this.draw.clearPreview();
+          },
           enter: () => this.draw.finishSession(),
-          escape: () => this.draw.cancelSession(),
+          escape: () => {
+            this.poleRows.clear();
+            return this.draw.cancelSession();
+          },
           undo: () => this.draw.undoCommitted(() => this.selection.clearSelection())
         }
       }
@@ -237,6 +250,17 @@ export class ViewerActions {
 
   setRoadMode(mode: "line" | "bezier"): void {
     this.road.setMode(mode);
+  }
+
+  setWireOperation(operation: WireOperation): void {
+    if (operation === this.ctx.readSnapshot().wireOperation) return;
+    if (this.ctx.readSnapshot().pathPoints.length > 0) this.draw.cancelSession();
+    this.poleRows.clear();
+    this.ctx.store.update((current) => ({ ...current, wireOperation: operation }));
+  }
+
+  private laysRows(): boolean {
+    return this.ctx.readSnapshot().wireOperation === "along-road";
   }
 
   setRoadOperation(operation: import("../road").RoadOperation): void {

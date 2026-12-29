@@ -1,0 +1,204 @@
+#include "city/roadside/roadside.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace city::roadside {
+namespace {
+
+// Below this a row runs beside a wire rather than across it.
+constexpr double kAcross = 0.3;
+
+struct Room {
+  const RowEdge* edge = nullptr;
+  double from_m = 0.0;
+  double to_m = 0.0;
+  double inset_m = 0.0;
+  // From the start of the row.
+  double begins_m = 0.0;
+
+  double length_m() const { return std::abs(to_m - from_m); }
+
+  Point at(double walked_m) const {
+    const double along = from_m + (to_m > from_m ? 1.0 : -1.0) * std::clamp(walked_m, 0.0, length_m());
+    return *place_of({0, edge->edge.line.key, {End::kStart, along}, inset_m}, edge->edge.line);
+  }
+};
+
+double apart(const Point& a, const Point& b) { return std::hypot(b.x - a.x, b.y - a.y); }
+
+std::vector<Room> rooms_of(const std::vector<RowEdge>& edges, const RowRules& rules) {
+  std::vector<Room> rooms{};
+  for (const RowEdge& item : edges) {
+    const EdgeLine& line = item.edge.line;
+    if (line.points.size() < 2) continue;
+    double open_m = line.along_m.front() + rules.off_corner_m;
+    const double end_m = line.along_m.back() - rules.off_corner_m;
+    const double inset_m = post_insets(item.edge.walkway_m, rules.clearance).back();
+    std::vector<std::pair<double, double>> clear = item.kept_clear;
+    std::ranges::sort(clear);
+    clear.emplace_back(end_m, end_m);
+    std::vector<Room> here{};
+    for (const auto& [from_m, to_m] : clear) {
+      const double close_m = std::min(from_m, end_m);
+      if (close_m > open_m) here.push_back({&item, open_m, close_m, inset_m});
+      open_m = std::max(open_m, to_m);
+    }
+    if (!item.forward) {
+      std::ranges::reverse(here);
+      for (Room& room : here) std::swap(room.from_m, room.to_m);
+    }
+    rooms.insert(rooms.end(), here.begin(), here.end());
+  }
+  for (std::size_t index = 1; index < rooms.size(); ++index) {
+    const Room& last = rooms[index - 1];
+    rooms[index].begins_m =
+        last.begins_m + last.length_m() + apart(last.at(last.length_m()), rooms[index].at(0.0));
+  }
+  return rooms;
+}
+
+// The nearest place to `walked_m` where a post may stand.
+double allowed(const std::vector<Room>& rooms, double walked_m) {
+  double nearest_m = std::numeric_limits<double>::infinity();
+  double best_m = 0.0;
+  for (const Room& room : rooms) {
+    const double at_m = std::clamp(walked_m, room.begins_m, room.begins_m + room.length_m());
+    if (std::abs(at_m - walked_m) >= nearest_m) continue;
+    nearest_m = std::abs(at_m - walked_m);
+    best_m = at_m;
+  }
+  return best_m;
+}
+
+Point place_at(const std::vector<Room>& rooms, double walked_m) {
+  const auto after = std::ranges::upper_bound(rooms, walked_m, {}, &Room::begins_m);
+  const Room& room = after == rooms.begin() ? *after : *std::prev(after);
+  return room.at(walked_m - room.begins_m);
+}
+
+// -1 to 1, the same for the same place.
+double chance(const Point& at) {
+  const double value = std::sin(at.x * 12.9898 + at.y * 78.233) * 43758.5453;
+  return (value - std::floor(value)) * 2.0 - 1.0;
+}
+
+struct Meeting {
+  double along_first = 0.0;
+  double along_second = 0.0;
+};
+
+std::optional<Meeting> meeting(const Point& a, const Point& b, const Point& c, const Point& d) {
+  const double ux = b.x - a.x;
+  const double uy = b.y - a.y;
+  const double vx = d.x - c.x;
+  const double vy = d.y - c.y;
+  const double turn = ux * vy - uy * vx;
+  if (std::abs(turn) <= kAcross * std::hypot(ux, uy) * std::hypot(vx, vy)) return std::nullopt;
+  const double t = ((c.x - a.x) * vy - (c.y - a.y) * vx) / turn;
+  const double s = ((c.x - a.x) * uy - (c.y - a.y) * ux) / turn;
+  if (t < 0.0 || t > 1.0 || s < 0.0 || s > 1.0) return std::nullopt;
+  return Meeting{t, s};
+}
+
+} // namespace
+
+std::vector<Point> plan_row(const std::vector<RowEdge>& edges, const RowRules& rules) {
+  const std::vector<Room> rooms = rooms_of(edges, rules);
+  if (rooms.empty()) return {};
+  const double length_m = rooms.back().begins_m + rooms.back().length_m();
+  if (length_m < rules.closest_m) return {place_at(rooms, allowed(rooms, length_m * 0.5))};
+
+  const auto count = static_cast<std::size_t>(std::max(1.0, std::round(length_m / rules.spacing_m)));
+  const double step_m = length_m / static_cast<double>(count);
+  std::vector<double> walked{0.0};
+  for (std::size_t index = 1; index < count; ++index) {
+    const double even_m = step_m * static_cast<double>(index);
+    const double at_m = allowed(rooms, even_m + chance(place_at(rooms, even_m)) * rules.uneven_m);
+    if (at_m - walked.back() >= rules.closest_m && length_m - at_m >= rules.closest_m) walked.push_back(at_m);
+  }
+  walked.push_back(length_m);
+
+  for (std::size_t index = 1; index < walked.size();) {
+    const double from_m = walked[index - 1];
+    const double to_m = walked[index];
+    const Point a = place_at(rooms, from_m);
+    const Point b = place_at(rooms, to_m);
+    const double chord_m = apart(a, b);
+    double farthest_m = rules.bow_m;
+    double worst_m = 0.0;
+    for (double at_m = from_m + rules.closest_m; at_m <= to_m - rules.closest_m; at_m += 1.0) {
+      const Point point = place_at(rooms, at_m);
+      const double off_m =
+          std::abs((point.x - a.x) * (b.y - a.y) - (point.y - a.y) * (b.x - a.x)) / std::max(chord_m, 1e-9);
+      if (off_m <= farthest_m) continue;
+      farthest_m = off_m;
+      worst_m = allowed(rooms, at_m);
+    }
+    if (worst_m - from_m >= rules.closest_m && to_m - worst_m >= rules.closest_m)
+      walked.insert(walked.begin() + static_cast<std::ptrdiff_t>(index), worst_m);
+    else
+      ++index;
+  }
+
+  std::vector<Point> posts{};
+  for (const double at_m : walked) posts.push_back(place_at(rooms, at_m));
+  return posts;
+}
+
+std::vector<RowPart> part_where_crossed(RowPart row, const std::vector<Line>& lines) {
+  std::vector<RowPart> parts{};
+  RowPart part{{}, row.before, std::nullopt};
+  for (std::size_t index = 0; index < row.posts.size(); ++index) {
+    part.posts.push_back(row.posts[index]);
+    if (index + 1 == row.posts.size()) break;
+    const Point& next = row.posts[index + 1];
+    if (std::ranges::none_of(lines, [&](const Line& line) {
+          return meeting(row.posts[index], next, line.a.at, line.b.at).has_value();
+        }))
+      continue;
+    part.after = next;
+    parts.push_back(std::move(part));
+    part = RowPart{{}, row.posts[index], std::nullopt};
+  }
+  part.after = row.after;
+  parts.push_back(std::move(part));
+  return parts;
+}
+
+std::optional<Join> join_ahead(const Point& from, const Point& toward, const std::vector<Line>& lines,
+                               const std::vector<Post>& holders, const JoinRules& rules) {
+  const double length_m = apart(from, toward);
+  if (length_m <= 0.0) return std::nullopt;
+  const double dx = (toward.x - from.x) / length_m;
+  const double dy = (toward.y - from.y) / length_m;
+  // The other part of a row may stand farther off than anything else worth joining.
+  const double reach_m = std::max(rules.reach_m, length_m);
+  const Point reach{from.x + dx * reach_m, from.y + dy * reach_m, from.z};
+
+  std::optional<Join> found{};
+  double nearest = std::numeric_limits<double>::infinity();
+  for (std::size_t index = 0; index < lines.size(); ++index) {
+    const auto met = meeting(from, reach, lines[index].a.at, lines[index].b.at);
+    if (!met.has_value() || met->along_first >= nearest) continue;
+    nearest = met->along_first;
+    const Point& a = lines[index].a.at;
+    const Point& b = lines[index].b.at;
+    const double s = met->along_second;
+    found = Join{{a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s, a.z + (b.z - a.z) * s}, std::nullopt, index};
+  }
+  double off_m = found.has_value() ? rules.held_m : rules.reach_m;
+  const Point about = found.has_value() ? found->at : from;
+  for (const Post& holder : holders) {
+    const double here_m = apart(about, holder.at);
+    if (here_m > off_m) continue;
+    const double ahead_m = (holder.at.x - from.x) * dx + (holder.at.y - from.y) * dy;
+    if (ahead_m <= 0.5 * apart(from, holder.at)) continue;
+    off_m = here_m;
+    found = Join{holder.at, holder.object, found.has_value() ? found->line : 0};
+  }
+  return found;
+}
+
+} // namespace city::roadside

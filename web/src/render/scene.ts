@@ -900,7 +900,7 @@ export class WireScene {
   }
 
   private addGroundPoint(event: PointerEvent): void {
-    const backboneHit = this.snapshot?.activeTool === "wire"
+    const backboneHit = this.snapshot?.activeTool === "wire" && !this.picksRoadside()
       ? this.pickBackbonePoint(event.clientX, event.clientY)
       : null;
     if (backboneHit !== null) {
@@ -936,6 +936,7 @@ export class WireScene {
   }
 
   private picksRoadside(): boolean {
+    if (this.snapshot?.activeTool === "wire") return this.snapshot.wireOperation === "along-road";
     return this.snapshot?.activeTool === "road" &&
       ["fence", "opening", "sign", "junction"].includes(this.snapshot.road.operation);
   }

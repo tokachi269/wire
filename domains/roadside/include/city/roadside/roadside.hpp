@@ -290,6 +290,62 @@ private:
   std::optional<OwnerStep> last_{};
 };
 
+// One edge of the road a row of posts follows.
+struct RowEdge {
+  PostEdge edge{};
+  // Whether the row walks the way the road runs.
+  bool forward = true;
+  // Along the road, where nothing may stand.
+  std::vector<std::pair<double, double>> kept_clear{};
+};
+
+struct RowRules {
+  PostClearance clearance{};
+  double spacing_m = 0.0;
+  double off_corner_m = 0.0;
+  // How far the line between two posts may lie from the edge.
+  double bow_m = 0.0;
+  double uneven_m = 0.0;
+  double closest_m = 0.0;
+};
+
+// Where a row of posts stands, in the order walked.
+[[nodiscard]] std::vector<Point> plan_row(const std::vector<RowEdge>& edges, const RowRules& rules);
+
+// A wire between two things that hold it.
+struct Line {
+  Post a{};
+  Post b{};
+};
+
+struct RowPart {
+  std::vector<Point> posts{};
+  // What each end looks towards, level. Nothing where the row simply ends.
+  std::optional<Point> before{};
+  std::optional<Point> after{};
+};
+
+// A row is parted where it would cross a wire, so that both parts can join it.
+[[nodiscard]] std::vector<RowPart> part_where_crossed(RowPart row, const std::vector<Line>& lines);
+
+struct JoinRules {
+  double reach_m = 0.0;
+  // Something this near the crossing holds the branch.
+  double held_m = 0.0;
+};
+
+struct Join {
+  Point at{};
+  // What it joins, or nothing for a place part way along `line`.
+  std::optional<std::uint64_t> object{};
+  std::size_t line = 0;
+};
+
+[[nodiscard]] std::optional<Join> join_ahead(const Point& from, const Point& toward,
+                                             const std::vector<Line>& lines,
+                                             const std::vector<Post>& holders,
+                                             const JoinRules& rules);
+
 // The signs that stand of their own accord.
 [[nodiscard]] std::vector<StopSign> derive_stop_signs(const RoadsideState& state,
                                                       const std::vector<StopPlace>& places,

@@ -1,5 +1,5 @@
 import type { GroundEditInput, GroundTileData } from "../ground";
-import type { FenceChoice, FenceData } from "../roadside";
+import type { FenceChoice, FenceData, PoleRow, PoleRowTail } from "../roadside";
 import type {
   BundlePlacement,
   RandomBundleRule,
@@ -462,6 +462,9 @@ export interface RoadStateHandle {
   setJunctionPriority(x: number, y: number, priority: JunctionPriority): OperationResult;
   setCornerCut(x: number, y: number, cut: CornerCut): OperationResult;
   settlePoles(wire: WireStateHandle): boolean;
+  poleRow(x: number, y: number, spacingM: number, wire: WireStateHandle): PoleRow;
+  poleRowJoin(from: ArrayLike<number>, toward: ArrayLike<number>, wire: WireStateHandle): PathPickInfo | null;
+  poleRowTails(newNodeIds: string[], wire: WireStateHandle): PoleRowTail[];
   setArea(area: RoadAreaData): OperationResult & { areaId?: number };
   removeArea(areaId: number): OperationResult;
   previewArea(area: RoadAreaData): OperationResult & { meshes: RoadMeshData[] };

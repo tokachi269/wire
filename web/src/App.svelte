@@ -35,6 +35,7 @@
     SquareDashed,
     Trash2,
     TriangleRight,
+    UtilityPole,
     Undo2,
     Waves,
     X
@@ -416,6 +417,19 @@
           onclick={() => actions.setActiveTool("ground")}
         ><Mountain size={20} aria-hidden="true" /></button>
       </div>
+      {#if snapshot.activeTool === "wire"}
+        <div class="tool-group wire-operation-tools">
+          <button class:active={snapshot.wireOperation === "line"} type="button"
+            aria-label="Draw line" title="Draw a line from pole to pole"
+            onclick={() => actions.setWireOperation("line")}
+          ><Pencil size={19} aria-hidden="true" /></button>
+          <button class:active={snapshot.wireOperation === "along-road"} type="button"
+            aria-label="Poles along a road"
+            title="Put poles along the side of the road you click. They join the lines they meet at junctions"
+            onclick={() => actions.setWireOperation("along-road")}
+          ><UtilityPole size={19} aria-hidden="true" /></button>
+        </div>
+      {/if}
       {#if snapshot.activeTool === "ground"}
         <div class="tool-group ground-operation-tools">
           <button class:active={snapshot.ground.operation === "raise"} type="button"

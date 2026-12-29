@@ -3,6 +3,7 @@ add_library(
   STATIC
   src/fence.cpp
   src/posts.cpp
+  src/rows.cpp
   src/signs.cpp
   src/standing.cpp
   src/state.cpp

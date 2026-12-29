@@ -41,7 +41,14 @@ import type { GroundEditInput, GroundTileData } from "../ground";
 import type { RoadStructureInput } from "../road_structures";
 import type { RefusedStreet, StreetPlanInput } from "../street_kinds";
 import type { RoadAreaData } from "../road_areas";
-import { signsFrom, type FenceChoice, type FenceData, type SignData } from "../roadside";
+import {
+  signsFrom,
+  type FenceChoice,
+  type FenceData,
+  type PoleRow,
+  type PoleRowTail,
+  type SignData
+} from "../roadside";
 import type { PackedChanges, PackedList, RoadIntervalPreview, TerrainStateHandle } from "./wasm";
 import {
   decodeBackboneEdges,
@@ -858,6 +865,19 @@ export class WireBridge {
   /** Keeps the poles beside their roads after an edit to either. Whether any moved. */
   settlePoles(): boolean {
     return this.roadState.settlePoles(this.state);
+  }
+
+  /** Where poles would stand along the side of the road nearest here. */
+  poleRow(x: number, y: number, spacingM: number): PoleRow {
+    return this.roadState.poleRow(x, y, spacingM, this.state);
+  }
+
+  poleRowJoin(from: ArrayLike<number>, toward: ArrayLike<number>): PathPickInfo | null {
+    return this.roadState.poleRowJoin(from, toward, this.state);
+  }
+
+  poleRowTails(newNodeIds: string[]): PoleRowTail[] {
+    return this.roadState.poleRowTails(newNodeIds, this.state);
   }
 
   /** The same list as last time while nothing about it has changed. */

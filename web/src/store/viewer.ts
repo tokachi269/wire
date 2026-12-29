@@ -32,6 +32,9 @@ export type SelectionKind =
   | "road"
   | "roadSegment";
 export type RightPanelMode = "wire" | "road";
+/** One line from point to point, or poles along the whole side of a road. */
+export type WireOperation = "line" | "along-road";
+
 export type ActiveTool = "wire" | "road" | "ground";
 export type DrawActionResult =
   | { kind: "anchor-accepted" }
@@ -128,6 +131,7 @@ export interface ViewerSnapshot {
   autoSaveWorkspace: boolean;
   rightPanelMode: RightPanelMode;
   activeTool: ActiveTool;
+  wireOperation: WireOperation;
   workspaceLeftWidth: number;
   workspaceWidth: number;
   lastInteractionFrames: {
@@ -232,6 +236,7 @@ export function createViewerSnapshot(): ViewerSnapshot {
     autoSaveWorkspace: true,
     rightPanelMode: "wire",
     activeTool: "wire",
+    wireOperation: "line",
     workspaceLeftWidth: 220,
     workspaceWidth: 320,
     lastInteractionFrames: null,

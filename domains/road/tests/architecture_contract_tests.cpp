@@ -19,6 +19,7 @@
 #include <limits>
 #include <locale>
 #include <map>
+#include <numbers>
 #include <random>
 #include <sstream>
 #include <string>
@@ -1429,6 +1430,63 @@ bool a_kerb_runs_into_the_kerb_round_the_corner(std::string& failure) {
       }
     }
   }
+  return true;
+}
+
+// Two side roads that miss each other by a few metres make one crossing to
+// whoever drives through it, so nothing is painted between them.
+bool nothing_is_painted_between_mouths_that_nearly_touch(std::string& failure) {
+  for (const auto& [apart_m, painted] : {std::pair{16.0, false}, {40.0, true}}) {
+    RoadState state{};
+    const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+    const auto first = state.AddSegment({MakePath({MakeLine({-60.0, 0.0}, {0.0, 0.0})}), layout});
+    ROAD_CONTRACT_EXPECT(first.ok, first.error);
+    const RoadNodeId here = state.graph().segments.find(first.value)->node_b;
+    const auto between =
+        state.AddSegmentConnectedTo({MakePath({MakeLine({0.0, 0.0}, {apart_m, 0.0})}), layout, here});
+    ROAD_CONTRACT_EXPECT(between.ok, between.error);
+    const RoadNodeId there = state.graph().segments.find(between.value)->node_b;
+    for (const auto& [from, end] : {std::pair{there, Vec2d{apart_m + 60.0, 0.0}}, {here, Vec2d{0.0, 60.0}},
+                                    {there, Vec2d{apart_m, -60.0}}}) {
+      const Vec2d start = from == here ? Vec2d{0.0, 0.0} : Vec2d{apart_m, 0.0};
+      const auto joined = state.AddSegmentConnectedTo({MakePath({MakeLine(start, end)}), layout, from});
+      ROAD_CONTRACT_EXPECT(joined.ok, joined.error);
+    }
+    std::size_t across = 0;
+    std::size_t along = 0;
+    for (const DerivedMarking& marking : state.derived().markings) {
+      for (const Vec3d& at : marking.points.empty() ? marking.polygon : marking.points) {
+        if (at.x < 0.5 || at.x > apart_m - 0.5 || std::abs(at.y) > 2.0) continue;
+        across += marking.role == MarkingRole::kStopLine || marking.role == MarkingRole::kCrosswalk;
+        along += marking.role == MarkingRole::kCenterLine;
+      }
+    }
+    ROAD_CONTRACT_EXPECT((across > 0) == painted && (along > 0) == painted,
+                         std::to_string(apart_m) + " m apart: " + std::to_string(across) + " across, " +
+                             std::to_string(along) + " along");
+  }
+  return true;
+}
+
+// Seven roads at one place are a square, not a crossing.
+bool up_to_six_roads_make_one_junction(std::string& failure) {
+  RoadState state{};
+  const auto wide = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  const auto narrow = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+  RoadNodeId middle = 0;
+  for (int count = 1; count <= 7; ++count) {
+    const double angle = 2.0 * std::numbers::pi * (count - 1) / 7.0;
+    const Path path = MakePath({MakeLine({0.0, 0.0}, {60.0 * std::cos(angle), 60.0 * std::sin(angle)})});
+    const auto layout = count % 3 == 1 ? wide : narrow;
+    const auto added = count == 1 ? state.AddSegment({path, layout}) : state.AddSegmentConnectedTo({path, layout, middle});
+    ROAD_CONTRACT_EXPECT(added.ok == (count < 7), std::to_string(count) + " roads: " + added.error);
+    if (count == 1) middle = state.graph().segments.find(added.value)->node_a;
+    if (count < 3 || count == 7) continue;
+    const ResolvedConnection& connection = state.derived().connections.front();
+    ROAD_CONTRACT_EXPECT(connection.kind == NodeConnectionKind::kJunction, "roads that meet are no junction");
+    if (!lies_on_one_plane(state, connection, failure)) return false;
+  }
+  ROAD_CONTRACT_EXPECT(state.graph().segments.size() == 6, "a refused road was kept");
   return true;
 }
 
@@ -4175,6 +4233,8 @@ int main(int argc, char** argv) {
       {"footprint_covers_the_road_and_its_rim_goes_all_round", footprint_covers_the_road_and_its_rim_goes_all_round},
       {"road_edges_meet_round_every_corner", road_edges_meet_round_every_corner},
       {"a_kerb_runs_into_the_kerb_round_the_corner", a_kerb_runs_into_the_kerb_round_the_corner},
+      {"nothing_is_painted_between_mouths_that_nearly_touch", nothing_is_painted_between_mouths_that_nearly_touch},
+      {"up_to_six_roads_make_one_junction", up_to_six_roads_make_one_junction},
       {"a_split_is_told_once", a_split_is_told_once},
       {"road_cuts_through_a_cliff", road_cuts_through_a_cliff},
       {"only_an_edit_moves_a_road_to_new_ground", only_an_edit_moves_a_road_to_new_ground},

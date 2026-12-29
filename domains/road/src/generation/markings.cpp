@@ -330,10 +330,14 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
         approach.crosswalk_distance_m.has_value())
       marked.push_back(&approach);
   }
+  const bool between_near_junctions =
+      std::ranges::any_of(approaches, &ResolvedApproach::nearly_touches_next);
   const auto past_stop_line = [&](double distance_m, std::uint64_t boundary_id,
                                   MarkingRole role) {
     if (role != MarkingRole::kCenterLine && role != MarkingRole::kLaneSeparator)
       return false;
+    if (between_near_junctions)
+      return true;
     return std::any_of(
         marked.begin(), marked.end(), [&](const ResolvedApproach *approach) {
           const double from_gate =
@@ -900,6 +904,7 @@ resolve_approach_marks(const SavedRoadGraph &graph,
   };
   std::vector<marked_approach> marked{};
   std::unordered_map<RoadSegmentId, std::pair<double, double>> surfaces{};
+  std::unordered_map<RoadSegmentId, std::vector<ResolvedApproach *>> mouths{};
   for (ResolvedConnection &connection : connections) {
     std::vector<const ResolvedApproach *> approaches{};
     std::vector<const RoadLayoutTemplate *> layouts{};
@@ -930,6 +935,8 @@ resolve_approach_marks(const SavedRoadGraph &graph,
     }
     if (connection.kind != NodeConnectionKind::kJunction)
       continue;
+    for (ResolvedApproach &approach : connection.approaches)
+      mouths[approach.key.segment_id].push_back(&approach);
     const std::vector<approach_marks> decided =
         decide_approach_marks(approaches, layouts);
     const MarkingOwner owner{MarkingOwner::Kind::kJunction, 0,
@@ -955,6 +962,23 @@ resolve_approach_marks(const SavedRoadGraph &graph,
       marked.push_back({&*found, marks, &layouts[index]->junction_paint});
     }
   }
+  for (const auto &[id, ends] : mouths) {
+    if (ends.size() != 2)
+      continue;
+    const double between_m = surfaces[id].second - surfaces[id].first;
+    const bool near = std::ranges::any_of(ends, [&](const ResolvedApproach *end) {
+      const JunctionPaint &paint =
+          find_template(graph, end->endpoint_template_id)->junction_paint;
+      return between_m < paint.crosswalk_from_mouth_m + paint.crosswalk_depth_m +
+                             paint.stop_line_before_crosswalk_m +
+                             paint.stop_line_width_m;
+    });
+    for (ResolvedApproach *end : ends)
+      end->nearly_touches_next = near;
+  }
+  std::erase_if(marked, [](const marked_approach &item) {
+    return item.approach->nearly_touches_next;
+  });
   std::unordered_map<RoadSegmentId, int> marked_ends{};
   for (const marked_approach &item : marked)
     ++marked_ends[item.approach->key.segment_id];

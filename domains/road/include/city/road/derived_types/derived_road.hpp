@@ -348,6 +348,8 @@ struct ResolvedApproach {
   std::optional<double> stop_line_distance_m{};
   std::optional<double> crosswalk_distance_m{};
   double crosswalk_half_length_m = 0.0;
+  // The junction at the other end is so near that the two read as one.
+  bool nearly_touches_next = false;
   // Whether the road goes on through the node with the section it has here.
   bool section_continues = false;
   // How far from the gate the road keeps the grade it has there.

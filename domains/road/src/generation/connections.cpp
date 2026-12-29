@@ -42,7 +42,7 @@ struct policy {
   double straight_tolerance_rad = 5.0 * std::numbers::pi / 180.0;
   double curve_control_factor = 0.45;
   double parallel_sine_tolerance = 1e-3;
-  std::size_t maximum_approaches = 4;
+  std::size_t maximum_approaches = 6;
   // Tokyo Building Safety Ordinance, article 2
   double corner_cut_m = 2.0;
   double corner_cut_road_width_m = 6.0;
@@ -1090,12 +1090,12 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
                      "only one ramp can join a motorway or a ramp at a time");
   } else if (ordered.size() <= rules.maximum_approaches) {
     connection.kind = NodeConnectionKind::kJunction;
-    connection.reason = "three or four approaches";
+    connection.reason = "three to six approaches";
   } else {
     connection.kind = NodeConnectionKind::kUnsupported;
-    connection.reason = "more than four approaches";
+    connection.reason = "more than six approaches";
     return Out::Fail(CommitFailureCategory::kNotImplemented,
-                     "road node has more than four approaches");
+                     "road node has more than six approaches");
   }
 
   std::vector<junction_corner_resolution> junction_corners{};

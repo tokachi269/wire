@@ -1,0 +1,265 @@
+import * as THREE from "three";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { GTAOPass } from "three/examples/jsm/postprocessing/GTAOPass.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { clearSky, CLOUDY_DAY, dustPerKm, type Light, type Weather } from "../daylight";
+import { THIN_LAYER } from "./thinWire";
+import { NOISE_GLSL } from "./weathering";
+
+// Under a whole deck of cloud, in light mist: two and a half kilometres can be seen.
+const CLOUDED_HAZE = new THREE.Color(0.68, 0.735, 0.81);
+const CLOUDED_HAZE_PER_M = 0.0015;
+const CLOUDED_SUN = new THREE.Color(0xfffaf2).multiplyScalar(0.7);
+const CLOUDED_SUN_FROM = new THREE.Vector3(-14, -20, 60).normalize();
+// What falls on level ground, once the camera has set its exposure.
+const CLOUDED_LEVEL = 4.3;
+const FAIR_LEVEL = 7.0;
+// Cameras take sunlight as white, nearly, which leaves shade and sky blue.
+const BALANCED = 0.72;
+// They deepen its blue as well.
+const DEEPENED = 1.3;
+// Dusk is let go dark: a camera only makes up for so much.
+const LEAST_LIGHT = 0.16;
+const FAR_HILLS_KM = 16;
+const NEAR_HILLS_KM = 8;
+const SKY_COLUMNS = 96;
+const SKY_ROWS = 40;
+
+// Air scatters blue first, so things turn blue with distance before they fade.
+THREE.ShaderChunk.fog_fragment = /* glsl */ `
+#ifdef USE_FOG
+  vec3 throughAir = exp(-fogDensity * vFogDepth * vec3(0.82, 1.0, 1.24));
+  gl_FragColor.rgb = mix(fogColor, gl_FragColor.rgb, throughAir);
+#endif`;
+const SKY_CUBE_PX = 1024;
+const SHADOW_HALF_M = 48;
+const SHADOW_MAP_PX = 2048;
+const SUN_FROM_M = 65;
+
+const skyVertex = /* glsl */ `
+varying vec3 vDirection;
+void main() {
+  vDirection = position;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+
+const skyFragment = /* glsl */ `
+varying vec3 vDirection;
+uniform vec3 uHaze;
+uniform sampler2D uClear;
+uniform vec3 uSun;
+uniform vec3 uGround;
+uniform float uCloud;
+uniform float uVeiled;
+uniform float uCloudLight;
+uniform float uDisc;
+uniform vec2 uHillsLeft;
+${NOISE_GLSL}
+float ridge(float bearing, float waves, float seed) {
+  vec2 round = vec2(cos(bearing), sin(bearing)) * waves + seed;
+  return layeredNoise(round);
+}
+void main() {
+  vec3 direction = normalize(vDirection);
+  float up = max(direction.z, 0.0);
+  // Seen as a flat sheet of cloud, so that it crowds together far away.
+  vec2 sheet = direction.xy / (up + 0.18);
+  vec2 drift = vec2(layeredNoise(sheet * 0.7 + 3.1), layeredNoise(sheet * 0.7 + 17.7)) - 0.5;
+  float broad = layeredNoise(sheet * 0.55 + drift * 1.3 + 41.0);
+  float billow = layeredNoise(sheet * 1.7 + drift * 2.2 + 9.0);
+  float thin = smoothstep(0.3, 0.72, broad * 0.62 + billow * 0.38);
+  vec3 cloud = mix(vec3(0.82, 0.865, 0.925), vec3(1.12, 1.14, 1.16), thin);
+  // An overcast sky is brightest overhead (CIE), less so where haze lifts the edge.
+  cloud *= mix(0.86, 1.06, up);
+  float bearing = atan(direction.y, direction.x);
+  vec2 clearAt = vec2(bearing / 6.2831853, sqrt(up) * (1.0 - 1.0 / ${SKY_ROWS}.0) + 0.5 / ${SKY_ROWS}.0);
+  vec3 clear = texture2D(uClear, clearAt).rgb;
+  vec3 low = mix(texture2D(uClear, vec2(clearAt.x, 1.0 / ${SKY_ROWS}.0)).rgb, uHaze, uVeiled);
+  float body = broad * 0.62 + billow * 0.38;
+  // Heaps have a hard edge above and spread toward the horizon, where they are seen from the side.
+  vec2 field = direction.xy / (up + 0.30);
+  float heaps = layeredNoise(field * 1.15 + 23.0) * 0.60 + layeredNoise(field * 3.9 + drift + 57.0) * 0.27
+    + layeredNoise(field * 11.0 + drift * 2.0 + 5.0) * 0.13;
+  float least = mix(0.72, 0.30, uCloud);
+  float covered = smoothstep(least, least + 0.07, heaps);
+  float wisps = 0.35 * smoothstep(0.50, 0.75, body) * uCloud;
+  // Fair weather clouds are white where thick, and let the sky through at their edges.
+  vec3 heap = mix(vec3(1.0), vec3(0.62, 0.67, 0.76), smoothstep(least + 0.08, least + 0.26, heaps)) * uCloudLight;
+  float glare = max(dot(direction, uSun), 0.0);
+  heap *= 1.0 + 0.35 * pow(glare, 12.0);
+  clear += uDisc * (1.0 - 0.9 * covered) * 30.0 * smoothstep(0.999985, 0.999990, glare);
+  vec3 fair = mix(clear, heap, max(0.94 * covered, wisps) * smoothstep(0.01, 0.16, up));
+  vec3 sky = mix(fair, mix(uHaze, cloud, smoothstep(0.0, 0.32, up)), uVeiled);
+  float far = 0.022 + 0.055 * ridge(bearing, 2.2, 5.0);
+  float near = 0.004 + 0.045 * ridge(bearing, 3.4, 23.0);
+  // Mist lies at the foot of the hills.
+  float lifted = smoothstep(0.0, 0.045, direction.z);
+  sky = mix(sky, low * mix(vec3(1.0), vec3(0.735, 0.803, 0.877), (0.55 + 0.25 * lifted) * uHillsLeft.x),
+            smoothstep(-0.0012, 0.0012, far - direction.z));
+  sky = mix(sky, low * mix(vec3(1.0), vec3(0.529, 0.612, 0.691), (0.62 + 0.28 * lifted) * uHillsLeft.y),
+            smoothstep(-0.0012, 0.0012, near - direction.z));
+  gl_FragColor = vec4(mix(uGround, sky, smoothstep(-0.12, -0.03, direction.z)), 1.0);
+}`;
+
+/** The clear part of the sky, by bearing and by the square root of the rise. */
+function clearSkyTexture(seen: (direction: [number, number, number]) => Light, scale: THREE.Color): THREE.DataTexture {
+  const texels = new Uint16Array(SKY_COLUMNS * SKY_ROWS * 4);
+  for (let row = 0; row < SKY_ROWS; row += 1) {
+    const rise = (row / (SKY_ROWS - 1)) ** 2;
+    const flat = Math.sqrt(1 - rise * rise);
+    for (let column = 0; column < SKY_COLUMNS; column += 1) {
+      const bearing = (2 * Math.PI * (column + 0.5)) / SKY_COLUMNS;
+      const light = new THREE.Color(...seen([Math.cos(bearing) * flat, Math.sin(bearing) * flat, rise])).multiply(scale);
+      const grey = 0.2126 * light.r + 0.7152 * light.g + 0.0722 * light.b;
+      const at = (row * SKY_COLUMNS + column) * 4;
+      [light.r, light.g, light.b].forEach((value, channel) => {
+        texels[at + channel] = THREE.DataUtils.toHalfFloat(Math.max(0, grey + (value - grey) * DEEPENED));
+      });
+      texels[at + 3] = THREE.DataUtils.toHalfFloat(1);
+    }
+  }
+  const texture = new THREE.DataTexture(texels, SKY_COLUMNS, SKY_ROWS, THREE.RGBAFormat, THREE.HalfFloatType);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.minFilter = texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** The light of one day: a sky, its light on things, and the dark it leaves in corners. */
+export class Daylight {
+  private readonly sun = new THREE.DirectionalLight();
+  private readonly sunFrom = new THREE.Vector3();
+  private readonly fog = new THREE.FogExp2(0xffffff, 0);
+  private readonly skyTarget = new THREE.WebGLCubeRenderTarget(SKY_CUBE_PX, {
+    type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter
+  });
+  private environment: THREE.WebGLRenderTarget | null = null;
+  private readonly composer: EffectComposer;
+  private readonly corners: GTAOPass;
+
+  constructor(
+    private readonly renderer: THREE.WebGLRenderer,
+    private readonly scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera
+  ) {
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.NeutralToneMapping;
+    renderer.toneMappingExposure = 0.92;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+
+    scene.background = this.skyTarget.texture;
+    scene.fog = this.fog;
+    this.setWeather(CLOUDY_DAY);
+
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(SHADOW_MAP_PX, SHADOW_MAP_PX);
+    this.sun.shadow.normalBias = 0.05;
+    this.sun.shadow.bias = -0.0004;
+    const reach = this.sun.shadow.camera;
+    reach.near = 1;
+    reach.far = 160;
+    reach.left = reach.bottom = -SHADOW_HALF_M;
+    reach.right = reach.top = SHADOW_HALF_M;
+    scene.add(this.sun, this.sun.target);
+
+    this.composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType, samples: 4
+    }));
+    this.corners = new GTAOPass(scene, camera, 1, 1);
+    this.corners.updateGtaoMaterial({ radius: 1.1, distanceExponent: 1.4, thickness: 1.2, scale: 1.25, samples: 16 });
+    this.corners.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });
+    const darkenCorners = this.corners.render.bind(this.corners);
+    this.corners.render = (...pass) => {
+      camera.layers.disable(THIN_LAYER);
+      darkenCorners(...pass);
+      camera.layers.enable(THIN_LAYER);
+    };
+    camera.layers.enable(THIN_LAYER);
+    this.composer.addPass(new RenderPass(scene, camera));
+    this.composer.addPass(this.corners);
+    this.composer.addPass(new OutputPass());
+  }
+
+  setWeather(weather: Weather): void {
+    const air = clearSky(weather);
+    const veiled = THREE.MathUtils.smoothstep(weather.cloud, 0.5, 1);
+    const level = THREE.MathUtils.lerp(FAIR_LEVEL, CLOUDED_LEVEL, veiled);
+    const green = air.beam[1] * Math.max(0, air.sun[2]) + air.skylight[1];
+    const white = air.beam.map((light, channel) => light * Math.max(0, air.sun[2]) + 0.3 * air.skylight[channel] + 1e-4);
+    const scale = new THREE.Color(...white.map((light) => (white[1] / light) ** BALANCED))
+      .multiplyScalar(level / Math.max(green, LEAST_LIGHT));
+
+    const beam = new THREE.Color(...air.beam).multiply(scale).lerp(CLOUDED_SUN, veiled);
+    this.sun.intensity = Math.max(beam.r, beam.g, beam.b, 1e-6);
+    this.sun.color.copy(beam).multiplyScalar(1 / this.sun.intensity);
+    this.sunFrom.set(...air.sun).lerp(CLOUDED_SUN_FROM, veiled).normalize();
+    this.sun.shadow.radius = THREE.MathUtils.lerp(1.5, 7, veiled);
+
+    this.fog.color.setRGB(...air.horizon).multiply(scale).lerp(CLOUDED_HAZE, veiled);
+    const clearPerM = dustPerKm(weather.humidity)[1] / 1000;
+    this.fog.density = clearPerM * (CLOUDED_HAZE_PER_M / clearPerM) ** veiled;
+
+    const clear = clearSkyTexture(air.seen, scale);
+    const material = new THREE.ShaderMaterial({
+      vertexShader: skyVertex,
+      fragmentShader: skyFragment,
+      uniforms: {
+        uHaze: { value: this.fog.color },
+        uClear: { value: clear },
+        uSun: { value: new THREE.Vector3(...air.sun) },
+        uGround: { value: new THREE.Color(0.13, 0.135, 0.11).multiplyScalar(level / CLOUDED_LEVEL) },
+        uCloud: { value: weather.cloud },
+        uVeiled: { value: veiled },
+        uCloudLight: { value: level / Math.PI },
+        uDisc: { value: 0 },
+        uHillsLeft: { value: [FAR_HILLS_KM, NEAR_HILLS_KM].map((km) =>
+          THREE.MathUtils.lerp(Math.min(1, 3 * Math.exp(-clearPerM * 1000 * km)), 1, veiled)) }
+      },
+      side: THREE.BackSide,
+      depthWrite: false,
+      toneMapped: false
+    });
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(10, 48, 32), material);
+    const sky = new THREE.Scene();
+    sky.add(dome);
+    const prefilter = new THREE.PMREMGenerator(this.renderer);
+    this.environment?.dispose();
+    this.environment = prefilter.fromScene(sky, 0, 0.1, 100);
+    prefilter.dispose();
+    this.scene.environment = this.environment.texture;
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(1, 1.12, veiled);
+    // The sun itself is a light of its own, so only the picture of the sky shows it.
+    material.uniforms.uDisc.value = 1;
+    new THREE.CubeCamera(0.1, 100, this.skyTarget).update(this.renderer, sky);
+    dome.geometry.dispose();
+    material.dispose();
+    clear.dispose();
+  }
+
+  setSize(width: number, height: number): void {
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer.setSize(width, height);
+  }
+
+  render(lookingAt: THREE.Vector3): void {
+    // Whole texels only, or the edges of shadows crawl while the view moves.
+    const step = (2 * SHADOW_HALF_M) / SHADOW_MAP_PX * 16;
+    this.sun.target.position.set(
+      Math.round(lookingAt.x / step) * step,
+      Math.round(lookingAt.y / step) * step,
+      Math.round(lookingAt.z / step) * step
+    );
+    this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunFrom, SUN_FROM_M);
+    this.composer.render();
+  }
+
+  dispose(): void {
+    for (const pass of this.composer.passes) pass.dispose();
+    this.composer.dispose();
+    this.skyTarget.dispose();
+    this.environment?.dispose();
+    this.sun.dispose();
+  }
+}

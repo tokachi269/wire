@@ -26,7 +26,7 @@ import {
 } from "./modelAssets";
 import { materializeWirePattern } from "./wirePatternAssets";
 import { Litter } from "./litter";
-import { Overcast } from "./overcast";
+import { Daylight } from "./sky";
 import { setViewScale, setWireRadius, THIN_LAYER, thinWire } from "./thinWire";
 import { setAsphaltScan, weathered } from "./weathering";
 
@@ -524,7 +524,7 @@ export class WireScene {
   private bareGrid: THREE.LineSegments | null = null;
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
   private readonly litter = new Litter();
-  private readonly overcast: Overcast;
+  private readonly daylight: Daylight;
   private readonly unsubscribe: () => void;
   private frame = 0;
   private resizeObserver: ResizeObserver | null = null;
@@ -606,7 +606,7 @@ export class WireScene {
     this.snapPreviewRing.renderOrder = 60;
     this.snapPreview.add(this.snapPreviewRing);
     this.snapPreview.visible = false;
-    this.overcast = new Overcast(this.renderer, this.scene, this.camera);
+    this.daylight = new Daylight(this.renderer, this.scene, this.camera);
 
     this.bareGround.position.z = BARE_GROUND_Z;
     this.bareGround.receiveShadow = true;
@@ -838,7 +838,7 @@ export class WireScene {
     this.bareGround.geometry.dispose();
     this.groundRing.geometry.dispose();
     this.litter.dispose();
-    this.overcast.dispose();
+    this.daylight.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -849,7 +849,7 @@ export class WireScene {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
-    this.overcast.setSize(width, height);
+    this.daylight.setSize(width, height);
     setViewScale(this.camera, height * this.renderer.getPixelRatio());
   }
 
@@ -1228,7 +1228,7 @@ export class WireScene {
     this.lastFrameTime = time;
     this.keepDepthFine();
     this.litter.update(this.camera.position);
-    this.overcast.render(this.cameraTarget);
+    this.daylight.render(this.cameraTarget);
     this.frame = requestAnimationFrame(this.animate);
   };
 

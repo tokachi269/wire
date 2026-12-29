@@ -11,6 +11,7 @@
 | 現在の状況 | [status.md](status.md) | 保留、blocker、検証で見つかった不足 |
 | Wire | [wire/architecture.md](wire/architecture.md) | Wireの設計文書への入口 |
 | Road | [road/architecture.md](road/architecture.md) | Roadの設計文書への入口 |
+| Roadの計画と進め方 | [road/street_design.md](road/street_design.md) | 段階の状態、次にやること、後回しの一覧 |
 | Terrain | [terrain/architecture.md](terrain/architecture.md) | 地面の高さの設計文書 |
 | Roadside | [roadside/architecture.md](roadside/architecture.md) | 道路の縁に立つ物の設計文書 |
 | Viewer | [viewer/operations.md](viewer/operations.md) | viewer操作契約とlayout |

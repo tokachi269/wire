@@ -11,6 +11,31 @@ call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\v
 build-vs18-coretests\domains\wire\Debug\wire_core_tests.exe
 ```
 
+## Road test
+
+`build-vs18-coretests`を「Core test」の手順でconfigureした後、PowerShellで実行する。道路、地面、道端のテストをまとめて並列に走らせる。
+
+```powershell
+$cmake = 'C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+& $cmake --build build-vs18-coretests --config Debug --target road_tests road_architecture_contract_tests terrain_tests roadside_tests --parallel 8
+if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+$bin = Join-Path $PWD 'build-vs18-coretests\domains'
+$jobs = @(
+  15..0 | ForEach-Object { , @("$bin\road\Debug\road_architecture_contract_tests.exe", "$_", '16') }
+  0..7 | ForEach-Object { , @("$bin\road\Debug\road_tests.exe", "$_", '8') }
+  , @("$bin\terrain\Debug\terrain_tests.exe")
+  , @("$bin\roadside\Debug\roadside_tests.exe")
+)
+$jobs | ForEach-Object -ThrottleLimit 8 -Parallel {
+  $exe, $rest = $_
+  $out = & $exe @rest
+  "exit $LASTEXITCODE  $(Split-Path $exe -Leaf) $rest"
+  $out | Select-String -Context 0, 1 '\[FAIL\]'
+}
+```
+
+全部の行が`exit 0`なら合格。wireに影響しない変更では`wire_core_tests`を省ける。
+
 ## Viewer
 
 Viewerが依存するライブラリのsource treeがローカルにない場合は、次のcommandで取得する。
@@ -38,6 +63,7 @@ python tools\harness\test_architecture_lint.py
 python tools\harness\test_architecture_observation.py
 python tools\test_arch_lint.py
 python tools\arch_lint.py
+python tools\road_arch_lint.py
 python tools\test_family_lint.py
 git diff --check
 ```
@@ -95,6 +121,13 @@ npm install
 npm run wasm:build
 npm test
 npm run build
+```
+
+WASMが最新なら、型の検査と分割したテストを同時に走らせる方が速い。
+
+```powershell
+npm run check
+1..3 | ForEach-Object -Parallel { npx vitest run "--shard=$_/3" }
 ```
 
 `npm test`はWASMの成果物を用意してから実行し、結果を報告する際はskipが0であることを確認する。

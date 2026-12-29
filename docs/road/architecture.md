@@ -2,7 +2,7 @@
 
 この文書は`city::road`のarchitectureを定義する。P0-P2テストの通過だけでは設計準拠を意味しない。現行実装を根拠に未定義の意味を補完せず、下記の担当箇所と依存方向を維持する。
 
-共通契約は`../architecture.md`、操作×状態は`operation_semantics.md`、対応範囲は`supported_operations.md`、対象外と将来の範囲は`backlog.md`を参照する。日本の街路へ広げる提案は[street_design.md](street_design.md)にあり、承認までは契約ではない。
+共通契約は`../architecture.md`、操作×状態は`operation_semantics.md`、対応範囲は`supported_operations.md`、対象外と将来の範囲は`backlog.md`を参照する。日本の街路と街の生成へ広げる計画と進め方は[street_design.md](street_design.md)にある。計画のうち、まだ実装していない項目は契約ではない。
 
 ## Naming
 

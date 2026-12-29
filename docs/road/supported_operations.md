@@ -42,13 +42,13 @@ profileの測定基準は`architecture.md`で定める。
 
 生成できないprofileは状態変更前に拒否する。点が逆行するもの、隣接stripを越えて張り出すもの、face数とpoint数が一致しないもの、存在しないsurface styleを指定するものが該当する。最寄りの生成可能な形状へ置き換えない。
 
-profileには制限が1つ残る。profileは2つのstrip間にしか置けないため、外側に何もない道路、つまりその側にwalkwayがない道路のgutterは宣言場所を持たない。degree 2 connectionとjunctionは同じsemantic side mappingを使う。
+profileは道路の外端にも置ける。歩道のない道路の側溝はここに置き、外側へは張り出さない。degree 2 connectionとjunctionは同じsemantic side mappingを使う。
 
 両carriageway edgeと両road outer edgeを固定し、追加のinner faceは幅0から開始する。欠落profileの代わりにgutter自体を使わない。laneまたは境界の継続が曖昧なら明示topologyを要求し、引き続き`NotImplemented`とする。
 
 1回で描くintervalは2本の既存道路を接続できる。両端は既存nodeまたは既存segment上の明示距離を指定し、両segmentのsplitと接続segmentをatomicにcommitする。同じsource segment上の2点を接続する操作は未対応である。
 
-Lane BranchとMergeは利用できない。旧editorはraw境界IDを利用者へ選ばせ、defaultも自動選択していたため、操作自体を削除した。非表示にするだけの対応は行っていない。junction内のlane connectionは引き続きCoreが導出する。branchとmergeを再開する条件は`backlog.md`に記載する。
+道路の分岐と合流は、ランプの断面を本線の途中へつなぐ操作で作る。条件は`operation_semantics.md`の「分かれ目の状態」にある。車線どうしのつながりを選ぶ操作はなく、再開する条件は`backlog.md`に記載する。junction内のlane connectionは引き続きCoreが導出する。
 
 ## sessionの動作
 

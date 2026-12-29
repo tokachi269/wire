@@ -55,6 +55,7 @@
 - pipeline.cppに新しいflag・分岐を足す前に、責務を既存の担当箇所に寄せられるか確認する。
 
 ## road 固有
+- roadを進めるときは、docs/road/street_design.mdの「進め方」から始める。段階の状態と次の作業はそこだけに書く。
 - roadの移行先authorityとbuild境界はdocs/road/architecture.md、操作意味論はdocs/road/operation_semantics.md、対応範囲はdocs/road/supported_operations.md、対象外と将来の範囲はdocs/road/backlog.mdを正本とする。
 
 ## ここに書かないもの

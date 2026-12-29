@@ -120,8 +120,6 @@ Coreの公開APIから玉碍子の着脱、ジャンパーの曲げ設定、光�
 | 分類 | 操作 | viewer到達 | 残る条件 | 解除条件 |
 |---|---|---|---|---|
 | D3. 生成処理が入力を未使用 | `UpdateContextProfile` | viewer未接続 | backbone spanあり | regenerateへの対応ではない。生成処理が`ResolveStyleContext`を実際の出力生成で使うようになった時点で解除する。現在の拒否は、変更が出力へ反映されないまま成功することを防ぐためである |
-| R1. Road section not expressible | 断面外端の`BoundaryProfile` | viewer到達可(preset作成時) | `boundaries.size() + 1 == strips.size()` | 境界をgapごと(`strips.size() + 1`個)へ変え、外端も実境界にする。合成ID 1 / 999が消え、`merge_boundary_policies`のindexとjunctionの外端判定が連動する。歩道のない側のL字溝と、`road/architecture.md`の「歩道がない場合」の張り出しがこれで解ける |
-| R2. Road connection mapping | 断面styleが異なる道路同士の接続 | viewer到達可 | `AddSegmentConnectedTo`等 | `connection_geometry_from_gates`が`surface_styles`完全一致を要求している。片側だけ溝がある、左右で溝が違う、溝つきと縁石をつなぐ、が通らない。gate間のsurface対応をID/roleで解決してから解除する |
 
 ## 正本を別に持つ制限
 

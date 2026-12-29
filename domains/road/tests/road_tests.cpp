@@ -7749,7 +7749,8 @@ Vec3d away_from(const city::road::ResolvedConnection& junction, const city::road
 bool corner_keeps_its_shape(const city::road::ResolvedConnection& junction,
                             const city::road::RoadCornerEdge& edge,
                             double asked_radius_m, bool rooms_are_long,
-                            CornerState& state, std::string& failure) {
+                            CornerState& state, std::string& failure,
+                            bool lane_onto_walkway = false) {
   const auto corner = std::find_if(
       junction.junction_corners.begin(), junction.junction_corners.end(),
       [&edge](const city::road::ResolvedJunctionCorner& value) {
@@ -7783,7 +7784,10 @@ bool corner_keeps_its_shape(const city::road::ResolvedConnection& junction,
   const bool straight = cut || corner->walkway_behind();
   const double leg = straight ? corner->cut_m / (2.0 * std::sin(half)) : corner->radius_m / std::tan(half);
   ROAD_TEST_EXPECT(leg <= std::min(room_a, room_b) + 1e-6, "a corner starts before its gate");
-  ROAD_TEST_EXPECT(!rooms_are_long || cut || std::abs(corner->radius_m - asked_radius_m) < 1e-9,
+  // Its site stays square, so the kerb leaves the walkway its half instead.
+  const bool gives_way = lane_onto_walkway && corner->first_has_walkway != corner->second_has_walkway;
+  ROAD_TEST_EXPECT(!gives_way || (!cut && corner->radius_m <= asked_radius_m + 1e-9), "a lane cuts the site it opens beside");
+  ROAD_TEST_EXPECT(!rooms_are_long || cut || gives_way || std::abs(corner->radius_m - asked_radius_m) < 1e-9,
                    "a corner with room lost its radius");
   const bool runs_a = room_a > leg + 1e-3;
   const bool runs_b = room_b > leg + 1e-3;
@@ -8018,7 +8022,8 @@ bool every_corner_state_keeps_its_shape(std::string& failure) {
                 }
                 for (const city::road::RoadCornerEdge& edge : state.derived().corner_edges) {
                   CornerState corner_state{};
-                  if (!corner_keeps_its_shape(junction, edge, radius_m, length_m >= 60.0, corner_state, failure))
+                  const bool lane_onto_walkway = (&pair == &pairs[1] || &pair == &pairs[2]);
+                  if (!corner_keeps_its_shape(junction, edge, radius_m, length_m >= 60.0, corner_state, failure, lane_onto_walkway))
                     wrong.push_back(label + failure);
                   const auto walked = [](const city::road::RoadLayoutTemplate& layout) {
                     return layout.strips.front().function == city::road::StripFunction::kSidewalk &&

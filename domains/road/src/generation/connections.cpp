@@ -330,6 +330,15 @@ Result<junction_corner_resolution> resolve_junction_corner(
   const double half_angle_sine = std::sin(angle * 0.5);
   const double first_walkway_m = std::abs(first_reach.outer_m - first_reach.kerb_m);
   const double second_walkway_m = std::abs(second_reach.outer_m - second_reach.kerb_m);
+  // A lane between houses opens onto a street through a square corner. Only its
+  // meeting with another lane is cut for cars to see round.
+  const bool opens_onto_walkway =
+      choice == CornerCut::kAuto &&
+      (first_walkway_m > distance_epsilon) != (second_walkway_m > distance_epsilon) &&
+      (first_walkway_m > distance_epsilon
+           ? takes_corner_cut(graph, *second_segment, second.key)
+           : takes_corner_cut(graph, *first_segment, first.key));
+  const CornerCut wanted = opens_onto_walkway ? CornerCut::kNone : choice;
   if ((!cut_by_rule || choice != CornerCut::kAuto) && std::max(first_walkway_m, second_walkway_m) > distance_epsilon &&
       (first_sharp_m > 0.0 || second_sharp_m > 0.0)) {
     // The kerb is round, and the edge of the site runs straight behind it. Where
@@ -351,7 +360,7 @@ Result<junction_corner_resolution> resolve_junction_corner(
       return Out::Fail(CommitFailureCategory::kNotImplemented,
                        "road approach setback exceeds the segment length");
     }
-    if (choice == CornerCut::kNone) {
+    if (wanted == CornerCut::kNone) {
       // Nothing is taken off the site, so the kerb has to leave the walkway room.
       const double least_m = std::min(first_walkway_m, second_walkway_m);
       const double most_m =
@@ -372,11 +381,11 @@ Result<junction_corner_resolution> resolve_junction_corner(
       return behind_m + turn_m - std::sqrt(kept_m * kept_m - off_m * off_m);
     };
     double leg_m = 0.0;
-    if (choice != CornerCut::kNone) {
+    if (wanted != CornerCut::kNone) {
       leg_m = std::max({0.0, cut_from_m(first_behind_m, first_walkway_m),
                         cut_from_m(second_behind_m, second_walkway_m)});
     }
-    if (choice == CornerCut::kCut) {
+    if (wanted == CornerCut::kCut) {
       const double asked_m = rules.corner_cut_m / (2.0 * half_angle_sine);
       const double most_m = std::min(first_derived->length_m - first_outer_m,
                                      second_derived->length_m - second_outer_m);

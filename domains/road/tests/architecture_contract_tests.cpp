@@ -2979,6 +2979,52 @@ bool any_simple_shape_can_be_filled(std::string& failure) {
   return true;
 }
 
+bool a_lane_opens_onto_a_street_through_square_corners(std::string& failure) {
+  struct Case {
+    const char* name;
+    double side_width_m;
+    bool side_has_walkway;
+    bool square;
+  };
+  for (const Case& item : {Case{"lane", 4.0, false, true}, Case{"wider street", 7.0, false, false},
+                           Case{"street with walkways", 0.0, true, false}}) {
+    for (const bool reversed : {false, true}) {
+      const std::string where = std::string(item.name) + (reversed ? ", drawn in: " : ", drawn out: ");
+      RoadState state{};
+      const auto main = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+      const auto side = road_fixture::AddLayout(state, item.side_has_walkway
+                                                           ? road_fixture::BidirectionalLayout(0)
+                                                           : road_fixture::LocalStreetLayout(0, item.side_width_m));
+      AddSegmentRequest request{MakePath({MakeLine({-60.0, 0.0}, {60.0, 0.0})}), main};
+      request.corner_radius_m = 6.0;
+      const auto base = state.AddSegment(request);
+      const auto branch = state.AddSegmentConnectedToSegment(
+          {reversed ? MakePath({MakeLine({0.0, 50.0}, {0.0, 0.0})}) : MakePath({MakeLine({0.0, 0.0}, {0.0, 50.0})}),
+           side, base.value, 60.0, reversed ? EndpointRole::kEnd : EndpointRole::kStart, 6.0});
+      ROAD_CONTRACT_EXPECT(base.ok && branch.ok, where + base.error + branch.error);
+      int corners = 0;
+      for (const ResolvedConnection& connection : state.derived().connections) {
+        for (const ResolvedJunctionCorner& corner : connection.junction_corners) {
+          if (!corner.holds_a_site) continue;
+          ++corners;
+          ROAD_CONTRACT_EXPECT((corner.cut_m == 0.0) == item.square,
+                               where + "the site is cut by " + std::to_string(corner.cut_m) + " m");
+          const auto asked = state.SetCornerCut({corner.first_approach, CornerCut::kCut});
+          ROAD_CONTRACT_EXPECT(asked.ok, where + asked.error);
+          break;
+        }
+      }
+      ROAD_CONTRACT_EXPECT(corners > 0, where + "no corner was checked");
+      const bool cut = std::ranges::any_of(state.derived().connections, [](const ResolvedConnection& connection) {
+        return std::ranges::any_of(connection.junction_corners,
+                                   [](const ResolvedJunctionCorner& corner) { return corner.cut_m >= 2.0 - 1e-6; });
+      });
+      ROAD_CONTRACT_EXPECT(cut, where + "a corner that is asked to be cut is not");
+    }
+  }
+  return true;
+}
+
 bool a_road_may_bend_where_others_cross_it(std::string& failure) {
   for (const bool shouldered : {false, true}) {
     for (const bool both : {false, true}) {
@@ -5193,6 +5239,7 @@ int main(int argc, char** argv) {
       {"the_choice_at_a_junction_decides_who_stops", the_choice_at_a_junction_decides_who_stops},
       {"a_divided_road_turns_a_corner", a_divided_road_turns_a_corner},
       {"planned_streets_are_drawn_as_by_hand", planned_streets_are_drawn_as_by_hand},
+      {"a_lane_opens_onto_a_street_through_square_corners", a_lane_opens_onto_a_street_through_square_corners},
       {"a_road_may_bend_where_others_cross_it", a_road_may_bend_where_others_cross_it},
       {"any_simple_shape_can_be_filled", any_simple_shape_can_be_filled},
       {"a_turning_lane_comes_out_of_the_median", a_turning_lane_comes_out_of_the_median},

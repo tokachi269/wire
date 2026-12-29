@@ -88,7 +88,10 @@ void main() {
   vec3 heap = mix(vec3(1.0), vec3(0.62, 0.67, 0.76), smoothstep(least + 0.08, least + 0.26, heaps)) * uCloudLight;
   float glare = max(dot(direction, uSun), 0.0);
   heap *= 1.0 + 0.35 * pow(glare, 12.0);
-  clear += uDisc * (1.0 - 0.9 * covered) * 30.0 * smoothstep(0.999985, 0.999990, glare);
+  // The lens spreads the sun well past its half degree.
+  float away = acos(min(glare, 1.0));
+  clear += uDisc * (1.0 - 0.9 * covered) * vec3(1.0, 0.99, 0.96)
+    * (30.0 * smoothstep(0.0062, 0.0046, away) + 2.2 * exp(-away * 60.0) + 0.35 * exp(-away * 9.0));
   vec3 fair = mix(clear, heap, max(0.94 * covered, wisps) * smoothstep(0.01, 0.16, up));
   vec3 sky = mix(fair, mix(uHaze, cloud, smoothstep(0.0, 0.32, up)), uVeiled);
   float far = 0.022 + 0.055 * ridge(bearing, 2.2, 5.0);
@@ -99,6 +102,8 @@ void main() {
             smoothstep(-0.0012, 0.0012, far - direction.z));
   sky = mix(sky, low * mix(vec3(1.0), vec3(0.529, 0.612, 0.691), (0.62 + 0.28 * lifted) * uHillsLeft.y),
             smoothstep(-0.0012, 0.0012, near - direction.z));
+  // Broken up by less than one step of the screen, or the smooth sky shows bands.
+  sky *= 1.0 + 0.012 * (hash21(gl_FragCoord.xy) - 0.5);
   gl_FragColor = vec4(mix(uGround, sky, smoothstep(-0.12, -0.03, direction.z)), 1.0);
 }`;
 

@@ -266,4 +266,34 @@ Result<bool> RoadState::RemoveSideOverride(RemoveSideOverrideRequest request) {
   plan.remove_side_overrides.push_back(request.id);
   return Execute(plan);
 }
+
+Result<bool> RoadState::SetJunctionPriority(SetJunctionPriorityRequest request) {
+  const ResolvedConnection* junction = FindResolvedConnection(derived_, request.node_id);
+  if (junction == nullptr || junction->kind != NodeConnectionKind::kJunction || junction->approaches.size() < 3)
+    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput, "no junction is here");
+  operations::OperationPlan plan{};
+  plan.next_id_after = next_id_;
+  std::optional<NodeConnectionPolicy> policy{};
+  if (request.priority == JunctionPriority::kOneRoadPasses) policy = NodeConnectionPolicy::kOneRoadPasses;
+  if (request.priority == JunctionPriority::kAllStop) policy = NodeConnectionPolicy::kAllStop;
+  bool same = !policy.has_value();
+  for (const NodeConnectionPolicyOverride* row : graph_.connection_policy_overrides.referring(request.node_id)) {
+    same = policy == row->policy;
+    plan.remove_connection_policy_overrides.push_back(row->id);
+  }
+  if (same) return Result<bool>::Ok(true);
+  if (policy.has_value()) {
+    plan.add_connection_policy_overrides.push_back({next_id_, request.node_id, *policy});
+    plan.next_id_after = next_id_ + 1;
+  }
+  RoadState trial = *this;
+  const Result<bool> set = trial.Execute(plan);
+  if (!set.ok) return set;
+  if (policy == NodeConnectionPolicy::kOneRoadPasses &&
+      !FindResolvedConnection(trial.derived_, request.node_id)->through.has_value())
+    return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
+                              "no two roads here run on into each other");
+  *this = std::move(trial);
+  return set;
+}
 } // namespace city::road

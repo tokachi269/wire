@@ -97,7 +97,14 @@ struct RoadCorridor {
 
   bool operator==(const RoadCorridor&) const = default;
 };
-enum class NodeConnectionPolicy { kForcePassThrough, kForceCorner, kForceJunction };
+enum class NodeConnectionPolicy {
+  kForcePassThrough,
+  kForceCorner,
+  kForceJunction,
+  // Of a junction as it is: who gives way.
+  kOneRoadPasses,
+  kAllStop
+};
 struct NodeConnectionPolicyOverride {
   NodeConnectionPolicyOverrideId id = 0;
   RoadNodeId node_id = 0;

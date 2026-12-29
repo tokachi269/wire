@@ -69,6 +69,7 @@ public:
   [[nodiscard]] Result<bool> FitToGround(FitToGroundRequest request);
   [[nodiscard]] Result<SideOverrideId> AddSideOverride(AddSideOverrideRequest request);
   [[nodiscard]] Result<bool> RemoveSideOverride(RemoveSideOverrideRequest request);
+  [[nodiscard]] Result<bool> SetJunctionPriority(SetJunctionPriorityRequest request);
   [[nodiscard]] Result<RoadLayoutTemplateId> AddRoadLayoutTemplate(AddRoadLayoutTemplateRequest request);
   [[nodiscard]] Result<bool> EditRoadLayoutTemplate(EditRoadLayoutTemplateRequest request);
   [[nodiscard]] Result<RoadStructureId> AddRoadStructure(AddRoadStructureRequest request);

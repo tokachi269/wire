@@ -89,6 +89,8 @@ Result<bool> Apply(const OperationPlan& plan, SavedRoadGraph& authoritative, std
   if (!result.ok) return result;
   result = add_rows(authoritative.boundary_continuations, plan.add_boundary_continuations, "boundary continuation");
   if (!result.ok) return result;
+  result = add_rows(authoritative.connection_policy_overrides, plan.add_connection_policy_overrides, "connection policy override");
+  if (!result.ok) return result;
   result = add_rows(authoritative.approach_geometry_overrides, plan.add_approach_geometry_overrides, "approach geometry override");
   if (!result.ok) return result;
   result = add_rows(authoritative.auto_marking_overrides, plan.add_auto_marking_overrides, "auto marking override");

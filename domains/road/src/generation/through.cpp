@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <optional>
+#include <utility>
 
 namespace city::road::generation {
 namespace {
@@ -143,7 +145,12 @@ Result<bool> resolve_through_roads(const SavedRoadGraph &graph, const SegmentInd
     connection.through.reset();
     if (connection.kind != NodeConnectionKind::kJunction)
       continue;
+    const NodeConnectionPolicyOverride *asked = internal::find_policy_override(graph, connection.node_id);
+    const auto asks_for = [asked](NodeConnectionPolicy policy) {
+      return asked != nullptr && asked->policy == policy;
+    };
     std::vector<ResolvedApproach *> passing{};
+    std::vector<ResolvedApproach *> local{};
     for (const ApproachKey &key : connection.ordered_approaches) {
       ResolvedApproach *approach = approach_of(connection, key);
       const RoadLayoutTemplate *layout =
@@ -155,12 +162,19 @@ Result<bool> resolve_through_roads(const SavedRoadGraph &graph, const SegmentInd
       approach->runs_through = false;
       if (layout->road_class != RoadClass::kLocal)
         passing.push_back(approach);
+      else
+        local.push_back(approach);
     }
-    if (passing.size() != 2 || connection.ordered_approaches.size() < 3 ||
-        bend_rad(passing[0]->tangent, passing[1]->tangent) > kThroughBendRad)
+    if (connection.ordered_approaches.size() < 3 || asks_for(NodeConnectionPolicy::kAllStop))
       continue;
+    const bool chosen = asks_for(NodeConnectionPolicy::kOneRoadPasses);
+    if (passing.size() != 2 && !chosen)
+      continue;
+    std::vector<ResolvedApproach *> candidates = passing;
+    if (chosen)
+      candidates.insert(candidates.end(), local.begin(), local.end());
     std::vector<SectionEvaluation> sections{};
-    for (const ResolvedApproach *approach : passing) {
+    for (const ResolvedApproach *approach : candidates) {
       const RoadSegment *segment = graph.segments.find(approach->key.segment_id);
       const DerivedSegment *shape = segments.find(approach->key.segment_id);
       if (segment == nullptr || shape == nullptr)
@@ -172,12 +186,25 @@ Result<bool> resolve_through_roads(const SavedRoadGraph &graph, const SegmentInd
         return Result<bool>::Fail(section.failure_category, section.error);
       sections.push_back(std::move(section.value));
     }
-    const bool mirrored = passing[0]->key.endpoint_role == passing[1]->key.endpoint_role;
-    if (!same_section(sections[0], sections[1], mirrored))
+    std::optional<std::pair<bool, double>> best{};
+    for (std::size_t first = 0; first < candidates.size(); ++first) {
+      for (std::size_t second = first + 1; second < candidates.size(); ++second) {
+        const ResolvedApproach &a = *candidates[first];
+        const ResolvedApproach &b = *candidates[second];
+        const double bend = bend_rad(a.tangent, b.tangent);
+        const bool mirrored = a.key.endpoint_role == b.key.endpoint_role;
+        const std::pair<bool, double> rank{second >= passing.size(), bend};
+        if (bend > kThroughBendRad || (best.has_value() && *best <= rank) ||
+            !same_section(sections[first], sections[second], mirrored))
+          continue;
+        best = rank;
+        connection.through = ThroughRoad{a.key, b.key, mirrored, {}};
+      }
+    }
+    if (!connection.through.has_value())
       continue;
-    for (ResolvedApproach *approach : passing)
-      approach->runs_through = true;
-    connection.through = ThroughRoad{passing[0]->key, passing[1]->key, mirrored, {}};
+    for (const ApproachKey &key : {connection.through->from, connection.through->to})
+      approach_of(connection, key)->runs_through = true;
   }
   return Result<bool>::Ok(true);
 }

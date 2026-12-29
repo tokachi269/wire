@@ -86,6 +86,11 @@ struct AddSideOverrideRequest {
   double ramp_m = 0.0;
 };
 struct RemoveSideOverrideRequest { SideOverrideId id = 0; };
+enum class JunctionPriority { kAuto, kOneRoadPasses, kAllStop };
+struct SetJunctionPriorityRequest {
+  RoadNodeId node_id = 0;
+  JunctionPriority priority = JunctionPriority::kAuto;
+};
 struct AddRoadStructureRequest { RoadStructure structure{}; };
 struct SetSegmentStructureRequest {
   std::vector<RoadSegmentId> segment_ids{};

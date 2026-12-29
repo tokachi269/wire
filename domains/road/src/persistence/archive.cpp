@@ -1065,7 +1065,7 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
     const std::string prefix = "connection_policy_override." + std::to_string(i);
     Result<std::uint64_t> id = reader.RequireU64(prefix + ".id");
     Result<std::uint64_t> node_id = reader.RequireU64(prefix + ".node_id");
-    Result<NodeConnectionPolicy> policy = enum_value<NodeConnectionPolicy>(reader, prefix + ".policy", 0, 2);
+    Result<NodeConnectionPolicy> policy = enum_value<NodeConnectionPolicy>(reader, prefix + ".policy", 0, 4);
     if (!id.ok) return Result<LoadedRoad>::Fail(id.failure_category, id.error);
     if (!node_id.ok) return Result<LoadedRoad>::Fail(node_id.failure_category, node_id.error);
     if (!policy.ok) return Result<LoadedRoad>::Fail(policy.failure_category, policy.error);

@@ -2747,6 +2747,136 @@ bool a_road_passes_the_streets_that_give_way(std::string& failure) {
   return true;
 }
 
+// Every choice at every kind of junction, against the table in
+// operation_semantics.md.
+bool the_choice_at_a_junction_decides_who_stops(std::string& failure) {
+  const auto build = [](RoadState& state, bool divided, std::string_view kind, double onward_m) {
+    const auto main = road_fixture::AddLayout(
+        state, divided ? road_fixture::MedianLayout(0) : road_fixture::BidirectionalLayout(0));
+    const auto plain = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+    const auto street = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+    const auto first = state.AddSegment({MakePath({MakeLine({-60.0, 0.0}, {0.0, 0.0})}), kind == "streets" ? street : main});
+    const RoadNodeId node = state.graph().segments.find(first.value)->node_b;
+    const auto arm = [&](Vec2d to, RoadLayoutTemplateId layout) {
+      return state.AddSegmentConnectedTo({MakePath({MakeLine({0.0, 0.0}, to)}), layout, node}).ok;
+    };
+    const bool made = arm({onward_m, 0.0}, kind == "streets" ? street : main) &&
+                      arm({0.0, -60.0}, kind == "roads" ? plain : street);
+    return made ? node : RoadNodeId{0};
+  };
+  const auto stops = [](const RoadState& state, RoadNodeId node) {
+    std::pair<int, int> count{};
+    for (const ResolvedApproach& approach : FindResolvedConnection(state.derived(), node)->approaches) {
+      count.first += approach.stop_line_distance_m.has_value();
+      count.second += approach.crosswalk_distance_m.has_value();
+    }
+    return count;
+  };
+  struct Expected {
+    std::string_view kind;
+    JunctionPriority priority;
+    std::pair<int, int> marks;
+    bool passes;
+  };
+  for (const bool divided : {false, true}) {
+    for (const Expected& row :
+         {Expected{"roads", JunctionPriority::kAuto, {3, 3}, false},
+          {"roads", JunctionPriority::kOneRoadPasses, {1, 0}, true},
+          {"roads", JunctionPriority::kAllStop, {3, 3}, false},
+          {"street", JunctionPriority::kAuto, {1, 0}, true},
+          {"street", JunctionPriority::kOneRoadPasses, {1, 0}, true},
+          {"street", JunctionPriority::kAllStop, {3, 2}, false},
+          {"streets", JunctionPriority::kAuto, {1, 0}, false},
+          {"streets", JunctionPriority::kOneRoadPasses, {1, 0}, true},
+          {"streets", JunctionPriority::kAllStop, {3, 3}, false}}) {
+      const std::string where = std::string(divided ? "divided " : "") + std::string(row.kind) + ", choice " +
+                                std::to_string(static_cast<int>(row.priority)) + ": ";
+      RoadState state{};
+      const RoadNodeId node = build(state, divided, row.kind, 60.0);
+      ROAD_CONTRACT_EXPECT(node != 0, where + "no junction");
+      const auto set = state.SetJunctionPriority({node, row.priority});
+      ROAD_CONTRACT_EXPECT(set.ok, where + set.error);
+      const auto expect = [&](const RoadState& now) {
+        ROAD_CONTRACT_EXPECT(stops(now, node) == row.marks, where + "the wrong roads stop");
+        ROAD_CONTRACT_EXPECT(FindResolvedConnection(now.derived(), node)->through.has_value() == row.passes,
+                             where + "the wrong road passes");
+        const auto whole = generation::generate_road(now.graph());
+        ROAD_CONTRACT_EXPECT(whole.ok && whole.value == now.derived(), where + "partial generation differs from the whole");
+        return true;
+      };
+      if (!expect(state)) return false;
+      const auto saved = state.Save();
+      const auto loaded = RoadState::Load(saved.value);
+      ROAD_CONTRACT_EXPECT(loaded.ok, where + loaded.error);
+      if (!expect(loaded.value)) return false;
+      const auto again = state.SetJunctionPriority({node, row.priority});
+      ROAD_CONTRACT_EXPECT(again.ok && state.Save().value == saved.value, where + "the same choice changed the road");
+      ROAD_CONTRACT_EXPECT(state.SetJunctionPriority({node, JunctionPriority::kAuto}).ok &&
+                               state.graph().connection_policy_overrides.empty(),
+                           where + "the choice was left behind");
+    }
+  }
+
+  // The choice waits while the road has turned too far to pass.
+  RoadState state{};
+  const RoadNodeId node = build(state, true, "roads", 60.0);
+  ROAD_CONTRACT_EXPECT(state.SetJunctionPriority({node, JunctionPriority::kOneRoadPasses}).ok, "no choice was made");
+  RoadNodeId far = 0;
+  for (const RoadNode& item : state.graph().nodes) {
+    if (item.position.x > 1.0) far = item.id;
+  }
+  ROAD_CONTRACT_EXPECT(state.MoveNode({far, {30.0, 52.0}}).ok, "the road did not turn");
+  ROAD_CONTRACT_EXPECT(stops(state, node) == std::pair(3, 3), "a road passes round a sharp bend");
+  ROAD_CONTRACT_EXPECT(state.MoveNode({far, {60.0, 0.0}}).ok && stops(state, node) == std::pair(1, 0),
+                       "the choice was forgotten");
+  const std::string before = state.Save().value;
+  ROAD_CONTRACT_EXPECT(!state.SetJunctionPriority({far, JunctionPriority::kAllStop}).ok && state.Save().value == before,
+                       "the end of a road was taken for a junction");
+  RoadState bent{};
+  const RoadNodeId sharp = build(bent, true, "roads", 60.0);
+  ROAD_CONTRACT_EXPECT(bent.MoveNode({far, {30.0, 52.0}}).ok, "the road did not turn");
+  const std::string kept = bent.Save().value;
+  ROAD_CONTRACT_EXPECT(!bent.SetJunctionPriority({sharp, JunctionPriority::kOneRoadPasses}).ok && bent.Save().value == kept,
+                       "a road was let through round a sharp bend");
+
+  // Between two junctions there may be no room for an island, and the one that
+  // comes from the other side then ends inside the junction.
+  int carried = 0;
+  int ended = 0;
+  for (double onward_m = 9.0; onward_m <= 16.0; onward_m += 0.5) {
+    const std::string where = std::to_string(onward_m) + " m on: ";
+    RoadState brief{};
+    const RoadNodeId side = build(brief, true, "street", onward_m);
+    if (side == 0) continue;
+    RoadNodeId next = 0;
+    for (const RoadNode& item : brief.graph().nodes) {
+      if (std::abs(item.position.x - onward_m) < 1e-9) next = item.id;
+    }
+    const auto main = brief.graph().corridors.front().layout_template_id;
+    const auto go_on = [&](Vec2d to) {
+      return brief.AddSegmentConnectedTo({MakePath({MakeLine({onward_m, 0.0}, to)}), main, next}).ok;
+    };
+    if (!go_on({onward_m + 60.0, 0.0}) || !go_on({onward_m, 60.0})) continue;
+    const ResolvedConnection& passed = *FindResolvedConnection(brief.derived(), side);
+    ROAD_CONTRACT_EXPECT(passed.through.has_value() && !passed.through->island_strips.empty(), where + "no island goes on");
+    double farthest_m = -100.0;
+    for (const ResolvedSurfaceStrip& strip : passed.through->island_strips) {
+      for (const Vec3d& point : strip.left) farthest_m = std::max(farthest_m, point.x);
+    }
+    double mouth_m = 0.0;
+    for (const ResolvedApproach& approach : passed.approaches) {
+      if (approach.runs_through) mouth_m = std::max(mouth_m, approach.gate.position.x);
+    }
+    if (std::abs(mouth_m - farthest_m) < 1e-6) ++carried;
+    else ++ended;
+    ROAD_CONTRACT_EXPECT(farthest_m < mouth_m + 1e-6 && farthest_m > 0.0,
+                         where + "the island ends at " + std::to_string(farthest_m) + ", the mouth at " + std::to_string(mouth_m));
+  }
+  ROAD_CONTRACT_EXPECT(carried > 0 && ended > 0,
+                       std::to_string(carried) + " islands went on and " + std::to_string(ended) + " ended");
+  return true;
+}
+
 // Crosses what can stand at each end of a divided road, and expects every row
 // of the table in architecture.md to turn up.
 bool an_island_is_closed_all_round(std::string& failure) {
@@ -4737,6 +4867,7 @@ int main(int argc, char** argv) {
       {"a_side_override_stays_with_its_road", a_side_override_stays_with_its_road},
       {"an_island_is_closed_all_round", an_island_is_closed_all_round},
       {"a_road_passes_the_streets_that_give_way", a_road_passes_the_streets_that_give_way},
+      {"the_choice_at_a_junction_decides_who_stops", the_choice_at_a_junction_decides_who_stops},
       {"a_ramp_parts_from_a_road_with_shoulders", a_ramp_parts_from_a_road_with_shoulders},
       {"a_ramp_parts_from_a_plain_road", a_ramp_parts_from_a_plain_road},
       {"a_ramp_parts_from_a_divided_road", a_ramp_parts_from_a_divided_road},

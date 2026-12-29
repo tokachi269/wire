@@ -195,7 +195,8 @@ double through_bend_rad(const ResolvedApproach &a, const ResolvedApproach &b) {
 // Approaches are in angular order, as are the returned marks.
 std::vector<approach_marks>
 decide_approach_marks(const std::vector<const ResolvedApproach *> &approaches,
-                      const std::vector<const RoadLayoutTemplate *> &sections) {
+                      const std::vector<const RoadLayoutTemplate *> &sections,
+                      bool all_stop) {
   std::vector<approach_marks> marks(approaches.size());
   const auto local = [&sections](std::size_t index) {
     return sections[index]->road_class == RoadClass::kLocal;
@@ -203,6 +204,16 @@ decide_approach_marks(const std::vector<const ResolvedApproach *> &approaches,
   std::size_t local_count = 0;
   for (std::size_t index = 0; index < approaches.size(); ++index)
     local_count += local(index) ? 1 : 0;
+  if (all_stop) {
+    for (std::size_t index = 0; index < approaches.size(); ++index)
+      marks[index] = {true, !local(index) || local_count == approaches.size()};
+    return marks;
+  }
+  if (std::ranges::any_of(approaches, &ResolvedApproach::runs_through)) {
+    for (std::size_t index = 0; index < approaches.size(); ++index)
+      marks[index].stop_line = !approaches[index]->runs_through;
+    return marks;
+  }
   if (local_count < approaches.size()) {
     const bool signalled =
         approaches.size() - local_count >= kSignalledApproaches;
@@ -994,8 +1005,12 @@ resolve_approach_marks(const SavedRoadGraph &graph,
       continue;
     for (ResolvedApproach &approach : connection.approaches)
       mouths[approach.key.segment_id].push_back(&approach);
-    const std::vector<approach_marks> decided =
-        decide_approach_marks(approaches, layouts);
+    const NodeConnectionPolicyOverride *asked =
+        internal::find_policy_override(graph, connection.node_id);
+    const std::vector<approach_marks> decided = decide_approach_marks(
+        approaches, layouts,
+        asked != nullptr && asked->policy == NodeConnectionPolicy::kAllStop &&
+            approaches.size() >= 3);
     const MarkingOwner owner{MarkingOwner::Kind::kJunction, 0,
                              connection.node_id, 0};
     for (std::size_t index = 0; index < approaches.size(); ++index) {

@@ -310,7 +310,7 @@ Result<bool> check(const SavedRoadGraph& graph, const NodeConnectionPolicyOverri
   if (!owns_id(graph, policy.id)) return id_taken("connection_policy");
   if (!graph.nodes.contains(policy.node_id) ||
       static_cast<int>(policy.policy) < 0 ||
-      static_cast<int>(policy.policy) > 2) {
+      static_cast<int>(policy.policy) > 4) {
     return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
                               "connection policy override is invalid");
   }

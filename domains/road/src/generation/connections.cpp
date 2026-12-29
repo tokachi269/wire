@@ -1091,7 +1091,8 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
     motorways += section != nullptr && section->road_class == RoadClass::kMotorway;
     ramps += section != nullptr && section->road_class == RoadClass::kRamp;
   }
-  if (policy_override != nullptr) {
+  if (policy_override != nullptr &&
+      policy_override->policy <= NodeConnectionPolicy::kForceJunction) {
     connection.applied_policy_override_id = policy_override->id;
     if (policy_override->policy == NodeConnectionPolicy::kForcePassThrough) {
       connection.kind = NodeConnectionKind::kPassThrough;

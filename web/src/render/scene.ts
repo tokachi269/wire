@@ -862,6 +862,15 @@ export class WireScene {
     this.onGroundClick(hit);
   }
 
+  // From afar, depth cannot tell a gutter from the ground a few millimetres
+  // below it unless the near plane moves out as well.
+  private keepDepthFine(): void {
+    const near = Math.max(0.05, this.camera.position.distanceTo(this.cameraTarget) * 0.01);
+    if (Math.abs(near - this.camera.near) < this.camera.near * 0.1) return;
+    this.camera.near = near;
+    this.camera.updateProjectionMatrix();
+  }
+
   private picksRoadside(): boolean {
     return this.snapshot?.activeTool === "road" &&
       ["fence", "opening", "junction"].includes(this.snapshot.road.operation);
@@ -1187,6 +1196,7 @@ export class WireScene {
       this.onFrame(time - this.lastFrameTime);
     }
     this.lastFrameTime = time;
+    this.keepDepthFine();
     this.overcast.render(this.cameraTarget);
     this.frame = requestAnimationFrame(this.animate);
   };

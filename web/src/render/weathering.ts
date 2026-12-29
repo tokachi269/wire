@@ -172,6 +172,43 @@ vec2 wallPlane(vec3 at, vec3 normal) {
 }
 `;
 
+// A new pole keeps the cement skin of its mould. Rain takes that skin off over
+// decades and leaves the brown sand under it, so an old one is another material.
+const POLE_GLSL = /* glsl */ `
+float bareSand() { return smoothstep(10.0, 38.0, yearsStanding(vOrigin.xy, 1.0)); }
+vec2 onPole(vec3 from) { return vec2(atan(from.y, from.x) * length(from.xy), from.z); }
+// The model's picture is of such an old pole, with its metal parts drawn below.
+#define SAND_MEAN vec3(0.1696, 0.1574, 0.1505)
+bool isShaft() { return vMapUv.x < 0.662 && vMapUv.y < 0.835; }
+float sandAt(vec2 off) {
+  // Metres to the picture: once round is 0.64 of its width, two metres 0.59 of its height.
+  return dot(texture2D(map, vMapUv + off * vec2(0.64, -0.294)).rgb / SAND_MEAN, vec3(1.0 / 3.0));
+}
+float poleRelief(vec2 at, vec2 off, float bare) {
+  at += off;
+  float skin = 0.0007 * fineNoise(at * 38.0) + 0.00022 * fineNoise(at * 170.0);
+  float sand = 0.0008 * min(sandAt(off), 2.0) + 0.0003 * fineNoise(at * 290.0);
+  return mix(skin, sand, bare);
+}
+`;
+
+/** Runs once the normal is known, for surfaces whose unevenness catches the light. */
+const RELIEFS: Partial<Record<keyof typeof SURFACES, string>> = {
+  pole: /* glsl */ `
+    float bare = bareSand();
+    vec3 from = vSurfaceAt - vOrigin;
+    vec2 at = onPole(from);
+    if (isShaft()) {
+      const float STEP_M = 0.0015;
+      float here = poleRelief(at, vec2(0.0), bare);
+      vec2 slope = vec2(poleRelief(at, vec2(STEP_M, 0.0), bare), poleRelief(at, vec2(0.0, STEP_M), bare)) - here;
+      vec3 around = normalize(vec3(-from.y, from.x, 0.0));
+      normal = normalize(normal - mat3(viewMatrix) * (around * slope.x + vec3(0.0, 0.0, slope.y)) / STEP_M);
+      roughnessFactor = mix(0.78, 1.0, bare);
+    } else roughnessFactor = 0.5;
+  `
+};
+
 const GLAZE = /* glsl */ `
     float old = smoothstep(8.0, 45.0, yearsStanding(vOrigin.xy, 7.0));
     float grime = layeredNoise((vSurfaceAt.xy + vSurfaceAt.z) * 9.0);
@@ -208,11 +245,12 @@ const SURFACES = {
   // A spun concrete pole: smooth and pale when new, brown and streaked when old.
   pole: /* glsl */ `
     float old = smoothstep(6.0, 45.0, yearsStanding(vOrigin.xy, 1.0));
+    float bare = bareSand();
     float seed = dot(vOrigin.xy, vec2(0.71, 0.53));
     vec3 from = vSurfaceAt - vOrigin;
     float round = atan(from.y, from.x) / 6.2832;
     round = fract(round + 1.0);
-    vec3 tone = mix(vec3(0.380, 0.375, 0.350), vec3(0.292, 0.268, 0.222), old * mix(0.7, 1.0, byPlace(vOrigin.xy, 3.0)));
+    vec3 tone = mix(vec3(0.352, 0.345, 0.325), mix(vec3(0.290, 0.274, 0.252), vec3(0.292, 0.236, 0.156), byPlace(vOrigin.xy, 3.0)), bare);
     float up = from.z + seed;
     float cloud = roundNoise(vec2(round, up * 0.55), 3.0, 1.0) * 0.6 + roundNoise(vec2(round, up * 1.7), 6.0, 2.0) * 0.4;
     // A run fades out below where it began, so none goes the whole way down.
@@ -226,9 +264,10 @@ const SURFACES = {
     // Splashed mud and shoes at the foot.
     float foot = exp(-max(from.z, 0.0) * 1.9);
     tone *= 1.0 - mix(0.18, 0.5, old) * foot * mix(0.5, 1.0, mottle);
-    // Not by the angle: where it starts over, its slope would draw a line.
-    tone *= mix(0.955, 1.045, fineNoise(wallPlane(from, vSurfaceNormal) * 60.0));
-    diffuseColor.rgb = tone;
+    vec2 at = onPole(from);
+    tone *= 1.0 + mix(0.14, 0.24, bare) * (layeredNoise(at * 13.0) - 0.5);
+    tone *= mix(vec3(mix(0.93, 1.07, fineNoise(at * 290.0))), mix(vec3(1.0), diffuseColor.rgb / SAND_MEAN, 0.6), bare);
+    if (isShaft()) diffuseColor.rgb = tone;
   `,
   // Zinc dulls unevenly, and rust starts from the old cut edges.
   galvanized: /* glsl */ `
@@ -528,8 +567,15 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         #define OVER_GUTTER_M 0.02
         uniform sampler2D uAsphalt;
         ${SURFACE_GLSL}`)
+      .replace("#include <map_pars_fragment>", `#include <map_pars_fragment>
+        ${surface === "pole" ? POLE_GLSL : ""}`)
       .replace("#include <color_fragment>", `#include <color_fragment>
         { ${SURFACES[surface]} }`);
+    const relief = RELIEFS[surface];
+    if (relief !== undefined) {
+      shader.fragmentShader = shader.fragmentShader.replace("#include <normal_fragment_maps>",
+        `#include <normal_fragment_maps>\n{ ${relief} }`);
+    }
     if (surface === "asphalt") {
       for (const chunk of ["map_fragment", "normal_fragment_maps", "roughnessmap_fragment", "lights_physical_fragment"] as const) {
         shader.fragmentShader = shader.fragmentShader.replace(`#include <${chunk}>`,

@@ -849,7 +849,7 @@ function ageParts(scene: THREE.Group, url: string): void {
       if (surface === undefined) continue;
       weathered(material, surface);
       if (material.name.startsWith("mat_concrete")) {
-        material.map = null;
+        if (surface !== "pole") material.map = null;
         Object.assign(material, FINISH[surface]);
       }
     }

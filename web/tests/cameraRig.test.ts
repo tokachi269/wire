@@ -1,0 +1,121 @@
+import * as THREE from "three";
+import { describe, expect, it } from "vitest";
+import { CameraRig, wheelZoom } from "../src/render/cameraRig";
+
+const flat = () => 0;
+const hill = (x: number) => Math.max(0, x) * 0.2;
+
+function rig(position = [24, -30, 20], target = [16, 0, 0], ground: (x: number, y: number) => number = flat) {
+  const camera = new THREE.PerspectiveCamera(48, 1.5, 0.05, 2000);
+  camera.up.set(0, 0, 1);
+  camera.position.fromArray(position);
+  const looksAt = new THREE.Vector3().fromArray(target);
+  camera.lookAt(looksAt);
+  return { camera, looksAt, rig: new CameraRig(camera, looksAt, ground) };
+}
+
+/** Where a point lies in the settled view, from -1 to 1. */
+const seen = (one: CameraRig, point: THREE.Vector3) => point.clone().project(one.goal);
+const under = (one: CameraRig, x: number, y: number): THREE.Ray => {
+  const caster = new THREE.Raycaster();
+  caster.setFromCamera(new THREE.Vector2(x, y), one.goal);
+  return caster.ray;
+};
+const onGround = (ray: THREE.Ray) =>
+  ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Vector3())!;
+
+describe("camera", () => {
+  it.each([-0.4, 0.2, 0.6])("keeps what the wheel points at under the pointer (%f)", (amount) => {
+    const { rig: one } = rig();
+    const anchor = onGround(under(one, 0.5, -0.3));
+    for (let step = 0; step < 6; step += 1) one.zoom(amount, anchor);
+    const at = seen(one, anchor);
+    expect(at.x).toBeCloseTo(0.5, 5);
+    expect(at.y).toBeCloseTo(-0.3, 5);
+  });
+
+  it("stops short of what it nears", () => {
+    const { rig: one } = rig();
+    for (let step = 0; step < 100; step += 1) one.zoom(-0.3, new THREE.Vector3(16, 0, 6));
+    expect(one.goal.position.distanceTo(new THREE.Vector3(16, 0, 6))).toBeCloseTo(1.5);
+    for (let step = 0; step < 100; step += 1) one.zoom(0.3, new THREE.Vector3(16, 0, 6));
+    expect(one.goal.position.z).toBeLessThan(1700);
+  });
+
+  it("holds the ground that is dragged under the pointer", () => {
+    const { rig: one } = rig();
+    const anchor = onGround(under(one, 0.1, -0.2));
+    const height = one.goal.position.z;
+    one.grab(anchor, under(one, -0.5, 0.1), -300, 100, 800);
+    const at = seen(one, anchor);
+    expect([at.x, at.y]).toEqual([expect.closeTo(-0.5, 5), expect.closeTo(0.1, 5)]);
+    expect(one.goal.position.z).toBeCloseTo(height);
+  });
+
+  it("does not leap away when the sky is dragged", () => {
+    const { rig: one } = rig([0, 0, 1.7], [0, 20, 3]);
+    const from = one.goal.position.clone();
+    one.grab(null, under(one, 0, 0.8), 10, 10, 800);
+    one.grab(new THREE.Vector3(0, 15, 0), under(one, 0, 0.1), 10, 10, 800);
+    expect(one.goal.position.distanceTo(from)).toBeLessThan(2);
+  });
+
+  it("turns about what the pointer is on", () => {
+    const { rig: one } = rig();
+    const anchor = new THREE.Vector3(10, 4, 0);
+    const away = one.goal.position.distanceTo(anchor);
+    const before = seen(one, anchor);
+    one.orbit(120, -30, anchor);
+    expect(one.goal.position.distanceTo(anchor)).toBeCloseTo(away);
+    const after = seen(one, anchor);
+    expect(after.x).toBeCloseTo(before.x, 1);
+    expect(after.y).toBeCloseTo(before.y, 1);
+  });
+
+  it("stays above the ground, and there turns only its head", () => {
+    const { rig: one } = rig([0, -10, 1.7], [0, 0, 1.2]);
+    const anchor = new THREE.Vector3(0, 0, 0);
+    for (let step = 0; step < 40; step += 1) one.orbit(0, -10, anchor);
+    expect(one.goal.position.z).toBeGreaterThanOrEqual(1);
+    expect(one.goal.position.y).toBeLessThan(-8);
+    const looking = one.goal.getWorldDirection(new THREE.Vector3());
+    expect(looking.z).toBeGreaterThan(0.9);
+    const down = rig([0, -10, 30], [0, 0, 0]).rig;
+    for (let step = 0; step < 100; step += 1) down.zoom(-0.3, new THREE.Vector3(0, 0, 0));
+    expect(down.goal.position.z).toBeGreaterThanOrEqual(1);
+  });
+
+  it("walks along the ground, and faster from afar", () => {
+    const { rig: one } = rig([0, 0, 1.7], [10, 0, 1.7], hill);
+    one.walk({ right: 0, ahead: 1, turn: 0, fast: false }, 1);
+    const walked = one.goal.position.x;
+    expect(walked).toBeGreaterThan(3);
+    expect(one.goal.position.z - hill(walked)).toBeCloseTo(1.7);
+    const high = rig([0, 0, 200], [10, 0, 0]).rig;
+    high.walk({ right: 0, ahead: 1, turn: 0, fast: false }, 1);
+    expect(high.goal.position.x).toBeGreaterThan(walked * 10);
+    high.walk({ right: 1, ahead: 0, turn: 0, fast: false }, 1);
+    expect(high.goal.position.y).toBeLessThan(-50);
+  });
+
+  it("settles where it is going, and stays where something else puts it", () => {
+    const { rig: one, camera, looksAt } = rig();
+    one.zoom(-0.5, null);
+    expect(one.update(1 / 60)).toBe(true);
+    for (let frame = 0; frame < 120; frame += 1) one.update(1 / 60);
+    expect(one.update(1 / 60)).toBe(false);
+    expect(camera.position.distanceTo(one.goal.position)).toBeLessThan(1e-2);
+    camera.position.set(1, 2, 30);
+    looksAt.set(5, 5, 0);
+    one.update(1 / 60);
+    expect(camera.position.toArray()).toEqual([1, 2, 30]);
+  });
+
+  it("reads a wheel, a touchpad and a pinch alike", () => {
+    const notch = wheelZoom({ deltaY: 100, deltaMode: 0, ctrlKey: false });
+    expect(wheelZoom({ deltaY: 3, deltaMode: 1, ctrlKey: false })).toBeCloseTo(notch, 1);
+    expect(wheelZoom({ deltaY: -100, deltaMode: 0, ctrlKey: false })).toBeCloseTo(-notch);
+    expect(wheelZoom({ deltaY: 4, deltaMode: 0, ctrlKey: true })).toBeGreaterThan(notch * 0.2);
+    expect(wheelZoom({ deltaY: 9000, deltaMode: 0, ctrlKey: false })).toBeLessThan(0.6);
+  });
+});

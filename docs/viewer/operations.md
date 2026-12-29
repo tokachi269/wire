@@ -28,10 +28,35 @@
 | Camera FOV | renderer camera action | slider | camera | 操作中に反映 | そのまま | renderer所有でcore非依存 | P1 |
 | Ground Grid | renderer store | toggle | UI | 操作中に反映 | そのまま | world幾何を変えずGridHelperの表示だけ切り替える | P1 |
 | Reset Workspace | workspaceキャッシュaction | button | Core + UI | commit | 直して移植 | factory CoreStateと既定UIへ戻し、同じ内容でキャッシュを置換する | P1 |
-| Walk Speed / Mouse Sensitivity / Start-Stop Walk | なし | slider / button | desktop入力 | - | 捨てる | webはOrbitControlsのorbit/pan/zoomを採用しwalk modeは非対象 | P2 |
+| Walk Speed / Mouse Sensitivity / Start-Stop Walk | なし | slider / button | desktop入力 | - | 捨てる | 専用のモードは置かない。[カメラ](#カメラ)のキー操作で道の上も歩ける | P2 |
 | Clear Selection | selection action | button | UI | 即時 | そのまま | storeの選択だけを消す | P1 |
 | Outliner: Poles / Ports / Spans / Midair SupportNodes | readモデル + selection action | selectable list | UI | 即時 | そのまま | topologyを解釈せず公開viewの項目を表示する | P1 |
 | Related entity links | selection action | small button | UI | 即時 | そのまま | 公開inspectionの参照先へ選択を移すだけ | P1 |
+
+## カメラ
+
+視点は、指した物をつかんで動かす。どの道具を使っている間も同じ操作で動き、引きかけの線は消えない。
+
+| 入力 | 動き |
+|---|---|
+| ホイール、触板の2本指 | 指している所へ近づく、離れる。指した所は画面の同じ位置に残る |
+| 右ボタンのドラッグ、Shift + 中ボタンのドラッグ | つかんだ地面がポインターに付いてくる。高さは変わらない |
+| 中ボタンのドラッグ | 指している所を中心に回る |
+| W A S D、矢印 | 地面に沿って移動する。離れているほど速い。Shiftで3倍 |
+| Q、E | 画面の中心の周りを左、右へ回る |
+| Alt + 左クリック | そこを画面の中心にする |
+| Ctrl + 中ボタンのドラッグ、触板の2本指の開閉 | 近づく、離れる |
+| 右クリック(動かさない) | 引きかけの線をやめる。視点は変わらない |
+| 触れた1本指、2本指 | 回る、つかんで動かす |
+
+| 条件 | 扱い |
+|---|---|
+| 指す所が柱から12 px以内 | 奥の地面ではなく柱をつかむ |
+| 指す所が空、または離れすぎた地面 | 画面の中心を使う |
+| 地面に近い | 地面から1 mより下へ行かない。それより下を向く回し方では、位置を保って向きだけを変える。道に立って電線を見上げられる |
+| 文字の入力中 | キーで動かさない |
+
+動きは行き先を先に決め、画面がすぐ後から追いつく。
 
 ## Draw Path
 
@@ -157,7 +182,7 @@ P1で実装済みの機能群は次の通り。
 
 - Draw Path: ground click、pole/bundle選択、count、interval、clicked-only、direction、preview、
   overlay、keep path、undo、clear、generation error。
-- camera/workspace: OrbitControls、FOV、panel表示、panel幅。
+- camera/workspace: [カメラ](#カメラ)、FOV、panel表示、panel幅。
 - geometry/layout/visual: 更新クラスに従うpreview/commit、Esc cancel、error表示。
 - orientation: selected/all pole tilt、span reference length reset、selection filter。
 - Cable/Bundle/Poleテンプレート: 現在値の読込と明示的な更新。Pole band/anchor slotを含む。

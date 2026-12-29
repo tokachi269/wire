@@ -29,6 +29,7 @@ import { materializeWirePattern } from "./wirePatternAssets";
 import { Litter } from "./litter";
 import { Daylight } from "./sky";
 import { setViewScale } from "./thinWire";
+import { CameraRig, wheelZoom, type KeyMoves } from "./cameraRig";
 import { WireCells } from "./wireCells";
 import { setAsphaltScan, weathered } from "./weathering";
 import { colorFromRgba } from "./wireColor";
@@ -81,6 +82,22 @@ const BARE_GROUND_Z = -0.05;
 const HORIZON_M = 1900;
 
 const BACKBONE_NODE_SNAP_PX = 24;
+const POLE_HOLD_PX = 12;
+
+/** Right, ahead and turn for each key, by where it is on the keyboard. */
+const MOVE_KEYS: Record<string, [number, number, number]> = {
+  KeyW: [0, 1, 0], ArrowUp: [0, 1, 0],
+  KeyS: [0, -1, 0], ArrowDown: [0, -1, 0],
+  KeyA: [-1, 0, 0], ArrowLeft: [-1, 0, 0],
+  KeyD: [1, 0, 0], ArrowRight: [1, 0, 0],
+  KeyQ: [0, 0, -1], KeyE: [0, 0, 1],
+  ShiftLeft: [0, 0, 0], ShiftRight: [0, 0, 0]
+};
+
+function isTyping(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement &&
+    (target.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName));
+}
 const BACKBONE_ENDPOINT_SNAP_PX = 40;
 const BACKBONE_EDGE_SNAP_PX = 16;
 
@@ -484,6 +501,8 @@ export class WireScene {
   private readonly camera = new THREE.PerspectiveCamera(48, 1, 0.05, 2000);
   private readonly renderer = new THREE.WebGLRenderer({ antialias: false });
   private readonly cameraTarget = new THREE.Vector3(16, 0, 5);
+  private readonly rig: CameraRig;
+  private readonly keysDown = new Set<string>();
   private readonly content = new THREE.Group();
   private readonly backbone = new THREE.Group();
   private readonly guide = new THREE.Group();
@@ -633,7 +652,7 @@ export class WireScene {
 
     this.camera.up.set(0, 0, 1);
     this.camera.position.set(24, -30, 20);
-    this.camera.lookAt(this.cameraTarget);
+    this.rig = new CameraRig(this.camera, this.cameraTarget, (x, y) => this.groundAccess?.heightAt(x, y) ?? 0);
     this.unsubscribe = this.store.value.subscribe((snapshot) => this.applySnapshot(snapshot));
   }
 
@@ -650,7 +669,7 @@ export class WireScene {
       button: number;
       mode: "orbit" | "pan" | "dolly";
       moved: boolean;
-      orbitAnchor: THREE.Vector3 | null;
+      anchor: THREE.Vector3 | null;
     } | null = null;
     let pinch: {
       distance: number;
@@ -672,7 +691,7 @@ export class WireScene {
       };
     };
     const onPointerDown = (event: PointerEvent) => {
-      if (event.button !== 0 && event.button !== 1) return;
+      if (event.button > 2) return;
       this.renderer.domElement.focus();
       this.clearSnapPreview();
       if (event.pointerType === "mouse" && event.button === 0) {
@@ -698,9 +717,9 @@ export class WireScene {
         this.renderer.domElement.setPointerCapture(event.pointerId);
         return;
       }
-      const mode = event.button === 1
-        ? event.shiftKey ? "pan" : event.ctrlKey ? "dolly" : "orbit"
-        : "orbit";
+      const mode = event.button === 2 || (event.button === 1 && event.shiftKey)
+        ? "pan"
+        : event.button === 1 && event.ctrlKey ? "dolly" : "orbit";
       pointerDown = {
         x: event.clientX,
         y: event.clientY,
@@ -709,7 +728,7 @@ export class WireScene {
         button: event.button,
         mode,
         moved: false,
-        orbitAnchor: mode === "orbit" ? this.pointerWorldPoint(event.clientX, event.clientY) : null
+        anchor: this.anchorAt(event.clientX, event.clientY)
       };
       event.preventDefault();
       this.renderer.domElement.setPointerCapture(event.pointerId);
@@ -735,8 +754,10 @@ export class WireScene {
       if (activePointers.size >= 2) {
         const next = currentPinch();
         if (pinch !== null && next !== null) {
-          this.dolly(-Math.log(next.distance / pinch.distance), this.pointerWorldPoint(next.centerX, next.centerY));
-          this.pan(next.centerX - pinch.centerX, next.centerY - pinch.centerY);
+          const anchor = this.anchorAt(pinch.centerX, pinch.centerY);
+          this.rig.zoom(-Math.log(next.distance / pinch.distance), anchor);
+          this.rig.grab(anchor, this.goalRay(next.centerX, next.centerY),
+            next.centerX - pinch.centerX, next.centerY - pinch.centerY, canvas.clientHeight);
         }
         pinch = next;
         event.preventDefault();
@@ -757,9 +778,12 @@ export class WireScene {
       pointerDown.y = event.clientY;
       pointerDown.moved ||= Math.hypot(totalDx, totalDy) > 6;
       if (!pointerDown.moved) return;
-      if (pointerDown.mode === "orbit") this.orbit(dx, dy, pointerDown.orbitAnchor);
-      if (pointerDown.mode === "pan") this.pan(dx, dy);
-      if (pointerDown.mode === "dolly") this.dolly(dy * 0.01, this.pointerWorldPoint(event.clientX, event.clientY));
+      canvas.style.cursor = pointerDown.mode === "orbit" ? "move" : "grabbing";
+      if (pointerDown.mode === "orbit") this.rig.orbit(dx, dy, pointerDown.anchor);
+      if (pointerDown.mode === "pan") {
+        this.rig.grab(pointerDown.anchor, this.goalRay(event.clientX, event.clientY), dx, dy, canvas.clientHeight);
+      }
+      if (pointerDown.mode === "dolly") this.rig.zoom(dy * 0.01, pointerDown.anchor);
       event.preventDefault();
     };
     const onPointerUp = (event: PointerEvent) => {
@@ -774,6 +798,8 @@ export class WireScene {
         return;
       }
       const finished = pointerDown;
+      canvas.style.cursor = "";
+      if (finished?.button === 2 && !finished.moved) this.onContextAction();
       activePointers.delete(event.pointerId);
       pinch = activePointers.size >= 2 ? currentPinch() : null;
       if (finished !== null && event.button === 0 && !finished.moved) {
@@ -784,6 +810,7 @@ export class WireScene {
       roadHandleDrag = null;
     };
     const onPointerCancel = () => {
+      canvas.style.cursor = "";
       activePointers.clear();
       pinch = null;
       pointerDown = null;
@@ -796,12 +823,21 @@ export class WireScene {
     };
     const onContextMenu = (event: MouseEvent) => {
       event.preventDefault();
-      this.onContextAction();
+      // The right button drags the view, so its click is told on the way up.
+      if (event.button !== 2 || (event as PointerEvent).pointerType === "touch") this.onContextAction();
     };
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
-      this.dolly(event.deltaY * 0.0012, this.pointerWorldPoint(event.clientX, event.clientY));
+      this.rig.zoom(wheelZoom(event), this.anchorAt(event.clientX, event.clientY));
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || isTyping(event.target)) return;
+      if (!(event.code in MOVE_KEYS)) return;
+      event.preventDefault();
+      this.keysDown.add(event.code);
+    };
+    const onKeyUp = (event: KeyboardEvent) => this.keysDown.delete(event.code);
+    const releaseKeys = () => this.keysDown.clear();
     canvas.addEventListener("pointerdown", onPointerDown);
     canvas.addEventListener("pointermove", onPointerMove);
     canvas.addEventListener("pointerleave", onPointerCancel);
@@ -809,7 +845,13 @@ export class WireScene {
     canvas.addEventListener("pointercancel", onPointerCancel);
     canvas.addEventListener("contextmenu", onContextMenu);
     canvas.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", releaseKeys);
     this.detachInput = () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", releaseKeys);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerleave", onPointerCancel);
@@ -919,8 +961,7 @@ export class WireScene {
       : this.drawPoint(event.clientX, event.clientY);
     if (hit === null) return;
     if (event.altKey) {
-      this.cameraTarget.set(...hit);
-      this.camera.lookAt(this.cameraTarget);
+      this.rig.lookAt(new THREE.Vector3(...hit));
       return;
     }
     this.onGroundClick(hit);
@@ -992,17 +1033,52 @@ export class WireScene {
     );
   }
 
-  private pointerWorldPoint(clientX: number, clientY: number): THREE.Vector3 | null {
+  private goalRay(clientX: number, clientY: number): THREE.Ray {
     const ray = new THREE.Raycaster();
-    ray.setFromCamera(this.pointerFromClient(clientX, clientY), this.camera);
-    const hit = new THREE.Vector3();
-    const forward = this.cameraTarget.clone().sub(this.camera.position).normalize();
-    if (forward.lengthSq() <= 0) return null;
-    const targetPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(forward, this.cameraTarget);
-    if (ray.ray.intersectPlane(targetPlane, hit)) {
-      return hit.clone();
+    ray.setFromCamera(this.pointerFromClient(clientX, clientY), this.rig.goal);
+    return ray.ray;
+  }
+
+  /** What the pointer has hold of when it moves the view: a pole, or the ground. */
+  private anchorAt(clientX: number, clientY: number): THREE.Vector3 | null {
+    const { origin, direction } = this.goalRay(clientX, clientY);
+    const from = this.rig.goal.position.distanceTo(this.cameraTarget);
+    const hit = this.groundAccess?.pick(origin.toArray(), direction.toArray(), 0) ?? null;
+    const level = new THREE.Vector3();
+    const ground = hit !== null
+      ? new THREE.Vector3(...hit)
+      : new THREE.Ray(origin, direction).intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), level);
+    let nearest = ground === null ? Infinity : origin.distanceTo(ground);
+    let anchor = ground;
+    const perPx = 2 * Math.tan(THREE.MathUtils.degToRad(this.rig.goal.fov) / 2) /
+      Math.max(1, this.renderer.domElement.clientHeight);
+    const onRay = new THREE.Vector3();
+    const onPole = new THREE.Vector3();
+    const ray = new THREE.Ray(origin, direction);
+    if (this.snapshot !== null) {
+      for (const [base, top] of this.pickTargets(this.snapshot.supportNodes, this.snapshot.poles).axisByPoleId.values()) {
+        const apart = Math.sqrt(ray.distanceSqToSegment(base, top, onRay, onPole));
+        const away = origin.distanceTo(onRay);
+        if (away >= nearest || apart > perPx * away * POLE_HOLD_PX) continue;
+        nearest = away;
+        anchor = onPole.clone();
+      }
     }
-    return null;
+    // Near the horizon the ground is too far off to turn about.
+    return anchor !== null && nearest <= Math.max(60, from * 4) ? anchor : null;
+  }
+
+  private keyMoves(): KeyMoves {
+    const moves: KeyMoves = {
+      right: 0, ahead: 0, turn: 0, fast: this.keysDown.has("ShiftLeft") || this.keysDown.has("ShiftRight")
+    };
+    for (const code of this.keysDown) {
+      const [right, ahead, turn] = MOVE_KEYS[code];
+      moves.right += right;
+      moves.ahead += ahead;
+      moves.turn += turn;
+    }
+    return moves;
   }
 
   // The pointer asks on every move, so what it looks through is built once per edit.
@@ -1272,79 +1348,15 @@ export class WireScene {
     if (this.lastFrameTime !== null) {
       this.onFrame(time - this.lastFrameTime);
     }
+    const seconds = this.lastFrameTime === null ? 0 : Math.min(0.1, (time - this.lastFrameTime) / 1000);
     this.lastFrameTime = time;
+    if (this.keysDown.size > 0) this.rig.walk(this.keyMoves(), seconds);
+    this.rig.update(seconds);
     this.keepDepthFine();
     this.litter.update(this.camera.position);
     this.daylight.render(this.cameraTarget);
     this.frame = requestAnimationFrame(this.animate);
   };
-
-  private orbit(dx: number, dy: number, anchor: THREE.Vector3 | null = null): void {
-    if (anchor !== null) {
-      const cameraOffset = this.camera.position.clone().sub(anchor);
-      const targetOffset = this.cameraTarget.clone().sub(anchor);
-      const yawAxis = this.camera.up.clone().normalize();
-      cameraOffset.applyAxisAngle(yawAxis, -dx * 0.006);
-      targetOffset.applyAxisAngle(yawAxis, -dx * 0.006);
-      const forward = targetOffset.clone().sub(cameraOffset).normalize();
-      const right = forward.clone().cross(this.camera.up).normalize();
-      if (right.lengthSq() > 0) {
-        const pitchedCamera = cameraOffset.clone().applyAxisAngle(right, -dy * 0.006);
-        const pitchedTarget = targetOffset.clone().applyAxisAngle(right, -dy * 0.006);
-        const pitchedForward = pitchedTarget.clone().sub(pitchedCamera).normalize();
-        if (Math.abs(pitchedForward.dot(this.camera.up)) < 0.995) {
-          cameraOffset.copy(pitchedCamera);
-          targetOffset.copy(pitchedTarget);
-        }
-      }
-      this.camera.position.copy(anchor).add(cameraOffset);
-      this.cameraTarget.copy(anchor).add(targetOffset);
-      this.camera.lookAt(this.cameraTarget);
-      return;
-    }
-    const offset = this.camera.position.clone().sub(this.cameraTarget);
-    offset.applyAxisAngle(this.camera.up, -dx * 0.006);
-    const forward = offset.clone().negate().normalize();
-    const right = forward.clone().cross(this.camera.up).normalize();
-    const pitched = offset.clone().applyAxisAngle(right, -dy * 0.006);
-    if (Math.abs(pitched.clone().normalize().dot(this.camera.up)) < 0.995) {
-      offset.copy(pitched);
-    }
-    this.camera.position.copy(this.cameraTarget).add(offset);
-    this.camera.lookAt(this.cameraTarget);
-  }
-
-  private pan(dx: number, dy: number): void {
-    const distance = this.camera.position.distanceTo(this.cameraTarget);
-    const forward = this.cameraTarget.clone().sub(this.camera.position).normalize();
-    const right = forward.clone().cross(this.camera.up).normalize();
-    const shift = right.multiplyScalar(-dx * distance * 0.002)
-      .add(this.camera.up.clone().normalize().multiplyScalar(dy * distance * 0.002));
-    this.camera.position.add(shift);
-    this.cameraTarget.add(shift);
-  }
-
-  private dolly(amount: number, anchor: THREE.Vector3 | null = null): void {
-    const offset = this.camera.position.clone().sub(this.cameraTarget);
-    const currentDistance = offset.length();
-    if (!Number.isFinite(currentDistance) || currentDistance <= 0) return;
-    const distance = THREE.MathUtils.clamp(currentDistance * Math.exp(amount), 0.2, 2000);
-    const factor = distance / currentDistance;
-    if (anchor !== null) {
-      const nextPosition = anchor.clone().add(this.camera.position.clone().sub(anchor).multiplyScalar(factor));
-      const nextTarget = anchor.clone().add(this.cameraTarget.clone().sub(anchor).multiplyScalar(factor));
-      if (!Number.isFinite(nextPosition.x) || !Number.isFinite(nextPosition.y) ||
-          !Number.isFinite(nextPosition.z) || !Number.isFinite(nextTarget.x) ||
-          !Number.isFinite(nextTarget.y) || !Number.isFinite(nextTarget.z)) {
-        return;
-      }
-      this.camera.position.copy(nextPosition);
-      this.cameraTarget.copy(nextTarget);
-      this.camera.lookAt(this.cameraTarget);
-      return;
-    }
-    this.camera.position.copy(this.cameraTarget).add(offset.normalize().multiplyScalar(distance));
-  }
 
   private applySnapshot(snapshot: ViewerSnapshot): void {
     this.snapshot = snapshot;

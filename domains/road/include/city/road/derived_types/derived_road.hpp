@@ -271,6 +271,7 @@ struct DerivedSideOverride {
   RoadSide side = RoadSide::kRight;
   double from_m = 0.0;
   double to_m = 0.0;
+  double ramp_m = 0.0;
   bool drawn = false;
 
   bool operator==(const DerivedSideOverride&) const = default;

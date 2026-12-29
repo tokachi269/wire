@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iterator>
+#include <map>
 #include <optional>
 
 namespace city::road::generation {
@@ -522,6 +523,16 @@ Result<segment_output> emit_segment(const segment_input &input) {
 
   const std::size_t rows = input.samples.size();
   std::vector<std::vector<double>> along(grid.face_styles.size());
+  // A sloping block starts where the slope does, so the blocks are counted anew
+  // from there, by faces that slope.
+  std::vector<std::vector<std::size_t>> starts(grid.face_styles.size());
+  const auto row_at = [&](double distance_m) {
+    return static_cast<std::size_t>(std::ranges::find_if(input.samples, [&](const segment_sample &sample) {
+                                      return std::abs(sample.segment_distance_m - distance_m) <=
+                                             internal::distance_epsilon;
+                                    }) -
+                                    input.samples.begin());
+  };
   for (std::size_t first = 0; first < grid.face_styles.size();) {
     std::size_t end = first + 1;
     if (!planar_surface_style(grid.face_styles[first])) {
@@ -536,8 +547,29 @@ Result<segment_output> emit_segment(const segment_input &input) {
             distance(vertices[(row - 1) * grid.row_width + middle],
                      vertices[row * grid.row_width + middle]);
       }
-      for (std::size_t face = first; face < end; ++face)
+      std::vector<std::size_t> counted_from{0};
+      for (const auto &[from_m, to_m] : input.ramps) {
+        const std::size_t from = row_at(from_m);
+        const std::size_t to = row_at(to_m);
+        if (from >= rows || to >= rows)
+          continue;
+        const auto height = [&](std::size_t row, std::size_t face) {
+          return input.samples[row].boundaries[grid.columns[face].source_index].height_m;
+        };
+        for (std::size_t face = first; face <= end; ++face) {
+          if (std::abs(height(from, face) - height(to, face)) <= internal::distance_epsilon)
+            continue;
+          counted_from.insert(counted_from.end(), {from, to});
+          break;
+        }
+      }
+      std::ranges::sort(counted_from);
+      counted_from.erase(std::ranges::unique(counted_from).begin(), counted_from.end());
+      std::erase(counted_from, rows - 1);
+      for (std::size_t face = first; face < end; ++face) {
         along[face] = distances;
+        starts[face] = counted_from;
+      }
     }
     first = end;
   }
@@ -556,6 +588,7 @@ Result<segment_output> emit_segment(const segment_input &input) {
       if (face_of[slot].has_value())
         place[slot] = used++;
     }
+    std::vector<double> origin(grid.face_styles.size(), 0.0);
     for (std::size_t row = 0; row < rows; ++row) {
       for (std::uint32_t slot = 0; slot < grid.row_width; ++slot) {
         if (!face_of[slot].has_value())
@@ -564,17 +597,38 @@ Result<segment_output> emit_segment(const segment_input &input) {
         append_vertex(mesh, vertices[vertex],
                       mesh.uv_mapping == MeshUvMapping::kWorld
                           ? planar_uv0[vertex]
-                          : Vec2d{along[*face_of[slot]][row], profile_v[vertex]});
+                          : Vec2d{along[*face_of[slot]][row] - origin[*face_of[slot]], profile_v[vertex]});
+      }
+      for (std::size_t face = 0; face < grid.face_styles.size(); ++face) {
+        if (row > 0 && std::ranges::binary_search(starts[face], row))
+          origin[face] = along[face][row];
+      }
+    }
+    // The same places once more for the blocks that begin at a row.
+    std::vector<std::map<std::size_t, std::uint32_t>> begun(grid.face_styles.size());
+    for (std::size_t face = 0; face < grid.face_styles.size(); ++face) {
+      if (grid.face_styles[face] != mesh.style || mesh.uv_mapping == MeshUvMapping::kWorld)
+        continue;
+      for (const std::size_t row : starts[face]) {
+        if (row == 0)
+          continue;
+        begun[face][row] = static_cast<std::uint32_t>(mesh.vertices.size());
+        for (const std::uint32_t slot : {grid.right_of[face], grid.left_of[face + 1]}) {
+          const std::size_t vertex = row * grid.row_width + slot;
+          append_vertex(mesh, vertices[vertex], Vec2d{0.0, profile_v[vertex]});
+        }
       }
     }
     for (std::uint32_t row = 0; row + 1 < rows; ++row) {
       for (std::size_t face = 0; face < grid.face_styles.size(); ++face) {
         if (grid.face_styles[face] != mesh.style)
           continue;
-        const std::uint32_t a = row * used + place[grid.right_of[face]];
-        const std::uint32_t b = row * used + place[grid.left_of[face + 1]];
-        mesh.indices.insert(mesh.indices.end(),
-                            {a, a + used, b, b, a + used, b + used});
+        const std::uint32_t next_a = (row + 1) * used + place[grid.right_of[face]];
+        const std::uint32_t next_b = (row + 1) * used + place[grid.left_of[face + 1]];
+        const auto fresh = begun[face].find(row);
+        const std::uint32_t a = fresh == begun[face].end() ? next_a - used : fresh->second;
+        const std::uint32_t b = fresh == begun[face].end() ? next_b - used : fresh->second + 1;
+        mesh.indices.insert(mesh.indices.end(), {a, next_a, b, b, next_a, next_b});
       }
     }
   }
@@ -588,13 +642,18 @@ Result<segment_output> emit_segment(const segment_input &input) {
              grid.face_styles[end] == grid.face_styles[first])
         ++end;
       if (grid.face_styles[first] == mesh.style) {
-        ProfileRun run{end - first + 1, {}, along[first]};
-        for (std::size_t row = 0; row < rows; ++row) {
-          for (std::size_t index = first; index <= end; ++index)
-            run.points.push_back(
-                vertices[row * grid.row_width + grid.left_of[index]]);
+        for (std::size_t part = 0; part < starts[first].size(); ++part) {
+          const std::size_t from = starts[first][part];
+          const std::size_t to = part + 1 < starts[first].size() ? starts[first][part + 1] : rows - 1;
+          ProfileRun run{end - first + 1, {}, {}};
+          for (std::size_t row = from; row <= to; ++row) {
+            run.along_m.push_back(along[first][row] - along[first][from]);
+            for (std::size_t index = first; index <= end; ++index)
+              run.points.push_back(
+                  vertices[row * grid.row_width + grid.left_of[index]]);
+          }
+          mesh.runs.push_back(std::move(run));
         }
-        mesh.runs.push_back(std::move(run));
       }
       first = end;
     }
@@ -799,6 +858,12 @@ Result<segment_output> emit_stretch(const DerivedSegment &segment,
     input.samples.push_back(segment_sample{
         frame.value.position, frame.value.lateral, frame.value.normal, distance,
         std::move(section.boundaries), std::move(section.surface_styles)});
+  }
+  for (const DerivedSideOverride &opening : segment.side_overrides) {
+    if (!opening.drawn)
+      continue;
+    input.ramps.emplace_back(opening.from_m - opening.ramp_m, opening.from_m);
+    input.ramps.emplace_back(opening.to_m, opening.to_m + opening.ramp_m);
   }
   return emit_segment(input);
 }

@@ -2421,6 +2421,47 @@ bool a_side_override_lowers_the_edge_it_names(std::string& failure) {
   return true;
 }
 
+// A viewer lays blocks from where uv0 is 0, so a sloping one must begin there.
+bool blocks_are_counted_anew_where_an_edge_slopes(std::string& failure) {
+  constexpr double kRampM = 0.6;
+  for (const RoadSide side : {RoadSide::kRight, RoadSide::kLeft}) {
+    for (const double middle_m : {2.0, 20.13, 45.0}) {
+      RoadState state{};
+      const auto layout = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
+      const auto road = state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {60.0, 0.0})}), layout});
+      ROAD_CONTRACT_EXPECT(road.ok && state.AddSideOverride({road.value, side, middle_m, 4.0, 0.05, kRampM}).ok,
+                           "nothing to lower");
+      const auto above = [side](double y) { return side == RoadSide::kLeft ? y > 0.0 : y < 0.0; };
+      std::size_t slopes = 0;
+      for (const Mesh& mesh : state.derived().segment_meshes) {
+        if (mesh.uv_mapping != MeshUvMapping::kAlongProfile) continue;
+        for (std::size_t at = 0; at < mesh.indices.size(); at += 3) {
+          const std::array corners{mesh.indices[at], mesh.indices[at + 1], mesh.indices[at + 2]};
+          const auto [low, high] = std::ranges::minmax(corners, {}, [&](auto index) { return mesh.vertices[index].x; });
+          const double from_m = mesh.vertices[low].x;
+          const double grown_m = mesh.uv0[high].x - mesh.uv0[low].x;
+          const bool ramp = std::abs(from_m - (middle_m - 2.0 - kRampM)) < 1e-6 ||
+                            std::abs(from_m - (middle_m + 2.0)) < 1e-6;
+          if (!above(mesh.vertices[low].y)) {
+            ROAD_CONTRACT_EXPECT(std::abs(mesh.uv0[low].x - from_m) < 1e-6, "the other side was counted anew");
+          } else if (ramp) {
+            ++slopes;
+            ROAD_CONTRACT_EXPECT(std::abs(mesh.uv0[low].x) < 1e-6 && grown_m < kRampM * 1.05,
+                                 "a sloping block begins at " + std::to_string(mesh.uv0[low].x));
+          }
+          ROAD_CONTRACT_EXPECT(grown_m > 0.0, "the blocks run backwards");
+        }
+        for (const ProfileRun& run : mesh.runs)
+          ROAD_CONTRACT_EXPECT(run.along_m.size() >= 2 && run.along_m.front() == 0.0 &&
+                                   run.points.size() == run.along_m.size() * run.points_per_row,
+                               "a run does not start at its first block");
+      }
+      ROAD_CONTRACT_EXPECT(slopes >= 4, "no slope was drawn");
+    }
+  }
+  return true;
+}
+
 bool the_lower_of_two_openings_shows(std::string& failure) {
   RoadState state{};
   const auto layout = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
@@ -4564,6 +4605,7 @@ int main(int argc, char** argv) {
       {"roads_that_follow_the_ground_always_meet", roads_that_follow_the_ground_always_meet},
       {"the_ground_has_an_edge_where_a_road_leaves_it", the_ground_has_an_edge_where_a_road_leaves_it},
       {"a_side_override_lowers_the_edge_it_names", a_side_override_lowers_the_edge_it_names},
+      {"blocks_are_counted_anew_where_an_edge_slopes", blocks_are_counted_anew_where_an_edge_slopes},
       {"the_lower_of_two_openings_shows", the_lower_of_two_openings_shows},
       {"a_side_override_stays_with_its_road", a_side_override_stays_with_its_road},
       {"an_island_is_closed_all_round", an_island_is_closed_all_round},

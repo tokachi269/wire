@@ -2,6 +2,7 @@
 
 #include "city/road/derived_types/derived_road.hpp"
 
+#include <utility>
 #include <vector>
 
 namespace city::road::generation {
@@ -18,6 +19,8 @@ struct segment_sample {
 struct segment_input {
   RoadSegmentId segment_id = 0;
   std::vector<segment_sample> samples{};
+  // Between which distances an edge may slope down or up again.
+  std::vector<std::pair<double, double>> ramps{};
 };
 
 struct segment_output {

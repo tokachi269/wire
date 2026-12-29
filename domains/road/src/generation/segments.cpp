@@ -207,7 +207,8 @@ Result<bool> resolve_side_overrides(const SavedRoadGraph &graph,
         std::max(middle_m - item->length_m * 0.5,
                  derived.surface_start_m + item->ramp_m),
         std::min(middle_m + item->length_m * 0.5,
-                 derived.surface_end_m - item->ramp_m)};
+                 derived.surface_end_m - item->ramp_m),
+        item->ramp_m};
     if (opening.to_m - opening.from_m > distance_epsilon) {
       const double at_m = (opening.from_m + opening.to_m) * 0.5;
       const Result<RoadLayoutTemplate> section =

@@ -300,6 +300,8 @@ const roadTextureSets = new Map<string, RoadTextureSet>();
 // An image element is unpacked while it is sent to the GPU, which stops the view.
 const roadImageLoader = new THREE.ImageBitmapLoader()
   .setOptions({ imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" });
+// Until they arrive the road would be drawn black.
+const roadPictures: Promise<void>[] = [];
 
 function roadTextureSeed(material: string): number {
   let seed = 2166136261;
@@ -343,10 +345,10 @@ function loadRoadTexture(
   }
   const texture = configureRoadTexture(new THREE.Texture(), colorSpace);
   texture.flipY = false;
-  roadImageLoader.load(url, (image) => {
+  roadPictures.push(roadImageLoader.loadAsync(url).catch(() => fallback.image as TexImageSource).then((image) => {
     texture.image = image;
     texture.needsUpdate = true;
-  });
+  }));
   texture.userData.sourceUrl = url;
   return texture;
 }
@@ -826,7 +828,7 @@ export class WireScene {
   private async startDrawing(): Promise<void> {
     // The shader of what lies on the road takes several times as long as any other.
     this.road.remove(this.roadWear);
-    const first = Promise.all([this.daylight.translate(this.scene), this.daylight.translatePasses()]);
+    const first = Promise.all([this.daylight.translate(this.scene), this.daylight.translatePasses(), ...roadPictures]);
     const rest = this.daylight.translate(this.stock);
     await first.catch(() => undefined);
     if (this.disposed) return;

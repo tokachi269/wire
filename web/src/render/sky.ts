@@ -7,9 +7,9 @@ import { clearSky, CLOUDY_DAY, dustPerKm, type Light, type Weather } from "../da
 import { THIN_LAYER } from "./thinWire";
 import { NOISE_GLSL, NOISE_LAYERS } from "./weathering";
 
-// Under a whole deck of cloud, in light mist: two and a half kilometres can be seen.
+// Under a whole deck of cloud, a little hazy: eight kilometres can be seen.
 const CLOUDED_HAZE = new THREE.Color(0.68, 0.735, 0.81);
-const CLOUDED_HAZE_PER_M = 0.0015;
+const CLOUDED_HAZE_PER_M = 0.0005;
 const CLOUDED_SUN = new THREE.Color(0xfffaf2).multiplyScalar(0.7);
 const CLOUDED_SUN_FROM = new THREE.Vector3(-14, -20, 60).normalize();
 // What falls on level ground, once the camera has set its exposure.

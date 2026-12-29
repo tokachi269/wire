@@ -3,6 +3,7 @@ import type { Plugin, ViteDevServer } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { execSync, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +26,9 @@ const wasmWatchRoots = [
   path.join(repoRoot, "domains", "terrain", "CMakeLists.txt"),
   path.join(repoRoot, "domains", "terrain", "include"),
   path.join(repoRoot, "domains", "terrain", "src"),
+  path.join(repoRoot, "domains", "roadside", "CMakeLists.txt"),
+  path.join(repoRoot, "domains", "roadside", "include"),
+  path.join(repoRoot, "domains", "roadside", "src"),
   path.join(webRoot, "wasm"),
   path.join(webRoot, "scripts", "wasm-build.cmd")
 ];
@@ -133,6 +137,29 @@ function wireWasmDevSyncPlugin(): Plugin {
   };
 }
 
+// The server listens on one of the two addresses "localhost" stands for, and
+// Windows takes 0.2 s or more to give up on the other at every new connection.
+function bothLoopbacksPlugin(): Plugin {
+  return {
+    name: "wire-both-loopbacks",
+    apply: "serve",
+    configureServer(server) {
+      const http = server.httpServer;
+      if (http === null) return;
+      http.once("listening", () => {
+        const address = http.address();
+        if (address === null || typeof address === "string") return;
+        const other = address.address === "::1" ? "127.0.0.1" : address.address === "127.0.0.1" ? "::1" : null;
+        if (other === null) return;
+        const second = net.createServer((socket) => void http.emit("connection", socket));
+        second.on("error", (error) => server.config.logger.warn(`Not listening on ${other}: ${error.message}`));
+        second.listen(address.port, other);
+        http.once("close", () => second.close());
+      });
+    }
+  };
+}
+
 const buildInfo = buildWireBuildInfo();
 
 export default defineConfig({
@@ -140,5 +167,5 @@ export default defineConfig({
   define: {
     __WIRE_BUILD_INFO__: JSON.stringify(buildInfo)
   },
-  plugins: [wireWasmDevSyncPlugin(), svelte()]
+  plugins: [bothLoopbacksPlugin(), wireWasmDevSyncPlugin(), svelte()]
 });

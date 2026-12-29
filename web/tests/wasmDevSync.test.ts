@@ -11,6 +11,8 @@ describe("WASM dev server sync", () => {
       .toBe(true);
     expect(isWasmSourcePath(path.join(repoRoot, "domains", "wire", "include", "city", "wire", "core.hpp")))
       .toBe(true);
+    expect(isWasmSourcePath(path.join(repoRoot, "domains", "roadside", "src", "signs.cpp")))
+      .toBe(true);
     expect(isWasmSourcePath(path.join(webRoot, "wasm", "bindings.cpp")))
       .toBe(true);
 

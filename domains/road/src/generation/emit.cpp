@@ -270,31 +270,45 @@ struct painted_stretch {
   double to_m = 0.0;
 };
 
-// Breaks end half a gap from either end, so a line that goes on in the next
-// segment keeps its rhythm without either segment reading the other.
-std::vector<painted_stretch> painted_stretches(double length_m,
+// Breaks end half a gap from either end of the road, so a line that goes on in
+// the next segment keeps its rhythm without either segment reading the other.
+std::vector<painted_stretch> painted_stretches(double from_m, double to_m,
+                                               double road_m,
                                                const LinePaint &paint) {
   if (paint.dash_m <= 0.0)
-    return {{0.0, length_m}};
+    return {{from_m, to_m}};
   const double period_m = paint.dash_m + paint.gap_m;
+  const auto shortened = [&](double room_m) {
+    return std::min(paint.dash_m, room_m * paint.dash_m / period_m);
+  };
   const double count =
-      std::max(1.0, std::floor(length_m / period_m + internal::distance_epsilon));
-  const double step_m = length_m / count;
-  const double dash_m = std::min(paint.dash_m, step_m * paint.dash_m / period_m);
+      std::max(1.0, std::floor(road_m / period_m + internal::distance_epsilon));
+  const double step_m = road_m / count;
+  const double dash_m = shortened(step_m);
   std::vector<painted_stretch> stretches{};
   for (double index = 0.0; index < count; index += 1.0) {
     const double middle_m = (index + 0.5) * step_m;
-    stretches.push_back({middle_m - dash_m * 0.5, middle_m + dash_m * 0.5});
+    const painted_stretch dash{std::max(from_m, middle_m - dash_m * 0.5),
+                               std::min(to_m, middle_m + dash_m * 0.5)};
+    if (dash.to_m - dash.from_m >= dash_m * 0.5)
+      stretches.push_back(dash);
+  }
+  if (stretches.empty()) {
+    const double middle_m = (from_m + to_m) * 0.5;
+    const double half_m = shortened(to_m - from_m) * 0.5;
+    stretches.push_back({middle_m - half_m, middle_m + half_m});
   }
   return stretches;
 }
 
-void append_line(Mesh &mesh, const std::vector<Vec3d> &points,
-                 const LinePaint &paint) {
+void append_line(Mesh &mesh, const DerivedMarking &marking) {
+  const std::vector<Vec3d> &points = marking.points;
+  const LinePaint &paint = marking.paint;
   struct line_point {
     Vec3d at{};
     Vec2d lateral{};
     double along_m = 0.0;
+    double road_m = 0.0;
   };
   std::vector<line_point> line{};
   for (std::size_t index = 0; index < points.size(); ++index) {
@@ -307,9 +321,11 @@ void append_line(Mesh &mesh, const std::vector<Vec3d> &points,
                     index == 0 ? 0.0
                                : line.back().along_m +
                                      distance(points[index - 1], points[index])});
+    line.back().road_m =
+        marking.along_m.empty() ? line.back().along_m : marking.along_m[index];
   }
-  const auto mix = [](const line_point &a, const line_point &b, double along_m) {
-    const double t = (along_m - a.along_m) / (b.along_m - a.along_m);
+  const auto mix = [](const line_point &a, const line_point &b, double road_m) {
+    const double t = (road_m - a.road_m) / (b.road_m - a.road_m);
     const auto between = [t](double from, double to) {
       return from + (to - from) * t;
     };
@@ -317,7 +333,7 @@ void append_line(Mesh &mesh, const std::vector<Vec3d> &points,
                        between(a.at.z, b.at.z)},
                       {between(a.lateral.x, b.lateral.x),
                        between(a.lateral.y, b.lateral.y)},
-                      along_m};
+                      between(a.along_m, b.along_m), road_m};
   };
   const double half_m = paint.width_m * 0.5;
   const double beside_m = (paint.width_m + paint.pair_gap_m) * 0.5;
@@ -325,18 +341,21 @@ void append_line(Mesh &mesh, const std::vector<Vec3d> &points,
       paint.pair_gap_m > 0.0 ? std::vector<double>{-beside_m, beside_m}
                              : std::vector<double>{0.0};
   for (const painted_stretch &stretch :
-       painted_stretches(line.back().along_m, paint)) {
+       painted_stretches(line.front().road_m, line.back().road_m,
+                         marking.along_m.empty() ? line.back().along_m
+                                                 : marking.road_m,
+                         paint)) {
     std::vector<line_point> painted{};
     for (std::size_t index = 0; index + 1 < line.size(); ++index) {
       const line_point &a = line[index];
       const line_point &b = line[index + 1];
-      if (b.along_m <= stretch.from_m || a.along_m >= stretch.to_m ||
-          b.along_m <= a.along_m)
+      if (b.road_m <= stretch.from_m || a.road_m >= stretch.to_m ||
+          b.road_m <= a.road_m)
         continue;
       if (painted.empty())
-        painted.push_back(a.along_m >= stretch.from_m ? a
+        painted.push_back(a.road_m >= stretch.from_m ? a
                                                       : mix(a, b, stretch.from_m));
-      painted.push_back(b.along_m <= stretch.to_m ? b : mix(a, b, stretch.to_m));
+      painted.push_back(b.road_m <= stretch.to_m ? b : mix(a, b, stretch.to_m));
     }
     std::vector<double> distances{};
     for (const line_point &point : painted)
@@ -775,11 +794,13 @@ emit_markings(const std::vector<DerivedMarking> &markings) {
     owner = &marking.owner;
     Mesh &mesh = output.back();
     if (!marking.points.empty()) {
-      if (marking.points.size() < 2 || !IsLinePaint(marking.paint)) {
+      if (marking.points.size() < 2 || !IsLinePaint(marking.paint) ||
+          (!marking.along_m.empty() &&
+           marking.along_m.size() != marking.points.size())) {
         return Out::Fail(CommitFailureCategory::kInternalError,
                          "derived marking line is invalid");
       }
-      append_line(mesh, marking.points, marking.paint);
+      append_line(mesh, marking);
     }
     if (!marking.polygon.empty()) {
       if (marking.polygon.size() < 3) {

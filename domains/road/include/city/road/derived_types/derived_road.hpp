@@ -531,6 +531,10 @@ struct DerivedMarking {
   MarkingStyleId style_id{};
   LinePaint paint{};
   std::vector<Vec3d> points{};
+  // Where the points lie along the surface of the road, and how long that is.
+  // The broken lines of one road share its rhythm. Empty for a line by itself.
+  std::vector<double> along_m{};
+  double road_m = 0.0;
   std::vector<Vec3d> polygon{};
 
   bool operator==(const DerivedMarking&) const = default;

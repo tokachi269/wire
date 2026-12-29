@@ -3502,20 +3502,24 @@ bool every_line_state_is_painted(std::string& failure) {
           continue;
         }
         const double period_m = paint.dash_m + paint.gap_m;
-        const bool too_short = length_m < period_m - 1e-6;
-        const double step_m = length_m / static_cast<double>(painted->along.size());
-        ROAD_TEST_EXPECT(too_short ? painted->along.size() == 1
-                                   : step_m >= period_m - 1e-6 && step_m < 2.0 * period_m,
-                         where + "the dashes are not spaced as asked");
+        // A curve is drawn as a chain of straight lines, a little shorter than it is.
+        const double close_m = name == std::string("curved") ? 0.05 : 1e-6;
+        const double road_m = marking.along_m.empty() ? length_m : marking.road_m;
+        const double begins_m = marking.along_m.empty() ? 0.0 : marking.along_m.front();
+        const bool too_short = road_m < period_m - 1e-6;
+        const double step_m = road_m / std::max(1.0, std::floor(road_m / period_m + 1e-6));
+        const double dash_m = too_short ? road_m * paint.dash_m / period_m : paint.dash_m;
+        const double first = std::round((painted->along.front().second + begins_m - dash_m * 0.5) / step_m - 0.5);
         for (std::size_t index = 0; index < painted->along.size(); ++index) {
           const auto [from, to] = painted->along[index];
-          ROAD_TEST_EXPECT(std::abs((from + to) * 0.5 - (index + 0.5) * step_m) < 1e-6,
+          const double middle_m = (first + static_cast<double>(index) + 0.5) * step_m - begins_m;
+          ROAD_TEST_EXPECT(std::abs(from - std::max(0.0, middle_m - dash_m * 0.5)) < close_m &&
+                               std::abs(to - std::min(length_m, middle_m + dash_m * 0.5)) < close_m,
                            where + "a dash is off its place");
-          ROAD_TEST_EXPECT(std::abs(to - from - (too_short ? length_m * paint.dash_m / period_m
-                                                           : paint.dash_m)) < 1e-6,
-                           where + "a dash changed its length");
+          ROAD_TEST_EXPECT(to - from >= dash_m * 0.5 - close_m, where + "a stump of a dash was painted");
         }
-        ROAD_TEST_EXPECT(std::abs(before_m - after_m) < 1e-6, where + "the ends are uneven");
+        for (const double left_m : {before_m, after_m})
+          ROAD_TEST_EXPECT(left_m < step_m - dash_m * 0.5 + close_m, where + "a dash is missing");
         reached.insert((too_short ? "L4 " : "L3 ") + std::string(name));
       }
       ROAD_TEST_EXPECT((lines == 0) == (kind == 0), where + "the wrong lines were painted");
@@ -3534,6 +3538,75 @@ bool every_line_state_is_painted(std::string& failure) {
   ROAD_TEST_EXPECT(reached.contains("L4 shorter than a dash and a gap") &&
                        reached.contains("L3 exactly a dash and a gap"),
                    "the change from one shortened dash to whole dashes was not checked");
+  return true;
+}
+
+bool broken_lines_of_a_road_keep_one_rhythm(std::string& failure) {
+  for (const bool drawn_back : {false, true}) {
+    RoadState state{};
+    auto section = road_fixture::ExtraLaneLayout(0);
+    for (auto& boundary : section.boundaries) {
+      if (boundary.role == city::road::BoundaryRole::kLaneDivider)
+        boundary.marking = {true, MarkingRole::kLaneSeparator, builtin_marking_styles::kWhiteDashed,
+                                 MarkingPlacement::kCenter, {0.15, 6.0, 9.0}};
+    }
+    const auto main = road_fixture::AddLayout(state, section);
+    const auto base = state.AddSegment(city::road::AddSegmentRequest{
+        MakePath({drawn_back ? MakeBezier({200.0, 40.0}, {140.0, 40.0}, {70.0, 0.0}, {0.0, 0.0})
+                             : MakeBezier({0.0, 0.0}, {70.0, 0.0}, {140.0, 40.0}, {200.0, 40.0})}), main});
+    ROAD_TEST_EXPECT(base.ok, base.error);
+    const Vec2d meets = city::road::EvaluatePath(*city::road::FindCanonicalAlignment(state.derived(), base.value), 103.0).value;
+    const auto side = state.AddSegmentConnectedToSegment(city::road::AddSegmentConnectedToSegmentRequest{
+        MakePath({MakeLine(meets, {meets.x - 10.0, meets.y + 70.0})}), main, base.value, 103.0});
+    ROAD_TEST_EXPECT(side.ok, side.error);
+    city::road::AddLaneRequest widened{};
+    widened.corridor_id = city::road::FindCorridorForSegment(state.graph(), base.value)->id;
+    widened.direction = city::road::LaneTravelDirection::kAlongSegment;
+    widened.side = city::road::RoadSide::kLeft;
+    widened.lane_width_m = 3.0;
+    ROAD_TEST_EXPECT(SetAddLaneRange(state, widened, 20.0, 60.0), "the range of the new lane was not found");
+    const auto lane = state.AddLane(widened);
+    ROAD_TEST_EXPECT(lane.ok, lane.error);
+
+    struct Line {
+      const city::road::DerivedMarking* marking;
+      std::vector<double> middles;
+    };
+    std::map<city::road::RoadSegmentId, std::vector<Line>> lines{};
+    for (const auto& marking : state.derived().markings) {
+      if (marking.paint.dash_m == 0.0 || marking.along_m.empty()) continue;
+      const auto painted = painted_line(marking);
+      ROAD_TEST_EXPECT(painted.has_value(), "a broken line was not painted");
+      Line line{&marking, {}};
+      const double run_m = marking.along_m.back() - marking.along_m.front();
+      for (const auto& [from, to] : painted->along)
+        line.middles.push_back(marking.along_m.front() + (from + to) * 0.5 * run_m / painted->length_m);
+      lines[marking.owner.segment_id].push_back(std::move(line));
+    }
+    std::size_t compared = 0;
+    bool one_begins_later = false;
+    for (const auto& [segment, beside] : lines) {
+      for (const Line& one : beside) {
+        for (const Line& other : beside) {
+          if (&one == &other || one.marking->paint != other.marking->paint) continue;
+          one_begins_later = one_begins_later ||
+                             one.marking->along_m.front() > other.marking->along_m.front() + 1.0;
+          // A dash cut by the end of its line is shorter, so its middle is elsewhere.
+          const double room_m = one.marking->paint.dash_m + 1.0;
+          const double from_m = std::max(one.marking->along_m.front(), other.marking->along_m.front()) + room_m;
+          const double to_m = std::min(one.marking->along_m.back(), other.marking->along_m.back()) - room_m;
+          for (const double place : one.middles) {
+            if (place < from_m || place > to_m) continue;
+            ++compared;
+            ROAD_TEST_EXPECT(std::ranges::any_of(other.middles, [place](double at) { return std::abs(at - place) < 0.5; }),
+                             "a dash at " + std::to_string(place) + " m has none beside it");
+          }
+        }
+      }
+    }
+    ROAD_TEST_EXPECT(one_begins_later, "no line begins part way along its road");
+    ROAD_TEST_EXPECT(compared >= 6, "only " + std::to_string(compared) + " dashes lie beside another");
+  }
   return true;
 }
 
@@ -9102,6 +9175,7 @@ int main(int argc, char** argv) {
       {"a_shape_is_laid_along_every_kind_of_run", a_shape_is_laid_along_every_kind_of_run},
       {"a_rounded_kerb_keeps_its_rounding_at_every_height", a_rounded_kerb_keeps_its_rounding_at_every_height},
       {"every_line_state_is_painted", every_line_state_is_painted},
+      {"broken_lines_of_a_road_keep_one_rhythm", broken_lines_of_a_road_keep_one_rhythm},
       {"traffic_on_either_side_stops_on_its_own_half",
        traffic_on_either_side_stops_on_its_own_half},
       {"lines_saved_without_sizes_open_as_drawn",

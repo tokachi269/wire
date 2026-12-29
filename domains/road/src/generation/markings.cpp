@@ -130,6 +130,7 @@ struct line_run {
   MarkingStyleId style_id{};
   LinePaint paint{};
   std::vector<Vec3d> points{};
+  std::vector<double> along_m{};
 };
 
 struct line_track {
@@ -143,6 +144,7 @@ void finish_run(line_track &track) {
     track.completed_runs.push_back(track.active);
   }
   track.active.points.clear();
+  track.active.along_m.clear();
 }
 
 const SectionBoundarySample *find_gate_boundary(const ConnectionGate &gate,
@@ -439,15 +441,19 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
       if (!point.ok)
         return Result<bool>::Fail(point.failure_category, point.error);
       line_run &run = it->second.active;
+      const auto add_point = [&] {
+        run.points.push_back(point.value);
+        run.along_m.push_back(distance - segment.surface_start_m);
+      };
       if (run.style_id != boundary.marking.style_id ||
           run.paint != boundary.marking.paint) {
         if (!run.points.empty())
-          run.points.push_back(point.value);
+          add_point();
         finish_run(it->second);
         run.style_id = boundary.marking.style_id;
         run.paint = boundary.marking.paint;
       }
-      run.points.push_back(point.value);
+      add_point();
       active_groups.insert(group);
     }
     for (auto &[group, track] : tracks) {
@@ -467,6 +473,8 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
       marking.style_id = run.style_id;
       marking.paint = run.paint;
       marking.points = std::move(run.points);
+      marking.along_m = std::move(run.along_m);
+      marking.road_m = segment.surface_end_m - segment.surface_start_m;
       markings.push_back(std::move(marking));
     }
   }

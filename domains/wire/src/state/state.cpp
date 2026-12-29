@@ -569,9 +569,8 @@ EditResult<ObjectId> CoreState::MovePole(ObjectId pole_id, const Transformd& new
 EditResult<std::vector<ObjectId>> CoreState::CarryPoles(const std::vector<PoleMove>& moves) {
   EditResult<std::vector<ObjectId>> result{};
   result.ok = true;
+  // What the viewer has yet to read stays in the update, and this adds to it.
   CoreState trial(*this);
-  const bool unread = !runtime_.visual_part_update.empty();
-  trial.runtime_.visual_part_update = {};
   trial.runtime_.redrawn_spans.clear();
   for (const PoleMove& move : moves) {
     const Pole* pole = trial.view().poles().find(move.pole_id);
@@ -589,10 +588,6 @@ EditResult<std::vector<ObjectId>> CoreState::CarryPoles(const std::vector<PoleMo
     for (ObjectId id : moved.change_set.updated_ids) add_unique_id(result.change_set.updated_ids, id);
   }
   if (result.value.empty()) return result;
-  if (unread) {
-    trial.runtime_.visual_part_update = {};
-    trial.runtime_.visual_part_update.whole_cache = trial.runtime_.visual_part_update.whole_models = true;
-  }
   if (!history_.preview) {
     // The versions either side were drawn against the poles where they were.
     for (auto* versions : {&history_.undo, &history_.redo}) {

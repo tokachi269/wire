@@ -4191,15 +4191,48 @@ bool C912_an_edit_tells_the_viewer_only_the_parts_it_changed() {
   WIRE_TEST_EXPECT_DIFFERENTIAL(edited.added.size() + edited.removed.size() < held.size(),
                                 "an edit sent as much as the world already held");
 
-  for (const std::string& gone : signatures(edited.removed)) {
-    const auto found = std::find(held.begin(), held.end(), gone);
-    WIRE_TEST_EXPECT_ORACLE(found != held.end(), "the edit removed a part the viewer never had");
-    held.erase(found);
-  }
-  for (const std::string& added : signatures(edited.added)) held.push_back(added);
-  std::sort(held.begin(), held.end());
+  const auto apply = [](std::vector<std::string>* to, const std::vector<std::string>& gone,
+                        const std::vector<std::string>& added) {
+    for (const std::string& row : gone) {
+      const auto found = std::find(to->begin(), to->end(), row);
+      if (found == to->end()) return false;
+      to->erase(found);
+    }
+    to->insert(to->end(), added.begin(), added.end());
+    std::sort(to->begin(), to->end());
+    return true;
+  };
+  WIRE_TEST_EXPECT_ORACLE(apply(&held, signatures(edited.removed), signatures(edited.added)),
+                          "the edit removed a part the viewer never had");
   WIRE_TEST_EXPECT_ORACLE(held == signatures(state.view().visual_curve_parts().parts),
                           "applying the update did not land on the parts the state holds");
+
+  const auto fittings = [](const auto& instances) {
+    std::vector<std::string> out;
+    for (const city::wire::VisualModelInstance& instance : instances) {
+      const auto& at = instance.world_transform.position;
+      out.push_back(instance.stable_key + ' ' + std::to_string(at.x) + ' ' + std::to_string(at.y));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+  std::vector<std::string> fitted = fittings(state.view().visual_model_instances().instances);
+  auto apart = spec;
+  apart.path.polyline = {{0, 200, 0}, {30, 200, 0}, {60, 200, 0}};
+  const auto second = state.GenerateFromBackboneSpec(apart);
+  WIRE_TEST_EXPECT(second.ok, second.error);
+  const auto& stands = second.value.generated_pole_ids;
+  WIRE_TEST_EXPECT(state.CarryPoles({{stands[0], {0, 201, 0}}, {stands[1], {30, 201, 0}}}).value.size() == 2,
+                   "carry two poles of a route the viewer has not seen");
+  const city::wire::VisualPartUpdate carried = state.take_visual_part_update();
+  WIRE_TEST_EXPECT_DIFFERENTIAL(!carried.whole_cache && !carried.whole_models,
+                                "carrying a pole just set sent the whole cache");
+  WIRE_TEST_EXPECT_ORACLE(apply(&held, signatures(carried.removed), signatures(carried.added)) &&
+                              held == signatures(state.view().visual_curve_parts().parts),
+                          "the parts of a carried route do not match the state");
+  WIRE_TEST_EXPECT_ORACLE(apply(&fitted, fittings(carried.models_removed), fittings(carried.models_added)) &&
+                              fitted == fittings(state.view().visual_model_instances().instances),
+                          "the fittings of a carried route do not match the state");
   return true;
 }
 

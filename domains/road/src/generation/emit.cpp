@@ -439,8 +439,8 @@ double height_within(const std::vector<Vec3d>& polygon, Vec2d at) {
   return heights / weights;
 }
 
-Result<bool> append_fan_polygon(Mesh& mesh,
-                                const std::vector<Vec3d>& perimeter) {
+Result<bool> append_polygon(Mesh& mesh, const ResolvedSurfaceRegion& region) {
+  const std::vector<Vec3d>& perimeter = region.perimeter;
   constexpr double epsilon = 1e-9;
   const double area = polygon_area_2d(perimeter);
   if (std::abs(area) <= epsilon) {
@@ -451,17 +451,28 @@ Result<bool> append_fan_polygon(Mesh& mesh,
   if (area < 0.0)
     std::reverse(ordered.begin(), ordered.end());
   const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices.size());
-  const std::optional<Vec2d> middle = fan_centre(ordered);
+  const std::optional<Vec2d> middle =
+      region.holes.empty() ? fan_centre(ordered) : std::nullopt;
   if (!middle.has_value()) {
-    std::vector<Vec2d> ring{};
-    for (const Vec3d& point : ordered)
-      ring.push_back(internal::flat(point));
-    const auto triangles = internal::triangulate({ring});
+    std::vector<std::vector<Vec3d>> outlines{ordered};
+    for (const std::vector<Vec3d>& hole : region.holes) {
+      outlines.push_back(hole);
+      if (polygon_area_2d(hole) > 0.0)
+        std::ranges::reverse(outlines.back());
+    }
+    std::vector<std::vector<Vec2d>> rings{};
+    for (const std::vector<Vec3d>& outline : outlines) {
+      std::vector<Vec2d>& ring = rings.emplace_back();
+      for (const Vec3d& point : outline)
+        ring.push_back(internal::flat(point));
+    }
+    const auto triangles = internal::triangulate(rings);
     if (!triangles.has_value())
       return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
                                 "the edge of the junction surface crosses itself");
-    for (const Vec3d& point : ordered)
-      append_vertex(mesh, point, world_uv(point));
+    for (const std::vector<Vec3d>& outline : outlines)
+      for (const Vec3d& point : outline)
+        append_vertex(mesh, point, world_uv(point));
     for (const auto& [a, b, c] : *triangles)
       append_triangle(mesh, base + a, base + b, base + c);
     return Result<bool>::Ok(true);
@@ -739,7 +750,7 @@ Result<junction_output> emit_junction(const JunctionGeometry &input) {
     Mesh mesh{};
     mesh.style = region.style;
     mesh.uv_mapping = MeshUvMapping::kWorld;
-    Result<bool> emitted = append_fan_polygon(mesh, region.perimeter);
+    Result<bool> emitted = append_polygon(mesh, region);
     if (!emitted.ok)
       return Result<junction_output>::Fail(emitted.failure_category,
                                            emitted.error);

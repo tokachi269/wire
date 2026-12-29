@@ -580,6 +580,22 @@ Result<RoadLayoutTemplate> template_at(
       std::clamp((segment_distance_m - start) / (end - start), 0.0, 1.0));
 }
 
+Result<SectionEvaluation> section_of(const RoadLayoutTemplate &section) {
+  Result<std::vector<AutoMarkingPolicy>> policies =
+      merge_boundary_policies(section);
+  if (!policies.ok) {
+    return Result<SectionEvaluation>::Fail(policies.failure_category, policies.error);
+  }
+  std::vector<SectionBoundarySample> boundaries =
+      derive_boundaries(section, policies.value);
+  if (boundaries.empty()) {
+    return Result<SectionEvaluation>::Fail(
+        CommitFailureCategory::kInternalError, "road section evaluation produced no boundaries");
+  }
+  return Result<SectionEvaluation>::Ok(SectionEvaluation{
+      0, 0.0, section.id, std::move(boundaries), derive_surface_styles(section)});
+}
+
 Result<SectionEvaluation> section_at(const SavedRoadGraph &graph,
                                      const RoadSegment &segment,
                                      double segment_distance_m,
@@ -589,17 +605,10 @@ Result<SectionEvaluation> section_at(const SavedRoadGraph &graph,
   if (!section.ok) {
     return Result<SectionEvaluation>::Fail(section.failure_category, section.error);
   }
-  Result<std::vector<AutoMarkingPolicy>> policies =
-      merge_boundary_policies(section.value);
-  if (!policies.ok) {
-    return Result<SectionEvaluation>::Fail(policies.failure_category, policies.error);
-  }
-  std::vector<SectionBoundarySample> boundaries =
-      derive_boundaries(section.value, policies.value);
-  if (boundaries.empty()) {
-    return Result<SectionEvaluation>::Fail(
-        CommitFailureCategory::kInternalError, "road section evaluation produced no boundaries");
-  }
+  Result<SectionEvaluation> evaluated = section_of(section.value);
+  if (!evaluated.ok)
+    return evaluated;
+  std::vector<SectionBoundarySample> &boundaries = evaluated.value.boundaries;
   if (segment.transition.has_value()) {
     const RoadLayoutTransition *transition =
         find_transition(graph, *segment.transition);
@@ -642,9 +651,9 @@ Result<SectionEvaluation> section_at(const SavedRoadGraph &graph,
       boundary.lateral_m += shift;
     }
   }
-  return Result<SectionEvaluation>::Ok(SectionEvaluation{
-      segment.id, segment_distance_m, section.value.id, std::move(boundaries),
-      derive_surface_styles(section.value)});
+  evaluated.value.segment_id = segment.id;
+  evaluated.value.segment_distance_m = segment_distance_m;
+  return evaluated;
 }
 
 Result<LaneSectionPosition>

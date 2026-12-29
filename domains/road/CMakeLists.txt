@@ -7,6 +7,7 @@ add_library(
   src/operations/crossings.cpp
   src/operations/split.cpp
   src/operations/edit.cpp
+  src/operations/change_area.cpp
   src/operations/layout_template.cpp
   src/operations/change_lanes.cpp
   src/lookup.cpp
@@ -20,12 +21,15 @@ add_library(
   src/generation/emit.cpp
   src/generation/lay_along.cpp
   src/generation/footprint.cpp
+  src/generation/area.cpp
   src/generation/overpass.cpp
   src/generation/structure.cpp
   src/generation/vertical.cpp
   src/geometry/geometry.cpp
   src/geometry/section.cpp
   src/geometry/junction.cpp
+  src/geometry/side_profile.cpp
+  src/geometry/area_ring.cpp
   src/geometry/triangulate.cpp
   src/operations/operation_plan.cpp
   src/operations/ground_fit.cpp

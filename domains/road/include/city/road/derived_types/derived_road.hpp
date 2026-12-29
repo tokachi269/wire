@@ -94,12 +94,13 @@ struct Mesh {
 
   bool operator==(const Mesh&) const = default;
 };
-// What one segment or connection asks of the ground: where it hides it, the
+// What one segment, connection or area asks of the ground: where it hides it, the
 // edges the ground beside it has to meet, and what it has to stay below.
 struct RoadFootprint {
-  // One of the two; the other is 0.
+  // One of the three; the others are 0.
   RoadSegmentId segment_id = 0;
   RoadNodeId node_id = 0;
+  RoadAreaId area_id = 0;
   // Convex and counterclockwise.
   std::vector<std::vector<Vec2d>> pieces{};
   // With the outside to the right.
@@ -194,6 +195,7 @@ struct ResolvedSurfaceStrip {
 struct ResolvedSurfaceRegion {
   RenderStyleRef style{};
   std::vector<Vec3d> perimeter{};
+  std::vector<std::vector<Vec3d>> holes{};
 
   bool operator==(const ResolvedSurfaceRegion&) const = default;
 };
@@ -363,6 +365,13 @@ struct ResolvedApproach {
   ConnectionGate gate{};
 
   bool operator==(const ResolvedApproach&) const = default;
+};
+
+struct DerivedArea {
+  RoadAreaId id = 0;
+  JunctionPlane plane{};
+
+  bool operator==(const DerivedArea&) const = default;
 };
 
 struct ResolvedJunctionCorner {
@@ -582,6 +591,8 @@ struct DerivedRoad {
   SharedList<Mesh> junction_meshes{};
   SharedList<Mesh> marking_meshes{};
   SharedList<Mesh> structure_meshes{};
+  SharedList<DerivedArea> areas{};
+  SharedList<Mesh> area_meshes{};
   SharedList<RoadFootprint> footprints{};
   SharedList<RoadEdge> edges{};
   SharedList<RoadCornerEdge> corner_edges{};

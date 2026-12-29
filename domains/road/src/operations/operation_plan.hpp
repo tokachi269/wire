@@ -54,6 +54,10 @@ struct OperationPlan {
   std::vector<SideOverride> add_side_overrides{};
   std::vector<SideOverrideId> remove_side_overrides{};
 
+  std::vector<RoadArea> add_areas{};
+  std::vector<RoadArea> replace_areas{};
+  std::vector<RoadAreaId> remove_areas{};
+
   std::vector<SegmentSplit> splits{};
 
   // Read from the ground once everything above is in place.

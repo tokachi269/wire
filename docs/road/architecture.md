@@ -237,12 +237,12 @@ authoritative graph
 | 判断 | 担当 | 入力 | 出力 |
 |---|---|---|---|
 | 口になれるnodeか、参照の妥当性 | `ValidateAuthoritativeGraph` | graph | 拒否の理由 |
-| 口がなくなったときの外周の直し | `operations::Apply` | 消えたnode | `RoadArea` |
+| 口がなくなったときの外周の直し | `DeleteSegment` | 消えたnode | `RoadArea` |
 | 輪の丸み、口のすり付け、縁の帯、路面 | `generation/area` | 輪、縁の断面、口の道路の端の断面 | `JunctionGeometry`と同じ面と帯 |
 | 停車枠の線、のこぎり形の刻み | `generation/area` | `AreaBays` | `DerivedMarking`、輪の点 |
 | 敷地との境、地面へ渡す範囲 | `generation/area` | 縁の帯 | `DerivedArea`、`RoadFootprint` |
 
-- 路面の高さは1枚の平面とする。口が1つならその端の高さで水平、2つなら両方の端を通る傾きとする。口の両端では道路の断面の高さに合わせ、そこから次の角まで直線で平面へ戻す。
+- 路面の高さは1枚の平面とする。口が1つならその端の高さで水平、2つなら両方の端を通る傾きとする。口の両端では道路の断面の高さに合わせ、口の角の丸みが終わるまでに平面へ戻す。
 - 縁の部品は登録済みの断面を指す。Coreは縁石や歩道の寸法を持たない。停車位置の寸法と線の形はrequestで受け取る。
 - 広場を作り直すのは、広場の行、口のnode、口の道路、縁の断面のどれかが変わったときだけとする。
 

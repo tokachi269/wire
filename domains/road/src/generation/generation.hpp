@@ -218,6 +218,12 @@ derive_connection_outline(const SavedRoadGraph &graph,
                           const ResolvedConnection &connection,
                           const std::vector<Mesh> &meshes);
 
+// Where the meshes lie and where the ground beside them begins, but for the
+// gates, where a road goes on.
+[[nodiscard]] RoadFootprint
+derive_footprint(const std::vector<Mesh> &meshes,
+                 const std::vector<ConnectionGate> &gates);
+
 // Between the underside of a road and the ground cleared below it.
 inline constexpr double kGroundBelowM = 0.05;
 
@@ -266,6 +272,18 @@ struct ConnectionPart {
   std::optional<RoadFootprint> ground{};
   std::vector<Mesh> marking_meshes{};
 };
+
+struct AreaPart {
+  DerivedArea area{};
+  std::vector<DerivedMarking> markings{};
+  std::vector<Mesh> meshes{};
+  std::vector<Mesh> marking_meshes{};
+  RoadFootprint footprint{};
+};
+
+[[nodiscard]] Result<AreaPart> derive_area(const SavedRoadGraph &graph,
+                                           const RoadArea &area,
+                                           const SegmentIndex &segments);
 
 template <typename Part> struct PartRow {
   std::uint64_t id = 0;

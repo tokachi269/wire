@@ -7,6 +7,7 @@
 #include "run_tests.hpp"
 #include "../src/generation/generation.hpp"
 #include "../src/generation/vertical.hpp"
+#include "../src/geometry/area_ring.hpp"
 #include "../src/geometry/triangulate.hpp"
 #include "../src/lookup.hpp"
 #include "../src/persistence/archive.hpp"
@@ -1589,7 +1590,7 @@ bool footprint_covers_the_road_and_its_rim_goes_all_round(std::string& failure) 
                          "the rim stops at " + std::to_string(end.x) + ", " + std::to_string(end.y) + ", " +
                              std::to_string(end.z));
   }
-  for (const auto* meshes : {&road.segment_meshes, &road.connection_meshes, &road.junction_meshes}) {
+  for (const auto* meshes : {&road.segment_meshes, &road.connection_meshes, &road.junction_meshes, &road.area_meshes}) {
     for (const Mesh& mesh : *meshes) {
       for (std::size_t index = 0; index < mesh.indices.size(); index += 3) {
         const Vec3d& a = mesh.vertices[mesh.indices[index]];
@@ -2600,7 +2601,7 @@ std::vector<std::pair<Vec3d, Vec3d>> open_edges(const DerivedRoad& road) {
     return Place{std::llround(at.x * 1e5), std::llround(at.y * 1e5), std::llround(at.z * 1e5)};
   };
   std::map<std::pair<Place, Place>, std::pair<int, std::pair<Vec3d, Vec3d>>> edges{};
-  for (const auto* list : {&road.segment_meshes, &road.connection_meshes, &road.junction_meshes}) {
+  for (const auto* list : {&road.segment_meshes, &road.connection_meshes, &road.junction_meshes, &road.area_meshes}) {
     for (const Mesh& mesh : *list) {
       for (std::size_t index = 0; index < mesh.indices.size(); ++index) {
         const std::size_t next = index % 3 == 2 ? index - 2 : index + 1;
@@ -2979,6 +2980,427 @@ bool any_simple_shape_can_be_filled(std::string& failure) {
   return true;
 }
 
+AreaRing ring_of(const std::vector<Vec2d>& corners, double radius_m, RoadLayoutTemplateId edge, RoadSide side) {
+  AreaRing ring{};
+  for (const Vec2d& corner : corners) ring.points.push_back({corner, radius_m, {}, {}});
+  ring.edge_template = edge;
+  ring.edge_side = side;
+  return ring;
+}
+
+// A road that ends at `end`, drawn from the other end or towards it.
+Result<RoadNodeId> road_ending_at(RoadState& state, RoadLayoutTemplateId layout, Vec2d far, Vec2d end, bool towards,
+                                  double elevation_m = 0.0) {
+  AddSegmentRequest request{MakePath({towards ? MakeLine(far, end) : MakeLine(end, far)}), layout};
+  request.corner_radius_m = 4.0;
+  request.start_elevation_m = request.end_elevation_m = elevation_m;
+  const auto road = state.AddSegment(request);
+  if (!road.ok) return Result<RoadNodeId>::Fail(road.failure_category, road.error);
+  const RoadSegment& segment = *state.graph().segments.find(road.value);
+  return Result<RoadNodeId>::Ok(towards ? segment.node_b : segment.node_a);
+}
+
+std::size_t uncovered_places(const DerivedRoad& road, const std::vector<Vec2d>& outline,
+                             double rounded_within_m = 0.0) {
+  constexpr double kStepM = 1.07;
+  constexpr double kFirstM = 0.137;
+  std::map<std::pair<int, int>, bool> places{};
+  const auto cell = [](double at_m) { return static_cast<int>(std::ceil((at_m - kFirstM) / kStepM)); };
+  const auto spot = [](int x, int y) { return Vec2d{kFirstM + x * kStepM, kFirstM + y * kStepM}; };
+  const auto [left, right] = std::ranges::minmax(outline, {}, &Vec2d::x);
+  const auto [low, high] = std::ranges::minmax(outline, {}, &Vec2d::y);
+  for (int x = cell(left.x); spot(x, 0).x < right.x; ++x) {
+    for (int y = cell(low.y); spot(0, y).y < high.y; ++y) {
+      const Vec2d at = spot(x, y);
+      const bool in_corner = std::ranges::any_of(outline, [&](const Vec2d& corner) {
+        return std::hypot(corner.x - at.x, corner.y - at.y) < rounded_within_m;
+      });
+      if (!in_corner && internal::ring_holds(outline, at)) places[{x, y}] = false;
+    }
+  }
+  for (const Mesh& mesh : road.area_meshes) {
+    for (std::size_t index = 0; index + 2 < mesh.indices.size(); index += 3) {
+      const Vec3d& a = mesh.vertices[mesh.indices[index]];
+      const Vec3d& b = mesh.vertices[mesh.indices[index + 1]];
+      const Vec3d& c = mesh.vertices[mesh.indices[index + 2]];
+      for (int x = cell(std::min({a.x, b.x, c.x})); spot(x, 0).x <= std::max({a.x, b.x, c.x}); ++x) {
+        for (int y = cell(std::min({a.y, b.y, c.y})); spot(0, y).y <= std::max({a.y, b.y, c.y}); ++y) {
+          const Vec2d at = spot(x, y);
+          const auto side = [&at](const Vec3d& from, const Vec3d& to) {
+            return (to.x - from.x) * (at.y - from.y) - (to.y - from.y) * (at.x - from.x);
+          };
+          const auto found = places.find({x, y});
+          if (found != places.end() && side(a, b) >= -1e-9 && side(b, c) >= -1e-9 && side(c, a) >= -1e-9)
+            found->second = true;
+        }
+      }
+    }
+  }
+  return static_cast<std::size_t>(std::ranges::count_if(places, [](const auto& place) { return !place.second; }));
+}
+
+bool an_area_joins_the_roads_that_open_into_it(std::string& failure) {
+  struct Edge {
+    const char* name;
+    RoadLayoutTemplate section;
+    RoadSide side;
+    bool has_walkway;
+  };
+  const Edge edges[] = {{"walkway", road_fixture::BidirectionalLayout(0), RoadSide::kRight, true},
+                        {"walkway on the left", road_fixture::BidirectionalLayout(0), RoadSide::kLeft, true},
+                        {"gutter", road_fixture::GutteredLayout(0), RoadSide::kLeft, true},
+                        {"no walkway", road_fixture::LocalStreetLayout(0), RoadSide::kRight, false}};
+  const std::pair<const char*, RoadLayoutTemplate> roads[] = {
+      {"two lanes", road_fixture::BidirectionalLayout(0)},
+      {"lane", road_fixture::LocalStreetLayout(0)},
+      {"gutters", road_fixture::GutteredLayout(0)},
+      {"shoulders", road_fixture::ShoulderedLayout(0)},
+      {"median", road_fixture::MedianLayout(0)}};
+  struct Shape {
+    const char* name;
+    std::vector<Vec2d> corners;
+    // Where roads end, seen from below the first edge and above the third.
+    std::vector<std::pair<std::size_t, std::pair<Vec2d, Vec2d>>> roads;
+    double rise_m;
+  };
+  const std::vector<Vec2d> square{{0.0, 0.0}, {70.0, 0.0}, {70.0, 50.0}, {0.0, 50.0}};
+  const std::vector<Vec2d> bent{{0.0, 0.0}, {70.0, 0.0}, {70.0, 50.0}, {40.0, 50.0}, {40.0, 35.0}, {0.0, 35.0}};
+  const Shape shapes[] = {
+      {"no road", square, {}, 0.0},
+      {"one road", square, {{0, {{35.0, -60.0}, {35.0, -5.0}}}}, 0.0},
+      {"one road aslant", square, {{0, {{0.0, -60.0}, {28.0, -9.0}}}}, 0.0},
+      {"two on one edge", square, {{0, {{18.0, -60.0}, {18.0, -5.0}}}, {0, {{52.0, -60.0}, {52.0, -5.0}}}}, 0.0},
+      {"through and up", bent, {{0, {{20.0, -60.0}, {20.0, -5.0}}}, {2, {{55.0, 110.0}, {55.0, 55.0}}}}, 1.5},
+  };
+  int drawn = 0;
+  for (const Edge& edge : edges) {
+    for (const auto& [road_name, road] : roads) {
+      for (const Shape& shape : shapes) {
+        if (shape.roads.empty() && road_name != roads[0].first) continue;
+        // Every road is met from both of its ends on every edge.
+        const bool towards = (&shape - shapes) % 2 == 0;
+        const std::string where = std::string(edge.name) + ", " + road_name + ", " + shape.name +
+                                  (towards ? ", drawn in: " : ", drawn out: ");
+        RoadState state{};
+        const auto edge_layout = road_fixture::AddLayout(state, edge.section);
+        const auto road_layout = road_fixture::AddLayout(state, road);
+        const auto kerb_layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+        RoadArea area{};
+        area.outline = ring_of(shape.corners, 6.0, edge_layout, edge.side);
+        area.islands.push_back(ring_of({{24.0, 14.0}, {48.0, 14.0}, {48.0, 24.0}, {24.0, 24.0}}, 3.0, kerb_layout,
+                                       RoadSide::kRight));
+        double elevation_m = 2.0;
+        for (const auto& [on_edge, line] : shape.roads) {
+          const auto end = road_ending_at(state, road_layout, line.first, line.second, towards, elevation_m);
+          ROAD_CONTRACT_EXPECT(end.ok, where + end.error);
+          area.outline.points[on_edge].mouths.push_back(end.value);
+          elevation_m += shape.rise_m;
+        }
+        // The foot of a median has places of its own where the road ends.
+        const auto torn_at_mouths = [&] {
+          std::vector<Vec3d> torn{};
+          for (const auto& [on_edge, line] : shape.roads) {
+            const std::vector<Vec3d> here = tears(state.derived(), line.second, 14.0);
+            torn.insert(torn.end(), here.begin(), here.end());
+          }
+          if (shape.roads.empty()) torn = tears(state.derived(), {24.0, 14.0}, 26.0);
+          return torn;
+        };
+        const std::size_t torn_before = torn_at_mouths().size();
+        const auto added = state.AddRoadArea({area});
+        ROAD_CONTRACT_EXPECT(added.ok, where + added.error);
+        ++drawn;
+        // Without a walkway the edge of the site is rounded with its kerb.
+        const std::size_t bare =
+            uncovered_places(state.derived(), shape.corners, edge.has_walkway ? 0.0 : 7.0);
+        ROAD_CONTRACT_EXPECT(bare == 0, where + std::to_string(bare) + " places in the area are bare");
+        const auto torn = torn_at_mouths();
+        ROAD_CONTRACT_EXPECT(torn.size() == torn_before, where + std::to_string(torn.size()) + " tears, one at " +
+                                               std::to_string(torn.empty() ? 0.0 : torn.front().x) + ", " +
+                                               std::to_string(torn.empty() ? 0.0 : torn.front().y));
+        // Where a road runs in, neither has an edge towards the ground.
+        for (const auto& [on_edge, line] : shape.roads) {
+          for (const RoadFootprint& footprint : state.derived().footprints) {
+            for (const std::vector<Vec3d>& rim : footprint.rims) {
+              for (const Vec3d& at : rim)
+                ROAD_CONTRACT_EXPECT(std::hypot(at.x - line.second.x, at.y - line.second.y) > 0.5,
+                                     where + "the ground shows across the mouth of a road");
+            }
+          }
+        }
+        const auto whole = generation::generate_road(state.graph());
+        ROAD_CONTRACT_EXPECT(whole.ok && whole.value == state.derived(), where + "partial generation differs");
+        const auto loaded = RoadState::Load(state.Save().value);
+        ROAD_CONTRACT_EXPECT(loaded.ok && loaded.value.derived() == state.derived() &&
+                                 loaded.value.Save().value == state.Save().value,
+                             where + "the area does not come back from its archive: " + loaded.error);
+      }
+    }
+  }
+  ROAD_CONTRACT_EXPECT(drawn == 84, "not every area was drawn");
+  return true;
+}
+
+bool an_area_refuses_what_it_cannot_hold(std::string& failure) {
+  RoadState state{};
+  const auto walkway = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  const auto bare = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+  const auto end = road_ending_at(state, walkway, {35.0, -60.0}, {35.0, -5.0}, true);
+  const auto beside = road_ending_at(state, bare, {60.0, -60.0}, {60.0, -5.0}, true);
+  const auto third = road_ending_at(state, bare, {10.0, -60.0}, {10.0, -5.0}, true);
+  const auto inside = road_ending_at(state, bare, {-60.0, 25.0}, {20.0, 25.0}, true);
+  const auto along = road_ending_at(state, bare, {140.0, -4.0}, {80.0, -4.0}, true);
+  const auto close = road_ending_at(state, bare, {40.0, -60.0}, {40.0, -5.0}, true);
+  ROAD_CONTRACT_EXPECT(end.ok && beside.ok && third.ok && inside.ok && along.ok && close.ok, "no roads");
+  const RoadSegmentId street = state.graph().segments.referring(end.value).front()->id;
+  const RoadNodeId joint_at = state.graph().segments.find(street)->node_a;
+  const auto joined = state.AddSegmentConnectedTo(
+      {MakePath({MakeLine({35.0, -60.0}, {90.0, -80.0})}), walkway, joint_at});
+  ROAD_CONTRACT_EXPECT(joined.ok, joined.error);
+  const auto lifted = state.AddRoadStructure({bridge()});
+  const auto raised = road_ending_at(state, bare, {50.0, 120.0}, {50.0, 55.0}, true);
+  ROAD_CONTRACT_EXPECT(raised.ok && lifted.ok, raised.error + lifted.error);
+  ROAD_CONTRACT_EXPECT(
+      state.SetSegmentStructure({{state.graph().segments.referring(raised.value).front()->id}, lifted.value}).ok,
+      "no bridge");
+
+  RoadArea good{};
+  good.outline = ring_of({{0.0, 0.0}, {70.0, 0.0}, {70.0, 50.0}, {0.0, 50.0}}, 6.0, walkway, RoadSide::kRight);
+  good.outline.points[0].mouths = {end.value};
+  good.islands = {ring_of({{24.0, 14.0}, {48.0, 14.0}, {48.0, 24.0}, {24.0, 24.0}}, 3.0, walkway, RoadSide::kRight)};
+  const AreaBays bays{AreaBayKind::kParallel, 2, 2.0, 8.0, 3.0, 0.0, false, builtin_marking_styles::kWhiteSolid, {0.15}};
+  struct Case {
+    const char* name;
+    std::function<void(RoadArea&)> spoil;
+  };
+  const Case cases[] = {
+      {"two points", [](RoadArea& area) { area.outline.points.resize(2); }},
+      {"an outline that crosses itself",
+       [](RoadArea& area) { std::swap(area.outline.points[2].position, area.outline.points[3].position); }},
+      {"an outline that turns back",
+       [](RoadArea& area) { area.outline.points[2].position = {10.0, 0.01}; area.outline.points.pop_back(); }},
+      {"an island outside", [](RoadArea& area) { for (AreaPoint& at : area.islands[0].points) at.position.x += 100.0; }},
+      {"an island across the outline",
+       [](RoadArea& area) { for (AreaPoint& at : area.islands[0].points) at.position.x += 40.0; }},
+      {"an island on the walkway",
+       [](RoadArea& area) { for (AreaPoint& at : area.islands[0].points) at.position.x += 21.0; }},
+      {"two islands that meet", [](RoadArea& area) { area.islands.push_back(area.islands[0]); }},
+      {"an island without a walkway", [&](RoadArea& area) { area.islands[0].edge_template = bare; }},
+      {"an island thinner than its kerbs",
+       [](RoadArea& area) { area.islands[0].points[2].position.y = area.islands[0].points[3].position.y = 14.2; }},
+      {"an edge of no section", [](RoadArea& area) { area.outline.edge_template = 9999; }},
+      {"a negative radius", [](RoadArea& area) { area.outline.points[1].radius_m = -1.0; }},
+      {"a mouth at a node that is not there", [](RoadArea& area) { area.outline.points[0].mouths = {9999}; }},
+      {"a mouth in the middle of a road", [&](RoadArea& area) { area.outline.points[0].mouths = {joint_at}; }},
+      {"one mouth on two edges", [&](RoadArea& area) { area.outline.points[1].mouths = {end.value}; }},
+      {"a mouth in an island", [&](RoadArea& area) { area.islands[0].points[0].mouths = {beside.value}; }},
+      {"three mouths",
+       [&](RoadArea& area) { area.outline.points[0].mouths = {end.value, beside.value, third.value}; }},
+      {"a road that ends inside", [&](RoadArea& area) { area.outline.points[3].mouths = {inside.value}; }},
+      {"a road that runs along the edge", [&](RoadArea& area) { area.outline.points[0].mouths = {along.value}; }},
+      {"two mouths in one place", [&](RoadArea& area) { area.outline.points[0].mouths = {end.value, close.value}; }},
+      {"a road on a bridge", [&](RoadArea& area) { area.outline.points[2].mouths = {raised.value}; }},
+      {"vehicles longer than the edge",
+       [&](RoadArea& area) { area.islands[0].points[0].bays = bays; area.islands[0].points[0].bays.count = 5; }},
+      {"vehicles in a mouth",
+       [&](RoadArea& area) { area.outline.points[0].bays = bays; area.outline.points[0].bays.start_m = 30.0; }},
+      {"vehicles where a mouth widens",
+       [&](RoadArea& area) { area.outline.points[0].bays = bays; area.outline.points[0].bays.start_m = 42.0; }},
+      {"vehicles in a rounded corner", [&](RoadArea& area) { area.outline.points[1].bays = bays; }},
+      {"teeth in the edge of the site",
+       [&](RoadArea& area) {
+         area.outline.points[1].bays = bays;
+         area.outline.points[1].bays.kind = AreaBayKind::kSawtooth;
+         area.outline.points[1].bays.angle_rad = 0.3;
+       }},
+  };
+  const std::string before = state.Save().value;
+  const DerivedRoad derived = state.derived();
+  for (const Case& item : cases) {
+    RoadArea area = good;
+    item.spoil(area);
+    ROAD_CONTRACT_EXPECT(!state.AddRoadArea({area}).ok, std::string(item.name) + " was accepted");
+    ROAD_CONTRACT_EXPECT(state.Save().value == before && state.derived() == derived,
+                         std::string(item.name) + " changed the road");
+  }
+  const auto added = state.AddRoadArea({good});
+  ROAD_CONTRACT_EXPECT(added.ok, added.error);
+  const std::string with_area = state.Save().value;
+  for (const Case& item : cases) {
+    RoadArea area = good;
+    area.id = added.value;
+    item.spoil(area);
+    ROAD_CONTRACT_EXPECT(!state.EditRoadArea({area}).ok, std::string(item.name) + " was accepted as an edit");
+    ROAD_CONTRACT_EXPECT(state.Save().value == with_area, std::string(item.name) + " changed the area");
+  }
+  RoadArea second = good;
+  for (AreaPoint& point : second.outline.points) point.position.y -= 200.0;
+  second.islands.clear();
+  ROAD_CONTRACT_EXPECT(!state.AddRoadArea({second}).ok, "one road opens into two areas");
+  RoadArea unknown = good;
+  unknown.id = 9999;
+  ROAD_CONTRACT_EXPECT(!state.EditRoadArea({unknown}).ok && !state.RemoveRoadArea({9999}).ok,
+                       "an area that is not there was edited");
+  ROAD_CONTRACT_EXPECT(
+      !state.AddSegmentConnectedTo({MakePath({MakeLine({35.0, -5.0}, {-30.0, -30.0})}), bare, end.value}).ok,
+      "a road was joined to the mouth of an area");
+  ROAD_CONTRACT_EXPECT(
+      !state.SetSegmentStructure({{street}, lifted.value}).ok, "the road into an area was lifted onto a bridge");
+  ROAD_CONTRACT_EXPECT(state.Save().value == with_area, "a refused road changed the area");
+  return true;
+}
+
+bool an_area_outlives_its_roads(std::string& failure) {
+  RoadState state{};
+  const auto walkway = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  const auto first = road_ending_at(state, walkway, {20.0, -80.0}, {20.0, -5.0}, true, 3.0);
+  const auto second = road_ending_at(state, walkway, {50.0, 130.0}, {50.0, 55.0}, false, 4.0);
+  ROAD_CONTRACT_EXPECT(first.ok && second.ok, first.error + second.error);
+  RoadArea area{};
+  area.outline = ring_of({{0.0, 0.0}, {70.0, 0.0}, {70.0, 50.0}, {0.0, 50.0}}, 6.0, walkway, RoadSide::kRight);
+  area.outline.points[0].mouths = {first.value};
+  area.outline.points[2].mouths = {second.value};
+  area.islands = {ring_of({{24.0, 14.0}, {48.0, 14.0}, {48.0, 24.0}, {24.0, 24.0}}, 3.0, walkway, RoadSide::kRight)};
+  const auto added = state.AddRoadArea({area});
+  ROAD_CONTRACT_EXPECT(added.ok, added.error);
+  const auto row = [&]() -> const RoadArea& { return *state.graph().areas.find(added.value); };
+  const RoadArea drawn = row();
+  const auto matches = [&](const std::string& edit) {
+    const auto whole = generation::generate_road(state.graph());
+    if (whole.ok && whole.value == state.derived()) return true;
+    failure = edit + ": partial generation differs from the whole";
+    return false;
+  };
+  const RoadSegmentId street = state.graph().segments.referring(first.value).front()->id;
+  for (const auto& [to, elevation_m, fits] :
+       {std::tuple{Vec2d{32.0, -8.0}, 3.5, true}, std::tuple{Vec2d{12.0, -20.0}, 2.0, true},
+        std::tuple{Vec2d{20.0, 6.0}, 3.0, false}, std::tuple{Vec2d{69.0, -5.0}, 3.0, false}}) {
+    const std::string before = state.Save().value;
+    const auto moved = state.MoveNode({first.value, to, elevation_m});
+    const std::string where = "the end at " + std::to_string(to.x) + ", " + std::to_string(to.y) + ": ";
+    ROAD_CONTRACT_EXPECT(moved.ok == fits, where + (moved.ok ? "accepted" : moved.error));
+    ROAD_CONTRACT_EXPECT(fits || state.Save().value == before, where + "a refused move changed the road");
+    ROAD_CONTRACT_EXPECT(row() == drawn, where + "the area moved with its road");
+    ROAD_CONTRACT_EXPECT(uncovered_places(state.derived(), {{0.0, 0.0}, {70.0, 0.0}, {70.0, 50.0}, {0.0, 50.0}}) == 0,
+                         where + "the area is torn");
+    ROAD_CONTRACT_EXPECT(matches(where), failure);
+  }
+  const auto split = state.SplitSegmentAtDistance({street, 30.0});
+  ROAD_CONTRACT_EXPECT(split.ok && row() == drawn && matches("split"), "split: " + split.error + failure);
+
+  RoadLayoutTemplate wider = *state.graph().layout_templates.find(walkway);
+  for (RoadLayoutStrip& strip : wider.strips) strip.width_m *= 1.1;
+  for (LaneBand& lane : wider.lane_bands) {
+    lane.lateral_start_m *= 1.1;
+    lane.lateral_end_m *= 1.1;
+  }
+  wider.alignment_offset_from_left_m *= 1.1;
+  const SharedList<Mesh> narrow = state.derived().area_meshes;
+  const auto edited = state.EditRoadLayoutTemplate({wider});
+  ROAD_CONTRACT_EXPECT(edited.ok && !(narrow == state.derived().area_meshes) && matches("layout"),
+                       "layout: " + edited.error + failure);
+
+  const RoadSegmentId last = state.graph().segments.referring(first.value).front()->id;
+  ROAD_CONTRACT_EXPECT(state.DeleteSegment({last}).ok, "the first road was not deleted");
+  ROAD_CONTRACT_EXPECT(row().outline.points[0].mouths.empty() && row().outline.points[2].mouths.size() == 1 &&
+                           matches("first road gone"),
+                       "the mouth of the deleted road is left");
+  ROAD_CONTRACT_EXPECT(state.derived().areas.front().plane.gradient == (Vec2d{}), "one road leaves the area aslant");
+  ROAD_CONTRACT_EXPECT(state.DeleteSegment({state.graph().segments.referring(second.value).front()->id}).ok,
+                       "the second road was not deleted");
+  ROAD_CONTRACT_EXPECT(row().outline.points[2].mouths.empty() && row().elevation_m == 4.0 &&
+                           state.derived().areas.front().plane.origin.z == 4.0 && matches("second road gone"),
+                       "the area did not stay at the height of its last road");
+  ROAD_CONTRACT_EXPECT(state.RemoveRoadArea({added.value}).ok && state.derived().area_meshes.empty() &&
+                           state.derived().areas.empty() && matches("area gone"),
+                       "the area is left after its removal");
+
+  std::string text = RoadState{}.Save().value;
+  const std::string key = "area.count=0\n";
+  const std::size_t at = text.find("\n" + key);
+  ROAD_CONTRACT_EXPECT(at != std::string::npos, "the archive has no table of areas");
+  ROAD_CONTRACT_EXPECT(RoadState::Load(text.erase(at + 1, key.size())).ok, "a road saved before areas does not open");
+  return true;
+}
+
+bool vehicles_stand_along_an_area(std::string& failure) {
+  const std::vector<Vec2d> corners{{0.0, 0.0}, {80.0, 0.0}, {80.0, 50.0}, {0.0, 50.0}};
+  const std::vector<Vec2d> island{{15.0, 18.0}, {65.0, 18.0}, {65.0, 30.0}, {15.0, 30.0}};
+  for (const AreaBayKind kind : {AreaBayKind::kParallel, AreaBayKind::kAngled, AreaBayKind::kSawtooth}) {
+    for (const bool on_island : {true, false}) {
+      for (const bool reversed : {true, false}) {
+        for (const bool clockwise : {true, false}) {
+          if (kind == AreaBayKind::kSawtooth && !on_island) continue;
+          const std::string where = "kind " + std::to_string(static_cast<int>(kind)) +
+                                    (on_island ? ", on an island" : ", on the outline") +
+                                    (reversed ? ", reversed" : "") + (clockwise ? ", clockwise: " : ": ");
+          RoadState state{};
+          const auto walkway = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+          RoadArea area{};
+          area.outline = ring_of(corners, 6.0, walkway, RoadSide::kRight);
+          area.islands = {ring_of(island, 1.5, walkway, RoadSide::kRight)};
+          const double angle_rad =
+              kind == AreaBayKind::kParallel ? 0.0 : kind == AreaBayKind::kAngled ? 0.6 : 0.2;
+          const AreaBays bays{kind, 3, on_island ? 3.0 : 10.0, 12.0, 3.25, angle_rad,
+                              reversed, builtin_marking_styles::kWhiteSolid, {0.15}};
+          (on_island ? area.islands[0] : area.outline).points[0].bays = bays;
+          const auto straight = state.AddRoadArea({area});
+          ROAD_CONTRACT_EXPECT(straight.ok, where + straight.error);
+          const DerivedRoad drawn = state.derived();
+          if (clockwise) {
+            // The same area told the other way round.
+            RoadArea told = area;
+            told.id = straight.value;
+            for (AreaRing* ring : {&told.outline, &told.islands[0]}) {
+              const std::vector<AreaPoint> before = ring->points;
+              const std::size_t count = before.size();
+              for (std::size_t index = 0; index < count; ++index) {
+                ring->points[index] = before[count - 1 - index];
+                ring->points[index].bays = before[(2 * count - 2 - index) % count].bays;
+                AreaBays& turned = ring->points[index].bays;
+                if (turned.kind == AreaBayKind::kNone) continue;
+                const double edge_m = on_island ? 50.0 : 80.0;
+                turned.start_m = edge_m - turned.start_m - internal::bays_length_m(turned);
+                turned.reversed = !turned.reversed;
+              }
+            }
+            ROAD_CONTRACT_EXPECT(state.EditRoadArea({told}).ok, where + "the area was refused the other way round");
+            ROAD_CONTRACT_EXPECT(state.derived().markings.size() == drawn.markings.size(), where + "bays were lost");
+          }
+          ROAD_CONTRACT_EXPECT(uncovered_places(state.derived(), corners) == 0, where + "the area is torn");
+          ROAD_CONTRACT_EXPECT(tears(state.derived(), {40.0, 25.0}, 60.0).empty(), where + "the surface is torn");
+          const std::size_t lines = kind == AreaBayKind::kParallel ? 5 : kind == AreaBayKind::kAngled ? 4 : 9;
+          ROAD_CONTRACT_EXPECT(state.derived().markings.size() == lines,
+                               where + std::to_string(state.derived().markings.size()) + " lines");
+          // Each line lies on the carriageway, and none on a kerb or a walkway.
+          for (const DerivedMarking& line : state.derived().markings) {
+            for (const double t : {0.1, 0.5, 0.9}) {
+              const Vec2d at{line.points[0].x + (line.points[1].x - line.points[0].x) * t,
+                             line.points[0].y + (line.points[1].y - line.points[0].y) * t};
+              bool paved = false;
+              for (const Mesh& mesh : state.derived().area_meshes) {
+                if (!(mesh.style == RenderStyleFromSurface(builtin_surface_styles::kAsphalt))) continue;
+                for (std::size_t index = 0; !paved && index + 2 < mesh.indices.size(); index += 3) {
+                  const Vec3d& a = mesh.vertices[mesh.indices[index]];
+                  const Vec3d& b = mesh.vertices[mesh.indices[index + 1]];
+                  const Vec3d& c = mesh.vertices[mesh.indices[index + 2]];
+                  const auto side = [&at](const Vec3d& from, const Vec3d& to) {
+                    return (to.x - from.x) * (at.y - from.y) - (to.y - from.y) * (at.x - from.x);
+                  };
+                  paved = side(a, b) >= -1e-6 && side(b, c) >= -1e-6 && side(c, a) >= -1e-6;
+                }
+              }
+              ROAD_CONTRACT_EXPECT(paved, where + "a line is painted off the carriageway at " + std::to_string(at.x) +
+                                              ", " + std::to_string(at.y));
+            }
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
 bool a_lane_opens_onto_a_street_through_square_corners(std::string& failure) {
   struct Case {
     const char* name;
@@ -3348,7 +3770,7 @@ bool an_island_is_closed_all_round(std::string& failure) {
 // torn there.
 std::vector<Vec3d> tears(const DerivedRoad& road, Vec2d around, double within_m) {
   std::vector<std::array<Vec3d, 3>> faces{};
-  for (const auto* list : {&road.segment_meshes, &road.connection_meshes, &road.junction_meshes}) {
+  for (const auto* list : {&road.segment_meshes, &road.connection_meshes, &road.junction_meshes, &road.area_meshes}) {
     for (const Mesh& mesh : *list) {
       for (std::size_t index = 0; index + 2 < mesh.indices.size(); index += 3) {
         const std::array face{mesh.vertices[mesh.indices[index]], mesh.vertices[mesh.indices[index + 1]],
@@ -5239,6 +5661,10 @@ int main(int argc, char** argv) {
       {"the_choice_at_a_junction_decides_who_stops", the_choice_at_a_junction_decides_who_stops},
       {"a_divided_road_turns_a_corner", a_divided_road_turns_a_corner},
       {"planned_streets_are_drawn_as_by_hand", planned_streets_are_drawn_as_by_hand},
+      {"an_area_joins_the_roads_that_open_into_it", an_area_joins_the_roads_that_open_into_it},
+      {"an_area_refuses_what_it_cannot_hold", an_area_refuses_what_it_cannot_hold},
+      {"an_area_outlives_its_roads", an_area_outlives_its_roads},
+      {"vehicles_stand_along_an_area", vehicles_stand_along_an_area},
       {"a_lane_opens_onto_a_street_through_square_corners", a_lane_opens_onto_a_street_through_square_corners},
       {"a_road_may_bend_where_others_cross_it", a_road_may_bend_where_others_cross_it},
       {"any_simple_shape_can_be_filled", any_simple_shape_can_be_filled},

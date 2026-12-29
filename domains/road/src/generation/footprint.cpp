@@ -106,11 +106,15 @@ derive_segment_outline(const SavedRoadGraph &graph,
                        const DerivedSegment &segment,
                        const std::vector<ResolvedApproach> &approaches) {
   using Out = Result<SegmentOutline>;
-  const auto connected = [&approaches](EndpointRole role) {
+  const RoadSegment &source = *graph.segments.find(segment.id);
+  const auto connected = [&](EndpointRole role) {
     return std::any_of(approaches.begin(), approaches.end(),
                        [role](const ResolvedApproach &approach) {
                          return approach.key.endpoint_role == role;
-                       });
+                       }) ||
+           !graph.areas
+                .referring(role == EndpointRole::kStart ? source.node_a : source.node_b)
+                .empty();
   };
   const auto beyond = [&](EndpointRole role) -> const RoadStructure * {
     for (const ResolvedApproach &approach : approaches) {
@@ -254,12 +258,17 @@ derive_segment_outline(const SavedRoadGraph &graph,
   return Out::Ok(std::move(outline));
 }
 
-ConnectionOutline derive_connection_outline(const SavedRoadGraph &graph,
-                                            const ResolvedConnection &connection,
-                                            const std::vector<Mesh> &meshes) {
-  ConnectionOutline outline{};
-  RoadFootprint &footprint = outline.footprint;
-  footprint.node_id = connection.node_id;
+namespace {
+
+double off_gate(const ConnectionGate &gate, const Vec3d &point) {
+  return std::abs(internal::dot(subtract(flat(point), flat(gate.position)),
+                                internal::normalize(flat(gate.tangent))));
+}
+
+RoadFootprint footprint_of(const std::vector<Mesh> &meshes,
+                           const std::vector<ConnectionGate> &gates,
+                           const Seams &seams) {
+  RoadFootprint footprint{};
   struct Side {
     Vec3d from{};
     Vec3d to{};
@@ -300,55 +309,26 @@ ConnectionOutline derive_connection_outline(const SavedRoadGraph &graph,
       }
     }
   }
-  const auto off_gate = [](const ResolvedApproach &approach, const Vec3d &point) {
-    return std::abs(
-        internal::dot(subtract(flat(point), flat(approach.gate.position)),
-                      internal::normalize(flat(approach.gate.tangent))));
-  };
   // Beyond its road's own width the line of a gate may run along another edge.
-  const auto within_gate = [&off_gate](const ResolvedApproach &approach,
-                                       const Vec3d &point) {
-    if (off_gate(approach, point) >= kGateToleranceM)
+  const auto within_gate = [](const ConnectionGate &gate, const Vec3d &point) {
+    if (off_gate(gate, point) >= kGateToleranceM)
       return false;
-    const Vec2d first = flat(internal::gate_point_at(
-        approach.gate, approach.gate.boundaries.front().lateral_m, 0.0));
-    const Vec2d last = flat(internal::gate_point_at(
-        approach.gate, approach.gate.boundaries.back().lateral_m, 0.0));
+    const Vec2d first =
+        flat(internal::gate_point_at(gate, gate.boundaries.front().lateral_m, 0.0));
+    const Vec2d last =
+        flat(internal::gate_point_at(gate, gate.boundaries.back().lateral_m, 0.0));
     const Vec2d across = subtract(last, first);
     const double width_m = internal::magnitude(across);
     const double at_m =
         internal::dot(subtract(flat(point), first), internal::normalize(across));
     return at_m > -kGateToleranceM && at_m < width_m + kGateToleranceM;
   };
-  Seams seams{};
-  if (connection.nose.has_value()) {
-    const std::vector<Vec3d> &seam = connection.nose->geometry.seam;
-    for (std::size_t index = 1; index < seam.size(); ++index)
-      add_seam(seams, seam[index - 1], seam[index]);
-  }
   const auto on_gate = [&](const Side &side) {
     if (is_seam(seams, side.from, side.to))
       return true;
-    return std::any_of(connection.approaches.begin(), connection.approaches.end(),
-                       [&](const ResolvedApproach &approach) {
-                         return within_gate(approach, side.from) &&
-                                within_gate(approach, side.to);
-                       });
-  };
-  // The gate whose outer corner a rim starts or ends at.
-  const auto gate_at = [&](const Vec3d &point) -> const ApproachKey * {
-    for (const ResolvedApproach &approach : connection.approaches) {
-      if (off_gate(approach, point) >= kGateToleranceM)
-        continue;
-      for (const SectionBoundarySample *outer :
-           {&approach.gate.boundaries.front(), &approach.gate.boundaries.back()}) {
-        const Vec2d corner =
-            flat(internal::gate_point_at(approach.gate, outer->lateral_m, 0.0));
-        if (internal::magnitude(subtract(corner, flat(point))) < kOuterCornerM)
-          return &approach.key;
-      }
-    }
-    return nullptr;
+    return std::ranges::any_of(gates, [&](const ConnectionGate &gate) {
+      return within_gate(gate, side.from) && within_gate(gate, side.to);
+    });
   };
   std::map<PlaceKey, std::pair<Vec3d, Vec3d>> leaving{};
   std::map<PlaceKey, int> arriving{};
@@ -378,6 +358,50 @@ ConnectionOutline derive_connection_outline(const SavedRoadGraph &graph,
       leaving.erase(next);
       next = leaving.find(place_of(rim.back()));
     }
+    footprint.rims.push_back(std::move(rim));
+  }
+  return footprint;
+}
+
+} // namespace
+
+RoadFootprint derive_footprint(const std::vector<Mesh> &meshes,
+                               const std::vector<ConnectionGate> &gates) {
+  return footprint_of(meshes, gates, {});
+}
+
+ConnectionOutline derive_connection_outline(const SavedRoadGraph &graph,
+                                            const ResolvedConnection &connection,
+                                            const std::vector<Mesh> &meshes) {
+  Seams seams{};
+  if (connection.nose.has_value()) {
+    const std::vector<Vec3d> &seam = connection.nose->geometry.seam;
+    for (std::size_t index = 1; index < seam.size(); ++index)
+      add_seam(seams, seam[index - 1], seam[index]);
+  }
+  std::vector<ConnectionGate> gates{};
+  for (const ResolvedApproach &approach : connection.approaches)
+    gates.push_back(approach.gate);
+  ConnectionOutline outline{};
+  outline.footprint = footprint_of(meshes, gates, seams);
+  RoadFootprint &footprint = outline.footprint;
+  footprint.node_id = connection.node_id;
+  // The gate whose outer corner a rim starts or ends at.
+  const auto gate_at = [&](const Vec3d &point) -> const ApproachKey * {
+    for (const ResolvedApproach &approach : connection.approaches) {
+      if (off_gate(approach.gate, point) >= kGateToleranceM)
+        continue;
+      for (const SectionBoundarySample *outer :
+           {&approach.gate.boundaries.front(), &approach.gate.boundaries.back()}) {
+        const Vec2d corner =
+            flat(internal::gate_point_at(approach.gate, outer->lateral_m, 0.0));
+        if (internal::magnitude(subtract(corner, flat(point))) < kOuterCornerM)
+          return &approach.key;
+      }
+    }
+    return nullptr;
+  };
+  for (const std::vector<Vec3d> &rim : footprint.rims) {
     const ApproachKey *from = gate_at(rim.front());
     const ApproachKey *to = gate_at(rim.back());
     // With the outside to the right, a road arriving at the node brings its
@@ -390,7 +414,6 @@ ConnectionOutline derive_connection_outline(const SavedRoadGraph &graph,
            to->endpoint_role == EndpointRole::kStart ? RoadSide::kRight : RoadSide::kLeft,
            rim});
     }
-    footprint.rims.push_back(std::move(rim));
   }
   for (const ResolvedApproach &approach : connection.approaches) {
     const RoadStructure *structure = off_ground(

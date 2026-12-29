@@ -98,6 +98,10 @@ struct SetCornerCutRequest {
   ApproachKey approach{};
   CornerCut cut = CornerCut::kAuto;
 };
+// A ring may run either way round. An added area is given its id.
+struct AddRoadAreaRequest { RoadArea area{}; };
+struct EditRoadAreaRequest { RoadArea area{}; };
+struct RemoveRoadAreaRequest { RoadAreaId id = 0; };
 struct AddRoadStructureRequest { RoadStructure structure{}; };
 struct SetSegmentStructureRequest {
   std::vector<RoadSegmentId> segment_ids{};

@@ -80,6 +80,7 @@ using NodeConnectionPolicyOverrideId = std::uint64_t;
 using JunctionMarkingOverrideId = std::uint64_t;
 using SideOverrideId = std::uint64_t;
 using RoadStructureId = std::uint64_t;
+using RoadAreaId = std::uint64_t;
 
 struct SurfaceStyleId {
   std::uint64_t value = 0;
@@ -289,16 +290,18 @@ struct MarkingOwner {
     kRoadSegment,
     kJunction,
     kManual,
+    kArea,
   };
   Kind kind = Kind::kRoadSegment;
   RoadSegmentId segment_id = 0;
   RoadNodeId node_id = 0;
   ManualMarkingId manual_id = 0;
+  RoadAreaId area_id = 0;
 
   bool operator==(const MarkingOwner&) const = default;
   bool operator<(const MarkingOwner& other) const {
-    return std::tie(kind, segment_id, node_id, manual_id) <
-           std::tie(other.kind, other.segment_id, other.node_id, other.manual_id);
+    return std::tie(kind, segment_id, node_id, manual_id, area_id) <
+           std::tie(other.kind, other.segment_id, other.node_id, other.manual_id, other.area_id);
   }
 };
 struct MarkingTrackKey {

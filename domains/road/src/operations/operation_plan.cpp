@@ -45,6 +45,8 @@ Result<bool> Apply(const OperationPlan& plan, SavedRoadGraph& authoritative, std
   if (!result.ok) return result;
   result = remove_rows(authoritative.side_overrides, plan.remove_side_overrides, "side override");
   if (!result.ok) return result;
+  result = remove_rows(authoritative.areas, plan.remove_areas, "area");
+  if (!result.ok) return result;
   result = remove_rows(authoritative.connection_policy_overrides, plan.remove_connection_policy_overrides, "connection policy override");
   if (!result.ok) return result;
   result = remove_rows(authoritative.approach_geometry_overrides, plan.remove_approach_geometry_overrides, "approach geometry override");
@@ -70,6 +72,8 @@ Result<bool> Apply(const OperationPlan& plan, SavedRoadGraph& authoritative, std
   result = replace_rows(authoritative.segments, plan.replace_segments, "segment");
   if (!result.ok) return result;
   result = replace_rows(authoritative.corridors, plan.replace_corridors, "corridor");
+  if (!result.ok) return result;
+  result = replace_rows(authoritative.areas, plan.replace_areas, "area");
   if (!result.ok) return result;
   result = replace_rows(authoritative.layout_templates, plan.replace_layout_templates, "section");
   if (!result.ok) return result;
@@ -102,6 +106,8 @@ Result<bool> Apply(const OperationPlan& plan, SavedRoadGraph& authoritative, std
   result = add_rows(authoritative.manual_areas, plan.add_manual_areas, "manual area");
   if (!result.ok) return result;
   result = add_rows(authoritative.side_overrides, plan.add_side_overrides, "side override");
+  if (!result.ok) return result;
+  result = add_rows(authoritative.areas, plan.add_areas, "area");
   if (!result.ok) return result;
 
   next_id = plan.next_id_after;

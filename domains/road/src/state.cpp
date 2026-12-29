@@ -197,6 +197,12 @@ Result<bool> ValidateGraphInvariants(const SavedRoadGraph& graph, const DerivedR
       if (!valid.ok) return valid;
     }
   }
+  for (const RoadArea& area : graph.areas) {
+    const PartOwner owner{PartOwner::Kind::kArea, area.id};
+    if (derived.areas.of(owner) == nullptr)
+      return Result<bool>::Fail(CommitFailureCategory::kInternalError, "road derived area is missing");
+    if (const Result<bool> valid = check_part(graph, derived, owner); !valid.ok) return valid;
+  }
   if (derived.connections.size() != connections) {
     return Result<bool>::Fail(CommitFailureCategory::kInternalError, "road resolved connection invariant failed");
   }
@@ -330,6 +336,8 @@ Result<bool> check_part(const SavedRoadGraph& graph, const DerivedRoad& derived,
       const bool owner_exists =
           marking.owner.kind == MarkingOwner::Kind::kRoadSegment
               ? find_segment(graph, marking.owner.segment_id) != nullptr
+          : marking.owner.kind == MarkingOwner::Kind::kArea
+              ? graph.areas.contains(marking.owner.area_id)
               : (marking.owner.kind == MarkingOwner::Kind::kJunction
                      ? find_node(graph, marking.owner.node_id) != nullptr
                      : marking.owner.manual_id != 0);
@@ -353,7 +361,7 @@ Result<bool> check_part(const SavedRoadGraph& graph, const DerivedRoad& derived,
   };
   for (const auto family :
        {&DerivedRoad::segment_meshes, &DerivedRoad::marking_meshes, &DerivedRoad::structure_meshes,
-        &DerivedRoad::connection_meshes, &DerivedRoad::junction_meshes}) {
+        &DerivedRoad::connection_meshes, &DerivedRoad::junction_meshes, &DerivedRoad::area_meshes}) {
     const auto* meshes = (derived.*family).of(owner);
     if (meshes != nullptr && !std::all_of(meshes->begin(), meshes->end(), valid_mesh)) {
       return Result<bool>::Fail(CommitFailureCategory::kInternalError, "road mesh contains invalid geometry");

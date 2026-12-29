@@ -316,6 +316,32 @@ LinePaint paint_before_sizes(MarkingStyleId style) {
   return {0.15};
 }
 
+void write_area_ring(ArchiveWriter& writer, const std::string& prefix, const AreaRing& ring) {
+  writer.UInt(prefix + ".edge_template", ring.edge_template);
+  writer.Int(prefix + ".edge_side", static_cast<int>(ring.edge_side));
+  writer.UInt(prefix + ".point.count", ring.points.size());
+  for (std::size_t i = 0; i < ring.points.size(); ++i) {
+    const AreaPoint& point = ring.points[i];
+    const std::string at = prefix + ".point." + std::to_string(i);
+    write_vec2(writer, at + ".position", point.position);
+    writer.Double(at + ".radius_m", point.radius_m);
+    writer.UInt(at + ".mouth.count", point.mouths.size());
+    for (std::size_t j = 0; j < point.mouths.size(); ++j)
+      writer.UInt(at + ".mouth." + std::to_string(j), point.mouths[j]);
+    const AreaBays& bays = point.bays;
+    writer.Int(at + ".bays.kind", static_cast<int>(bays.kind));
+    if (bays.kind == AreaBayKind::kNone) continue;
+    writer.UInt(at + ".bays.count", bays.count);
+    writer.Double(at + ".bays.start_m", bays.start_m);
+    writer.Double(at + ".bays.length_m", bays.length_m);
+    writer.Double(at + ".bays.width_m", bays.width_m);
+    writer.Double(at + ".bays.angle_rad", bays.angle_rad);
+    writer.UInt(at + ".bays.reversed", bays.reversed ? 1 : 0);
+    writer.UInt(at + ".bays.style_id", bays.style_id.value);
+    write_line_paint(writer, at + ".bays", bays.paint);
+  }
+}
+
 JunctionPaint junction_paint_before_sizes() {
   return {builtin_marking_styles::kStopLine, builtin_marking_styles::kCrosswalk,
           0.16, 0.27, 2.0, 0.6, 2.8, 0.35, 0.35};
@@ -347,6 +373,69 @@ Result<LinePaint> read_line_paint(ArchiveReader& reader,
                     {".pair_gap_m", &paint.pair_gap_m}});
   if (!read.ok) return Result<LinePaint>::Fail(read.failure_category, read.error);
   return Result<LinePaint>::Ok(paint);
+}
+
+Result<std::size_t> count_value(ArchiveReader& reader, const std::string& key) {
+  const Result<std::uint64_t> count = reader.RequireU64(key);
+  if (!count.ok) return Result<std::size_t>::Fail(count.failure_category, count.error);
+  return Result<std::size_t>::Ok(static_cast<std::size_t>(count.value));
+}
+
+Result<AreaRing> read_area_ring(ArchiveReader& reader, const std::string& prefix) {
+  using Out = Result<AreaRing>;
+  const auto fail = [](const auto& read) { return Out::Fail(read.failure_category, read.error); };
+  AreaRing ring{};
+  const Result<std::uint64_t> section = reader.RequireU64(prefix + ".edge_template");
+  if (!section.ok) return fail(section);
+  ring.edge_template = section.value;
+  const Result<RoadSide> side = enum_value<RoadSide>(reader, prefix + ".edge_side", 0, 1);
+  if (!side.ok) return fail(side);
+  ring.edge_side = side.value;
+  const Result<std::size_t> count = count_value(reader, prefix + ".point.count");
+  if (!count.ok) return fail(count);
+  for (std::size_t i = 0; i < count.value; ++i) {
+    const std::string at = prefix + ".point." + std::to_string(i);
+    AreaPoint point{};
+    const Result<Vec2d> position = vec2(reader, at + ".position");
+    if (!position.ok) return fail(position);
+    point.position = position.value;
+    const Result<double> radius = reader.RequireDouble(at + ".radius_m");
+    if (!radius.ok) return fail(radius);
+    point.radius_m = radius.value;
+    const Result<std::size_t> mouths = count_value(reader, at + ".mouth.count");
+    if (!mouths.ok) return fail(mouths);
+    for (std::size_t j = 0; j < mouths.value; ++j) {
+      const Result<std::uint64_t> mouth = reader.RequireU64(at + ".mouth." + std::to_string(j));
+      if (!mouth.ok) return fail(mouth);
+      point.mouths.push_back(mouth.value);
+    }
+    AreaBays& bays = point.bays;
+    const Result<AreaBayKind> kind = enum_value<AreaBayKind>(reader, at + ".bays.kind", 0, 3);
+    if (!kind.ok) return fail(kind);
+    bays.kind = kind.value;
+    if (bays.kind != AreaBayKind::kNone) {
+      const Result<std::size_t> places = count_value(reader, at + ".bays.count");
+      if (!places.ok) return fail(places);
+      bays.count = static_cast<std::uint32_t>(places.value);
+      const Result<bool> sizes = read_doubles(reader, at + ".bays",
+                                              {{".start_m", &bays.start_m},
+                                               {".length_m", &bays.length_m},
+                                               {".width_m", &bays.width_m},
+                                               {".angle_rad", &bays.angle_rad}});
+      if (!sizes.ok) return fail(sizes);
+      const Result<std::uint64_t> reversed = reader.RequireU64(at + ".bays.reversed");
+      if (!reversed.ok) return fail(reversed);
+      bays.reversed = reversed.value == 1;
+      const Result<std::uint64_t> style = reader.RequireU64(at + ".bays.style_id");
+      if (!style.ok) return fail(style);
+      bays.style_id = MarkingStyleId{style.value};
+      const Result<LinePaint> paint = read_line_paint(reader, at + ".bays", true, bays.style_id);
+      if (!paint.ok) return fail(paint);
+      bays.paint = paint.value;
+    }
+    ring.points.push_back(std::move(point));
+  }
+  return Out::Ok(std::move(ring));
 }
 
 void write_junction_paint(ArchiveWriter& writer, const std::string& prefix,
@@ -786,6 +875,18 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     writer.Double(prefix + ".ramp_m", item.ramp_m);
   }
 
+  const auto areas = pointers_to(graph.areas);
+  writer.UInt("area.count", areas.size());
+  for (std::size_t i = 0; i < areas.size(); ++i) {
+    const std::string prefix = "area." + std::to_string(i);
+    writer.UInt(prefix + ".id", areas[i]->id);
+    writer.Double(prefix + ".elevation_m", areas[i]->elevation_m);
+    write_area_ring(writer, prefix + ".outline", areas[i]->outline);
+    writer.UInt(prefix + ".island.count", areas[i]->islands.size());
+    for (std::size_t j = 0; j < areas[i]->islands.size(); ++j)
+      write_area_ring(writer, prefix + ".island." + std::to_string(j), areas[i]->islands[j]);
+  }
+
   const auto manual_areas = pointers_to(graph.manual_areas);
   writer.UInt("manual_area.count", manual_areas.size());
   for (std::size_t i = 0; i < manual_areas.size(); ++i) {
@@ -815,11 +916,7 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
 
   LoadedRoad loaded{};
   loaded.next_id = next_id.value;
-  auto require_count = [&reader](const std::string& key) -> Result<std::size_t> {
-    Result<std::uint64_t> count = reader.RequireU64(key);
-    if (!count.ok) return Result<std::size_t>::Fail(count.failure_category, count.error);
-    return Result<std::size_t>::Ok(static_cast<std::size_t>(count.value));
-  };
+  const auto require_count = [&reader](const std::string& key) { return count_value(reader, key); };
 
   Result<std::size_t> section_count = require_count("section_template.count");
   if (!section_count.ok) return Result<LoadedRoad>::Fail(section_count.failure_category, section_count.error);
@@ -1451,6 +1548,29 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
                                                          {kind.value, middle.value}, length.value,
                                                          step.value, ramp.value}))
       return repeated("side_override");
+  }
+
+  // Roads saved before there were areas have no such table.
+  const Result<std::size_t> area_count =
+      reader.Has("area.count") ? require_count("area.count") : Result<std::size_t>::Ok(0);
+  if (!area_count.ok) return Result<LoadedRoad>::Fail(area_count.failure_category, area_count.error);
+  for (std::size_t i = 0; i < area_count.value; ++i) {
+    const std::string prefix = "area." + std::to_string(i);
+    const Result<std::uint64_t> id = reader.RequireU64(prefix + ".id");
+    const Result<double> elevation = reader.RequireDouble(prefix + ".elevation_m");
+    Result<AreaRing> outline = read_area_ring(reader, prefix + ".outline");
+    const Result<std::size_t> island_count = require_count(prefix + ".island.count");
+    if (!id.ok) return Result<LoadedRoad>::Fail(id.failure_category, id.error);
+    if (!elevation.ok) return Result<LoadedRoad>::Fail(elevation.failure_category, elevation.error);
+    if (!outline.ok) return Result<LoadedRoad>::Fail(outline.failure_category, outline.error);
+    if (!island_count.ok) return Result<LoadedRoad>::Fail(island_count.failure_category, island_count.error);
+    RoadArea area{id.value, std::move(outline.value), {}, elevation.value};
+    for (std::size_t j = 0; j < island_count.value; ++j) {
+      Result<AreaRing> island = read_area_ring(reader, prefix + ".island." + std::to_string(j));
+      if (!island.ok) return Result<LoadedRoad>::Fail(island.failure_category, island.error);
+      area.islands.push_back(std::move(island.value));
+    }
+    if (!loaded.graph.areas.insert(std::move(area))) return repeated("area");
   }
 
   Result<std::size_t> manual_area_count = require_count("manual_area.count");

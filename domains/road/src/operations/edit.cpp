@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <map>
 #include <set>
 
 namespace city::road {
@@ -225,6 +226,19 @@ Result<bool> RoadState::DeleteSegment(DeleteSegmentRequest request) {
     for (const JunctionMarkingOverride* override : graph_.junction_marking_overrides.referring(id))
       junction_markings.insert(override->id);
   }
+  std::map<RoadAreaId, RoadArea> closed{};
+  for (const RoadNodeId id : plan.remove_nodes) {
+    for (const RoadArea* area : graph_.areas.referring(id)) {
+      RoadArea& left = closed.try_emplace(area->id, *area).first->second;
+      std::size_t mouths = 0;
+      for (AreaPoint& point : left.outline.points) {
+        std::erase(point.mouths, id);
+        mouths += point.mouths.size();
+      }
+      if (mouths == 0) left.elevation_m = find_node(graph_, id)->elevation_m;
+    }
+  }
+  for (auto& [id, area] : closed) plan.replace_areas.push_back(std::move(area));
   plan.remove_auto_marking_overrides.assign(auto_markings.begin(), auto_markings.end());
   plan.remove_junction_marking_overrides.assign(junction_markings.begin(), junction_markings.end());
   if (target->transition.has_value() && graph_.segments.count_referring(*target->transition) == 1)

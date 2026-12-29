@@ -1,6 +1,7 @@
 #include "junction.hpp"
 
 #include "section.hpp"
+#include "side_profile.hpp"
 
 #include "geometry.hpp"
 
@@ -33,9 +34,6 @@ constexpr int kLeastCornerSteps = 6;
 constexpr double kCornerStepRad = std::numbers::pi / 24.0;
 // Shorter steps than this tell nobody anything.
 constexpr double kLeastCornerStepM = 0.2;
-// A step the height of a kerb tells more of a profile than the widths beside it.
-constexpr double kStepWeight = 10.0;
-
 Vec3d add3(Vec3d a, Vec3d b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 
 Vec3d scale3(Vec3d value, double factor) {
@@ -225,110 +223,6 @@ sweep_boundary(const std::vector<curve_frame> &frames, Vec3d start,
   return points;
 }
 
-struct junction_side {
-  std::vector<const SectionBoundarySample *> chain{};
-  std::vector<RenderStyleRef> faces{};
-  bool follows_section_order = false;
-};
-
-struct junction_section {
-  junction_side left{};
-  junction_side right{};
-};
-
-Result<junction_section>
-resolve_junction_section(const ConnectionGate &gate,
-                         const SectionEvaluation &section) {
-  const std::vector<SectionBoundarySample> &samples = gate.boundaries;
-  if (samples.size() < 2 || section.surface_styles.size() + 1 != samples.size()) {
-    return Result<junction_section>::Fail(
-        CommitFailureCategory::kInternalError,
-        "road junction section does not describe its own surfaces");
-  }
-  std::vector<std::size_t> carriageway_edges{};
-  for (std::size_t index = 0; index < samples.size(); ++index) {
-    if (samples[index].carriageway_side != 0.0)
-      carriageway_edges.push_back(index);
-  }
-  if (carriageway_edges.size() < 2) {
-    return Result<junction_section>::Fail(
-        CommitFailureCategory::kNotImplemented,
-        "road junction section requires a carriageway with two edges");
-  }
-  junction_section resolved{};
-  for (std::size_t index = carriageway_edges.front() + 1; index-- > 0;) {
-    resolved.left.chain.push_back(&samples[index]);
-    if (index > 0) resolved.left.faces.push_back(section.surface_styles[index - 1]);
-  }
-  resolved.left.follows_section_order = false;
-  for (std::size_t index = carriageway_edges.back(); index < samples.size(); ++index) {
-    resolved.right.chain.push_back(&samples[index]);
-    if (index + 1 < samples.size())
-      resolved.right.faces.push_back(section.surface_styles[index]);
-  }
-  resolved.right.follows_section_order = true;
-  return Result<junction_section>::Ok(std::move(resolved));
-}
-
-// Outward from the edge of the carriageway, and up.
-std::vector<Vec2d> profile_of(const junction_side &side) {
-  std::vector<Vec2d> profile{};
-  for (const SectionBoundarySample *sample : side.chain)
-    profile.push_back({std::abs(sample->lateral_m - side.chain.front()->lateral_m),
-                       sample->height_m});
-  return profile;
-}
-
-struct side_pair {
-  std::size_t first = 0;
-  std::size_t second = 0;
-};
-
-// Which line of one side runs into which of the other. A line may run into the
-// same place as the one beside it, but none crosses another.
-std::vector<side_pair> pair_sides(const std::vector<Vec2d> &first,
-                                  const std::vector<Vec2d> &second) {
-  const std::size_t width = second.size();
-  const auto apart = [&](std::size_t a, std::size_t b) {
-    const double across_m = first[a].x - second[b].x;
-    const double up_m = (first[a].y - second[b].y) * kStepWeight;
-    return across_m * across_m + up_m * up_m;
-  };
-  std::vector<double> least(first.size() * width);
-  std::vector<side_pair> before(least.size());
-  for (std::size_t a = 0; a < first.size(); ++a) {
-    for (std::size_t b = 0; b < width; ++b) {
-      if (a == 0 && b == 0)
-        continue;
-      double best = std::numeric_limits<double>::infinity();
-      const auto from = [&](std::size_t at_a, std::size_t at_b) {
-        if (least[at_a * width + at_b] >= best)
-          return;
-        best = least[at_a * width + at_b];
-        before[a * width + b] = {at_a, at_b};
-      };
-      if (a > 0 && b > 0) from(a - 1, b - 1);
-      if (a > 0) from(a - 1, b);
-      if (b > 0) from(a, b - 1);
-      least[a * width + b] = best + apart(a, b);
-    }
-  }
-  std::vector<side_pair> pairs{{first.size() - 1, width - 1}};
-  while (pairs.back().first != 0 || pairs.back().second != 0)
-    pairs.push_back(before[pairs.back().first * width + pairs.back().second]);
-  std::ranges::reverse(pairs);
-  return pairs;
-}
-
-// The road on which a face is the wider says what the face is.
-bool first_owns_face(const std::vector<Vec2d> &first, const std::vector<Vec2d> &second,
-                     const side_pair &from, const side_pair &to) {
-  if (from.first == to.first || from.second == to.second)
-    return from.first != to.first;
-  return magnitude(subtract(first[to.first], first[from.first])) >=
-         magnitude(subtract(second[to.second], second[from.second]));
-}
-
 Result<ConnectionGeometry> connection_geometry_from_gates(
     RoadNodeId node_id, const ConnectionGate &first,
     const ConnectionGate &second, const SectionEvaluation &first_section,
@@ -356,9 +250,9 @@ Result<ConnectionGeometry> connection_geometry_from_gates(
   }
 
   const Result<junction_section> first_profile =
-      resolve_junction_section(first, first_section);
+      resolve_junction_section(first.boundaries, first_section.surface_styles);
   const Result<junction_section> second_profile =
-      resolve_junction_section(second, second_section);
+      resolve_junction_section(second.boundaries, second_section.surface_styles);
   if (!first_profile.ok || !second_profile.ok) {
     const auto &failed = first_profile.ok ? second_profile : first_profile;
     return Result<ConnectionGeometry>::Fail(failed.failure_category,
@@ -1124,7 +1018,7 @@ generate_junction_geometry(RoadNodeId node_id,
                                             "road junction section is missing");
     }
     Result<junction_section> supported =
-        resolve_junction_section(gate, *sections[index]);
+        resolve_junction_section(gate.boundaries, sections[index]->surface_styles);
     if (!supported.ok) {
       return Result<JunctionGeometry>::Fail(supported.failure_category,
                                             supported.error);
@@ -1191,31 +1085,9 @@ generate_junction_geometry(RoadNodeId node_id,
       // The road is crowned, so a straight edge between its sides would leave
       // a gap under everything that stands higher.
       const ConnectionGate &gate = gates[index / 2];
-      const auto across = [&gate](const Vec3d &point) {
-        return dot3(subtract3(point, gate.position), gate.lateral);
-      };
-      const auto [low_m, high_m] =
-          std::minmax({across(a.chain.front()), across(b.chain.front())});
-      std::vector<Vec3d> crown{};
-      for (const SectionBoundarySample &sample :
-           sections[index / 2]->boundaries) {
-        const Vec3d point = boundary_point(gate, sample);
-        if (across(point) > low_m + distance_epsilon &&
-            across(point) < high_m - distance_epsilon)
-          crown.push_back(point);
-      }
-      const SectionEvaluation &section = *sections[index / 2];
-      if (const std::optional<std::size_t> face =
-              crown_face(section.boundaries, section.surface_styles)) {
-        const LaneSectionPosition top =
-            crown_point(section.boundaries, section.surface_styles, *face);
-        crown.push_back(gate_point_at(gate, top.lateral_m, top.height_m));
-      }
-      std::sort(crown.begin(), crown.end(),
-                [&gate](const Vec3d &first, const Vec3d &second) {
-                  return dot3(subtract3(first, gate.position), gate.lateral) <
-                         dot3(subtract3(second, gate.position), gate.lateral);
-                });
+      std::vector<Vec3d> crown = crown_at(gate, *sections[index / 2]);
+      if (gate.approach.endpoint_role == EndpointRole::kEnd)
+        std::reverse(crown.begin(), crown.end());
       asphalt_perimeter.insert(asphalt_perimeter.end(), crown.begin(),
                                crown.end());
       continue;
@@ -1233,13 +1105,7 @@ generate_junction_geometry(RoadNodeId node_id,
     std::vector<side_pair> pairs{};
     std::optional<site_corner> site{};
     if (corner->walkway_behind()) {
-      // The kerbs are paired by themselves, so that the walkway lies behind both.
-      const auto kerb_of = [](const side &value, bool has_walkway) {
-        return std::vector<Vec2d>(value.profile.begin(),
-                                  value.profile.end() - (has_walkway ? 1 : 0));
-      };
-      pairs = pair_sides(kerb_of(a, walkway_a), kerb_of(b, walkway_b));
-      pairs.push_back({a.profile.size() - 1, b.profile.size() - 1});
+      pairs = pair_sides_behind(a.profile, walkway_a, b.profile, walkway_b);
       site = resolve_site_corner(a.chain.back(), b.chain.back(), a.tangent,
                                  b.tangent, corner->cut_m);
     } else {

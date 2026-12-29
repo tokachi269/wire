@@ -165,6 +165,57 @@ struct SideOverride {
 
   bool operator==(const SideOverride&) const = default;
 };
+enum class AreaBayKind { kNone, kParallel, kAngled, kSawtooth };
+// Places for vehicles to stand along one edge. docs/road/operation_semantics.md
+// says how each kind is drawn.
+struct AreaBays {
+  AreaBayKind kind = AreaBayKind::kNone;
+  std::uint32_t count = 0;
+  // From the point the edge begins at.
+  double start_m = 0.0;
+  // Of one vehicle's place, along the vehicle and across it.
+  double length_m = 0.0;
+  double width_m = 0.0;
+  // Between the vehicle and the edge.
+  double angle_rad = 0.0;
+  // Vehicles face the way the edge runs, or the other way.
+  bool reversed = false;
+  MarkingStyleId style_id{};
+  LinePaint paint{};
+
+  bool operator==(const AreaBays&) const = default;
+};
+// A corner, with what lies on the edge from here to the next one.
+struct AreaPoint {
+  Vec2d position{};
+  double radius_m = 0.0;
+  // Roads that end facing the edge and open into the area through it.
+  std::vector<RoadNodeId> mouths{};
+  AreaBays bays{};
+
+  bool operator==(const AreaPoint&) const = default;
+};
+// Counterclockwise. The outline runs along the edge of the site, an island along
+// the foot of its kerb.
+struct AreaRing {
+  std::vector<AreaPoint> points{};
+  // The section and the side of it whose parts line the ring, from the edge of
+  // the carriageway outward.
+  RoadLayoutTemplateId edge_template = 0;
+  RoadSide edge_side = RoadSide::kRight;
+
+  bool operator==(const AreaRing&) const = default;
+};
+// A paved place that follows no line, such as a square with bus stands.
+struct RoadArea {
+  RoadAreaId id = 0;
+  AreaRing outline{};
+  std::vector<AreaRing> islands{};
+  // Where no road opens into it.
+  double elevation_m = 0.0;
+
+  bool operator==(const RoadArea&) const = default;
+};
 struct AutoMarkingOverride {
   AutoMarkingKey key{};
   bool suppressed = false;
@@ -266,6 +317,11 @@ struct RoadRefs {
   void operator()(const SideOverride& row, Visit visit) const {
     visit(row.segment_id);
   }
+  template <typename Visit>
+  void operator()(const RoadArea& row, Visit visit) const {
+    for (const AreaPoint& point : row.outline.points)
+      for (const RoadNodeId node_id : point.mouths) visit(node_id);
+  }
 };
 template <typename T, typename KeyOf = ById>
 using RoadRows = LinkedRows<T, KeyOf, RoadRefs>;
@@ -286,6 +342,7 @@ struct SavedRoadGraph {
   RoadRows<ManualLineMarking> manual_lines{};
   RoadRows<ManualAreaMarking> manual_areas{};
   RoadRows<SideOverride> side_overrides{};
+  RoadRows<RoadArea> areas{};
 
   bool operator==(const SavedRoadGraph&) const = default;
 };

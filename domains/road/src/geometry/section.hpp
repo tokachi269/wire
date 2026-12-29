@@ -29,6 +29,9 @@ namespace city::road::internal {
                                                    double segment_distance_m,
                                                    double total_m);
 
+// A template by itself, as no segment carries it.
+[[nodiscard]] Result<SectionEvaluation> section_of(const RoadLayoutTemplate &section);
+
 struct LaneSectionPosition {
   double lateral_m = 0.0;
   double height_m = 0.0;

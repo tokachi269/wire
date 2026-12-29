@@ -382,7 +382,9 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
 | 斜め | 縁から指定の角度で、台数+1本の仕切り |
 | のこぎり形 | 縁を台数ぶん刻む。車は刻みの斜めの縁に沿って止まる。1台ごとに外側の線と前後の線を引く |
 
-並びが辺に収まらなければ拒否する。車の向きは辺の向きと同じとし、逆向きも選べる。
+のこぎり形は島の縁だけに置ける。外周を刻むと敷地の境まで刻まれるためである。
+
+並びが辺に収まらないとき、丸めた角か口にかかるときは拒否する。車の向きは辺の向きと同じとし、逆向きも選べる。
 
 `an_area_joins_the_roads_that_open_into_it`、`an_area_refuses_what_it_cannot_hold`、`an_area_outlives_its_roads`、`vehicles_stand_along_an_area`がこの節を検証する。
 

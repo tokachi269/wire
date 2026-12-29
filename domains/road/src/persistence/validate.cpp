@@ -1,6 +1,8 @@
 #include "archive.hpp"
 
+#include "../geometry/area_ring.hpp"
 #include "../geometry/geometry.hpp"
+#include "../geometry/section.hpp"
 #include "../lookup.hpp"
 
 #include <algorithm>
@@ -52,6 +54,7 @@ void for_each_id_table(Visit visit) {
   visit(&SavedRoadGraph::manual_lines);
   visit(&SavedRoadGraph::manual_areas);
   visit(&SavedRoadGraph::side_overrides);
+  visit(&SavedRoadGraph::areas);
 }
 template <typename Visit>
 void for_each_table(Visit visit) {
@@ -414,6 +417,87 @@ Result<bool> check(const SavedRoadGraph& graph, const SideOverride& item) {
   return Result<bool>::Ok(true);
 }
 
+bool stands_along(const AreaBays& bays, double edge_m, bool on_island) {
+  constexpr double kSpareM = 1e-6;
+  constexpr std::uint32_t kMostBays = 200;
+  constexpr double kHalfTurn = 1.5707963267948966;
+  if (bays.kind == AreaBayKind::kNone) return bays == AreaBays{};
+  if (static_cast<int>(bays.kind) < 0 || static_cast<int>(bays.kind) > 3 || bays.count == 0 ||
+      bays.count > kMostBays || !finite(bays.start_m) || bays.start_m < 0.0 || !finite(bays.length_m) ||
+      bays.length_m <= 0.0 || !finite(bays.width_m) || bays.width_m <= 0.0 || !finite(bays.angle_rad) ||
+      !IsMarkingStyle(bays.style_id) || !IsLinePaint(bays.paint))
+    return false;
+  if (bays.kind != AreaBayKind::kParallel && (bays.angle_rad <= 0.0 || bays.angle_rad >= kHalfTurn)) return false;
+  // Cut into the outline, the teeth would cut the edge of the site as well.
+  if (bays.kind == AreaBayKind::kSawtooth && !on_island) return false;
+  return bays.start_m + internal::bays_length_m(bays) <= edge_m + kSpareM;
+}
+
+Result<bool> check(const SavedRoadGraph& graph, const RoadArea& area) {
+  constexpr std::size_t kMostMouths = 2;
+  constexpr double kLeastEdgeM = 0.1;
+  constexpr double kLeastTurnBackCosine = -0.985;
+  const auto fail = [](std::string_view why) {
+    return Result<bool>::Fail(CommitFailureCategory::kInvalidInput, std::string(why));
+  };
+  if (!owns_id(graph, area.id)) return id_taken("area");
+  if (!finite(area.elevation_m)) return fail("the elevation of the area is invalid");
+  std::vector<const AreaRing*> rings{&area.outline};
+  for (const AreaRing& island : area.islands) rings.push_back(&island);
+  std::vector<std::vector<Vec2d>> outlines{};
+  std::set<RoadNodeId> mouths{};
+  for (const AreaRing* ring : rings) {
+    const bool on_island = ring != &area.outline;
+    const RoadLayoutTemplate* edge = graph.layout_templates.find(ring->edge_template);
+    if (edge == nullptr || (ring->edge_side != RoadSide::kLeft && ring->edge_side != RoadSide::kRight))
+      return fail("the edge of the area has no section");
+    if (on_island && internal::walkway_behind_kerb_m(*edge, ring->edge_side) <= 0.0)
+      return fail("an island needs a kerb with a walkway behind it");
+    if (ring->points.size() < 3) return fail("the edge of the area needs three points");
+    std::vector<Vec2d>& corners = outlines.emplace_back();
+    for (const AreaPoint& point : ring->points) {
+      if (!finite(point.position) || !finite(point.radius_m) || point.radius_m < 0.0)
+        return fail("a point of the area is invalid");
+      corners.push_back(point.position);
+    }
+    for (std::size_t index = 0; index < corners.size(); ++index) {
+      const Vec2d along = internal::subtract(corners[(index + 1) % corners.size()], corners[index]);
+      const Vec2d next = internal::subtract(corners[(index + 2) % corners.size()], corners[(index + 1) % corners.size()]);
+      const double edge_m = internal::magnitude(along);
+      if (edge_m < kLeastEdgeM || internal::magnitude(next) < kLeastEdgeM ||
+          internal::dot(internal::normalize(along), internal::normalize(next)) < kLeastTurnBackCosine)
+        return fail("the edge of the area turns back on itself");
+      const AreaPoint& point = ring->points[index];
+      if (!stands_along(point.bays, edge_m, on_island)) return fail("vehicles do not fit along the edge of the area");
+      if (on_island && !point.mouths.empty()) return fail("a road cannot open into an island");
+      for (const RoadNodeId id : point.mouths) {
+        if (!graph.nodes.contains(id) || !mouths.insert(id).second || graph.areas.referring(id).size() != 1)
+          return fail("a road opens into more than one place of an area");
+        const auto roads = graph.segments.referring(id);
+        if (roads.size() != 1 || (*roads.begin())->node_a == (*roads.begin())->node_b ||
+            !graph.connection_policy_overrides.referring(id).empty())
+          return fail("a road has to end where it opens into an area");
+        if ((*roads.begin())->structure != 0) return fail("only a road on the ground opens into an area");
+      }
+    }
+    if (internal::ring_crosses_itself(corners) || internal::ring_area_m2(corners) <= 0.0)
+      return fail("the edge of the area crosses itself");
+  }
+  if (mouths.size() > kMostMouths) return fail("at most two roads open into an area");
+  for (std::size_t island = 1; island < outlines.size(); ++island) {
+    if (internal::rings_cross(outlines.front(), outlines[island]) ||
+        !internal::ring_holds(outlines.front(), outlines[island].front()))
+      return fail("an island lies outside the area");
+    for (std::size_t other = 1; other < island; ++other) {
+      if (internal::rings_cross(outlines[other], outlines[island]) ||
+          internal::ring_holds(outlines[other], outlines[island].front()) ||
+          internal::ring_holds(outlines[island], outlines[other].front()))
+        return fail("two islands of the area meet");
+    }
+  }
+  return Result<bool>::Ok(true);
+}
+
 Result<bool> check(const SavedRoadGraph& graph, const ApproachGeometryOverride& override) {
   if (!stands_at_its_node(graph, override.key) ||
       override == ApproachGeometryOverride{override.key} ||
@@ -609,7 +693,14 @@ Result<bool> ValidateAuthoritativeChange(const SavedRoadGraph& before,
     named.push_back(old != nullptr ? old->id : now->id);
   };
   after.nodes.for_each_change(before.nodes, name_id);
-  after.segments.for_each_change(before.segments, name_id);
+  after.segments.for_each_change(before.segments, [&](const RoadSegment* old, const RoadSegment* now) {
+    name_id(old, now);
+    for (const RoadSegment* segment : {old, now})
+      if (segment != nullptr) named.insert(named.end(), {segment->node_a, segment->node_b});
+  });
+  after.connection_policy_overrides.for_each_change(
+      before.connection_policy_overrides,
+      [&named](const auto* old, const auto* now) { named.push_back((old != nullptr ? old : now)->node_id); });
   after.transitions.for_each_change(before.transitions, name_id);
   for_each_table([&](auto table) {
     if constexpr (requires { (after.*table).referring(std::uint64_t{}); }) {

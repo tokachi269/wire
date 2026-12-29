@@ -14,6 +14,7 @@ namespace {
 struct Touched {
   std::set<RoadNodeId> nodes{};
   std::set<RoadSegmentId> segments{};
+  std::set<RoadAreaId> areas{};
 };
 
 // What the edit itself changed, which is everything where there was nothing.
@@ -55,6 +56,14 @@ Touched find_touched(const SavedRoadGraph &before,
   after.side_overrides.for_each_change(
       before.side_overrides,
       each([&](const SideOverride &item) { segment(item.segment_id); }));
+  // The end of a road is open only where it runs into an area.
+  after.areas.for_each_change(
+      before.areas, each([&](const RoadArea &item) {
+        touched.areas.insert(item.id);
+        for (const AreaPoint &point : item.outline.points)
+          for (const RoadNodeId id : point.mouths)
+            node(id);
+      }));
   const auto ends = each([&](const auto &item) {
     segment(item.source.segment_id);
     segment(item.target.segment_id);
@@ -98,6 +107,13 @@ Touched find_touched(const SavedRoadGraph &before,
       if (rules.contains(item.layout_template) ||
           (item.transition.has_value() && rules.contains(*item.transition)))
         segment(item.id);
+    }
+    for (const RoadArea &item : after.areas) {
+      if (rules.contains(item.outline.edge_template) ||
+          std::ranges::any_of(item.islands, [&rules](const AreaRing &island) {
+            return rules.contains(island.edge_template);
+          }))
+        touched.areas.insert(item.id);
     }
   }
 
@@ -465,6 +481,8 @@ Result<GeneratedRoad> generate_road(const SavedRoadGraph &graph,
     derived.footprints.erase(owner);
     derived.edges.erase(owner);
     derived.corner_edges.erase(owner);
+    derived.areas.erase(owner);
+    derived.area_meshes.erase(owner);
   };
   for (const RoadSegmentId id : touched.segments) {
     if (graph.segments.contains(id))
@@ -549,6 +567,30 @@ Result<GeneratedRoad> generate_road(const SavedRoadGraph &graph,
     put(junction ? derived.junction_meshes : derived.connection_meshes, owner,
         part, part->meshes);
     put(derived.marking_meshes, owner, part, part->marking_meshes);
+  }
+  std::set<RoadAreaId> areas = touched.areas;
+  for (const RoadNodeId id : rebuilt) {
+    for (const RoadArea *area : graph.areas.referring(id))
+      areas.insert(area->id);
+  }
+  for (const RoadAreaId id : areas) {
+    const PartOwner owner{PartOwner::Kind::kArea, id};
+    const RoadArea *area = graph.areas.find(id);
+    if (area == nullptr) {
+      drop(owner);
+      continue;
+    }
+    Result<AreaPart> made = derive_area(graph, *area, segments);
+    if (!made.ok)
+      return fail(made);
+    const auto part = std::make_shared<const AreaPart>(std::move(made.value));
+    road.made.push_back(owner);
+    put_one(derived.areas, owner, part, part->area, true);
+    put(derived.area_meshes, owner, part, part->meshes);
+    put(derived.markings, owner, part, part->markings);
+    put(derived.marking_meshes, owner, part, part->marking_meshes);
+    put_one(derived.footprints, owner, part, part->footprint,
+            !part->footprint.pieces.empty());
   }
   step = update_overpasses(graph, previous == nullptr ? RoadParts{} : previous->parts,
                            parts, derived);

@@ -3,6 +3,7 @@
 #include "../geometry/geometry.hpp"
 #include "../geometry/junction.hpp"
 #include "../geometry/section.hpp"
+#include "../geometry/side_profile.hpp"
 #include "../lookup.hpp"
 #include "vertical.hpp"
 
@@ -49,7 +50,6 @@ struct policy {
   double corner_cut_angle_rad = 120.0 * std::numbers::pi / 180.0;
   // Of a walkway's width, what the straight edge behind it may leave at a corner.
   double walkway_kept = 0.9;
-  double walkway_kept_uncut = 0.5;
   // Hokuriku Regional Bureau design manual, table 2.3
   double landing_m = 6.0;
   double crossing_through_cosine = 0.7;
@@ -362,13 +362,9 @@ Result<junction_corner_resolution> resolve_junction_corner(
     }
     if (wanted == CornerCut::kNone) {
       // Nothing is taken off the site, so the kerb has to leave the walkway room.
-      const double least_m = std::min(first_walkway_m, second_walkway_m);
-      const double most_m =
-          least_m > distance_epsilon
-              ? least_m * (1.0 - rules.walkway_kept_uncut * half_angle_sine) / (1.0 - half_angle_sine)
-              : std::max(first_walkway_m, second_walkway_m) * rules.walkway_kept_uncut /
-                    (1.0 + std::cos(angle));
-      resolved.corner.radius_m = std::min(resolved.corner.radius_m, most_m);
+      resolved.corner.radius_m = std::min(
+          resolved.corner.radius_m,
+          internal::kerb_radius_beside_square_site(first_walkway_m, second_walkway_m, angle));
     }
     const double turn_m = std::min(resolved.corner.radius_m / half_angle_tangent,
                                    std::max(0.0, room_m));

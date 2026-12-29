@@ -12,9 +12,9 @@
 
 namespace city::road {
 
-// Whose generation made something: a segment, or the connection at a node.
+// Whose generation made something: a segment, the connection at a node, or an area.
 struct PartOwner {
-  enum class Kind { kSegment, kConnection };
+  enum class Kind { kSegment, kConnection, kArea };
   Kind kind = Kind::kSegment;
   std::uint64_t id = 0;
 

@@ -1607,6 +1607,10 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "Some poles are crowded with devices and some are bare",
                          "Invariant", false,
                          C940_some_poles_are_crowded_and_some_are_bare);
+  test_registry::AddTest(tests, "C941_a_lead_bends_as_a_cable_can",
+                         "A lead to a device bends without corners, clear of the pole",
+                         "Invariant", false,
+                         C941_a_lead_bends_as_a_cable_can);
   test_registry::AddTest(tests, "C935_devices_face_the_side_the_lines_are_on",
                          "Devices face the side of the pole the lines are on",
                          "Invariant", false,

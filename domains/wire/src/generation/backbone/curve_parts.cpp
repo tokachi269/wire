@@ -683,11 +683,44 @@ Vec3d socket_direction_world(const Transformd& part_world, Vec3d local_direction
   return out;
 }
 
+// How far a lead keeps heading the way its socket points before it bends.
+constexpr double kLeadHandleM = 0.6;
+
+// A device's cable runs down and away from the pole, so its line upwards points
+// into the shaft. The cable coming down to meet it can only follow the surface.
+Vec3d clear_of_shaft(const Vec3d& out, const Vec3d& at, const PoleFrame& frame, double clearance) {
+  const Vec3d delta = at - frame.origin;
+  const Vec3d across = delta - ScaleVec(frame.up, Dot(delta, frame.up));
+  const Vec3d outward = safe_unit(across, frame.forward);
+  const double inward_room = std::max(0.0, Length(across) - clearance) / kLeadHandleM;
+  const double into_shaft = std::min(0.0, Dot(out, outward) + inward_room);
+  return into_shaft < 0.0 ? safe_unit(out - ScaleVec(outward, into_shaft), frame.up) : out;
+}
+
+// Points close together where the cable bends and far apart where it runs straight.
+void append_as_bent(const std::vector<Vec3d>& fine, std::vector<Vec3d>* points) {
+  constexpr double kMostTurnRad = 0.14;
+  double turned = 0.0;
+  double run = 0.0;
+  for (std::size_t i = 1; i < fine.size(); ++i) {
+    run += Length(fine[i] - fine[i - 1]);
+    if (i + 1 < fine.size()) {
+      const Vec3d in = fine[i] - fine[i - 1];
+      const double turn = std::acos(std::clamp(Dot(safe_unit(in, WorldUp()), safe_unit(fine[i + 1] - fine[i], in)), -1.0, 1.0));
+      turned += turn;
+      if (turned < kMostTurnRad && run < 2.0 * kPatchMetersPerSegment) continue;
+    }
+    points->push_back(fine[i]);
+    turned = run = 0.0;
+  }
+}
+
 // Draw the free section as one bend, coming in from arrival if given. When its projection crosses the
 // shaft, bend it round close to the shaft instead, leaving and arriving the same way.
 void append_lead_section(const Vec3d& end, const Vec3d& control, const PoleFrame& frame,
                          double clearance, std::vector<Vec3d>* points,
                          const std::optional<Vec3d>& arrival = std::nullopt) {
+  constexpr int kFine = 64;
   const Vec3d start = points->back();
   const auto radial = [&](const Vec3d& point) {
     const Vec3d delta = point - frame.origin;
@@ -697,26 +730,31 @@ void append_lead_section(const Vec3d& end, const Vec3d& control, const PoleFrame
   const Vec3d b = radial(end);
   // A socket on a fitting can sit closer than the nominal shaft envelope.
   const double radius = std::min({clearance, Length(a), Length(b)});
-  const int segments = static_cast<int>(std::max<std::size_t>(8,
-      patch_segment_count(start, control - start, end, end - arrival.value_or(control))));
   const Vec3d out_of_start = ScaleVec(start, 1.0 / 3.0) + ScaleVec(control, 2.0 / 3.0);
   const Vec3d into_end = arrival.value_or(ScaleVec(end, 1.0 / 3.0) + ScaleVec(control, 2.0 / 3.0));
-  const std::size_t first = points->size();
-  Vec3d previous = a;
+  std::vector<Vec3d> fine{start};
+  const auto draw = [&](const Vec3d& from, const Vec3d& leaving, const Vec3d& entering, const Vec3d& to) {
+    for (int i = 1; i <= kFine; ++i) {
+      const double t = static_cast<double>(i) / kFine;
+      const double u = 1.0 - t;
+      fine.push_back(ScaleVec(from, u * u * u) + ScaleVec(leaving, 3.0 * t * u * u) +
+                     ScaleVec(entering, 3.0 * t * t * u) + ScaleVec(to, t * t * t));
+    }
+  };
+  draw(start, out_of_start, into_end, end);
   bool crosses = false;
-  for (int i = 1; i <= segments; ++i) {
-    const double t = static_cast<double>(i) / segments;
-    const double u = 1.0 - t;
-    const Vec3d p = ScaleVec(start, u * u * u) + ScaleVec(out_of_start, 3.0 * t * u * u) +
-                    ScaleVec(into_end, 3.0 * t * t * u) + ScaleVec(end, t * t * t);
-    const Vec3d next = radial(p);
-    crosses |= DistanceSquaredToSegment({}, previous, next) < radius * radius - kLengthSquaredToleranceM2;
-    points->push_back(p);
-    previous = next;
+  for (std::size_t i = 1; i < fine.size(); ++i) {
+    crosses |= DistanceSquaredToSegment({}, radial(fine[i - 1]), radial(fine[i])) <
+               radius * radius - kLengthSquaredToleranceM2;
   }
-  if (!crosses) return;
+  if (!crosses) {
+    append_as_bent(fine, points);
+    return;
+  }
 
-  points->resize(first);
+  // It climbs half the way along the shaft before it goes round, or it would
+  // have to turn sideways as soon as it left the device.
+  constexpr double kClimbBefore = 0.5;
   const double angle = std::atan2(Dot(Cross(a, b), frame.up), Dot(a, b));
   const Vec3d x = safe_unit(a, frame.forward);
   const Vec3d y = Cross(frame.up, x);
@@ -724,19 +762,25 @@ void append_lead_section(const Vec3d& end, const Vec3d& control, const PoleFrame
   const Vec3d outward = ScaleVec(x, std::cos(half)) + ScaleVec(y, std::sin(half));
   // A chord spanning half of either side still clears the shaft from here.
   const Vec3d beside = ScaleVec(outward, clearance / std::cos(half * 0.5));
-  const double before = Length(beside - a);
-  const double after = Length(b - beside);
   const double fall = Dot(end - start, frame.up);
-  const double travelled = std::max(before + after, kLengthToleranceM);
-  const Vec3d turn = frame.origin + ScaleVec(frame.up, Dot(start - frame.origin, frame.up) + fall * before / travelled) + beside;
-  const Vec3d along = ScaleVec(Cross(frame.up, outward), angle < 0.0 ? -1.0 : 1.0) + ScaleVec(frame.up, fall / travelled);
-  std::vector<Vec3d> controls;
-  append_patch_section(start, control - start, turn, along, false, &controls, points);
-  append_patch_section(turn, along, end, end - arrival.value_or(control), false, &controls, points);
-  for (std::size_t i = first; i + 1 < points->size(); ++i) {
-    const Vec3d r = radial((*points)[i]);
-    if (const double off = Length(r); off < radius) (*points)[i] = (*points)[i] + ScaleVec(safe_unit(r, outward), radius - off);
+  const Vec3d turn = frame.origin + ScaleVec(frame.up, Dot(start - frame.origin, frame.up) + fall * kClimbBefore) + beside;
+  Vec3d along = safe_unit(turn - start, frame.up) + safe_unit(end - turn, frame.up);
+  along = safe_unit(along - ScaleVec(outward, Dot(along, outward)), frame.up);
+  constexpr double kHandle = 0.4;
+  const auto capped = [&](const Vec3d& handle, double most) {
+    const double length = Length(handle);
+    return length > most ? ScaleVec(handle, most / length) : handle;
+  };
+  const double first = Length(turn - start) * kHandle;
+  const double second = Length(end - turn) * kHandle;
+  fine.assign(1, start);
+  draw(start, start + ScaleVec(safe_unit(control - start, frame.up), first), turn - ScaleVec(along, first), turn);
+  draw(turn, turn + ScaleVec(along, second), end + capped(into_end - end, second), end);
+  for (std::size_t i = 1; i + 1 < fine.size(); ++i) {
+    const Vec3d r = radial(fine[i]);
+    if (const double off = Length(r); off < radius) fine[i] = fine[i] + ScaleVec(safe_unit(r, outward), radius - off);
   }
+  append_as_bent(fine, points);
 }
 
 std::vector<Vec3d> local_decoration_samples(const Vec3d& tap, const Vec3d& socket,
@@ -748,12 +792,13 @@ std::vector<Vec3d> local_decoration_samples(const Vec3d& tap, const Vec3d& socke
   const Vec3d tip = branch_out ? tap + ScaleVec(*branch_out, tip_length) : tap;
   const Vec3d first_anchor = support.value_or(tip);
   const double reach = Length(first_anchor - socket);
-  const Vec3d exit = socket + ScaleVec(socket_out, std::min(0.12, reach * 0.25));
+  // Its gland holds the cable straight for the first couple of centimetres.
+  const Vec3d exit = socket + ScaleVec(socket_out, std::min(std::clamp(reach * 0.1, 0.02, 0.12), reach * 0.25));
   std::vector<Vec3d> points{socket, exit};
   // The tap lets the wire go alongside the line, so it comes away in a curve.
   const std::optional<Vec3d> arrival =
-      branch_out && !support ? std::optional(tip + ScaleVec(*branch_out, std::min(0.35, reach * 0.4))) : std::nullopt;
-  append_lead_section(first_anchor, bend.value_or(exit + ScaleVec(socket_out, std::min(0.25, reach * 0.4))),
+      branch_out && !support ? std::optional(tip + ScaleVec(*branch_out, std::min(0.45, reach * 0.4))) : std::nullopt;
+  append_lead_section(first_anchor, bend.value_or(exit + ScaleVec(socket_out, std::min(kLeadHandleM, reach * 0.6))),
                       frame, clearance, &points, arrival);
   if (support) {
     const double distance = Length(tip - *support);
@@ -876,7 +921,6 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
     const Transformd part_world =
         compose_mount_transform(decoration.root, socket_ref.part->local_transform);
     const Vec3d socket_world = transform_mount_point(part_world, socket_ref.socket->local_position);
-    const Vec3d socket_out = socket_direction_world(part_world, socket_ref.socket->local_direction);
     const auto peer = taps.find(side->endpoint->continuation_span_id);
     const auto first = led.find(socket_ref.category);
     if (peer != taps.end() &&
@@ -909,7 +953,6 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
     part.boundary_a = side->tap.point;
     part.boundary_b = socket_world;
     part.tangent_a = target.is_start ? side->tap.tangent : ScaleVec(side->tap.tangent, -1.0);
-    part.tangent_b = ScaleVec(socket_out, -1.0);
     copy_span_appearance(state, target.section_key.logical_span_id, &part);
     if (socket_ref.socket->cable_radius_m > 0.0) {
       part.wire_radius_m = socket_ref.socket->cable_radius_m;
@@ -931,6 +974,9 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
     }
     const double height = Dot(socket_world - frame.origin, frame.up);
     const double clearance = state.view().pole_radius_at_height_m(*pole, height) + part.wire_radius_m;
+    const Vec3d socket_out = clear_of_shaft(
+        socket_direction_world(part_world, socket_ref.socket->local_direction), socket_world, frame, clearance);
+    part.tangent_b = ScaleVec(socket_out, -1.0);
     const auto& bundle = state.view().bundle_templates().at(target.bundle_template_id);
     const LineFitting tap = fitting_for(state, bundle.tap_assembly_id);
     const std::string key = "lead:" + std::to_string(node_id) + ":" + std::to_string(assembly.id) +

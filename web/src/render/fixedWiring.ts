@@ -10,6 +10,8 @@ const COVERS: Readonly<Record<string, readonly number[]>> = {
 const JOINED_WITHIN_M = 0.03;
 // A fuse or an insulator may stand between a connection and the wire going on.
 const HANDED_ON_WITHIN_M = 0.45;
+// Past this the two cables rise side by side from one clamp instead of running on.
+const RUNS_ON_WITHIN_RAD = Math.PI / 3;
 const MOST_TURN_RAD = 0.22;
 const MOST_STEPS = 8;
 
@@ -54,6 +56,16 @@ function connections(root: THREE.Object3D): Connection[] {
     }
   });
   return out;
+}
+
+function turnTowards(node: THREE.Object3D, out: THREE.Vector3): void {
+  const now = new THREE.Vector3(1, 0, 0).transformDirection(node.matrixWorld);
+  if (now.angleTo(out) > RUNS_ON_WITHIN_RAD) return;
+  const world = node.getWorldQuaternion(new THREE.Quaternion())
+    .premultiply(new THREE.Quaternion().setFromUnitVectors(now, out));
+  const parent = node.parent?.getWorldQuaternion(new THREE.Quaternion()) ?? new THREE.Quaternion();
+  node.quaternion.copy(parent.invert().multiply(world));
+  node.updateMatrixWorld(true);
 }
 
 function wireRuns(geometry: THREE.BufferGeometry): Float64Array[] {
@@ -122,9 +134,16 @@ export function materializeFixedWiring(root: THREE.Object3D): void {
     const wire = new THREE.Group();
     wire.copy(line, false);
     const runs = wireRuns(line.geometry);
-    const ends = runs.flatMap((run) => [run.slice(0, 3), run.slice(-3)])
-      .map(([x, y, z]) => new THREE.Vector3(x, y, z).applyMatrix4(line.matrixWorld));
+    const bent = runs.map(bendSmoothly);
+    const pointOf = (run: Float64Array, i: number) => new THREE.Vector3().fromArray(run, i).applyMatrix4(line.matrixWorld);
+    const tips = bent.flatMap((run) => [[0, 3], [run.length - 3, run.length - 6]]
+      .map(([tip, next]) => ({ at: pointOf(run, tip), next: pointOf(run, next) })));
+    const ends = tips.map(({ at }) => at);
     const own = joined.filter(({ at }) => ends.some((end) => end.distanceTo(at) < JOINED_WITHIN_M));
+    for (const { node, at } of own) {
+      const tip = tips.reduce((best, one) => one.at.distanceTo(at) < best.at.distanceTo(at) ? one : best);
+      turnTowards(node, tip.at.clone().sub(tip.next).normalize());
+    }
     const rgba = coverOf(own.length > 0 ? new Set(own.map(({ category }) => category)) : everyCategory, line.name);
     for (const connection of joined) {
       const away = Math.min(...ends.map((end) => end.distanceTo(connection.at)));
@@ -133,8 +152,8 @@ export function materializeFixedWiring(root: THREE.Object3D): void {
       connection.node.userData.cable_radius_m = radius;
       connection.node.userData.cable_rgba = rgba;
     }
-    for (const samples of runs) {
-      wire.add(new THREE.Mesh(makeSampledTubeGeometry(bendSmoothly(samples), radius, sides), covered(rgba)));
+    for (const samples of bent) {
+      wire.add(new THREE.Mesh(makeSampledTubeGeometry(samples, radius, sides), covered(rgba)));
     }
     for (const child of [...line.children]) wire.add(child);
     line.parent?.add(wire);

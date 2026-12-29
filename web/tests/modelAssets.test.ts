@@ -242,6 +242,49 @@ describe("model asset cache", () => {
       }
     }
   });
+  it("turns each connection so the outside cable runs straight on into the device's own", async () => {
+    const scene = await readFittings();
+    scene.updateMatrixWorld(true);
+    const out = (node: THREE.Object3D) =>
+      new THREE.Vector3(1, 0, 0).transformDirection(node.matrixWorld);
+    const ends: { at: THREE.Vector3; into: THREE.Vector3 }[] = [];
+    const connections: { node: THREE.Object3D; authored: THREE.Vector3 }[] = [];
+    scene.traverse((node) => {
+      if (node instanceof THREE.LineSegments && node.userData.wire_radius_m > 0) {
+        const points = node.geometry.getAttribute("position");
+        const index = node.geometry.getIndex()!;
+        const uses = new Map<number, number[]>();
+        for (let i = 0; i < index.count; i += 2) {
+          const [a, b] = [index.getX(i), index.getX(i + 1)];
+          uses.set(a, [...uses.get(a) ?? [], b]);
+          uses.set(b, [...uses.get(b) ?? [], a]);
+        }
+        const point = (i: number) => new THREE.Vector3().fromBufferAttribute(points, i).applyMatrix4(node.matrixWorld);
+        for (const [vertex, next] of uses) {
+          if (next.length === 1) ends.push({ at: point(vertex), into: point(next[0]).sub(point(vertex)).normalize() });
+        }
+      } else if (/^connect_/.test(String(node.userData.wire_socket ?? node.name)) && !(node as THREE.Mesh).isMesh) {
+        connections.push({ node, authored: out(node) });
+      }
+    });
+    materializeFixedWiring(scene);
+    scene.updateMatrixWorld(true);
+    let checked = 0;
+    for (const { node, authored } of connections) {
+      const at = node.getWorldPosition(new THREE.Vector3());
+      const end = ends.reduce((best, next) => next.at.distanceTo(at) < best.at.distanceTo(at) ? next : best);
+      if (end.at.distanceTo(at) > 0.03) continue;
+      const onward = end.into.clone().negate();
+      // On top of an insulator both cables rise from one clamp; neither runs on into the other.
+      if (authored.angleTo(onward) > Math.PI / 3) {
+        expect(out(node).angleTo(authored), node.name).toBeLessThan(0.01);
+        continue;
+      }
+      checked += 1;
+      expect(out(node).angleTo(onward), node.name).toBeLessThan(0.18);
+    }
+    expect(checked).toBeGreaterThan(40);
+  });
   it.each([
     ["transformer_m_01", "pole_fittings.glb"],
     ["strain_bead", "strain_bead.glb"]

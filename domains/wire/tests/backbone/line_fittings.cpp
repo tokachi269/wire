@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <set>
 #include <sstream>
 
@@ -1273,6 +1274,67 @@ bool C940_some_poles_are_crowded_and_some_are_bare() {
   WIRE_TEST_EXPECT_ORACLE(std::abs(mean / kSpaces - kShare) < 0.08, "crowding changed how many devices there are");
   const double on_their_own = kSpaces * kShare * (1.0 - kShare);
   WIRE_TEST_EXPECT_ORACLE(variance > 1.4 * on_their_own, "every pole carries about as much as the next");
+  return true;
+}
+
+bool C941_a_lead_bends_as_a_cable_can() {
+  CoreState state;
+  auto spec = hv_poly3_req(state);
+  spec.bundles.clear();
+  std::vector<ModelAssemblySocket> sockets;
+  for (int i = 0; i < 4; ++i) {
+    add_backbone_bundle(spec, BundleKind::kLowVoltage);
+    spec.bundles.back().placement_explicit = true;
+    spec.bundles.back().height_m = 7.0;
+    spec.bundles.back().spacing_m = 0.3;
+    const double turn = std::numbers::pi * (0.5 * i + 0.1);
+    sockets.push_back({"connect_lv_" + std::to_string(i),
+                       {0.19 * std::cos(turn), 0.19 * std::sin(turn), 6.5 - 0.2 * i},
+                       // A device's own cable runs down and away, so its line upwards points into the pole.
+                       {-0.25 * std::cos(turn), -0.25 * std::sin(turn), 0.97}});
+  }
+  for (const auto& assembly : {branch_clamp(), pole_device("front", 1.0, rigid_part(device_id, "device", sockets))}) {
+    WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(assembly).ok, "register the parts");
+  }
+  auto lv = state.view().bundle_templates().at(kDefaultLowVoltageBundleTemplateId);
+  lv.tap_assembly_id = clamp_id;
+  WIRE_TEST_EXPECT(state.UpdateBundleTemplate(lv).ok, "tap with a clamp");
+  const auto generated = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(generated.ok, generated.error);
+  std::size_t leads = 0;
+  std::size_t roomy = 0;
+  for (const auto& lead : select(state.view().visual_curve_parts().parts, Kind::kSupplemental, Detail::kLocalDecoration)) {
+    ++leads;
+    const auto device = std::ranges::find_if(state.view().visual_model_instances().instances, [&](const auto& placed) {
+      return placed.model_key == "device" && std::ranges::any_of(sockets, [&](const auto& socket) {
+        return almost_equal(lead.samples.back(), socket_world(placed, socket.local_position));
+      });
+    });
+    WIRE_TEST_EXPECT(device != state.view().visual_model_instances().instances.end(), "a lead ends at no socket");
+    const Pole* pole = state.view().poles().find(device->owner_pole_id);
+    WIRE_TEST_EXPECT(pole != nullptr, "a device without a pole");
+    const Vec3d foot = pole->world_transform.position;
+    const Vec3d up = BuildPoleFrame(pole->world_transform, 0).up;
+    const auto off_shaft = [&](const Vec3d& p) {
+      const double height = Dot(p - foot, up);
+      return Length((p - foot) - ScaleVec(up, height)) - state.view().pole_radius_at_height_m(*pole, height);
+    };
+    // Right under its line there is no room for a wide bend, only for one without corners.
+    const bool has_room = Length(lead.samples.back() - lead.samples.front()) > 0.7;
+    roomy += has_room;
+    // The first two points lie in the clamp, which turns the cable itself.
+    for (std::size_t i = 2; i + 1 < lead.samples.size(); ++i) {
+      const Vec3d in = lead.samples[i] - lead.samples[i - 1];
+      const Vec3d out = lead.samples[i + 1] - lead.samples[i];
+      const double turn = std::acos(std::clamp(Dot(in, out) / (Length(in) * Length(out)), -1.0, 1.0));
+      WIRE_TEST_EXPECT_ORACLE(turn < 0.3, "a lead has a corner of " + std::to_string(turn) + " rad");
+      WIRE_TEST_EXPECT_ORACLE(!has_room || turn < 0.05 || 0.5 * (Length(in) + Length(out)) / turn > 0.07,
+                              "a lead bends to a radius of " + std::to_string(0.5 * (Length(in) + Length(out)) / turn) + " m at point " +
+                                  std::to_string(i) + " of " + std::to_string(lead.samples.size()));
+      WIRE_TEST_EXPECT_ORACLE(off_shaft(lead.samples[i]) > 0.0, "a lead runs through the pole at point " + std::to_string(i));
+    }
+  }
+  WIRE_TEST_EXPECT_PRESENCE(leads >= 8 && roomy >= 6, "the devices were not joined all round the pole");
   return true;
 }
 

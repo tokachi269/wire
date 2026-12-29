@@ -2839,6 +2839,43 @@ bool the_choice_at_a_junction_decides_who_stops(std::string& failure) {
   ROAD_CONTRACT_EXPECT(!bent.SetJunctionPriority({sharp, JunctionPriority::kOneRoadPasses}).ok && bent.Save().value == kept,
                        "a road was let through round a sharp bend");
 
+  // Of two like roads, the one that is picked passes, also once it is split.
+  for (const bool other : {false, true}) {
+    RoadState cross{};
+    const auto layout = road_fixture::AddLayout(cross, road_fixture::BidirectionalLayout(0));
+    const auto east = cross.AddSegment({MakePath({MakeLine({-60.0, 0.0}, {60.0, 0.0})}), layout});
+    ROAD_CONTRACT_EXPECT(cross.AddSegment({MakePath({MakeLine({0.0, -60.0}, {0.0, 60.0})}), layout}).ok && east.ok,
+                         "the roads do not cross");
+    RoadNodeId middle = 0;
+    for (const RoadNode& item : cross.graph().nodes) {
+      if (std::hypot(item.position.x, item.position.y) < 1e-9) middle = item.id;
+    }
+    const auto lies_across = [](const ResolvedApproach& approach) {
+      return std::abs(approach.gate.tangent.y) > std::abs(approach.gate.tangent.x);
+    };
+    for (const ResolvedApproach& approach : FindResolvedConnection(cross.derived(), middle)->approaches) {
+      if (lies_across(approach) != other) continue;
+      RoadState picked = cross;
+      const auto set = picked.SetJunctionPriority({middle, JunctionPriority::kOneRoadPasses, approach.key});
+      ROAD_CONTRACT_EXPECT(set.ok, set.error);
+      const auto passes = [&](const RoadState& now) {
+        for (const ResolvedApproach& item : FindResolvedConnection(now.derived(), middle)->approaches) {
+          if (item.runs_through != (lies_across(item) == other)) return false;
+        }
+        return true;
+      };
+      ROAD_CONTRACT_EXPECT(passes(picked), "the other road passes");
+      ROAD_CONTRACT_EXPECT(picked.SplitSegmentAtDistance({approach.key.segment_id, 30.0}).ok && passes(picked),
+                           "a split road lost its way");
+      const auto loaded = RoadState::Load(picked.Save().value);
+      ROAD_CONTRACT_EXPECT(loaded.ok, loaded.error);
+      ROAD_CONTRACT_EXPECT(passes(loaded.value), "the road that passes was not saved");
+      ROAD_CONTRACT_EXPECT(picked.SetJunctionPriority({middle, JunctionPriority::kAuto}).ok &&
+                               picked.graph().approach_geometry_overrides.empty(),
+                           "the pick was left behind");
+    }
+  }
+
   // Between two junctions there may be no room for an island, and the one that
   // comes from the other side then ends inside the junction.
   int carried = 0;

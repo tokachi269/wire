@@ -8,7 +8,13 @@ import { roadStructure, type RoadCarrier, type RoadStructureInput } from "./road
 
 export type RoadToolMode = "line" | "bezier";
 export type RoadToolPhase = "start" | "end";
-export type RoadOperation = "draw" | "edit" | "delete" | "add-lane" | "fence" | "opening";
+export type RoadOperation = "draw" | "edit" | "delete" | "add-lane" | "fence" | "opening" | "junction";
+
+export type JunctionPriority = "auto" | "one_road_passes" | "all_stop";
+export type CornerCut = "auto" | "none" | "cut";
+export type JunctionChoice =
+  | { of: "junction"; priority: JunctionPriority }
+  | { of: "corner"; cut: CornerCut };
 
 export interface RoadPoint {
   x: number;
@@ -240,6 +246,7 @@ export interface RoadToolState {
   /** Product-preset defaults keyed by the Core section ID assigned at startup. */
   roadJunctionCornerRadiusDefaults: Record<number, number>;
   junctionCornerRadiusM: number;
+  junctionChoice: JunctionChoice;
   manualLineOffsetM: number;
   manualAreaWidthM: number;
   manualAreaLengthM: number;
@@ -304,6 +311,7 @@ export function createRoadToolState(): RoadToolState {
     roadLayoutTemplateLabels: {},
     roadJunctionCornerRadiusDefaults: {},
     junctionCornerRadiusM: 4,
+    junctionChoice: { of: "junction", priority: "one_road_passes" },
     manualLineOffsetM: 0,
     manualAreaWidthM: 4,
     manualAreaLengthM: 6,

@@ -373,6 +373,8 @@ struct ResolvedJunctionCorner {
   double cut_m = 0.0;
   bool first_has_walkway = false;
   bool second_has_walkway = false;
+  // Whether a site stands between the two, so that there is a corner to cut.
+  bool holds_a_site = false;
 
   // The site's edge runs straight behind a walkway, and only the kerb is round.
   bool walkway_behind() const { return first_has_walkway || second_has_walkway; }

@@ -247,6 +247,10 @@ export class ViewerActions {
     this.road.setFenceChoice(fence);
   }
 
+  setJunctionChoice(choice: import("../road").JunctionChoice): void {
+    this.road.setJunctionChoice(choice);
+  }
+
   setRoadSetting<K extends keyof import("../road").RoadToolState>(
     key: K,
     value: import("../road").RoadToolState[K]

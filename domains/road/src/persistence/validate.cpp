@@ -416,7 +416,8 @@ Result<bool> check(const SavedRoadGraph& graph, const SideOverride& item) {
 
 Result<bool> check(const SavedRoadGraph& graph, const ApproachGeometryOverride& override) {
   if (!stands_at_its_node(graph, override.key) ||
-      (!override.setback_m.has_value && !override.lateral_shift_m.has_value) ||
+      override == ApproachGeometryOverride{override.key} ||
+      static_cast<int>(override.left_corner) < 0 || static_cast<int>(override.left_corner) > 2 ||
       (override.setback_m.has_value &&
        (!finite(override.setback_m.value) || override.setback_m.value < 0.0)) ||
       (override.lateral_shift_m.has_value &&

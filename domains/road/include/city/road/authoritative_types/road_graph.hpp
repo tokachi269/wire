@@ -118,10 +118,15 @@ struct ManualDoubleOverride {
 
   bool operator==(const ManualDoubleOverride&) const = default;
 };
+enum class CornerCut { kAuto, kNone, kCut };
 struct ApproachGeometryOverride {
   ApproachKey key{};
   ManualDoubleOverride setback_m{};
   ManualDoubleOverride lateral_shift_m{};
+  // Of the site on the left, looking out from the junction.
+  CornerCut left_corner = CornerCut::kAuto;
+  // The road that NodeConnectionPolicy::kOneRoadPasses is asked to carry.
+  bool passes = false;
 
   bool operator==(const ApproachGeometryOverride&) const = default;
 };

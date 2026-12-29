@@ -603,7 +603,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
   std::vector<const ApproachGeometryOverride*> approach_overrides{};
   approach_overrides.reserve(graph.approach_geometry_overrides.size());
   for (const ApproachGeometryOverride& override : graph.approach_geometry_overrides) {
-    if (override.setback_m.has_value || override.lateral_shift_m.has_value) {
+    if (override != ApproachGeometryOverride{override.key}) {
       approach_overrides.push_back(&override);
     }
   }
@@ -618,6 +618,9 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     if (override.lateral_shift_m.has_value) {
       writer.Double(prefix + ".lateral_shift.value", override.lateral_shift_m.value);
     }
+    if (override.left_corner != CornerCut::kAuto)
+      writer.Int(prefix + ".left_corner", static_cast<int>(override.left_corner));
+    if (override.passes) writer.Int(prefix + ".passes", 1);
   }
 
   std::vector<const AutoMarkingOverride*> auto_marking_overrides{};
@@ -1102,6 +1105,20 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
       Result<double> value = reader.RequireDouble(prefix + ".lateral_shift.value");
       if (!value.ok) return Result<LoadedRoad>::Fail(value.failure_category, value.error);
       override.lateral_shift_m = ManualDoubleOverride{true, value.value};
+    }
+    if (reader.Has(prefix + ".left_corner")) {
+      Result<CornerCut> value = enum_value<CornerCut>(reader, prefix + ".left_corner", 1, 2);
+      if (!value.ok) return Result<LoadedRoad>::Fail(value.failure_category, value.error);
+      override.left_corner = value.value;
+    }
+    if (reader.Has(prefix + ".passes")) {
+      Result<int> value = reader.RequireInt(prefix + ".passes");
+      if (!value.ok) return Result<LoadedRoad>::Fail(value.failure_category, value.error);
+      if (value.value != 1) {
+        return Result<LoadedRoad>::Fail(CommitFailureCategory::kInvalidInput,
+                                        "approach passing flag is invalid");
+      }
+      override.passes = true;
     }
     if (!loaded.graph.approach_geometry_overrides.insert(override))
       return repeated("approach_geometry_override");

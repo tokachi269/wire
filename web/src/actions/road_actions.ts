@@ -2,6 +2,7 @@ import {
   roadSegmentInput,
   withRoadCurveEnd,
   withRoadEnd,
+  type JunctionChoice,
   type RoadSnapInfo,
   type RoadPoint,
   type RoadToolMode,
@@ -288,6 +289,10 @@ export class RoadActions {
     this.ctx.store.update((current) => ({ ...current, roadside: { ...current.roadside, fence } }));
   }
 
+  setJunctionChoice(junctionChoice: JunctionChoice): void {
+    this.ctx.store.update((current) => ({ ...current, road: { ...current.road, junctionChoice } }));
+  }
+
   setConnectToFirstNode(value: boolean): void {
     this.ctx.store.update((current) => ({
       ...current,
@@ -313,6 +318,16 @@ export class RoadActions {
     }
     if (current.operation === "opening") {
       this.finish(this.ctx.bridge.toggleEdgeOpening(target.x, target.y, DRIVEWAY), "driveway");
+      return { kind: "operation-applied" };
+    }
+    if (current.operation === "junction") {
+      const choice = current.junctionChoice;
+      this.finish(
+        choice.of === "junction"
+          ? this.ctx.bridge.setJunctionPriority(target.x, target.y, choice.priority)
+          : this.ctx.bridge.setCornerCut(target.x, target.y, choice.cut),
+        "road junction"
+      );
       return { kind: "operation-applied" };
     }
     if (current.operation !== "draw") {
@@ -341,9 +356,11 @@ export class RoadActions {
 
   previewViewportPoint(point: WorldPoint, snap?: RoadSnapInfo): void {
     const current = this.ctx.readSnapshot().road;
-    if (current.operation === "fence" || current.operation === "opening") {
+    if (current.operation === "fence" || current.operation === "opening" || current.operation === "junction") {
       const stretch = current.operation === "fence"
         ? this.ctx.bridge.fenceStretch(point[0], point[1])
+        : current.operation === "junction"
+        ? this.ctx.bridge.junctionOutline(point[0], point[1], current.junctionChoice.of === "corner")
         : this.ctx.bridge.edgeOpening(point[0], point[1], DRIVEWAY.lengthM);
       this.ctx.store.update((snapshot) => ({ ...snapshot, roadside: { ...snapshot.roadside, stretch } }));
       return;

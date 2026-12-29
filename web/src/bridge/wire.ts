@@ -36,7 +36,7 @@ import type {
   WireIntervalRequest,
   WireIntervalResult
 } from "../model";
-import type { RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
+import type { CornerCut, JunctionPriority, RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
 import type { GroundEditInput, GroundTileData } from "../ground";
 import type { RoadStructureInput } from "../road_structures";
 import type { FenceChoice, FenceData } from "../roadside";
@@ -854,6 +854,18 @@ export class WireBridge {
 
   toggleEdgeOpening(x: number, y: number, opening: RoadEdgeOpening): OperationResult {
     return this.roadState.toggleEdgeOpening(x, y, opening);
+  }
+
+  junctionOutline(x: number, y: number, oneCorner: boolean): Float64Array | null {
+    return this.roadState.junctionOutline(x, y, oneCorner);
+  }
+
+  setJunctionPriority(x: number, y: number, priority: JunctionPriority): OperationResult {
+    return this.roadState.setJunctionPriority(x, y, priority);
+  }
+
+  setCornerCut(x: number, y: number, cut: CornerCut): OperationResult {
+    return this.roadState.setCornerCut(x, y, cut);
   }
 
   groundSaveState(): string {

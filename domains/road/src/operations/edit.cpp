@@ -267,10 +267,26 @@ Result<bool> RoadState::RemoveSideOverride(RemoveSideOverrideRequest request) {
   return Execute(plan);
 }
 
+namespace {
+
+template <typename Change>
+void change_approach(const SavedRoadGraph& graph, const ApproachKey& key, Change change, operations::OperationPlan& plan) {
+  ApproachGeometryOverride row{key};
+  if (const ApproachGeometryOverride* saved = graph.approach_geometry_overrides.find(key)) {
+    row = *saved;
+    plan.remove_approach_geometry_overrides.push_back(key);
+  }
+  change(row);
+  if (row != ApproachGeometryOverride{key}) plan.add_approach_geometry_overrides.push_back(row);
+}
+
+} // namespace
+
 Result<bool> RoadState::SetJunctionPriority(SetJunctionPriorityRequest request) {
   const ResolvedConnection* junction = FindResolvedConnection(derived_, request.node_id);
   if (junction == nullptr || junction->kind != NodeConnectionKind::kJunction || junction->approaches.size() < 3)
     return Result<bool>::Fail(CommitFailureCategory::kInvalidInput, "no junction is here");
+  if (request.priority != JunctionPriority::kOneRoadPasses) request.passing.reset();
   operations::OperationPlan plan{};
   plan.next_id_after = next_id_;
   std::optional<NodeConnectionPolicy> policy{};
@@ -281,6 +297,13 @@ Result<bool> RoadState::SetJunctionPriority(SetJunctionPriorityRequest request) 
     same = policy == row->policy;
     plan.remove_connection_policy_overrides.push_back(row->id);
   }
+  for (const ResolvedApproach& approach : junction->approaches) {
+    const ApproachGeometryOverride* saved = graph_.approach_geometry_overrides.find(approach.key);
+    const bool passes = request.passing == approach.key;
+    if ((saved != nullptr && saved->passes) == passes) continue;
+    same = false;
+    change_approach(graph_, approach.key, [passes](ApproachGeometryOverride& row) { row.passes = passes; }, plan);
+  }
   if (same) return Result<bool>::Ok(true);
   if (policy.has_value()) {
     plan.add_connection_policy_overrides.push_back({next_id_, request.node_id, *policy});
@@ -289,11 +312,29 @@ Result<bool> RoadState::SetJunctionPriority(SetJunctionPriorityRequest request) 
   RoadState trial = *this;
   const Result<bool> set = trial.Execute(plan);
   if (!set.ok) return set;
-  if (policy == NodeConnectionPolicy::kOneRoadPasses &&
-      !FindResolvedConnection(trial.derived_, request.node_id)->through.has_value())
-    return Result<bool>::Fail(CommitFailureCategory::kNotImplemented,
-                              "no two roads here run on into each other");
+  if (policy == NodeConnectionPolicy::kOneRoadPasses) {
+    const std::optional<ThroughRoad>& through = FindResolvedConnection(trial.derived_, request.node_id)->through;
+    if (!through.has_value() ||
+        (request.passing.has_value() && through->from != *request.passing && through->to != *request.passing))
+      return Result<bool>::Fail(CommitFailureCategory::kNotImplemented, "no road runs on through here");
+  }
   *this = std::move(trial);
   return set;
+}
+
+Result<bool> RoadState::SetCornerCut(SetCornerCutRequest request) {
+  const ResolvedConnection* junction = FindResolvedConnection(derived_, request.approach.node_id);
+  const bool stands = junction != nullptr &&
+                      std::ranges::any_of(junction->junction_corners, [&](const ResolvedJunctionCorner& corner) {
+                        return corner.first_approach == request.approach && corner.holds_a_site;
+                      });
+  if (!stands) return Result<bool>::Fail(CommitFailureCategory::kInvalidInput, "no corner is here");
+  const ApproachGeometryOverride* saved = graph_.approach_geometry_overrides.find(request.approach);
+  if ((saved == nullptr ? CornerCut::kAuto : saved->left_corner) == request.cut) return Result<bool>::Ok(true);
+  operations::OperationPlan plan{};
+  plan.next_id_after = next_id_;
+  change_approach(graph_, request.approach,
+                  [&request](ApproachGeometryOverride& row) { row.left_corner = request.cut; }, plan);
+  return Execute(plan);
 }
 } // namespace city::road

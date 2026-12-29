@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -2551,6 +2552,55 @@ public:
     return road_result_value(added.ok, added.error, added.failure_category);
   }
 
+  // The line round what the choice would change.
+  val junction_outline(double x, double y, bool one_corner) const {
+    const auto found = junction_near(x, y);
+    if (found.connection == nullptr) return val::null();
+    std::vector<city::roadside::Point> line{};
+    const auto append = [&](const city::road::ResolvedJunctionCorner& corner) {
+      const auto& edges = state_->derived().corner_edges;
+      const auto edge = std::find_if(edges.begin(), edges.end(), [&](const auto& item) {
+        return (item.from == corner.first_approach && item.to == corner.second_approach) ||
+               (item.to == corner.first_approach && item.from == corner.second_approach);
+      });
+      if (edge == edges.end()) return;
+      std::vector<city::roadside::Point> points{};
+      for (const auto& point : edge->points) points.push_back({point.x, point.y, point.z});
+      if (!(edge->from == corner.first_approach)) std::ranges::reverse(points);
+      line.insert(line.end(), points.begin(), points.end());
+    };
+    if (one_corner) {
+      if (found.corner == nullptr || !found.corner->holds_a_site) return val::null();
+      append(*found.corner);
+    } else {
+      for (const auto& corner : found.connection->junction_corners) append(corner);
+      if (!line.empty()) line.push_back(line.front());
+    }
+    return line.empty() ? val::null() : road_point_array(line);
+  }
+
+  val set_junction_priority(double x, double y, const std::string& priority) {
+    const auto found = junction_near(x, y);
+    if (found.connection == nullptr)
+      return road_result_value(false, "no junction is here", city::road::CommitFailureCategory::kInvalidInput);
+    auto chosen = city::road::JunctionPriority::kAuto;
+    if (priority == "one_road_passes") chosen = city::road::JunctionPriority::kOneRoadPasses;
+    if (priority == "all_stop") chosen = city::road::JunctionPriority::kAllStop;
+    const auto set = state_->SetJunctionPriority({found.connection->node_id, chosen, found.approach});
+    return road_result_value(set.ok, set.error, set.failure_category);
+  }
+
+  val set_corner_cut(double x, double y, const std::string& cut) {
+    const auto found = junction_near(x, y);
+    if (found.corner == nullptr)
+      return road_result_value(false, "no corner is here", city::road::CommitFailureCategory::kInvalidInput);
+    auto chosen = city::road::CornerCut::kAuto;
+    if (cut == "none") chosen = city::road::CornerCut::kNone;
+    if (cut == "cut") chosen = city::road::CornerCut::kCut;
+    const auto set = state_->SetCornerCut({found.corner->first_approach, chosen});
+    return road_result_value(set.ok, set.error, set.failure_category);
+  }
+
   val set_fence(double x, double y, const std::string& kind) {
     const auto found = edge_near(x, y);
     if (!found.has_value())
@@ -3658,6 +3708,59 @@ private:
     return found;
   }
 
+  struct JunctionPick {
+    const city::road::ResolvedConnection* connection = nullptr;
+    const city::road::ResolvedJunctionCorner* corner = nullptr;
+    // The road the point lies towards.
+    std::optional<city::road::ApproachKey> approach{};
+  };
+
+  JunctionPick junction_near(double x, double y) const {
+    constexpr double kBesideMouthM = 5.0;
+    JunctionPick found{};
+    double nearest_m = std::numeric_limits<double>::infinity();
+    city::road::Vec2d from_node{};
+    for (const auto& connection : state_->derived().connections) {
+      if (connection.kind != city::road::NodeConnectionKind::kJunction) continue;
+      const auto* node = state_->graph().nodes.find(connection.node_id);
+      if (node == nullptr) continue;
+      const double off_m = std::hypot(x - node->position.x, y - node->position.y);
+      double reach_m = 0.0;
+      for (const auto& approach : connection.approaches)
+        reach_m = std::max(reach_m, std::hypot(approach.gate.position.x - node->position.x,
+                                               approach.gate.position.y - node->position.y));
+      if (off_m >= nearest_m || off_m > reach_m + kBesideMouthM) continue;
+      nearest_m = off_m;
+      found.connection = &connection;
+      from_node = {x - node->position.x, y - node->position.y};
+    }
+    if (found.connection == nullptr) return found;
+    const auto turn_to = [](double x_from, double y_from, double x_to, double y_to) {
+      const double angle = std::atan2(x_from * y_to - y_from * x_to, x_from * x_to + y_from * y_to);
+      return angle < 0.0 ? angle + 2.0 * std::numbers::pi : angle;
+    };
+    const auto out_of = [&](const city::road::ApproachKey& key) {
+      for (const auto& approach : found.connection->approaches)
+        if (approach.key == key) return approach.gate.tangent;
+      return city::road::Vec3d{};
+    };
+    double most_along_m = -std::numeric_limits<double>::infinity();
+    for (const auto& approach : found.connection->approaches) {
+      const auto& out = approach.gate.tangent;
+      const double along_m = (out.x * from_node.x + out.y * from_node.y) / std::hypot(out.x, out.y);
+      if (along_m <= most_along_m) continue;
+      most_along_m = along_m;
+      found.approach = approach.key;
+    }
+    for (const auto& corner : found.connection->junction_corners) {
+      const auto first = out_of(corner.first_approach);
+      const auto second = out_of(corner.second_approach);
+      if (turn_to(first.x, first.y, from_node.x, from_node.y) <= turn_to(first.x, first.y, second.x, second.y))
+        found.corner = &corner;
+    }
+    return found;
+  }
+
   const city::road::DerivedSideOverride* opening_at(const city::road::RoadEdge& edge, double distance_m) const {
     const auto* segment = city::road::FindDerivedSegment(state_->derived(), edge.segment_id);
     if (segment == nullptr) return nullptr;
@@ -3737,6 +3840,9 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("setFence", &RoadStateBinding::set_fence)
       .function("edgeOpening", &RoadStateBinding::edge_opening)
       .function("toggleEdgeOpening", &RoadStateBinding::toggle_edge_opening)
+      .function("junctionOutline", &RoadStateBinding::junction_outline)
+      .function("setJunctionPriority", &RoadStateBinding::set_junction_priority)
+      .function("setCornerCut", &RoadStateBinding::set_corner_cut)
       .function("settlePoles", &RoadStateBinding::settle_poles)
       .function("undoSegment", &RoadStateBinding::undo_segment)
       .function("clear", &RoadStateBinding::clear)

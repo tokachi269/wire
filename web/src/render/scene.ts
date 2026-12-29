@@ -864,7 +864,7 @@ export class WireScene {
 
   private picksRoadside(): boolean {
     return this.snapshot?.activeTool === "road" &&
-      (this.snapshot.road.operation === "fence" || this.snapshot.road.operation === "opening");
+      ["fence", "opening", "junction"].includes(this.snapshot.road.operation);
   }
 
   // On what is drawn, because a road in a cut lies well below the ground the

@@ -90,6 +90,13 @@ enum class JunctionPriority { kAuto, kOneRoadPasses, kAllStop };
 struct SetJunctionPriorityRequest {
   RoadNodeId node_id = 0;
   JunctionPriority priority = JunctionPriority::kAuto;
+  // The road to carry on through. Left out, the roads themselves decide.
+  std::optional<ApproachKey> passing{};
+};
+// The corner on the left of `approach`, looking out from the junction.
+struct SetCornerCutRequest {
+  ApproachKey approach{};
+  CornerCut cut = CornerCut::kAuto;
 };
 struct AddRoadStructureRequest { RoadStructure structure{}; };
 struct SetSegmentStructureRequest {

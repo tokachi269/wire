@@ -26,8 +26,7 @@ import type {
   VisualSettings,
   VariationSettings
 } from "../model";
-import type { RoadSegmentInput } from "../road";
-import type { RoadLowPlaceData } from "../road";
+import type { CornerCut, JunctionPriority, RoadLowPlaceData, RoadSegmentInput } from "../road";
 import type { RoadPierData } from "../road_piers";
 import type { RoadCarrier, RoadStructureInput } from "../road_structures";
 import type { RoadClass, RoadEdgeOpening, RoadRunShapeInput, RoadSectionInput, RoadSectionMarkingInput } from "../road_templates";
@@ -452,6 +451,9 @@ export interface RoadStateHandle {
   setFence(x: number, y: number, kind: FenceChoice): OperationResult;
   edgeOpening(x: number, y: number, lengthM: number): Float64Array | null;
   toggleEdgeOpening(x: number, y: number, opening: RoadEdgeOpening): OperationResult;
+  junctionOutline(x: number, y: number, oneCorner: boolean): Float64Array | null;
+  setJunctionPriority(x: number, y: number, priority: JunctionPriority): OperationResult;
+  setCornerCut(x: number, y: number, cut: CornerCut): OperationResult;
   settlePoles(wire: WireStateHandle): boolean;
   undoSegment(): OperationResult;
   clear(): OperationResult;

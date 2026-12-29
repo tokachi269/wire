@@ -9,6 +9,7 @@
 #include <cmath>
 #include <numbers>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 namespace city::road::generation {
@@ -186,14 +187,18 @@ Result<bool> resolve_through_roads(const SavedRoadGraph &graph, const SegmentInd
         return Result<bool>::Fail(section.failure_category, section.error);
       sections.push_back(std::move(section.value));
     }
-    std::optional<std::pair<bool, double>> best{};
+    const auto picked = [&graph](const ResolvedApproach &approach) {
+      const ApproachGeometryOverride *override = internal::find_approach_override(graph, approach.key);
+      return override != nullptr && override->passes;
+    };
+    std::optional<std::tuple<bool, bool, double>> best{};
     for (std::size_t first = 0; first < candidates.size(); ++first) {
       for (std::size_t second = first + 1; second < candidates.size(); ++second) {
         const ResolvedApproach &a = *candidates[first];
         const ResolvedApproach &b = *candidates[second];
         const double bend = bend_rad(a.tangent, b.tangent);
         const bool mirrored = a.key.endpoint_role == b.key.endpoint_role;
-        const std::pair<bool, double> rank{second >= passing.size(), bend};
+        const std::tuple rank{chosen && !picked(a) && !picked(b), second >= passing.size(), bend};
         if (bend > kThroughBendRad || (best.has_value() && *best <= rank) ||
             !same_section(sections[first], sections[second], mirrored))
           continue;

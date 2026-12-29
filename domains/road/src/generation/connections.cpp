@@ -49,6 +49,7 @@ struct policy {
   double corner_cut_angle_rad = 120.0 * std::numbers::pi / 180.0;
   // Of a walkway's width, what the straight edge behind it may leave at a corner.
   double walkway_kept = 0.9;
+  double walkway_kept_uncut = 0.5;
   // Hokuriku Regional Bureau design manual, table 2.3
   double landing_m = 6.0;
   double crossing_through_cosine = 0.7;
@@ -290,6 +291,11 @@ Result<junction_corner_resolution> resolve_junction_corner(
   if (std::abs(sine) <= rules.parallel_sine_tolerance) {
     return Out::Ok(resolved);
   }
+  resolved.corner.holds_a_site = sine > 0.0;
+  const ApproachGeometryOverride *asked = find_approach_override(graph, first.key);
+  const CornerCut choice = asked != nullptr && resolved.corner.holds_a_site
+                               ? asked->left_corner
+                               : CornerCut::kAuto;
 
   const Vec2d first_lateral{-first.tangent.y, first.tangent.x};
   const Vec2d second_lateral{-second.tangent.y, second.tangent.x};
@@ -318,13 +324,13 @@ Result<junction_corner_resolution> resolve_junction_corner(
     return Out::Fail(CommitFailureCategory::kNotImplemented,
                      "road junction corner angle is too small");
   }
-  const bool cut = angle < rules.corner_cut_angle_rad &&
-                   takes_corner_cut(graph, *first_segment, first.key) &&
-                   takes_corner_cut(graph, *second_segment, second.key);
+  const bool cut_by_rule = angle < rules.corner_cut_angle_rad &&
+                           takes_corner_cut(graph, *first_segment, first.key) &&
+                           takes_corner_cut(graph, *second_segment, second.key);
   const double half_angle_sine = std::sin(angle * 0.5);
   const double first_walkway_m = std::abs(first_reach.outer_m - first_reach.kerb_m);
   const double second_walkway_m = std::abs(second_reach.outer_m - second_reach.kerb_m);
-  if (!cut && std::max(first_walkway_m, second_walkway_m) > distance_epsilon &&
+  if ((!cut_by_rule || choice != CornerCut::kAuto) && std::max(first_walkway_m, second_walkway_m) > distance_epsilon &&
       (first_sharp_m > 0.0 || second_sharp_m > 0.0)) {
     // The kerb is round, and the edge of the site runs straight behind it. Where
     // that would pinch the walkway it is cut, as short as the walkway allows.
@@ -345,6 +351,16 @@ Result<junction_corner_resolution> resolve_junction_corner(
       return Out::Fail(CommitFailureCategory::kNotImplemented,
                        "road approach setback exceeds the segment length");
     }
+    if (choice == CornerCut::kNone) {
+      // Nothing is taken off the site, so the kerb has to leave the walkway room.
+      const double least_m = std::min(first_walkway_m, second_walkway_m);
+      const double most_m =
+          least_m > distance_epsilon
+              ? least_m * (1.0 - rules.walkway_kept_uncut * half_angle_sine) / (1.0 - half_angle_sine)
+              : std::max(first_walkway_m, second_walkway_m) * rules.walkway_kept_uncut /
+                    (1.0 + std::cos(angle));
+      resolved.corner.radius_m = std::min(resolved.corner.radius_m, most_m);
+    }
     const double turn_m = std::min(resolved.corner.radius_m / half_angle_tangent,
                                    std::max(0.0, room_m));
     const double radius_m = turn_m * half_angle_tangent;
@@ -355,9 +371,17 @@ Result<junction_corner_resolution> resolve_junction_corner(
       const double off_m = radius_m - walkway_m;
       return behind_m + turn_m - std::sqrt(kept_m * kept_m - off_m * off_m);
     };
-    const double leg_m =
-        std::max({0.0, cut_from_m(first_behind_m, first_walkway_m),
-                  cut_from_m(second_behind_m, second_walkway_m)});
+    double leg_m = 0.0;
+    if (choice != CornerCut::kNone) {
+      leg_m = std::max({0.0, cut_from_m(first_behind_m, first_walkway_m),
+                        cut_from_m(second_behind_m, second_walkway_m)});
+    }
+    if (choice == CornerCut::kCut) {
+      const double asked_m = rules.corner_cut_m / (2.0 * half_angle_sine);
+      const double most_m = std::min(first_derived->length_m - first_outer_m,
+                                     second_derived->length_m - second_outer_m);
+      leg_m = std::max(leg_m, std::min(asked_m, most_m));
+    }
     resolved.corner.radius_m = radius_m;
     resolved.corner.cut_m = leg_m * 2.0 * half_angle_sine;
     resolved.corner.first_has_walkway = first_walkway_m > distance_epsilon;
@@ -368,6 +392,10 @@ Result<junction_corner_resolution> resolve_junction_corner(
         second_outer_m + std::max({0.0, leg_m, second_behind_m + turn_m});
     return Out::Ok(resolved);
   }
+  const bool cut = choice == CornerCut::kCut ||
+                   (choice == CornerCut::kAuto && cut_by_rule);
+  if (choice == CornerCut::kNone)
+    resolved.corner.radius_m = 0.0;
   double tangent_extension_m =
       cut ? rules.corner_cut_m / (2.0 * half_angle_sine)
           : resolved.corner.radius_m / half_angle_tangent;

@@ -6,6 +6,8 @@
     BrickWall,
     Cable,
     CarFront,
+    CircleDashed,
+    CornerDownRight,
     Check,
     CheckCheck,
     Equal,
@@ -14,6 +16,11 @@
     ListPlus,
     Magnet,
     Minus,
+    MoveHorizontal,
+    OctagonX,
+    RotateCcw,
+    Split,
+    TriangleRight,
     Mountain,
     PenLine,
     Pencil,
@@ -34,12 +41,23 @@
   import SelectionInspector from "./panels/SelectionInspector.svelte";
   import { buildInfo } from "./buildInfo";
   import { categoryShort, drawIssueText } from "./labels";
+  import type { JunctionChoice } from "./road";
   import { CommitFailureCategory, type CommitFailure, type GenerationTiming } from "./model";
   import {
     createViewerSnapshot,
     type ViewerSnapshot,
     type ViewerStore
   } from "./store/viewer";
+
+  const JUNCTION_CHOICES: { label: string; choice: JunctionChoice; icon: typeof Split }[] = [
+    { label: "Junction: decide who stops from the roads", choice: { of: "junction", priority: "auto" }, icon: RotateCcw },
+    { label: "Junction: the road you click passes, without crosswalks", choice: { of: "junction", priority: "one_road_passes" }, icon: MoveHorizontal },
+    { label: "Junction: every road stops", choice: { of: "junction", priority: "all_stop" }, icon: OctagonX },
+    { label: "Corner: cut as the roads ask", choice: { of: "corner", cut: "auto" }, icon: CircleDashed },
+    { label: "Corner: not cut", choice: { of: "corner", cut: "none" }, icon: CornerDownRight },
+    { label: "Corner: cut", choice: { of: "corner", cut: "cut" }, icon: TriangleRight }
+  ];
+  const isJunctionChoice = (a: JunctionChoice, b: JunctionChoice) => JSON.stringify(a) === JSON.stringify(b);
 
   interface Props {
     actions: ViewerActions;
@@ -433,6 +451,19 @@
             aria-label="Driveway" title="Lower the kerb for a driveway. Click it again to bring the kerb back"
             onclick={() => actions.setRoadOperation("opening")}
           ><CarFront size={19} aria-hidden="true" /></button>
+          <button class:active={snapshot.road.operation === "junction"} type="button"
+            aria-label="Junction" title="Choose who stops at a junction, and how its corners are cut"
+            onclick={() => actions.setRoadOperation("junction")}
+          ><Split size={19} aria-hidden="true" /></button>
+        </div>
+      {/if}
+      {#if snapshot.activeTool === "road" && snapshot.road.operation === "junction"}
+        <div class="tool-group road-junction-tools">
+          {#each JUNCTION_CHOICES as { label, choice, icon: Icon } (label)}
+            <button class:active={isJunctionChoice(snapshot.road.junctionChoice, choice)} type="button"
+              aria-label={label} title={label} onclick={() => actions.setJunctionChoice(choice)}
+            ><Icon size={19} aria-hidden="true" /></button>
+          {/each}
         </div>
       {/if}
       {#if snapshot.activeTool === "road" && snapshot.road.operation === "fence"}

@@ -129,6 +129,62 @@ describe("roadside fences", () => {
   });
 });
 
+describe("choices at a junction", () => {
+  it("changes the junction and the corner under the pointer", async () => {
+    const bridge = await WireBridge.create();
+    const ctx = new ViewerActionContext(bridge, new ViewerStore());
+    const road = new RoadActions(ctx);
+    const seeded = seedRoadSections((section) => bridge.roadAddRoadLayoutTemplate(section));
+    ctx.store.update((current) => ({
+      ...current,
+      road: { ...current.road, selectedRoadLayoutTemplateId: seeded.ok ? seeded.sections.initialId : 0 }
+    }));
+    road.addViewportPoint([0, 0, 0]);
+    road.addViewportPoint([60, 0, 0]);
+    road.cancelSession();
+    road.addViewportPoint([30, -50, 0]);
+    road.addViewportPoint([30, 50, 0]);
+    road.cancelSession();
+    road.setOperation("junction");
+    const roads = () => bridge.roadSaveState().replace(/^next_id=.*/, "");
+    const plain = roads();
+    const outline = () => ctx.readSnapshot().roadside.stretch;
+
+    road.previewViewportPoint([31, 1, 0]);
+    expect([...outline()!.slice(0, 3)]).toEqual([...outline()!.slice(-3)]);
+    road.addViewportPoint([34, 1, 0]);
+    expect(ctx.readSnapshot().lastCommitFailure).toBeNull();
+    const passing = roads();
+    expect(passing).not.toBe(plain);
+    road.addViewportPoint([31, 4, 0]);
+    expect(roads()).not.toBe(passing);
+    road.setJunctionChoice({ of: "junction", priority: "auto" });
+    road.addViewportPoint([34, 1, 0]);
+    expect(roads()).toBe(plain);
+
+    const saved = new Set<string>();
+    for (const [x, y] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
+      road.setJunctionChoice({ of: "corner", cut: "cut" });
+      road.previewViewportPoint([30 + 6 * x, 6 * y, 0]);
+      const line = outline()!;
+      const middle = 3 * Math.floor(line.length / 6);
+      expect([Math.sign(line[middle] - 30), Math.sign(line[middle + 1])]).toEqual([x, y]);
+      road.addViewportPoint([30 + 6 * x, 6 * y, 0]);
+      saved.add(roads());
+      road.setJunctionChoice({ of: "corner", cut: "auto" });
+      road.addViewportPoint([30 + 6 * x, 6 * y, 0]);
+      expect(roads()).toBe(plain);
+    }
+    expect(saved.size).toBe(4);
+
+    road.previewViewportPoint([5, 0, 0]);
+    expect(outline()).toBeNull();
+    road.addViewportPoint([5, 0, 0]);
+    expect(ctx.readSnapshot().lastCommitFailure).not.toBeNull();
+    expect(roads()).toBe(plain);
+  });
+});
+
 describe("poles beside a road", () => {
   let bridge: WireBridge;
   let actions: ViewerActions;

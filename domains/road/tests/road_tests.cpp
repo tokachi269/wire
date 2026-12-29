@@ -7973,6 +7973,118 @@ bool every_corner_state_keeps_its_shape(std::string& failure) {
   return true;
 }
 
+// Every choice at every kind of corner, against the table in
+// operation_semantics.md.
+bool the_cut_of_a_corner_can_be_chosen(std::string& failure) {
+  using city::road::CornerCut;
+  struct Pair {
+    const char* name;
+    city::road::RoadLayoutTemplate main;
+    city::road::RoadLayoutTemplate side;
+  };
+  const std::array pairs{
+      Pair{"lanes", road_fixture::LocalStreetLayout(0), road_fixture::LocalStreetLayout(0)},
+      Pair{"walkways", road_fixture::BidirectionalLayout(0), road_fixture::BidirectionalLayout(0)},
+      Pair{"a walkway and none", road_fixture::BidirectionalLayout(0), road_fixture::LocalStreetLayout(0)},
+      Pair{"shoulder and gutter", road_fixture::ShoulderedLayout(0), road_fixture::GutteredLayout(0)},
+  };
+  std::size_t drawn = 0;
+  for (const Pair& pair : pairs)
+    for (const double degrees : {90.0, 60.0, 130.0})
+      for (const double length_m : {60.0, 14.0})
+        for (const CornerCut choice : {CornerCut::kNone, CornerCut::kCut}) {
+          const std::string label = std::string(pair.name) + ", " + std::to_string(static_cast<int>(degrees)) +
+                                    " deg, " + std::to_string(static_cast<int>(length_m)) + " m, " +
+                                    (choice == CornerCut::kNone ? "none: " : "cut: ");
+          RoadState state{};
+          const auto main = road_fixture::AddLayout(state, pair.main);
+          const auto side = road_fixture::AddLayout(state, pair.side);
+          const auto through = state.AddSegment({MakePath({MakeLine({-length_m, 0.0}, {length_m, 0.0})}), main});
+          ROAD_TEST_EXPECT(through.ok, label + through.error);
+          const double turn = degrees * std::numbers::pi / 180.0;
+          if (!state.AddSegmentConnectedToSegment(
+                       {MakePath({MakeLine({0.0, 0.0}, {length_m * std::cos(turn), length_m * std::sin(turn)})}), side,
+                        through.value, length_m}).ok)
+            continue;
+          const auto node = road_test_view::junctions(state.derived()).front()->node_id;
+          const std::string plain = state.Save().value;
+          const auto corners = city::road::FindResolvedConnection(state.derived(), node)->junction_corners;
+          for (const auto& corner : corners) {
+            const auto set = state.SetCornerCut({corner.first_approach, choice});
+            if (!corner.holds_a_site) {
+              ROAD_TEST_EXPECT(!set.ok && state.Save().value == plain, label + "a corner was cut where none stands");
+              continue;
+            }
+            ROAD_TEST_EXPECT(set.ok, label + set.error);
+            ++drawn;
+            const auto check = [&](const RoadState& now) {
+              const auto& junction = *city::road::FindResolvedConnection(now.derived(), node);
+              if (!junction_mesh_is_non_overlapping(now, label, failure)) return false;
+              for (const auto& each : junction.junction_corners) {
+                if (!(each.first_approach == corner.first_approach)) continue;
+                const double wanted_m = choice == CornerCut::kNone ? 0.0 : 2.0;
+                ROAD_TEST_EXPECT(choice == CornerCut::kNone ? each.cut_m == 0.0
+                                 : length_m >= 60.0         ? each.cut_m > wanted_m - 1e-9
+                                                            : each.cut_m > 0.0,
+                                 label + "the corner is cut by " + std::to_string(each.cut_m) + " m");
+                ROAD_TEST_EXPECT(each.walkway_behind() || each.radius_m == 0.0, label + "the corner is round");
+              }
+              for (const auto& edge : now.derived().corner_edges) {
+                if (!(edge.from == corner.first_approach && edge.to == corner.second_approach) &&
+                    !(edge.to == corner.first_approach && edge.from == corner.second_approach))
+                  continue;
+                CornerState reached{};
+                if (!corner_keeps_its_shape(junction, edge, 0.0, false, reached, failure)) {
+                  failure = label + failure;
+                  return false;
+                }
+                ROAD_TEST_EXPECT(reached == (choice == CornerCut::kNone ? CornerState::kSharp : CornerState::kCut),
+                                 label + "the site keeps R" + std::to_string(static_cast<int>(reached)));
+              }
+              const auto whole = city::road::generation::generate_road(now.graph());
+              ROAD_TEST_EXPECT(whole.ok && whole.value == now.derived(), label + "partial generation differs from the whole");
+              return true;
+            };
+            if (!check(state)) return false;
+            const auto loaded = RoadState::Load(state.Save().value);
+            ROAD_TEST_EXPECT(loaded.ok, label + loaded.error);
+            if (!check(loaded.value)) return false;
+            ROAD_TEST_EXPECT(state.SetCornerCut({corner.first_approach, CornerCut::kAuto}).ok &&
+                                 state.Save().value == plain,
+                             label + "the choice was left behind");
+          }
+        }
+  ROAD_TEST_EXPECT(drawn >= 60, "only " + std::to_string(drawn) + " corners were drawn");
+
+  // The choice goes where its corner goes, and goes with its road.
+  for (const bool toward_node : {false, true}) {
+    RoadState state{};
+    const auto lane = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+    const auto through = state.AddSegment({MakePath({MakeLine({-60.0, 0.0}, {60.0, 0.0})}), lane});
+    const auto path = toward_node ? MakePath({MakeLine({0.0, 60.0}, {0.0, 0.0})}) : MakePath({MakeLine({0.0, 0.0}, {0.0, 60.0})});
+    const auto branch = state.AddSegmentConnectedToSegment(
+        {path, lane, through.value, 60.0,
+         toward_node ? city::road::EndpointRole::kEnd : city::road::EndpointRole::kStart});
+    ROAD_TEST_EXPECT(branch.ok, branch.error);
+    const auto node = road_test_view::junctions(state.derived()).front()->node_id;
+    const auto uncut = [&] {
+      std::size_t count = 0;
+      for (const auto& corner : city::road::FindResolvedConnection(state.derived(), node)->junction_corners)
+        count += corner.holds_a_site && corner.cut_m == 0.0 ? 1 : 0;
+      return count;
+    };
+    const city::road::ApproachKey key{node, branch.value,
+                                      toward_node ? city::road::EndpointRole::kEnd : city::road::EndpointRole::kStart};
+    ROAD_TEST_EXPECT(state.SetCornerCut({key, CornerCut::kNone}).ok && uncut() == 1, "the corner was not left whole");
+    const auto split = state.SplitSegmentAtDistance({branch.value, 30.0});
+    ROAD_TEST_EXPECT(split.ok && uncut() == 1, "a split road lost the choice of its corner");
+    const auto held = state.graph().approach_geometry_overrides.begin()->key.segment_id;
+    ROAD_TEST_EXPECT(state.DeleteSegment({held}).ok && state.graph().approach_geometry_overrides.empty(),
+                     "a choice outlived its road");
+  }
+  return true;
+}
+
 bool resolved_strip_winding_is_not_reinterpreted_as_world_up(
     std::string& failure) {
   city::road::ConnectionGeometry geometry{};
@@ -9127,6 +9239,7 @@ int main(int argc, char** argv) {
       {"narrow_local_streets_cut_their_corners", narrow_local_streets_cut_their_corners},
       {"a_junction_surface_meets_the_crown_of_each_road", a_junction_surface_meets_the_crown_of_each_road},
       {"every_corner_state_keeps_its_shape", every_corner_state_keeps_its_shape},
+      {"the_cut_of_a_corner_can_be_chosen", the_cut_of_a_corner_can_be_chosen},
       {"a_walkway_is_measured_on_the_side_it_stands", a_walkway_is_measured_on_the_side_it_stands},
       {"unlike_layouts_join_at_a_corner", unlike_layouts_join_at_a_corner},
   };

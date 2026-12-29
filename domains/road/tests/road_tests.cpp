@@ -3675,6 +3675,14 @@ bool traffic_on_either_side_stops_on_its_own_half(std::string& failure) {
         }
       }
       ROAD_TEST_EXPECT(stops > 0, where + "no stop line was painted");
+      for (const auto* junction : road_test_view::junctions(state.derived())) {
+        for (const auto& approach : junction->approaches) {
+          if (!approach.stop_line_distance_m.has_value()) continue;
+          const bool on_left = (approach.stop_side == city::road::RoadSide::kLeft) ==
+                               (approach.key.endpoint_role == city::road::EndpointRole::kEnd);
+          ROAD_TEST_EXPECT(on_left == left, where + "traffic stops beside the wrong edge");
+        }
+      }
       const auto centres = std::count_if(
           state.derived().markings.begin(), state.derived().markings.end(),
           [](const auto& marking) { return marking.role == MarkingRole::kCenterLine; });
@@ -8826,6 +8834,35 @@ bool a_road_class_is_required_and_saved(std::string& failure) {
   return true;
 }
 
+bool lights_stand_where_larger_roads_meet(std::string& failure) {
+  const auto street = road_fixture::LocalStreetLayout(0);
+  const auto collector = road_fixture::BidirectionalLayout(0);
+  const Vec2d ends[] = {{-40.0, 0.0}, {0.0, 40.0}, {40.0, 0.0}, {0.0, -40.0}};
+  for (std::size_t larger = 0; larger <= 4; ++larger) {
+    for (const bool all_stop : {false, true}) {
+      RoadState state{};
+      RoadNodeId center = 0;
+      for (std::size_t index = 0; index < 4; ++index) {
+        const auto layout = road_fixture::AddLayout(state, index < larger ? collector : street);
+        const Path path = MakePath({MakeLine({0.0, 0.0}, ends[index])});
+        const auto added = center == 0
+                               ? state.AddSegment(city::road::AddSegmentRequest{path, layout})
+                               : state.AddSegmentConnectedTo(
+                                     city::road::AddSegmentConnectedToRequest{path, layout, center});
+        ROAD_TEST_EXPECT(added.ok, added.error);
+        if (center == 0) center = state.graph().segments.front().node_a;
+      }
+      if (all_stop)
+        ROAD_TEST_EXPECT(state.SetJunctionPriority({center, city::road::JunctionPriority::kAllStop, {}}).ok,
+                         "the junction does not take the choice");
+      for (const auto& approach : road_test_view::junctions(state.derived()).front()->approaches)
+        ROAD_TEST_EXPECT(approach.signalled == (larger >= 3 && !all_stop),
+                         std::to_string(larger) + " larger roads" + (all_stop ? ", all stop" : "") + ": wrong lights");
+    }
+  }
+  return true;
+}
+
 struct JunctionArm {
   Vec2d end{};
   city::road::RoadLayoutTemplate layout{};
@@ -9359,6 +9396,7 @@ int main(int argc, char** argv) {
       {"road_does_not_enter_wire_core", road_does_not_enter_wire_core},
       {"an_outer_end_gutter_stays_inside_the_road_width", an_outer_end_gutter_stays_inside_the_road_width},
       {"a_road_class_is_required_and_saved", a_road_class_is_required_and_saved},
+      {"lights_stand_where_larger_roads_meet", lights_stand_where_larger_roads_meet},
       {"road_class_decides_junction_stop_lines_and_crosswalks", road_class_decides_junction_stop_lines_and_crosswalks},
       {"stop_lines_stand_back_from_the_crosswalk", stop_lines_stand_back_from_the_crosswalk},
       {"edge_lines_leave_the_crosswalk_clear", edge_lines_leave_the_crosswalk_clear},

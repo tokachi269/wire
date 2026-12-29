@@ -185,6 +185,7 @@ find_marked_gate_boundaries(const ConnectionGate &gate,
 struct approach_marks {
   bool stop_line = false;
   bool crosswalk = false;
+  bool signalled = false;
 };
 
 // The bend a vehicle takes going straight on from one approach to the other.
@@ -222,6 +223,7 @@ decide_approach_marks(const std::vector<const ResolvedApproach *> &approaches,
     for (std::size_t index = 0; index < approaches.size(); ++index) {
       marks[index].stop_line = signalled || local(index);
       marks[index].crosswalk = signalled && !local(index);
+      marks[index].signalled = signalled;
     }
     return marks;
   }
@@ -292,6 +294,36 @@ lateral_extent carriageway_extent(const SectionEvaluation &section) {
     extent.right_m = std::max(extent.right_m, boundary.lateral_m);
   }
   return extent;
+}
+
+// The edge the entering lanes run along, or the traffic's left where they are
+// as near to both.
+RoadSide stopping_side(const RoadLayoutTemplate &layout,
+                       EndpointRole endpoint_role) {
+  const LaneTravelDirection entering =
+      endpoint_role == EndpointRole::kEnd ? LaneTravelDirection::kAlongSegment
+                                          : LaneTravelDirection::kAgainstSegment;
+  // Lanes between the entering ones and either edge. Strips run from the right.
+  std::size_t to_right = 0;
+  std::size_t to_left = 0;
+  bool seen = false;
+  for (const RoadLayoutStrip &strip : layout.strips) {
+    const auto lane = std::ranges::find(layout.lane_bands, strip.id,
+                                        &LaneBand::surface_strip_id);
+    if (lane == layout.lane_bands.end())
+      continue;
+    if (lane->direction == entering) {
+      seen = true;
+      to_left = 0;
+    } else {
+      ++to_left;
+      to_right += seen ? 0 : 1;
+    }
+  }
+  if (!seen || to_right == to_left)
+    return endpoint_role == EndpointRole::kEnd ? RoadSide::kLeft
+                                               : RoadSide::kRight;
+  return to_right < to_left ? RoadSide::kRight : RoadSide::kLeft;
 }
 
 // Where a stop line goes: the lanes that enter the junction, or the whole
@@ -994,7 +1026,7 @@ resolve_approach_marks(const SavedRoadGraph &graph,
   struct marked_approach {
     ResolvedApproach *approach = nullptr;
     approach_marks marks{};
-    const JunctionPaint *paint = nullptr;
+    const RoadLayoutTemplate *layout = nullptr;
   };
   std::vector<marked_approach> marked{};
   std::unordered_map<RoadSegmentId, std::pair<double, double>> surfaces{};
@@ -1050,14 +1082,15 @@ resolve_approach_marks(const SavedRoadGraph &graph,
           marks.crosswalk &&
           !suppressed(graph, AutoMarkingKey{owner, MarkingRole::kCrosswalk,
                                             std::nullopt, key});
-      if (!marks.stop_line && !marks.crosswalk)
-        continue;
       const auto found = std::find_if(connection.approaches.begin(),
                                       connection.approaches.end(),
                                       [&key](const ResolvedApproach &approach) {
                                         return approach.key == key;
                                       });
-      marked.push_back({&*found, marks, &layouts[index]->junction_paint});
+      found->signalled = marks.signalled;
+      if (!marks.stop_line && !marks.crosswalk)
+        continue;
+      marked.push_back({&*found, marks, layouts[index]});
     }
   }
   for (const auto &[id, ends] : mouths) {
@@ -1084,7 +1117,7 @@ resolve_approach_marks(const SavedRoadGraph &graph,
     ++marked_ends[item.approach->key.segment_id];
   for (const marked_approach &item : marked) {
     ResolvedApproach &approach = *item.approach;
-    const JunctionPaint &paint = *item.paint;
+    const JunctionPaint &paint = item.layout->junction_paint;
     const double stop_half_m = 0.5 * paint.stop_line_width_m;
     const double crosswalk_end_m =
         paint.crosswalk_from_mouth_m + paint.crosswalk_depth_m;
@@ -1114,6 +1147,8 @@ resolve_approach_marks(const SavedRoadGraph &graph,
     if (item.marks.stop_line && stop_m + stop_half_m <= room_m) {
       approach.stop_line_distance_m =
           approach.gate_segment_distance_m + inward * stop_m;
+      approach.stop_side =
+          stopping_side(*item.layout, approach.key.endpoint_role);
     }
   }
   return Result<bool>::Ok(true);

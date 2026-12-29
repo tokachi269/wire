@@ -290,6 +290,95 @@ bool a_pole_stands_against_the_kerb_or_the_plot(std::string& failure) {
   return true;
 }
 
+constexpr SignRules kSignRules{{0.03025, 0.2, 0.25, 3.0}, 0.5};
+
+bool a_stop_sign_faces_the_traffic_that_stops(std::string& failure) {
+  for (const Side side : {Side::kLeft, Side::kRight}) {
+    for (const End end : {End::kStart, End::kEnd}) {
+      for (const double walkway_m : {0.0, 2.0, 3.5}) {
+        const double out = side == Side::kRight ? -1.0 : 1.0;
+        const std::string where = std::string(side == Side::kLeft ? "left" : "right") +
+                                  (end == End::kStart ? ", start, " : ", end, ") + std::to_string(walkway_m) + " m: ";
+        const std::vector<PostEdge> edges{{straight(40.0, 0.1, side), walkway_m}};
+        const double at_m = end == End::kStart ? 3.0 : 37.0;
+        const auto signs = derive_stop_signs({}, {{{1, end}, side, at_m}}, edges, kSignRules);
+        ROADSIDE_EXPECT(signs.size() == 1, where + "no sign stands");
+        const StopSign& sign = signs.front();
+        ROADSIDE_EXPECT(near(sign.at.x, at_m) && near(sign.at.z, at_m * 0.1), where + "it does not stand by the line");
+        const double inset = post_insets(walkway_m, kSignRules.clearance).back();
+        ROADSIDE_EXPECT(near(sign.at.y, out * (2.0 - inset)), where + "it stands on the wrong line");
+        ROADSIDE_EXPECT(near(sign.toward.x, end == End::kEnd ? -1.0 : 1.0) && near(sign.toward.z, 0.0),
+                        where + "it turns its back on the traffic");
+        ROADSIDE_EXPECT(near(sign.outward.y, out) && near(sign.outward.z, 0.0), where + "it leans over the road");
+        ROADSIDE_EXPECT(sign.object == 0 && sign.against_plot == (walkway_m == 0.0), where + "it has the wrong post");
+      }
+    }
+  }
+  ROADSIDE_EXPECT(derive_stop_signs({}, {{{2, End::kEnd}, Side::kLeft, 3.0}}, {{straight(40.0), 0.0}}, kSignRules).empty(),
+                  "a sign stands beside a road that is gone");
+  return true;
+}
+
+// The table in docs/roadside/architecture.md.
+bool a_stop_sign_takes_the_pole_beside_it(std::string& failure) {
+  const std::vector<StopPlace> places{{{1, End::kEnd}, Side::kRight, 37.0}};
+  const std::vector<PostEdge> edges{{straight(40.0), 0.0}, {straight(40.0, 0.0, Side::kLeft), 0.0}};
+  const auto sign = [&](const RoadsideState& state) { return derive_stop_signs(state, places, edges, kSignRules).front(); };
+  RoadsideState state{};
+  const StopSign alone = sign(state);
+  const auto pole = [&](double at_m, Side side = Side::kRight) {
+    return state.Stand(9, {1, side}, {at_m, 0.19}, 40.0).ok;
+  };
+  ROADSIDE_EXPECT(pole(36.7) && sign(state).object == 9 && near(sign(state).at.x, 36.7) && !sign(state).against_plot,
+                  "it does not hang on the pole beside it");
+  ROADSIDE_EXPECT(state.Stand(8, {1, Side::kRight}, {37.1, 0.19}, 40.0).ok && sign(state).object == 8,
+                  "it does not hang on the nearest pole");
+  state.Leave(8);
+  ROADSIDE_EXPECT(pole(36.3) && sign(state) == alone, "it hangs on a pole too far off");
+  ROADSIDE_EXPECT(pole(37.0, Side::kLeft) && sign(state) == alone, "it hangs on a pole across the road");
+  ROADSIDE_EXPECT(pole(37.0), "the pole was refused");
+  state.Leave(9);
+  ROADSIDE_EXPECT(sign(state) == alone, "it went with the pole");
+  return true;
+}
+
+bool a_stop_sign_taken_down_stays_down(std::string& failure) {
+  const std::vector<PostEdge> edges{{straight(40.0), 0.0}};
+  const auto count = [&](const RoadsideState& state, std::uint64_t road, End end) {
+    auto there = edges;
+    there.front().line.key.road = road;
+    return derive_stop_signs(state, {{{road, end}, Side::kRight, end == End::kEnd ? 37.0 : 3.0}}, there, kSignRules).size();
+  };
+  RoadsideState state{};
+  ROADSIDE_EXPECT(state.SetSignShown({1, End::kEnd}, false).ok && state.SetSignShown({1, End::kEnd}, false).ok &&
+                      state.unsigned_mouths().size() == 1,
+                  "it was not taken down once");
+  ROADSIDE_EXPECT(count(state, 1, End::kEnd) == 0 && count(state, 1, End::kStart) == 1, "the wrong sign came down");
+  ROADSIDE_EXPECT(!state.SetSignShown({0, End::kEnd}, false).ok, "a mouth of no road was taken");
+
+  RoadsideState loaded{};
+  const std::string text = state.Save();
+  ROADSIDE_EXPECT(loaded.Load(text).ok && loaded.unsigned_mouths() == state.unsigned_mouths() && loaded.Save() == text,
+                  "the save lost it");
+  for (const char* broken : {"roadside 1 0\nstanding 0\nunsigned 1\n0 1\nend\n", "roadside 1 0\nstanding 0\nunsigned 1\n4 2\nend\n",
+                             "roadside 1 0\nstanding 0\nunsigned 2\n4 1\n4 1\nend\n"})
+    ROADSIDE_EXPECT(!loaded.Load(broken).ok && loaded.Save() == text, "a broken archive was read");
+  ROADSIDE_EXPECT(loaded.Load("roadside 1 0\nstanding 0\nend\n").ok && loaded.unsigned_mouths().empty(),
+                  "an older archive was refused");
+
+  ROADSIDE_EXPECT(state.SetSignShown({1, End::kStart}, false).ok, "the other mouth was refused");
+  state.Follow({{{1, 2, 22.0, 40.0}}, {1, 2}});
+  ROADSIDE_EXPECT(count(state, 2, End::kEnd) == 0 && count(state, 1, End::kStart) == 0 &&
+                      count(state, 1, End::kEnd) == 1 && count(state, 2, End::kStart) == 1,
+                  "a split moved it to another mouth");
+  state.Follow({{}, {1}});
+  ROADSIDE_EXPECT(state.unsigned_mouths() == std::vector<Mouth>({{1, End::kStart}}), "it outlives its road");
+  ROADSIDE_EXPECT(state.SetSignShown({1, End::kStart}, true).ok && state.unsigned_mouths().empty() &&
+                      count(state, 1, End::kStart) == 1,
+                  "it does not come back");
+  return true;
+}
+
 constexpr PostRules kPoleRules{{0.19, 0.2, 0.25, 3.0}, 0.6, 0.5};
 
 // Puts up posts and keeps its own undo, as the wire domain does.
@@ -611,6 +700,9 @@ int main() {
       {"what_stands_by_a_road_moves_with_it", what_stands_by_a_road_moves_with_it},
       {"what_stands_by_a_road_goes_on_with_its_part", what_stands_by_a_road_goes_on_with_its_part},
       {"a_pole_stands_against_the_kerb_or_the_plot", a_pole_stands_against_the_kerb_or_the_plot},
+      {"a_stop_sign_faces_the_traffic_that_stops", a_stop_sign_faces_the_traffic_that_stops},
+      {"a_stop_sign_takes_the_pole_beside_it", a_stop_sign_takes_the_pole_beside_it},
+      {"a_stop_sign_taken_down_stays_down", a_stop_sign_taken_down_stays_down},
       {"a_click_sets_one_stretch", a_click_sets_one_stretch},
       {"fence_stands_on_the_wall_that_holds_the_plot", fence_stands_on_the_wall_that_holds_the_plot},
       {"a_corner_is_closed_only_by_matching_fences", a_corner_is_closed_only_by_matching_fences},

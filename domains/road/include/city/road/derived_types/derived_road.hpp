@@ -390,6 +390,10 @@ struct ResolvedApproach {
   double landing_m = 0.0;
   // Along the segment, at the centre of the paint.
   std::optional<double> stop_line_distance_m{};
+  // The edge the lanes that stop there run along.
+  RoadSide stop_side = RoadSide::kLeft;
+  // Lights rather than a sign tell the traffic to stop.
+  bool signalled = false;
   std::optional<double> crosswalk_distance_m{};
   double crosswalk_half_length_m = 0.0;
   // The junction at the other end is so near that the two read as one.

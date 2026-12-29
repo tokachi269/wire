@@ -5,6 +5,7 @@ import { WireBridge } from "./bridge/wire";
 import { startConsoleLogging } from "./consoleLog";
 import { loadDefaultModelBootstrap } from "./render/modelAssets";
 import { loadRoadShapes } from "./render/roadShapes";
+import { loadRoadSigns } from "./render/roadSigns";
 import { WireScene } from "./render/scene";
 import { wirePatternAssetCache } from "./render/wirePatternAssets";
 import { ViewerStore } from "./store/viewer";
@@ -21,12 +22,13 @@ const mountTarget = target;
 async function main(): Promise<void> {
   const store = new ViewerStore();
   const stopConsoleLogging = startConsoleLogging(store);
-  const [modelBootstrap, wirePatternFailures, bridge, runtimeBuildInfo, roadShapes] = await Promise.all([
+  const [modelBootstrap, wirePatternFailures, bridge, runtimeBuildInfo, roadShapes, roadSigns] = await Promise.all([
     loadDefaultModelBootstrap(),
     wirePatternAssetCache.loadAll(),
     WireBridge.create(),
     loadRuntimeBuildInfo(),
-    loadRoadShapes()
+    loadRoadShapes(),
+    loadRoadSigns()
   ]);
   const wasmBuild = bridge.buildIdentity();
   // The baked build id is from when the dev server started, so it says nothing
@@ -86,7 +88,8 @@ async function main(): Promise<void> {
       heightAt: (x, y) => bridge.groundHeightAt(x, y),
       continueStroke: (point) => actions.continueGroundStroke(point),
       endStroke: () => actions.endGroundStroke()
-    }
+    },
+    roadSigns
   );
 
   mount(App, {

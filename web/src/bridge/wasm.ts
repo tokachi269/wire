@@ -452,6 +452,9 @@ export interface RoadStateHandle {
   fitToGround(): OperationResult;
   fences(terrain: TerrainStateHandle): FenceData[];
   fenceStretch(x: number, y: number): Float64Array | null;
+  signs(wire: WireStateHandle): Float64Array;
+  signOutline(x: number, y: number): Float64Array | null;
+  toggleSign(x: number, y: number): OperationResult;
   setFence(x: number, y: number, kind: FenceChoice): OperationResult;
   edgeOpening(x: number, y: number, lengthM: number): Float64Array | null;
   toggleEdgeOpening(x: number, y: number, opening: RoadEdgeOpening): OperationResult;

@@ -41,7 +41,7 @@ import type { GroundEditInput, GroundTileData } from "../ground";
 import type { RoadStructureInput } from "../road_structures";
 import type { RefusedStreet, StreetPlanInput } from "../street_kinds";
 import type { RoadAreaData } from "../road_areas";
-import type { FenceChoice, FenceData } from "../roadside";
+import { signsFrom, type FenceChoice, type FenceData, type SignData } from "../roadside";
 import type { PackedChanges, PackedList, RoadIntervalPreview, TerrainStateHandle } from "./wasm";
 import {
   decodeBackboneEdges,
@@ -98,6 +98,8 @@ class KeptList<T> {
 
 export class WireBridge {
   private drawnGround: GroundTileData[] = [];
+  private signValues: Float64Array = new Float64Array();
+  private heldSigns: SignData[] = [];
   private modelBootstrap: ModelAssemblyBootstrapInput | null = null;
   // The world as the viewer has it. An edit sends back the parts it changed,
   // and every other part keeps the object the viewer already drew.
@@ -856,6 +858,24 @@ export class WireBridge {
   /** Keeps the poles beside their roads after an edit to either. Whether any moved. */
   settlePoles(): boolean {
     return this.roadState.settlePoles(this.state);
+  }
+
+  /** The same list as last time while nothing about it has changed. */
+  signs(): SignData[] {
+    const values = this.roadState.signs(this.state);
+    if (values.length !== this.signValues.length || values.some((value, index) => value !== this.signValues[index])) {
+      this.signValues = values;
+      this.heldSigns = signsFrom(values);
+    }
+    return this.heldSigns;
+  }
+
+  signOutline(x: number, y: number): Float64Array | null {
+    return this.roadState.signOutline(x, y);
+  }
+
+  toggleSign(x: number, y: number): OperationResult {
+    return this.roadState.toggleSign(x, y);
   }
 
   fenceStretch(x: number, y: number): Float64Array | null {

@@ -310,7 +310,7 @@ bool a_stop_sign_faces_the_traffic_that_stops(std::string& failure) {
         ROADSIDE_EXPECT(near(sign.toward.x, end == End::kEnd ? -1.0 : 1.0) && near(sign.toward.z, 0.0),
                         where + "it turns its back on the traffic");
         ROADSIDE_EXPECT(near(sign.outward.y, out) && near(sign.outward.z, 0.0), where + "it leans over the road");
-        ROADSIDE_EXPECT(sign.object == 0 && sign.against_plot == (walkway_m == 0.0), where + "it has the wrong post");
+        ROADSIDE_EXPECT(sign.object == 0, where + "it has the wrong post");
       }
     }
   }
@@ -329,7 +329,7 @@ bool a_stop_sign_takes_the_pole_beside_it(std::string& failure) {
   const auto pole = [&](double at_m, Side side = Side::kRight) {
     return state.Stand(9, {1, side}, {at_m, 0.19}, 40.0).ok;
   };
-  ROADSIDE_EXPECT(pole(36.7) && sign(state).object == 9 && near(sign(state).at.x, 36.7) && !sign(state).against_plot,
+  ROADSIDE_EXPECT(pole(36.7) && sign(state).object == 9 && near(sign(state).at.x, 36.7),
                   "it does not hang on the pole beside it");
   ROADSIDE_EXPECT(state.Stand(8, {1, Side::kRight}, {37.1, 0.19}, 40.0).ok && sign(state).object == 8,
                   "it does not hang on the nearest pole");

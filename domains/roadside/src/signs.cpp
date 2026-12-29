@@ -46,7 +46,7 @@ std::vector<StopSign> derive_stop_signs(const RoadsideState& state, const std::v
     const double against = place.mouth.end == End::kEnd ? -1.0 : 1.0;
     const double out = place.side == Side::kLeft ? 1.0 : -1.0;
     StopSign sign{place.mouth, *own, {heading->x * against, heading->y * against, 0.0},
-                  {-heading->y * out, heading->x * out, 0.0}, 0, insets.size() == 1};
+                  {-heading->y * out, heading->x * out, 0.0}, 0};
     double nearest_m = rules.share_m;
     const auto [first, last] = beside[side_index(place.side)].equal_range(place.mouth.road);
     for (auto item = first; item != last; ++item) {
@@ -57,7 +57,6 @@ std::vector<StopSign> derive_stop_signs(const RoadsideState& state, const std::v
       nearest_m = off_m;
       sign.at = *stands;
       sign.object = item->second->object;
-      sign.against_plot = false;
     }
     signs.push_back(sign);
   }

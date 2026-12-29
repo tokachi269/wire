@@ -9,7 +9,7 @@ import { roadStructure, type RoadCarrier, type RoadStructureInput } from "./road
 
 export type RoadToolMode = "line" | "bezier";
 export type RoadToolPhase = "start" | "end";
-export type RoadOperation = "draw" | "edit" | "delete" | "add-lane" | "fence" | "opening" | "junction" | "streets" | "area";
+export type RoadOperation = "draw" | "edit" | "delete" | "add-lane" | "fence" | "opening" | "sign" | "junction" | "streets" | "area";
 
 export type JunctionPriority = "auto" | "one_road_passes" | "all_stop";
 export type CornerCut = "auto" | "none" | "cut";

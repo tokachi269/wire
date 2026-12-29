@@ -1,3 +1,4 @@
+import { get } from "svelte/store";
 import { beforeEach, describe, expect, it } from "vitest";
 import { GroundActions } from "../src/actions/ground_actions";
 import { RoadActions } from "../src/actions/road_actions";
@@ -126,6 +127,83 @@ describe("roadside fences", () => {
     expect(bridge.roadDeleteSegment(bridge.roadScene().editableSegments[0].id).ok).toBe(true);
     expect(bridge.fences()).toHaveLength(0);
     expect(bridge.roadLoadState(bare.slice(0, bare.indexOf("\nroadside ") + 1)).ok).toBe(true);
+  });
+});
+
+describe("stop signs", () => {
+  let bridge: WireBridge;
+  let actions: ViewerActions;
+  let store: ViewerStore;
+  const snapshot = () => get(store.value);
+  const signs = () => snapshot().roadside.signs;
+  const drawRoad = (from: [number, number], to: [number, number]) => {
+    actions.setActiveTool("road");
+    actions.setRoadOperation("draw");
+    actions.addViewportPoint([...from, 0]);
+    actions.addViewportPoint([...to, 0]);
+    actions.cancelDrawSession();
+  };
+  const click = (operation: "sign" | "junction", x: number, y: number) => {
+    actions.setRoadOperation(operation);
+    actions.addViewportPoint([x, y, 0]);
+  };
+
+  beforeEach(async () => {
+    bridge = await WireBridge.create();
+    store = new ViewerStore();
+    actions = new ViewerActions(bridge, store);
+    actions.initialize();
+    drawRoad([0, 0], [60, 0]);
+    drawRoad([30, -50], [30, 50]);
+    actions.setJunctionChoice({ of: "junction", priority: "all_stop" });
+    click("junction", 34, 1);
+  });
+
+  it("stand where the traffic stops, and turn to it", () => {
+    expect(signs()).toHaveLength(4);
+    for (const { at, toward, outward, poleRadiusM } of signs()) {
+      const [x, y] = [at[0] - 30, at[1]];
+      expect(x * toward[0] + y * toward[1]).toBeGreaterThan(4);
+      // Traffic keeps to the left, so the sign is on its left.
+      expect(toward[0] * outward[1] - toward[1] * outward[0]).toBeCloseTo(-1);
+      expect(x * outward[0] + y * outward[1]).toBeGreaterThan(2);
+      expect(poleRadiusM).toBe(0);
+    }
+  });
+
+  it("come down at a click, come back at the next, and are kept so in the save", () => {
+    const { at } = signs()[0];
+    const before = signs();
+    const outline = () => snapshot().roadside.stretch;
+    actions.setRoadOperation("sign");
+    actions.previewViewportPoint([at[0], at[1], 0]);
+    expect([...outline()!.slice(0, 3)]).toEqual(at);
+    click("sign", at[0], at[1]);
+    expect(signs()).toEqual(before.slice(1));
+    actions.previewViewportPoint([at[0], at[1], 0]);
+    expect([...outline()!.slice(0, 3)]).toEqual(at);
+    const text = bridge.roadSaveState();
+    click("sign", at[0], at[1]);
+    expect(signs()).toEqual(before);
+    expect(bridge.roadLoadState(text).ok).toBe(true);
+    expect(bridge.signs()).toEqual(before.slice(1));
+    click("sign", 5, 0);
+    expect(snapshot().lastCommitFailure).not.toBeNull();
+  });
+
+  it("hang on a pole that stands beside them, and get their post back without it", () => {
+    const { at, seed } = signs()[0];
+    const own = signs();
+    const along = signs()[0].toward;
+    actions.setActiveTool("wire");
+    actions.addViewportPoint([at[0], at[1], 0]);
+    actions.addViewportPoint([at[0] + along[0] * 20, at[1] + along[1] * 20, 0]);
+    const sign = () => signs().find((item) => item.seed === seed)!;
+    expect(sign().poleRadiusM).toBeGreaterThan(0.1);
+    const pole = bridge.scene().poles.find((item) => Math.hypot(item.positionX - at[0], item.positionY - at[1]) < 0.6)!;
+    expect([pole.positionX, pole.positionY].map((value, axis) => Math.abs(value - sign().at[axis]) < 1e-3)).toEqual([true, true]);
+    actions.undoActiveTool();
+    expect(signs()).toEqual(own);
   });
 });
 

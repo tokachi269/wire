@@ -28,6 +28,7 @@
     Road,
     RotateCcw,
     Rows3,
+    Signpost,
     Slash,
     Spline,
     Split,
@@ -468,6 +469,10 @@
             aria-label="Driveway" title="Lower the kerb for a driveway. Click it again to bring the kerb back"
             onclick={() => actions.setRoadOperation("opening")}
           ><CarFront size={19} aria-hidden="true" /></button>
+          <button class:active={snapshot.road.operation === "sign"} type="button"
+            aria-label="Stop sign" title="Take down the stop sign you click. Click its place again to put it back"
+            onclick={() => actions.setRoadOperation("sign")}
+          ><Signpost size={19} aria-hidden="true" /></button>
           <button class:active={snapshot.road.operation === "junction"} type="button"
             aria-label="Junction" title="Choose who stops at a junction, and how its corners are cut"
             onclick={() => actions.setRoadOperation("junction")}

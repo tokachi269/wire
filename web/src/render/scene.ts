@@ -13,7 +13,8 @@ import type { WorldPoint } from "../store/viewer";
 import { GROUND_TILE_CELLS, GROUND_TILE_M, type GroundTileData } from "../ground";
 import type { RoadSnapInfo } from "../road";
 import { areaHandles } from "../road_areas";
-import type { FenceData } from "../roadside";
+import type { FenceData, SignData } from "../roadside";
+import { buildSigns, type SignModels } from "./roadSigns";
 import type { RoadMeshData, RoadSegmentInput, RoadLayoutTemplateData, RoadWearData } from "../road";
 import { pierFeet, pierMesh, type RoadPierData } from "../road_piers";
 import roadAlbedoUrl from "../assets/road/materials/Asphalt025A_2K-JPG_Color.jpg";
@@ -497,6 +498,8 @@ export class WireScene {
     color: 0xa9aeab, roughness: 0.5, metalness: 0.3, transparent: true, depthWrite: false
   }), "wire_mesh");
   private drawnFences: FenceData[] | null = null;
+  private readonly signs = new THREE.Group();
+  private drawnSigns: SignData[] = [];
   private fenceDrawn = new Map<FenceData, THREE.Mesh[]>();
   private readonly wallMaterial = weathered(
     new THREE.MeshStandardMaterial({ color: 0xa3a29a, roughness: 0.95 }), "concrete");
@@ -584,7 +587,8 @@ export class WireScene {
     private readonly onContentSync?: (stats: SceneContentSyncStats) => void,
     private readonly onRoadEditPreview?: (handleIndex: number, point: WorldPoint) => void,
     private readonly onRoadEditCommit?: () => void,
-    private readonly groundAccess?: GroundAccess
+    private readonly groundAccess?: GroundAccess,
+    private readonly signModels: SignModels = new Map()
   ) {
     this.scene.add(this.backbone);
     this.scene.add(this.content);
@@ -605,6 +609,7 @@ export class WireScene {
     this.scene.add(this.groundGrid);
     this.scene.add(this.ground);
     this.scene.add(this.fences);
+    this.scene.add(this.signs);
     this.groundRing.renderOrder = 61;
     this.groundRing.frustumCulled = false;
     this.groundRing.visible = false;
@@ -825,6 +830,7 @@ export class WireScene {
     this.disposeGroup(this.roadEditHandles);
     this.disposeGroup(this.ground);
     this.disposeGroup(this.fences);
+    this.disposeGroup(this.signs);
     this.disposeGroup(this.groundGrid);
     this.bareGround.geometry.dispose();
     this.groundRing.geometry.dispose();
@@ -882,7 +888,7 @@ export class WireScene {
 
   private picksRoadside(): boolean {
     return this.snapshot?.activeTool === "road" &&
-      ["fence", "opening", "junction"].includes(this.snapshot.road.operation);
+      ["fence", "opening", "sign", "junction"].includes(this.snapshot.road.operation);
   }
 
   // On what is drawn, because a road in a cut lies well below the ground the
@@ -890,7 +896,7 @@ export class WireScene {
   private roadsidePoint(clientX: number, clientY: number): WorldPoint | null {
     const ray = new THREE.Raycaster();
     ray.setFromCamera(this.pointerFromClient(clientX, clientY), this.camera);
-    const hit = ray.intersectObjects([this.road, this.fences, this.ground], true)[0];
+    const hit = ray.intersectObjects([this.road, this.fences, this.signs, this.ground], true)[0];
     return hit === undefined ? this.drawPoint(clientX, clientY) : hit.point.toArray();
   }
 
@@ -1333,6 +1339,16 @@ export class WireScene {
     if (this.drawnFences !== snapshot.roadside.fences) {
       this.drawnFences = snapshot.roadside.fences;
       this.syncFences(snapshot.roadside.fences);
+    }
+
+    if (this.drawnSigns !== snapshot.roadside.signs) {
+      this.drawnSigns = snapshot.roadside.signs;
+      for (const mesh of [...this.signs.children] as THREE.InstancedMesh[]) {
+        mesh.removeFromParent();
+        mesh.dispose();
+      }
+      const signs = buildSigns(snapshot.roadside.signs, this.signModels);
+      if (signs.length > 0) this.signs.add(...signs);
     }
 
     if (this.roadContentSourcesChanged(snapshot)) {

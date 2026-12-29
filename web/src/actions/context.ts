@@ -58,11 +58,19 @@ export class ViewerActionContext {
   /** After an edit to the roads or the ground. */
   refreshRoadside(): void {
     if (this.bridge.settlePoles()) this.readScene();
+    this.readSigns();
   }
 
   refreshScene(): void {
     this.bridge.settlePoles();
     this.readScene();
+    this.readSigns();
+  }
+
+  private readSigns(): void {
+    const signs = this.bridge.signs();
+    if (signs === this.readSnapshot().roadside.signs) return;
+    this.store.update((current) => ({ ...current, roadside: { ...current.roadside, signs } }));
   }
 
   private readScene(): void {

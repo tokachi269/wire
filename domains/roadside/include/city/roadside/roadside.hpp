@@ -231,9 +231,6 @@ struct StopSign {
   Point outward{};
   // What carries it, 0 for a post of its own.
   std::uint64_t object = 0;
-  // Its own post stands against the plot, with no walkway for the board to
-  // hang over.
-  bool against_plot = false;
 
   bool operator==(const StopSign&) const = default;
 };

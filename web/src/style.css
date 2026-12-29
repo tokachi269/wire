@@ -301,7 +301,11 @@ h1 {
   top: 60px;
   left: 50%;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 6px;
+  width: max-content;
+  max-width: calc(100% - 2 * var(--right-width) - 24px);
   transform: translateX(-50%);
   pointer-events: none;
 }

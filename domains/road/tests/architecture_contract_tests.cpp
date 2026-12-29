@@ -1421,6 +1421,11 @@ bool a_kerb_runs_into_the_kerb_round_the_corner(std::string& failure) {
           }
         }
         ROAD_CONTRACT_EXPECT(kerbs >= 2, where + ": a kerb is missing");
+        const auto lines = std::ranges::count_if(state.derived().markings, [corner](const DerivedMarking& marking) {
+          return marking.role == MarkingRole::kCarriagewayEdge && marking.owner.segment_id == 0 &&
+                 marking.owner.node_id == corner;
+        });
+        ROAD_CONTRACT_EXPECT(lines == (bend ? 2 : 3), where + ": lines round the corner: " + std::to_string(lines));
       }
     }
   }

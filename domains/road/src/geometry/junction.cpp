@@ -551,10 +551,10 @@ Result<ConnectionGeometry> connection_geometry_from_gates(
           owner_section.surface_styles[face],
           cross3(owner_segment_tangent, section_edge), first_owns});
       const bool exact_match =
-          owner_sample.role == other_sample.role &&
-          (index == owner_left || index == owner_right ||
+          index == owner_left || index == owner_right ||
+          (owner_sample.role == other_sample.role &&
            (mirrored ? same_carriageway_boundary_count
-                    : owner_sample.boundary_id == other_sample.boundary_id));
+                     : owner_sample.boundary_id == other_sample.boundary_id));
       rails.push_back(matched_rail{
           first_owns ? &owner_sample : &other_sample,
           first_owns ? &other_sample : &owner_sample,
@@ -593,7 +593,9 @@ Result<ConnectionGeometry> connection_geometry_from_gates(
         rail.source->role == rail.target->role ? rail.source->role
                                                 : BoundaryRole::kOuterEdge,
         rail.source_exists && rail.target_exists &&
-            rail.source->role == rail.target->role &&
+            (rail.source->role == rail.target->role ||
+             (rail.source->carriageway_side != 0.0 &&
+              rail.target->carriageway_side != 0.0)) &&
             rail.source->marking.enabled && rail.target->marking.enabled,
         sweep_boundary(frames, rail.source_point, rail.target_point),
         sweep_boundary(

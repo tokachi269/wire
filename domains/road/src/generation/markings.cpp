@@ -398,6 +398,12 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
                  !is_joined_at_gate(graph, approach->key, boundary_id, role);
         });
   };
+  const auto goes_on_at = [&approaches](double distance_m) {
+    return std::ranges::any_of(approaches, [distance_m](const ResolvedApproach &approach) {
+      return (approach.runs_through || approach.section_continues) &&
+             std::abs(distance_m - approach.gate_segment_distance_m) < distance_epsilon;
+    });
+  };
   const auto on_a_crosswalk = [&marked](double distance_m) {
     return std::ranges::any_of(marked, [distance_m](const ResolvedApproach *approach) {
       return approach->crosswalk_distance_m.has_value() &&
@@ -475,7 +481,7 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
       line_run &run = it->second.active;
       const auto add_point = [&] {
         run.points.push_back(point.value);
-        run.along_m.push_back(distance - segment.surface_start_m);
+        run.along_m.push_back(distance);
       };
       if (run.style_id != boundary.marking.style_id ||
           run.paint != boundary.marking.paint) {
@@ -506,7 +512,9 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
       marking.paint = run.paint;
       marking.points = std::move(run.points);
       marking.along_m = std::move(run.along_m);
-      marking.road_m = segment.surface_end_m - segment.surface_start_m;
+      marking.road_m = segment.length_m;
+      marking.goes_on_before = goes_on_at(marking.along_m.front());
+      marking.goes_on_after = goes_on_at(marking.along_m.back());
       markings.push_back(std::move(marking));
     }
   }
@@ -551,9 +559,92 @@ Result<bool> derive_manual_markings(const SavedRoadGraph &graph,
   return Result<bool>::Ok(true);
 }
 
+// Each half keeps the rhythm of the road it belongs to; the two meet where the
+// roads do, in the middle of a gap.
+Result<bool> lay_from_gate_to_gate(const DerivedMarking &line,
+                                   const ResolvedApproach &from,
+                                   const ResolvedApproach &to,
+                                   const SegmentIndex &segments,
+                                   std::vector<DerivedMarking> &markings) {
+  if (line.paint.dash_m <= 0.0) {
+    markings.push_back(line);
+    return Result<bool>::Ok(true);
+  }
+  std::vector<double> gone_m{0.0};
+  for (std::size_t index = 1; index < line.points.size(); ++index) {
+    const Vec3d &a = line.points[index - 1];
+    const Vec3d &b = line.points[index];
+    gone_m.push_back(gone_m.back() + std::hypot(b.x - a.x, b.y - a.y, b.z - a.z));
+  }
+  struct side {
+    const ResolvedApproach *approach;
+    double length_m, node_m, to_node_m;
+  };
+  std::array<side, 2> sides{};
+  for (std::size_t index = 0; index < 2; ++index) {
+    const ResolvedApproach &approach = index == 0 ? from : to;
+    const DerivedSegment *segment = segments.find(approach.key.segment_id);
+    if (segment == nullptr)
+      return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                                "a line across a node has no road");
+    const double node_m =
+        internal::endpoint_distance(approach.key, segment->length_m);
+    sides[index] = {&approach, segment->length_m, node_m,
+                    std::abs(node_m - approach.gate_segment_distance_m)};
+  }
+  const double both_m = sides[0].to_node_m + sides[1].to_node_m;
+  if (both_m <= distance_epsilon || gone_m.back() <= distance_epsilon)
+    return Result<bool>::Ok(true);
+  const double meet_m = gone_m.back() * sides[0].to_node_m / both_m;
+  for (std::size_t index = 0; index < 2; ++index) {
+    const side &half = sides[index];
+    if (half.to_node_m <= distance_epsilon)
+      continue;
+    const auto keep = [&](double at_m, const Vec3d &point) {
+      return std::pair{point, half.approach->gate_segment_distance_m +
+                                  (half.node_m - half.approach->gate_segment_distance_m) *
+                                      (index == 0 ? at_m / meet_m
+                                                  : (gone_m.back() - at_m) /
+                                                        (gone_m.back() - meet_m))};
+    };
+    std::vector<std::pair<Vec3d, double>> kept{};
+    for (std::size_t at = 0; at < gone_m.size(); ++at) {
+      const bool inside = index == 0 ? gone_m[at] < meet_m : gone_m[at] > meet_m;
+      if (at > 0 && gone_m[at - 1] <= meet_m && meet_m <= gone_m[at] &&
+          gone_m[at] > gone_m[at - 1]) {
+        const double t = (meet_m - gone_m[at - 1]) / (gone_m[at] - gone_m[at - 1]);
+        const Vec3d &a = line.points[at - 1];
+        const Vec3d &b = line.points[at];
+        if (index == 0 || kept.empty())
+          kept.push_back(keep(meet_m, {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+                                       a.z + (b.z - a.z) * t}));
+        if (index == 0)
+          break;
+      }
+      if (inside)
+        kept.push_back(keep(gone_m[at], line.points[at]));
+    }
+    if (kept.size() < 2)
+      continue;
+    if (kept.back().second < kept.front().second)
+      std::ranges::reverse(kept);
+    DerivedMarking marking = line;
+    marking.points.clear();
+    for (const auto &[point, along_m] : kept) {
+      marking.points.push_back(point);
+      marking.along_m.push_back(along_m);
+    }
+    marking.road_m = half.length_m;
+    marking.goes_on_before = marking.goes_on_after = true;
+    markings.push_back(std::move(marking));
+  }
+  return Result<bool>::Ok(true);
+}
+
 Result<bool>
 derive_connection_boundary_markings(const SavedRoadGraph &graph,
                                     const ResolvedConnection &connection,
+                                    const SegmentIndex &segments,
                                     std::vector<DerivedMarking> &markings) {
   const std::vector<ResolvedBoundaryCurve> *curves = nullptr;
   if (connection.kind == NodeConnectionKind::kCorner) {
@@ -637,8 +728,12 @@ derive_connection_boundary_markings(const SavedRoadGraph &graph,
     marking.points = curve.marking_points;
     for (Vec3d &point : marking.points)
       point.z += kMarkingElevationM;
-    if (marking.points.size() >= 2)
-      markings.push_back(std::move(marking));
+    if (marking.points.size() < 2)
+      continue;
+    const Result<bool> laid =
+        lay_from_gate_to_gate(marking, *source, *target, segments, markings);
+    if (!laid.ok)
+      return laid;
   }
   return Result<bool>::Ok(true);
 }
@@ -815,6 +910,7 @@ Result<bool> derive_boundary_continuation_markings(
 
 Result<bool> derive_through_markings(const SavedRoadGraph &graph,
                                      const ResolvedConnection &connection,
+                                     const SegmentIndex &segments,
                                      std::vector<DerivedMarking> &markings) {
   if (!connection.through.has_value())
     return Result<bool>::Ok(true);
@@ -865,7 +961,10 @@ Result<bool> derive_through_markings(const SavedRoadGraph &graph,
       marking.points.push_back(point_across(
           connection, start, end, internal::flat(path[point]),
           static_cast<double>(point) / static_cast<double>(path.size() - 1)));
-    markings.push_back(std::move(marking));
+    const Result<bool> laid =
+        lay_from_gate_to_gate(marking, *from, *to, segments, markings);
+    if (!laid.ok)
+      return laid;
   }
   return Result<bool>::Ok(true);
 }
@@ -1230,14 +1329,14 @@ Result<std::vector<DerivedMarking>> derive_connection_markings(
   using Out = Result<std::vector<DerivedMarking>>;
   std::vector<DerivedMarking> markings{};
   Result<bool> step =
-      derive_connection_boundary_markings(graph, connection, markings);
+      derive_connection_boundary_markings(graph, connection, segments, markings);
   if (step.ok)
     step = derive_nose_markings(graph, connection, markings);
   if (step.ok)
     step = derive_boundary_continuation_markings(graph, connection,
                                                  boundary_paths, markings);
   if (step.ok)
-    step = derive_through_markings(graph, connection, markings);
+    step = derive_through_markings(graph, connection, segments, markings);
   if (step.ok)
     step = derive_junction_markings(graph, connection, segments, markings);
   if (step.ok)

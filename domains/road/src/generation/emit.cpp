@@ -281,15 +281,16 @@ struct painted_stretch {
 // the next segment keeps its rhythm without either segment reading the other.
 std::vector<painted_stretch> painted_stretches(double from_m, double to_m,
                                                double road_m,
-                                               const LinePaint &paint) {
+                                               const DerivedMarking &line) {
+  const LinePaint &paint = line.paint;
   if (paint.dash_m <= 0.0)
     return {{from_m, to_m}};
-  const double period_m = paint.dash_m + paint.gap_m;
+  constexpr double kMostPainted = 0.6;
   const auto shortened = [&](double room_m) {
-    return std::min(paint.dash_m, room_m * paint.dash_m / period_m);
+    return std::min(paint.dash_m, room_m * kMostPainted);
   };
   const double count =
-      std::max(1.0, std::floor(road_m / period_m + internal::distance_epsilon));
+      std::max(1.0, std::round(road_m / (paint.dash_m + paint.gap_m)));
   const double step_m = road_m / count;
   const double dash_m = shortened(step_m);
   std::vector<painted_stretch> stretches{};
@@ -297,10 +298,13 @@ std::vector<painted_stretch> painted_stretches(double from_m, double to_m,
     const double middle_m = (index + 0.5) * step_m;
     const painted_stretch dash{std::max(from_m, middle_m - dash_m * 0.5),
                                std::min(to_m, middle_m + dash_m * 0.5)};
-    if (dash.to_m - dash.from_m >= dash_m * 0.5)
+    const bool cut_only = (line.goes_on_before && dash.from_m == from_m) ||
+                          (line.goes_on_after && dash.to_m == to_m);
+    if (dash.to_m - dash.from_m >=
+        (cut_only ? internal::distance_epsilon : dash_m * 0.5))
       stretches.push_back(dash);
   }
-  if (stretches.empty()) {
+  if (stretches.empty() && !line.goes_on_before && !line.goes_on_after) {
     const double middle_m = (from_m + to_m) * 0.5;
     const double half_m = shortened(to_m - from_m) * 0.5;
     stretches.push_back({middle_m - half_m, middle_m + half_m});
@@ -351,7 +355,7 @@ void append_line(Mesh &mesh, const DerivedMarking &marking) {
        painted_stretches(line.front().road_m, line.back().road_m,
                          marking.along_m.empty() ? line.back().along_m
                                                  : marking.road_m,
-                         paint)) {
+                         marking)) {
     std::vector<line_point> painted{};
     for (std::size_t index = 0; index + 1 < line.size(); ++index) {
       const line_point &a = line[index];
@@ -834,6 +838,8 @@ emit_markings(const std::vector<DerivedMarking> &markings) {
   }
   for (Mesh &mesh : output)
     finalize_mesh(mesh, MeshUvMapping::kWorld);
+  // A broken line may cross a narrow mouth without a dash in it.
+  std::erase_if(output, [](const Mesh &mesh) { return mesh.vertices.empty(); });
   return Out::Ok(std::move(output));
 }
 

@@ -3484,6 +3484,11 @@ bool every_line_state_is_painted(std::string& failure) {
         ++lines;
         ROAD_TEST_EXPECT(marking.paint == paint, where + "the shape of the line changed");
         const auto painted = painted_line(marking);
+        if (paint.dash_m > 0.0 && marking.goes_on_before && marking.goes_on_after &&
+            !painted.has_value()) {
+          ROAD_TEST_EXPECT(marking.owner.segment_id == 0, where + "a road between two others has no dash");
+          continue;
+        }
         ROAD_TEST_EXPECT(painted.has_value() && !painted->along.empty(),
                          where + "nothing was painted");
         const double length_m = painted->length_m;
@@ -3506,17 +3511,25 @@ bool every_line_state_is_painted(std::string& failure) {
         const double close_m = name == std::string("curved") ? 0.05 : 1e-6;
         const double road_m = marking.along_m.empty() ? length_m : marking.road_m;
         const double begins_m = marking.along_m.empty() ? 0.0 : marking.along_m.front();
-        const bool too_short = road_m < period_m - 1e-6;
-        const double step_m = road_m / std::max(1.0, std::floor(road_m / period_m + 1e-6));
-        const double dash_m = too_short ? road_m * paint.dash_m / period_m : paint.dash_m;
-        const double first = std::round((painted->along.front().second + begins_m - dash_m * 0.5) / step_m - 0.5);
+        const double step_m = road_m / std::max(1.0, std::round(road_m / period_m));
+        const double dash_m = std::min(paint.dash_m, step_m * 0.6);
+        const bool too_short = dash_m < paint.dash_m;
+        const bool cut_only = marking.goes_on_before || marking.goes_on_after;
+        // Round a bend the line is as long as it is, but its rhythm is the road's.
+        const double run_m = marking.along_m.empty() ? length_m : marking.along_m.back() - begins_m;
+        const double scale = run_m / length_m;
+        const double first = std::round(((painted->along.front().first > 1e-6
+                                              ? painted->along.front().first * scale + dash_m * 0.5
+                                              : painted->along.front().second * scale - dash_m * 0.5) +
+                                         begins_m) / step_m - 0.5);
         for (std::size_t index = 0; index < painted->along.size(); ++index) {
-          const auto [from, to] = painted->along[index];
+          const double from = painted->along[index].first * scale;
+          const double to = painted->along[index].second * scale;
           const double middle_m = (first + static_cast<double>(index) + 0.5) * step_m - begins_m;
           ROAD_TEST_EXPECT(std::abs(from - std::max(0.0, middle_m - dash_m * 0.5)) < close_m &&
-                               std::abs(to - std::min(length_m, middle_m + dash_m * 0.5)) < close_m,
+                               std::abs(to - std::min(run_m, middle_m + dash_m * 0.5)) < close_m,
                            where + "a dash is off its place");
-          ROAD_TEST_EXPECT(to - from >= dash_m * 0.5 - close_m, where + "a stump of a dash was painted");
+          ROAD_TEST_EXPECT(cut_only || to - from >= dash_m * 0.5 - close_m, where + "a stump of a dash was painted");
         }
         for (const double left_m : {before_m, after_m})
           ROAD_TEST_EXPECT(left_m < step_m - dash_m * 0.5 + close_m, where + "a dash is missing");
@@ -3538,6 +3551,79 @@ bool every_line_state_is_painted(std::string& failure) {
   ROAD_TEST_EXPECT(reached.contains("L4 shorter than a dash and a gap") &&
                        reached.contains("L3 exactly a dash and a gap"),
                    "the change from one shortened dash to whole dashes was not checked");
+  return true;
+}
+
+bool broken_lines_run_on_past_side_streets(std::string& failure) {
+  using city::road::LinePaint;
+  using city::road::RoadClass;
+  const LinePaint dashed{0.15, 6.0, 9.0};
+  const auto lay = [&](RoadState& state, RoadClass main_class) {
+    auto section = road_fixture::BidirectionalLayout(0);
+    section.road_class = main_class;
+    for (auto& boundary : section.boundaries) {
+      if (boundary.role == BoundaryRole::kLaneDivider)
+        boundary.marking = AutoMarkingPolicy{true, MarkingRole::kCenterLine, builtin_marking_styles::kWhiteDashed,
+                                             MarkingPlacement::kCenter, dashed};
+    }
+    return road_fixture::AddLayout(state, section);
+  };
+  // Side streets one after another, near and far, and a bend with no junction.
+  const std::vector<std::vector<double>> streets{{}, {60.0}, {40.0, 80.0, 120.0}, {31.0, 55.0, 101.0, 149.0}};
+  for (const auto& at_m : streets) {
+    for (const bool drawn_back : {false, true}) {
+      const std::string where = std::to_string(at_m.size()) + " side streets" + (drawn_back ? ", drawn back: " : ": ");
+      RoadState state{};
+      const auto main = lay(state, RoadClass::kArterial);
+      const auto side = lay(state, RoadClass::kLocal);
+      const auto base = state.AddSegment(city::road::AddSegmentRequest{
+          MakePath({drawn_back ? MakeLine({200.0, 0.0}, {0.0, 0.0}) : MakeLine({0.0, 0.0}, {200.0, 0.0})}), main});
+      ROAD_TEST_EXPECT(base.ok, where + base.error);
+      for (const double x : at_m) {
+        const auto* on = std::ranges::find_if(state.graph().segments, [&](const auto& segment) {
+          const double a = state.graph().nodes.find(segment.node_a)->position.x;
+          const double b = state.graph().nodes.find(segment.node_b)->position.x;
+          return std::min(a, b) < x && x < std::max(a, b) &&
+                 state.graph().nodes.find(segment.node_a)->position.y == 0.0 &&
+                 state.graph().nodes.find(segment.node_b)->position.y == 0.0;
+        }).operator->();
+        const double a = state.graph().nodes.find(on->node_a)->position.x;
+        const auto joined = state.AddSegmentConnectedToSegment(city::road::AddSegmentConnectedToSegmentRequest{
+            MakePath({MakeLine({x, 0.0}, {x, 40.0})}), side, on->id, std::abs(x - a)});
+        ROAD_TEST_EXPECT(joined.ok, where + joined.error);
+      }
+      std::vector<std::pair<double, double>> dashes{};
+      for (const auto& marking : state.derived().markings) {
+        if (marking.role != MarkingRole::kCenterLine || std::abs(marking.points.front().y) > 1.0 ||
+            std::abs(marking.points.back().y) > 1.0)
+          continue;
+        const auto painted = painted_line(marking);
+        if (!painted.has_value()) continue;
+        const double from_x = marking.points.front().x;
+        const double ahead = marking.points.back().x > from_x ? 1.0 : -1.0;
+        for (const auto& [from, to] : painted->along)
+          dashes.push_back(std::minmax(from_x + ahead * from, from_x + ahead * to));
+      }
+      std::sort(dashes.begin(), dashes.end());
+      std::vector<std::pair<double, double>> whole{};
+      for (const auto& dash : dashes) {
+        if (!whole.empty() && dash.first < whole.back().second + 1e-6)
+          whole.back().second = std::max(whole.back().second, dash.second);
+        else
+          whole.push_back(dash);
+      }
+      ROAD_TEST_EXPECT(whole.size() >= 11, where + "only " + std::to_string(whole.size()) + " dashes");
+      for (std::size_t index = 0; index < whole.size(); ++index) {
+        const auto [from, to] = whole[index];
+        ROAD_TEST_EXPECT(std::abs(to - from - dashed.dash_m) < 1e-6,
+                         where + "the dash at " + std::to_string(from) + " m is " + std::to_string(to - from) + " m long");
+        if (index == 0) continue;
+        const double gap_m = from - whole[index - 1].second;
+        ROAD_TEST_EXPECT(gap_m > dashed.gap_m * 0.5 && gap_m < dashed.gap_m * 1.5,
+                         where + "the gap before " + std::to_string(from) + " m is " + std::to_string(gap_m) + " m");
+      }
+    }
+  }
   return true;
 }
 
@@ -9217,6 +9303,7 @@ int main(int argc, char** argv) {
       {"a_shape_is_laid_along_every_kind_of_run", a_shape_is_laid_along_every_kind_of_run},
       {"a_rounded_kerb_keeps_its_rounding_at_every_height", a_rounded_kerb_keeps_its_rounding_at_every_height},
       {"every_line_state_is_painted", every_line_state_is_painted},
+      {"broken_lines_run_on_past_side_streets", broken_lines_run_on_past_side_streets},
       {"broken_lines_of_a_road_keep_one_rhythm", broken_lines_of_a_road_keep_one_rhythm},
       {"traffic_on_either_side_stops_on_its_own_half",
        traffic_on_either_side_stops_on_its_own_half},

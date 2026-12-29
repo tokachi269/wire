@@ -8950,10 +8950,20 @@ bool narrow_local_streets_cut_their_corners(std::string& failure) {
                      "wrong number of cut corners: " + std::to_string(cuts));
     std::size_t outer_cuts = 0;
     for (const auto& strip : junctions.front()->junction_geometry.surface_strips) {
-      if (cuts > 0 && strip.right.size() == 4 &&
-          near(std::hypot(strip.right[2].x - strip.right[1].x,
-                          strip.right[2].y - strip.right[1].y), 2.0)) {
+      std::size_t site_cuts = 0;
+      for (std::size_t index = 1; index < strip.right.size(); ++index) {
+        site_cuts += near(std::hypot(strip.right[index].x - strip.right[index - 1].x,
+                                     strip.right[index].y - strip.right[index - 1].y), 2.0) ? 1 : 0;
+      }
+      if (cuts > 0 && site_cuts == 1 &&
+          near(std::hypot(strip.right[2].x - strip.right[1].x, strip.right[2].y - strip.right[1].y), 0.0)) {
         ++outer_cuts;
+        // The site turns sharply, and what lies along it keeps its width.
+        const double width_m = distance_to_line(strip.left.front(), strip.right);
+        for (const Vec3d& point : strip.left) {
+          ROAD_TEST_EXPECT(near(distance_to_line(point, strip.right), width_m),
+                           "a gutter changes its width round a cut corner");
+        }
       }
       city::road::JunctionGeometry one{};
       one.surface_strips.push_back(strip);
@@ -8962,7 +8972,8 @@ bool narrow_local_streets_cut_their_corners(std::string& failure) {
       for (const auto& mesh : emitted.value.surface_meshes)
         ROAD_TEST_EXPECT(mesh_faces_up(mesh), "a cut corner face is inverted");
     }
-    ROAD_TEST_EXPECT(outer_cuts == cuts, "the site edge was not cut by 2 m");
+    ROAD_TEST_EXPECT(outer_cuts == cuts, "the site edge was cut " + std::to_string(outer_cuts) + " times, not " + std::to_string(cuts) + ", at " +
+                                           std::to_string(scenario.width_m) + " m, " + std::to_string(scenario.branch_end.x));
   }
   return true;
 }

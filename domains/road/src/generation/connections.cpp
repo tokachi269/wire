@@ -591,6 +591,25 @@ Path connect_g1_endpoint_points(const ResolvedApproach &source,
       subtract(end, scale(target_motion, control)), end)});
 }
 
+// The strips an island could stand on where a road ends.
+std::vector<std::uint64_t> medians_of(const SavedRoadGraph &graph,
+                                      const ApproachKey &key) {
+  std::vector<std::uint64_t> ids{};
+  const RoadSegment *segment = find_segment(graph, key.segment_id);
+  const RoadLayoutTemplate *layout =
+      segment == nullptr
+          ? nullptr
+          : find_template(graph, endpoint_template_id(graph, *segment, key));
+  if (layout == nullptr)
+    return ids;
+  for (const auto &strip : layout->strips) {
+    if (strip.function == StripFunction::kMedian)
+      ids.push_back(strip.id);
+  }
+  std::ranges::sort(ids);
+  return ids;
+}
+
 Path resolve_lane_transition_path(const ResolvedApproach &source,
                                   double source_lateral_m,
                                   const ResolvedApproach &target,
@@ -1253,7 +1272,9 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
     if (!resolved.ok)
       return Out::Fail(resolved.failure_category, resolved.error);
     resolved.value.section_continues =
-        ordered.size() > 1 && connection.kind != NodeConnectionKind::kJunction;
+        ordered.size() > 1 && connection.kind != NodeConnectionKind::kJunction &&
+        (ordered.size() != 2 ||
+         medians_of(graph, ordered.front().key) == medians_of(graph, ordered.back().key));
     if (connection.nose.has_value() && connection.nose->main == approach.key) {
       resolved.value.held_m = connection.nose->layout.main_held_m;
       resolved.value.opening = connection.nose->layout.opening;

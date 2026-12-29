@@ -141,10 +141,8 @@ resolved_curve_frames(Vec3d a, Vec3d b, Vec3d tangent_a, Vec3d tangent_b,
     return frames;
   }
   const Vec3d start_tangent = scale3(tangent_a, -1.0);
-  const double effective_control_a_m = std::min(control_a_m, chord_m / 3.0);
-  const double effective_control_b_m = std::min(control_b_m, chord_m / 3.0);
-  const Vec3d c1 = add3(a, scale3(start_tangent, effective_control_a_m));
-  const Vec3d c2 = add3(b, scale3(tangent_b, -effective_control_b_m));
+  const Vec3d c1 = add3(a, scale3(start_tangent, control_a_m));
+  const Vec3d c2 = add3(b, scale3(tangent_b, -control_b_m));
   std::vector<curve_frame> frames{};
   frames.reserve(static_cast<std::size_t>(samples) + 1);
   for (int i = 0; i <= samples; ++i) {
@@ -202,6 +200,11 @@ sweep_boundary(const std::vector<curve_frame> &frames, Vec3d start,
       projected_offset(start, frames.front().position, frames.front().lateral);
   const double end_lateral =
       projected_offset(end, frames.back().position, frames.back().lateral);
+  // On a slope a section leans along the road.
+  const double start_along =
+      projected_offset(start, frames.front().position, frames.front().tangent);
+  const double end_along =
+      projected_offset(end, frames.back().position, frames.back().tangent);
   const double start_height = start.z - frames.front().position.z;
   const double end_height = end.z - frames.back().position.z;
   std::vector<Vec3d> points{};
@@ -211,9 +214,11 @@ sweep_boundary(const std::vector<curve_frame> &frames, Vec3d start,
         static_cast<double>(index) / static_cast<double>(frames.size() - 1);
     const double lateral =
         start_lateral + (end_lateral - start_lateral) * t;
+    const double along = start_along + (end_along - start_along) * t;
     const double height = start_height + (end_height - start_height) * t;
     Vec3d point =
-        add3(frames[index].position, scale3(frames[index].lateral, lateral));
+        add3(add3(frames[index].position, scale3(frames[index].lateral, lateral)),
+             scale3(frames[index].tangent, along));
     point.z += height;
     points.push_back(point);
   }
@@ -335,10 +340,14 @@ Result<ConnectionGeometry> connection_geometry_from_gates(
   // inner sidewalk would fold over itself.
   const auto [first_arc_m, second_arc_m] = controls_from_tangent_intersection(
       first.position, second.position, first.tangent, second.tangent);
+  const double control_m =
+      std::min(corner_control_m, std::hypot(second.position.x - first.position.x,
+                                            second.position.y - first.position.y) /
+                                     3.0);
   const std::vector<curve_frame> frames = resolved_curve_frames(
       first.position, second.position, first.tangent, second.tangent,
-      std::max(corner_control_m, first_arc_m),
-      std::max(corner_control_m, second_arc_m), kConnectionCurveSamples);
+      std::max(control_m, first_arc_m), std::max(control_m, second_arc_m),
+      kConnectionCurveSamples);
   if (frames.size() !=
       static_cast<std::size_t>(kConnectionCurveSamples + 1)) {
     return Result<ConnectionGeometry>::Fail(
@@ -460,17 +469,18 @@ Result<ConnectionGeometry> connection_geometry_from_gates(
     const bool same_carriageway_boundary_count =
         owner_right - owner_left == other_right - other_left;
 
-    std::map<std::pair<std::uint64_t, BoundaryRole>, std::size_t> other_exact{};
+    // A boundary with a profile has a sample for every point of it, in order.
+    std::map<std::pair<std::uint64_t, BoundaryRole>, std::vector<std::size_t>> other_exact{};
     for (std::size_t index = other_left; index <= other_right; ++index) {
       const SectionBoundarySample &sample = other_boundaries[index];
-      if (!other_exact.emplace(std::pair{sample.boundary_id, sample.role}, index)
-               .second) {
-        return Result<bool>::Fail(
-            CommitFailureCategory::kNotImplemented,
-            "road connection carriageway boundary mapping is ambiguous");
-      }
+      other_exact[{sample.boundary_id, sample.role}].push_back(index);
     }
 
+    // Neither a kerb nor the foot of an island that goes on to the gate.
+    const auto lies_in_the_surface = [](const SectionBoundarySample &sample) {
+      return sample.role == BoundaryRole::kLaneDivider ||
+             (sample.role == BoundaryRole::kMedianEdge && !sample.hard_edge);
+    };
     struct counterpart {
       std::size_t index = 0;
       std::optional<double> lateral_m{};
@@ -495,8 +505,15 @@ Result<ConnectionGeometry> connection_geometry_from_gates(
       if (exact_is_ordered) {
         const auto exact =
             other_exact.find(std::pair{sample.boundary_id, sample.role});
-        if (exact != other_exact.end())
-          return Result<counterpart>::Ok({exact->second, std::nullopt});
+        const auto place = static_cast<std::size_t>(std::count_if(
+            owner_boundaries.begin() + static_cast<std::ptrdiff_t>(owner_left),
+            owner_boundaries.begin() + static_cast<std::ptrdiff_t>(owner_index),
+            [&sample](const SectionBoundarySample &before) {
+              return before.boundary_id == sample.boundary_id &&
+                     before.role == sample.role;
+            }));
+        if (exact != other_exact.end() && place < exact->second.size())
+          return Result<counterpart>::Ok({exact->second[place], std::nullopt});
       }
       const double left_distance =
           std::abs(sample.lateral_m - owner_boundaries[owner_left].lateral_m);
@@ -506,7 +523,7 @@ Result<ConnectionGeometry> connection_geometry_from_gates(
           left_distance <= right_distance ? left_partner : right_partner;
       // The surface runs on past a divider the other road does not have, so the
       // divider keeps its share of the width instead of folding onto an edge.
-      if (sample.role == BoundaryRole::kLaneDivider) {
+      if (lies_in_the_surface(sample)) {
         const double share = left_distance / (left_distance + right_distance);
         const double other_start = other_boundaries[left_partner].lateral_m;
         const double other_end = other_boundaries[right_partner].lateral_m;
@@ -527,41 +544,83 @@ Result<ConnectionGeometry> connection_geometry_from_gates(
             : scale3(owner_gate.tangent, -1.0);
     // Rails run from the first road's left to its right.
     const bool backwards = mirrored && !first_owns;
-    for (std::size_t step = 1; step <= owner_right - owner_left; ++step) {
+    struct shared_rail {
+      const SectionBoundarySample *owner = nullptr;
+      const SectionBoundarySample *other = nullptr;
+      double owner_m = 0.0;
+      double other_m = 0.0;
+      std::size_t face = 0;
+      bool owner_exists = false;
+      bool other_exists = false;
+    };
+    std::vector<shared_rail> shared{};
+    std::vector<bool> used(other_boundaries.size(), false);
+    for (std::size_t step = 0; step <= owner_right - owner_left; ++step) {
       const std::size_t index =
           backwards ? owner_right - step : owner_left + step;
-      const std::size_t face = backwards ? index : index - 1;
       const SectionBoundarySample &owner_sample = owner_boundaries[index];
       const Result<counterpart> other = find_counterpart(index);
       if (!other.ok)
         return Result<bool>::Fail(other.failure_category, other.error);
       const SectionBoundarySample &other_sample =
           other_boundaries[other.value.index];
-      const Vec3d owner_point = boundary_point(owner_gate, owner_sample);
-      const Vec3d other_point =
-          other.value.lateral_m.has_value()
-              ? gate_point_at(other_gate, *other.value.lateral_m,
-                              height_at(other_boundaries,
-                                        *other.value.lateral_m))
-              : boundary_point(other_gate, other_sample);
-      const Vec3d section_edge =
-          subtract3(boundary_point(owner_gate, owner_boundaries[face + 1]),
-                    boundary_point(owner_gate, owner_boundaries[face]));
-      faces.push_back(matched_face{
-          owner_section.surface_styles[face],
-          cross3(owner_segment_tangent, section_edge), first_owns});
       const bool exact_match =
           index == owner_left || index == owner_right ||
           (owner_sample.role == other_sample.role &&
            (mirrored ? same_carriageway_boundary_count
                      : owner_sample.boundary_id == other_sample.boundary_id));
+      used[other.value.index] = used[other.value.index] || exact_match;
+      shared.push_back({&owner_sample, &other_sample, owner_sample.lateral_m,
+                        other.value.lateral_m.value_or(other_sample.lateral_m),
+                        backwards ? index : index - (step == 0 ? 0 : 1), true,
+                        exact_match});
+    }
+    // A line only the other road has still bends its surface at the gate.
+    for (std::size_t index = other_left + 1; index < other_right; ++index) {
+      const SectionBoundarySample &sample = other_boundaries[index];
+      if (used[index] || !lies_in_the_surface(sample))
+        continue;
+      const auto after = std::ranges::find_if(shared, [&, previous = shared.front().other_m](
+                                                          const shared_rail &rail) mutable {
+        const double low = std::min(previous, rail.other_m);
+        const double high = std::max(previous, rail.other_m);
+        previous = rail.other_m;
+        return sample.lateral_m > low + distance_epsilon &&
+               sample.lateral_m < high - distance_epsilon;
+      });
+      if (after == shared.end())
+        continue;
+      const shared_rail &before = *std::prev(after);
+      const double share =
+          (sample.lateral_m - before.other_m) / (after->other_m - before.other_m);
+      shared.insert(after, {before.owner, &sample,
+                            before.owner_m + (after->owner_m - before.owner_m) * share,
+                            sample.lateral_m, after->face, false, true});
+    }
+    for (std::size_t step = 1; step < shared.size(); ++step) {
+      const shared_rail &rail = shared[step];
+      const Vec3d owner_point = gate_point_at(
+          owner_gate, rail.owner_m,
+          rail.owner_exists ? rail.owner->height_m
+                            : height_at(owner_boundaries, rail.owner_m));
+      const Vec3d other_point = gate_point_at(
+          other_gate, rail.other_m,
+          rail.other_m == rail.other->lateral_m
+              ? rail.other->height_m
+              : height_at(other_boundaries, rail.other_m));
+      const Vec3d section_edge =
+          subtract3(boundary_point(owner_gate, owner_boundaries[rail.face + 1]),
+                    boundary_point(owner_gate, owner_boundaries[rail.face]));
+      faces.push_back(matched_face{
+          owner_section.surface_styles[rail.face],
+          cross3(owner_segment_tangent, section_edge), first_owns});
       rails.push_back(matched_rail{
-          first_owns ? &owner_sample : &other_sample,
-          first_owns ? &other_sample : &owner_sample,
+          first_owns ? rail.owner : rail.other,
+          first_owns ? rail.other : rail.owner,
           first_owns ? owner_point : other_point,
           first_owns ? other_point : owner_point,
-          first_owns || exact_match,
-          !first_owns || exact_match,
+          first_owns ? rail.owner_exists : rail.other_exists,
+          first_owns ? rail.other_exists : rail.owner_exists,
       });
     }
     return Result<bool>::Ok(true);
@@ -694,23 +753,33 @@ std::optional<corner_cut> resolve_corner_cut(Vec3d first_outer,
   return cut;
 }
 
+constexpr double kCutStepRad = 10.0 * std::numbers::pi / 180.0;
+
 corner_rail cut_corner_rail(const corner_cut &cut, Vec3d start, Vec3d end) {
-  const auto turn_at = [&cut](Vec2d gate_point, Vec2d outer, Vec2d tangent,
-                              Vec2d road_side) {
-    const double inset_m = dot(subtract(gate_point, outer), road_side);
-    const double travel_m =
-        (dot(subtract(gate_point, cut.start), cut.road_side) - inset_m) /
-        dot(tangent, cut.road_side);
-    return subtract(gate_point, scale(tangent, travel_m));
+  // Only the site itself turns sharply. What runs along it keeps its distance.
+  const double turn_rad = std::acos(
+      std::clamp(dot(cut.first_road_side, cut.road_side), -1.0, 1.0));
+  const int steps = std::max(2, static_cast<int>(std::ceil(turn_rad / kCutStepRad)));
+  std::vector<Vec2d> line{flat(start)};
+  const auto turn_round = [&](Vec2d corner, double inset_m, Vec2d from, Vec2d to) {
+    const double sine = std::sin(turn_rad);
+    for (int step = 0; step <= steps; ++step) {
+      const double t = static_cast<double>(step) / steps;
+      const Vec2d away =
+          sine <= 1e-9 ? to
+                       : add(scale(from, std::sin((1.0 - t) * turn_rad) / sine),
+                             scale(to, std::sin(t * turn_rad) / sine));
+      line.push_back(add(corner, scale(away, inset_m)));
+    }
   };
-  const std::array<Vec2d, 4> line{
-      flat(start),
-      turn_at(flat(start), cut.first_outer, cut.first_tangent,
-              cut.first_road_side),
-      turn_at(flat(end), cut.second_outer, cut.second_tangent,
-              cut.second_road_side),
-      flat(end)};
-  std::array<double, 4> travelled{};
+  turn_round(cut.start,
+             dot(subtract(flat(start), cut.first_outer), cut.first_road_side),
+             cut.first_road_side, cut.road_side);
+  turn_round(cut.end,
+             dot(subtract(flat(end), cut.second_outer), cut.second_road_side),
+             cut.road_side, cut.second_road_side);
+  line.push_back(flat(end));
+  std::vector<double> travelled(line.size(), 0.0);
   for (std::size_t index = 1; index < line.size(); ++index)
     travelled[index] = travelled[index - 1] + magnitude(subtract(line[index], line[index - 1]));
   corner_rail rail{};

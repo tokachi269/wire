@@ -2622,6 +2622,8 @@ std::vector<std::pair<Vec3d, Vec3d>> open_edges(const DerivedRoad& road) {
 
 // Crosses what a road is made of with what joins it and how, and expects the
 // road to pass only where the table in architecture.md lets it.
+std::vector<Vec3d> tears(const DerivedRoad& road, Vec2d around, double within_m);
+
 bool a_road_passes_the_streets_that_give_way(std::string& failure) {
   constexpr double kPaintAboveM = 0.025;
   RoadLayoutTemplate narrow = road_fixture::BidirectionalLayout(0);
@@ -2669,12 +2671,7 @@ bool a_road_passes_the_streets_that_give_way(std::string& failure) {
                 const auto added = state.AddSegmentConnectedTo({MakePath({MakeLine({0.0, 0.0}, to)}), layout, node});
                 return added.ok ? std::string{} : added.error;
               };
-              // First, for a divided road cannot turn where it meets nothing else.
               std::string refused = arm({lean_m, -60.0}, beside == "road" ? id : street);
-              if (divided && beside == "road") {
-                ROAD_CONTRACT_EXPECT(!refused.empty(), where + "a divided road turns now, and belongs in this table");
-                continue;
-              }
               ROAD_CONTRACT_EXPECT(refused.empty(), where + refused);
               const auto second =
                   toward ? state.AddSegmentConnectedTo(
@@ -2911,6 +2908,79 @@ bool the_choice_at_a_junction_decides_who_stops(std::string& failure) {
   }
   ROAD_CONTRACT_EXPECT(carried > 0 && ended > 0,
                        std::to_string(carried) + " islands went on and " + std::to_string(ended) + " ended");
+  return true;
+}
+
+// Its islands go round with it.
+bool a_divided_road_turns_a_corner(std::string& failure) {
+  for (const double degrees : {0.0, 15.0, 45.0, 90.0, 120.0}) {
+    for (const double way : {1.0, -1.0}) {
+      for (const bool toward : {false, true}) {
+        for (const double rise_m : {0.0, 2.0}) {
+          for (const bool alike : {true, false}) {
+            const std::string where = std::to_string(way * degrees) + " deg" + (toward ? ", toward" : ", along") + ", rise " +
+                                      std::to_string(rise_m) + (alike ? "" : ", onto a plain road") + ": ";
+            RoadState state{};
+            const auto divided = road_fixture::AddLayout(state, road_fixture::MedianLayout(0));
+            const auto onward = alike ? divided : road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+            const auto first = state.AddSegment({MakePath({MakeLine({-60.0, 0.0}, {0.0, 0.0})}), divided});
+            ROAD_CONTRACT_EXPECT(first.ok, where + first.error);
+            const RoadNodeId node = state.graph().segments.find(first.value)->node_b;
+            const double turn = way * degrees * std::numbers::pi / 180.0;
+            const Vec2d end{60.0 * std::cos(turn), 60.0 * std::sin(turn)};
+            const auto second = toward ? state.AddSegmentConnectedTo({MakePath({MakeLine(end, {0.0, 0.0})}), onward, node,
+                                                                      EndpointRole::kEnd})
+                                       : state.AddSegmentConnectedTo({MakePath({MakeLine({0.0, 0.0}, end)}), onward, node});
+            ROAD_CONTRACT_EXPECT(second.ok, where + second.error);
+            if (rise_m != 0.0) {
+              const RoadSegment& moved = *state.graph().segments.find(second.value);
+              const auto raised = state.MoveNode({toward ? moved.node_a : moved.node_b, end, rise_m});
+              ROAD_CONTRACT_EXPECT(raised.ok, where + raised.error);
+            }
+            auto torn = tears(state.derived(), {0.0, 0.0}, 40.0);
+            const auto open = open_edges(state.derived());
+            const DerivedIsland& ends = FindDerivedSegment(state.derived(), first.value)->islands.front();
+            std::erase_if(torn, [&](const Vec3d& at) {
+              const double past_m = at.x + 60.0 - ends.to_m;
+              // The round tip stands on the road instead of parting it.
+              if (!alike && past_m > -1e-3 && past_m < 1.0 + 1e-3 && std::abs(at.y) < 1.0 + 1e-3) return true;
+              // Nothing parts where two edges lie on each other, however each is divided.
+              return std::ranges::count_if(open, [&at](const auto& edge) {
+                       const auto& [a, b] = edge;
+                       const Vec3d along{b.x - a.x, b.y - a.y, b.z - a.z};
+                       const double length2 = along.x * along.x + along.y * along.y + along.z * along.z;
+                       const double t = std::clamp(((at.x - a.x) * along.x + (at.y - a.y) * along.y + (at.z - a.z) * along.z) /
+                                                       length2, 0.0, 1.0);
+                       return std::hypot(at.x - a.x - along.x * t, at.y - a.y - along.y * t, at.z - a.z - along.z * t) < 1e-4;
+                     }) > 1;
+            });
+            // Unlike roads laid straight on keep their own widths up to the joint.
+            const bool butts = !alike && degrees == 0.0;
+            ROAD_CONTRACT_EXPECT(torn.empty() || butts, where + "the surface is torn at " + std::to_string(torn.front().x) + ", " +
+                                                   std::to_string(torn.front().y) + ", " + std::to_string(torn.front().z));
+            bool carried = false;
+            for (const Mesh& mesh : state.derived().connection_meshes) {
+              carried = carried || mesh.style == RenderStyleFromSurface(builtin_surface_styles::kMedian);
+              for (std::size_t at = 0; at < mesh.indices.size(); at += 3) {
+                const Vec3d& a = mesh.vertices[mesh.indices[at]];
+                const Vec3d& b = mesh.vertices[mesh.indices[at + 1]];
+                const Vec3d& c = mesh.vertices[mesh.indices[at + 2]];
+                ROAD_CONTRACT_EXPECT((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > -1e-6,
+                                     where + "a face looks down");
+              }
+            }
+            ROAD_CONTRACT_EXPECT(carried == (alike && degrees > 0.0), where + "the island was dropped or left standing");
+            for (const DerivedIsland& island : FindDerivedSegment(state.derived(), first.value)->islands)
+              ROAD_CONTRACT_EXPECT(island.drawn && island.closed_at_end == !alike, where + "the island ends in the wrong place");
+            const auto whole = generation::generate_road(state.graph());
+            ROAD_CONTRACT_EXPECT(whole.ok && whole.value == state.derived(), where + "partial generation differs from the whole");
+            const auto loaded = RoadState::Load(state.Save().value);
+            ROAD_CONTRACT_EXPECT(loaded.ok && loaded.value.derived() == state.derived(), where + "the bend was not saved");
+          }
+        }
+      }
+    }
+  }
   return true;
 }
 
@@ -4905,6 +4975,7 @@ int main(int argc, char** argv) {
       {"an_island_is_closed_all_round", an_island_is_closed_all_round},
       {"a_road_passes_the_streets_that_give_way", a_road_passes_the_streets_that_give_way},
       {"the_choice_at_a_junction_decides_who_stops", the_choice_at_a_junction_decides_who_stops},
+      {"a_divided_road_turns_a_corner", a_divided_road_turns_a_corner},
       {"a_ramp_parts_from_a_road_with_shoulders", a_ramp_parts_from_a_road_with_shoulders},
       {"a_ramp_parts_from_a_plain_road", a_ramp_parts_from_a_plain_road},
       {"a_ramp_parts_from_a_divided_road", a_ramp_parts_from_a_divided_road},

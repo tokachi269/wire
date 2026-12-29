@@ -24,6 +24,7 @@ import {
   type RoadSectionInput,
   type RoadSideKey
 } from "../road_templates";
+import { ROAD_CARRIERS, roadStructure, type RoadCarrier } from "../road_structures";
 import type { DrawActionResult, WorldPoint } from "../store/viewer";
 import { ViewerActionContext } from "./context";
 
@@ -40,6 +41,23 @@ export class RoadActions {
         previewRequest: null,
         previewIssue: ""
       }
+    }));
+  }
+
+  /** Of the road being edited, or else of the next one drawn. */
+  selectCarrier(carrier: RoadCarrier): void {
+    const road = this.ctx.readSnapshot().road;
+    if (road.operation === "edit" && road.selectedEditSegmentId !== 0) {
+      this.finish(
+        this.ctx.bridge.roadSetSegmentStructure(road.selectedEditSegmentId, roadStructure(carrier)),
+        "road structure"
+      );
+      return;
+    }
+    this.ctx.store.update((current) => ({
+      ...current,
+      drawPlaneZ: ROAD_CARRIERS.find((item) => item.key === carrier)?.heightM ?? 0,
+      road: { ...current.road, carrier, previewIssue: "", lastError: "" }
     }));
   }
 

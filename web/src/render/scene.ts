@@ -193,6 +193,35 @@ export class SampledWireCurve extends THREE.Curve<THREE.Vector3> {
   }
 }
 
+/** Rectangles that cover everything but the tiles, as x0, y0, x1, y1. */
+export function bareGroundPatches(
+  tiles: ReadonlyArray<{ column: number; row: number }>,
+  reachM: number
+): Array<[number, number, number, number]> {
+  const rows = new Map<number, number[]>();
+  for (const tile of tiles) {
+    const row = rows.get(tile.row);
+    if (row === undefined) rows.set(tile.row, [tile.column]);
+    else row.push(tile.column);
+  }
+  const patches: Array<[number, number, number, number]> = [];
+  let from = -reachM;
+  for (const [row, columns] of [...rows].sort(([a], [b]) => a - b)) {
+    const y0 = row * GROUND_TILE_M;
+    const y1 = y0 + GROUND_TILE_M;
+    if (y0 > from) patches.push([-reachM, from, reachM, y0]);
+    let x = -reachM;
+    for (const column of columns.sort((a, b) => a - b)) {
+      if (column * GROUND_TILE_M > x) patches.push([x, y0, column * GROUND_TILE_M, y1]);
+      x = (column + 1) * GROUND_TILE_M;
+    }
+    if (reachM > x) patches.push([x, y0, reachM, y1]);
+    from = y1;
+  }
+  if (reachM > from) patches.push([-reachM, from, reachM, reachM]);
+  return patches;
+}
+
 export function makeGroundGridGeometry(tile: GroundTileData): THREE.BufferGeometry {
   const points = new Float32Array(tile.grid.length);
   for (let index = 0; index < points.length; index += 1) {
@@ -239,6 +268,7 @@ export function roadSurfaceColor(material: string): number {
   if (material === "sidewalk") return 0x8a8884;
   if (material === "curb") return 0xa9a8a3;
   if (material === "median") return 0x747b72;
+  if (material === "concrete") return 0xa3a29a;
   if (material.startsWith("road_marking")) return 0xf4f3ee;
   return 0x3f4345;
 }
@@ -384,7 +414,7 @@ export function makeRoadSurfaceMaterial(material: string): THREE.MeshPhysicalMat
       roughness: marking ? 0.72 : 0.88,
       metalness: 0,
       specularIntensity: marking ? 0.28 : 0.3
-    }), marking ? "marking" : material === "curb" ? "precast" : "paving");
+    }), marking ? "marking" : material === "curb" ? "precast" : material === "concrete" ? "concrete" : "paving");
   }
   const textures = makeRoadTextureSet(material);
   return weathered(new THREE.MeshPhysicalMaterial({
@@ -467,6 +497,7 @@ export class WireScene {
   private readonly gridMaterial = new THREE.LineBasicMaterial({
     color: 0xdfe6d8, transparent: true, opacity: 0.09, depthWrite: false
   });
+  private bareAround: string | null = null;
   private readonly bareGround = new THREE.Mesh(new THREE.BufferGeometry(), this.groundMaterial);
   private readonly groundRing = new THREE.LineLoop(
     new THREE.BufferGeometry().setAttribute(
@@ -1369,7 +1400,9 @@ export class WireScene {
       }
     }
     this.groundDrawn = drawn;
-    this.rebuildBareGround(new Set(tiles.map((tile) => `${tile.column}:${tile.row}`)));
+    const places = tiles.map((tile) => `${tile.column}:${tile.row}`).join();
+    if (places !== this.bareAround) this.rebuildBareGround(tiles);
+    this.bareAround = places;
   }
 
   private syncFences(fences: FenceData[]): void {
@@ -1397,20 +1430,14 @@ export class WireScene {
     this.fenceDrawn = drawn;
   }
 
-  private rebuildBareGround(decided: ReadonlySet<string>): void {
-    const corners: number[] = [];
-    const normals: number[] = [];
+  private rebuildBareGround(tiles: ReadonlyArray<GroundTileData>): void {
     const lines: number[] = [];
     const cell = GROUND_TILE_M / GROUND_TILE_CELLS;
     for (let row = -BARE_GROUND_TILES; row < BARE_GROUND_TILES; row += 1) {
       for (let column = -BARE_GROUND_TILES; column < BARE_GROUND_TILES; column += 1) {
-        if (decided.has(`${column}:${row}`)) continue;
+        if (tiles.some((tile) => tile.column === column && tile.row === row)) continue;
         const x = column * GROUND_TILE_M;
         const y = row * GROUND_TILE_M;
-        for (const [right, up] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]) {
-          corners.push(x + right * GROUND_TILE_M, y + up * GROUND_TILE_M, 0);
-          normals.push(0, 0, 1);
-        }
         for (let index = 0; index <= GROUND_TILE_CELLS; index += 1) {
           const along = index * cell;
           lines.push(x + along, y, 0, x + along, y + GROUND_TILE_M, 0);
@@ -1418,11 +1445,9 @@ export class WireScene {
         }
       }
     }
-    const inner = BARE_GROUND_TILES * GROUND_TILE_M;
-    for (const [x0, y0, x1, y1] of [
-      [-HORIZON_M, -HORIZON_M, HORIZON_M, -inner], [-HORIZON_M, inner, HORIZON_M, HORIZON_M],
-      [-HORIZON_M, -inner, -inner, inner], [inner, -inner, HORIZON_M, inner]
-    ]) {
+    const corners: number[] = [];
+    const normals: number[] = [];
+    for (const [x0, y0, x1, y1] of bareGroundPatches(tiles, HORIZON_M)) {
       for (const [x, y] of [[x0, y0], [x1, y0], [x1, y1], [x0, y0], [x1, y1], [x0, y1]]) {
         corners.push(x, y, 0);
         normals.push(0, 0, 1);

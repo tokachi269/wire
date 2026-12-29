@@ -24,6 +24,7 @@ import type { GroundOperation, GroundToolState } from "../ground";
 import type { RoadSnapInfo } from "../road";
 import type { RoadSectionAdjustments, RoadSideKey } from "../road_templates";
 import { GroundActions } from "./ground_actions";
+import type { RoadCarrier } from "../road_structures";
 import { RoadActions } from "./road_actions";
 import { SettingsActions } from "./settings_actions";
 import { TemplateActions } from "./template_actions";
@@ -259,6 +260,10 @@ export class ViewerActions {
 
   updateSelectedRoadLayoutTemplate(input: RoadSectionAdjustments): void {
     this.road.updateSelectedRoadLayoutTemplate(input);
+  }
+
+  selectRoadCarrier(carrier: RoadCarrier): void {
+    this.road.selectCarrier(carrier);
   }
 
   selectRoadPreset(key: string): void {

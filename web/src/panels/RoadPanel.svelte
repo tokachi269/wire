@@ -11,6 +11,7 @@
     type RoadSectionAdjustments,
     type RoadSideKey
   } from "../road_templates";
+  import { ROAD_CARRIERS, type RoadCarrier } from "../road_structures";
   import type { ViewerSnapshot } from "../store/viewer";
 
   interface Props {
@@ -20,6 +21,11 @@
 
   let { actions, snapshot }: Props = $props();
 
+  const carrier = $derived(
+    (snapshot.road.operation === "edit"
+      ? snapshot.road.scene.editableSegments.find((segment) => segment.id === snapshot.road.selectedEditSegmentId)
+      : undefined)?.carrier ?? snapshot.road.carrier
+  );
   const sectionLabel = (id: number): string => roadSectionName(snapshot.road, id);
 
   const selectedTemplate = $derived(
@@ -90,6 +96,11 @@
       {/each}
     </select>
   </label>
+
+  <label><span>Carried by</span><select value={carrier}
+    onchange={(event) => actions.selectRoadCarrier(event.currentTarget.value as RoadCarrier)}>
+    {#each ROAD_CARRIERS as item}<option value={item.key}>{item.label}</option>{/each}
+  </select></label>
 
   <label><span>Junction corner radius (m)</span><input type="number" min="0" step="0.1"
     value={snapshot.road.junctionCornerRadiusM}

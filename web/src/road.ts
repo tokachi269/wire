@@ -3,6 +3,7 @@ import {
   roadSectionPartsLabel,
   type RoadClass
 } from "./road_templates";
+import { roadStructure, type RoadCarrier, type RoadStructureInput } from "./road_structures";
 
 export type RoadToolMode = "line" | "bezier";
 export type RoadToolPhase = "start" | "end";
@@ -42,6 +43,8 @@ export interface RoadSegmentInput extends RoadSpanInput {
   connectToFirstNode: boolean;
   roadLayoutTemplateId?: number;
   junctionCornerRadiusM?: number;
+  /** What carries the road, null on the ground. */
+  structure?: RoadStructureInput | null;
 }
 
 export interface RoadMeshData {
@@ -190,6 +193,7 @@ export interface RoadEditableSegmentData {
   nodeBId: number;
   kind: RoadToolMode;
   points: RoadPoint[];
+  carrier: RoadCarrier;
 }
 
 export interface RoadSnapInfo {
@@ -219,6 +223,8 @@ export interface RoadToolState {
   draftExtensionCorridorId: number;
   connectToFirstNode: boolean;
   selectedRoadLayoutTemplateId: number;
+  /** What the next road is carried by. */
+  carrier: RoadCarrier;
   /** Labels for the sections this session registered, keyed by the ID Core assigned. */
   roadLayoutTemplateLabels: Record<number, string>;
   /** Product-preset defaults keyed by the Core section ID assigned at startup. */
@@ -284,6 +290,7 @@ export function createRoadToolState(): RoadToolState {
     draftExtensionCorridorId: 0,
     connectToFirstNode: false,
     selectedRoadLayoutTemplateId: 0,
+    carrier: "ground",
     roadLayoutTemplateLabels: {},
     roadJunctionCornerRadiusDefaults: {},
     junctionCornerRadiusM: 4,
@@ -356,7 +363,8 @@ export function roadSegmentInput(
     extensionCorridorId: state.draftExtensionCorridorId,
     connectToFirstNode: state.connectToFirstNode,
     roadLayoutTemplateId: state.selectedRoadLayoutTemplateId,
-    junctionCornerRadiusM: state.junctionCornerRadiusM
+    junctionCornerRadiusM: state.junctionCornerRadiusM,
+    structure: roadStructure(state.carrier)
   };
 }
 

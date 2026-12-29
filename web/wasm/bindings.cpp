@@ -76,6 +76,7 @@ using city::wire::Vec3d;
     if (style.value == city::road::builtin_surface_styles::kSidewalk.value) return "sidewalk";
     if (style.value == city::road::builtin_surface_styles::kCurb.value) return "curb";
     if (style.value == city::road::builtin_surface_styles::kMedian.value) return "median";
+    if (style.value == city::road::builtin_surface_styles::kConcrete.value) return "concrete";
   }
   if (style.domain == city::road::RenderStyleDomain::kMarking) {
     if (style.value == city::road::builtin_marking_styles::kWhiteSolid.value) return "road_marking";
@@ -85,6 +86,23 @@ using city::wire::Vec3d;
     if (style.value == city::road::builtin_marking_styles::kWhiteDashed.value) return "road_marking_dashed";
   }
   throw std::runtime_error("unknown road render style id");
+}
+
+[[nodiscard]] std::string road_structure_key(const city::road::RoadStructure* structure) {
+  if (structure == nullptr) return "ground";
+  switch (structure->kind) {
+    case city::road::StructureKind::kElevated: return "elevated";
+    case city::road::StructureKind::kCutting: return "cutting";
+    case city::road::StructureKind::kTunnel: return "tunnel";
+  }
+  return "ground";
+}
+
+[[nodiscard]] std::optional<city::road::StructureKind> road_structure_kind(const std::string& key) {
+  if (key == "elevated") return city::road::StructureKind::kElevated;
+  if (key == "cutting") return city::road::StructureKind::kCutting;
+  if (key == "tunnel") return city::road::StructureKind::kTunnel;
+  return std::nullopt;
 }
 
 [[nodiscard]] std::string road_uv_mapping_key(city::road::MeshUvMapping mapping) {
@@ -106,6 +124,7 @@ using city::wire::Vec3d;
   if (key == "sidewalk") return city::road::builtin_surface_styles::kSidewalk;
   if (key == "curb") return city::road::builtin_surface_styles::kCurb;
   if (key == "median") return city::road::builtin_surface_styles::kMedian;
+  if (key == "concrete") return city::road::builtin_surface_styles::kConcrete;
   return std::nullopt;
 }
 
@@ -2337,6 +2356,9 @@ private:
       for (const auto& point : rim) points.push_back({point.x, point.y, point.z});
       footprint.rims.push_back(std::move(points));
     }
+    footprint.walled = road.walled;
+    for (const auto& [a, b, c] : road.ceilings)
+      footprint.ceilings.push_back({{{a.x, a.y, a.z}, {b.x, b.y, b.z}, {c.x, c.y, c.z}}});
     return std::make_shared<const city::terrain::Footprint>(std::move(footprint));
   }
 
@@ -2556,6 +2578,14 @@ public:
     for (const auto& segment : state_->graph().segments)
       request.segment_ids.push_back(segment.id);
     const auto result = state_->FitToGround(std::move(request));
+    return road_result_value(result.ok, result.error, result.failure_category);
+  }
+
+  val set_segment_structure(std::uint64_t segment_id, const val& structure) {
+    const auto known = structure_in(*state_, structure);
+    if (!known.ok) return road_result_value(false, known.error, known.failure_category);
+    const auto result = state_->SetSegmentStructure({{segment_id}, known.value});
+    if (result.ok) follow_roads();
     return road_result_value(result.ok, result.error, result.failure_category);
   }
 
@@ -3003,7 +3033,7 @@ public:
       layout_templates.call<void>("push", item);
     }
     val editable_segments = val::array();
-    const auto editable_value = [](const city::road::RoadSegment& segment,
+    const auto editable_value = [&graph](const city::road::RoadSegment& segment,
                                    const city::road::BezierSpan& span) {
       const bool linear =
           segment.shape.intent == city::road::SegmentShapeIntent::kStraight;
@@ -3024,6 +3054,7 @@ public:
       push_point(span.p2);
       push_point(span.p3);
       item.set("points", points);
+      item.set("carrier", road_structure_key(graph.structures.find(segment.structure)));
       return item;
     };
     editable_values_.append(editable_segments, derived.segments, [&](const auto& item) {
@@ -3040,6 +3071,7 @@ public:
     values_.append(surface_meshes, derived.segment_meshes, shaped);
     values_.append(surface_meshes, derived.connection_meshes, shaped);
     values_.append(surface_meshes, derived.junction_meshes, shaped);
+    values_.append(surface_meshes, derived.structure_meshes, shaped);
     surface_meshes = surface_meshes.call<val>("flat");
     val marking_meshes = val::array();
     values_.append(marking_meshes, derived.marking_meshes, road_mesh_value);
@@ -3213,7 +3245,8 @@ public:
       for (const auto family :
            {&city::road::DerivedRoad::segment_meshes,
             &city::road::DerivedRoad::connection_meshes,
-            &city::road::DerivedRoad::junction_meshes}) {
+            &city::road::DerivedRoad::junction_meshes,
+            &city::road::DerivedRoad::structure_meshes}) {
         (trial.derived().*family).parts().for_each_change(
             (state_->derived().*family).parts(), [&meshes](const auto*, const auto* now) {
               if (now == nullptr) return;
@@ -3359,6 +3392,33 @@ public:
   }
 
 private:
+  // The ID of a structure in a road, which takes it in if it is new there.
+  static city::road::Result<city::road::RoadStructureId>
+  structure_in(city::road::RoadState& state, const val& input) {
+    using Out = city::road::Result<city::road::RoadStructureId>;
+    if (input.isUndefined() || input.isNull()) return Out::Ok(0);
+    const auto kind = road_structure_kind(input["kind"].as<std::string>());
+    const auto style = road_surface_style_id(input["material"].as<std::string>());
+    if (!kind.has_value() || !style.has_value())
+      return Out::Fail(city::road::CommitFailureCategory::kInvalidInput, "road structure is not known");
+    city::road::RoadStructure structure{};
+    structure.kind = *kind;
+    structure.style_id = *style;
+    structure.headroom_below_m = input["headroomBelowM"].as<double>();
+    const val contour = input["contour"];
+    for (unsigned index = 0; index < contour["length"].as<unsigned>(); ++index)
+      structure.contour.push_back({contour[index]["lateralM"].as<double>(), contour[index]["heightM"].as<double>()});
+    const val piers = input["piers"];
+    structure.piers = {piers["spacingM"].as<double>(), piers["columnWidthM"].as<double>(),
+                       piers["clearM"].as<double>(), piers["reachM"].as<double>()};
+    for (const auto& known : state.graph().structures) {
+      structure.id = known.id;
+      if (structure == known) return Out::Ok(known.id);
+    }
+    structure.id = 0;
+    return state.AddRoadStructure({structure});
+  }
+
   static city::road::Result<city::road::RoadSegmentId>
   add_segment_to(city::road::RoadState& state, const val& input) {
     const auto path = road_path_value(input);
@@ -3397,6 +3457,9 @@ private:
         input["endElevationM"].isUndefined()
             ? std::nullopt
             : std::optional<double>{input["endElevationM"].as<double>()};
+    const auto carried = structure_in(state, input["structure"]);
+    if (!carried.ok) return carried;
+    const city::road::RoadStructureId structure = carried.value;
     const auto follows_ground = [&input](const char* end) {
       const val value = input[end];
       return !value.isUndefined() && value.as<bool>();
@@ -3412,42 +3475,44 @@ private:
                                            start_segment_distance_m},
           city::road::RoadConnectionTarget{end_node_id, end_segment_id,
                                            end_segment_distance_m},
-          corner_radius_m});
+          corner_radius_m, structure});
     }
     if (end_segment_id != 0) {
       return state.AddSegmentConnectedToSegment(
           city::road::AddSegmentConnectedToSegmentRequest{
               path, layout_template_id, end_segment_id,
               end_segment_distance_m, city::road::EndpointRole::kEnd,
-              corner_radius_m, start_elevation_m, start_follows});
+              corner_radius_m, start_elevation_m, start_follows, structure});
     }
     if (end_node_id != 0) {
       return state.AddSegmentConnectedTo(
           city::road::AddSegmentConnectedToRequest{
               path, layout_template_id, end_node_id,
               city::road::EndpointRole::kEnd, corner_radius_m,
-              start_elevation_m, start_follows});
+              start_elevation_m, start_follows, structure});
     }
     if (extension_corridor_id != 0) {
       return state.ExtendCorridorFromEnd(
           city::road::ExtendCorridorFromEndRequest{
               extension_corridor_id, start_node_id, path,
               layout_template_id, road_shape_intent(input),
-              end_elevation_m, end_follows});
+              end_elevation_m, end_follows, structure});
     }
     if (start_segment_id != 0) {
       return state.AddSegmentConnectedToSegment(
           city::road::AddSegmentConnectedToSegmentRequest{path, layout_template_id, start_segment_id, start_segment_distance_m,
-                                                          city::road::EndpointRole::kStart, corner_radius_m, end_elevation_m, end_follows});
+                                                          city::road::EndpointRole::kStart, corner_radius_m, end_elevation_m, end_follows,
+                                                          structure});
     }
     if (start_node_id != 0) {
       return state.AddSegmentConnectedTo(
           city::road::AddSegmentConnectedToRequest{path, layout_template_id, start_node_id,
-                                                   city::road::EndpointRole::kStart, corner_radius_m, end_elevation_m, end_follows});
+                                                   city::road::EndpointRole::kStart, corner_radius_m, end_elevation_m, end_follows,
+                                                   structure});
     }
     return state.AddSegment(city::road::AddSegmentRequest{
           path, layout_template_id, road_shape_intent(input), corner_radius_m,
-          start_elevation_m, end_elevation_m, start_follows, end_follows});
+          start_elevation_m, end_elevation_m, start_follows, end_follows, structure});
   }
 
   struct StyledRunShape {
@@ -3620,6 +3685,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("previewSegment", &RoadStateBinding::preview_segment)
       .function("previewInterval", &RoadStateBinding::preview_interval)
       .function("addRoadLayoutTemplate", &RoadStateBinding::add_section_template)
+      .function("setSegmentStructure", &RoadStateBinding::set_segment_structure)
       .function("addLane", &RoadStateBinding::add_lane)
       .function("endLane", &RoadStateBinding::end_lane)
       .function("scene", &RoadStateBinding::scene)

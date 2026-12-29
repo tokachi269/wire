@@ -2224,7 +2224,8 @@ describe("viewport tool routing", () => {
           nodeAId: 20,
           nodeBId: 21,
           kind: "line",
-          points: [{ x: 0, y: 0 }, { x: 6.6666666667, y: 0 }, { x: 13.3333333333, y: 0 }, { x: 20, y: 0 }]
+          points: [{ x: 0, y: 0 }, { x: 6.6666666667, y: 0 }, { x: 13.3333333333, y: 0 }, { x: 20, y: 0 }],
+          carrier: "ground"
         }]
       }),
       roadPreviewEditSegment,

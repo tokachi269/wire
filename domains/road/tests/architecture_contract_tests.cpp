@@ -1752,6 +1752,57 @@ bool a_structure_goes_where_its_road_goes(std::string& failure) {
   return true;
 }
 
+// Where a road enters a tunnel or runs onto a bridge the ground has a rim
+// across it, and the road covers nothing past that rim.
+bool the_ground_has_an_edge_where_a_road_leaves_it(std::string& failure) {
+  for (const RoadStructure& kind : {bridge(), tunnel()}) {
+    for (const bool reversed : {false, true}) {
+      for (const bool crossed : {false, true}) {
+        RoadState state{};
+        const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+        const auto structure = state.AddRoadStructure({kind});
+        AddSegmentRequest ground{MakePath({reversed ? MakeLine({0.0, 0.0}, {-80.0, 0.0}) : MakeLine({-80.0, 0.0}, {0.0, 0.0})}), layout};
+        const auto road = state.AddSegment(ground);
+        const auto* drawn = state.graph().segments.find(road.value);
+        AddSegmentConnectedToRequest rest{MakePath({MakeLine({0.0, 0.0}, {80.0, 0.0})}), layout,
+                                          reversed ? drawn->node_a : drawn->node_b};
+        rest.structure = structure.value;
+        const RoadNodeId node = rest.start_node;
+        const auto carried = state.AddSegmentConnectedTo(rest);
+        ROAD_CONTRACT_EXPECT(road.ok && carried.ok, road.error + carried.error);
+        if (crossed)
+          ROAD_CONTRACT_EXPECT(state.AddSegmentConnectedTo({MakePath({MakeLine({0.0, 0.0}, {0.0, 80.0})}), layout, node}).ok,
+                               "a side road was refused");
+        const double up_m = kind.kind == StructureKind::kTunnel ? kind.contour.back().height_m : 0.0;
+        const double gate_x = FindResolvedConnection(state.derived(), node)->approaches.empty() ? 0.0 : [&] {
+          for (const ResolvedApproach& approach : FindResolvedConnection(state.derived(), node)->approaches)
+            if (approach.key.segment_id == carried.value) return approach.gate.position.x;
+          return 0.0;
+        }();
+        double across_m = 0.0;
+        for (const RoadFootprint& footprint : state.derived().footprints) {
+          for (const auto& rim : footprint.rims) {
+            for (std::size_t index = 1; index < rim.size(); ++index) {
+              const Vec3d& a = rim[index - 1];
+              const Vec3d& b = rim[index];
+              if (std::abs(a.x - gate_x) > 1e-3 || std::abs(b.x - gate_x) > 1e-3 || std::abs(a.y - b.y) < 1e-6) continue;
+              ROAD_CONTRACT_EXPECT(b.y > a.y, "the rim across the road faces back along it");
+              if (std::abs(a.z - up_m) > 0.3 || std::abs(b.z - up_m) > 0.3) continue;
+              across_m += b.y - a.y;
+            }
+          }
+          for (const auto& piece : footprint.pieces)
+            for (const Vec2d& at : piece)
+              ROAD_CONTRACT_EXPECT(at.x < gate_x + 1e-3, "the road covers the ground past its end");
+        }
+        ROAD_CONTRACT_EXPECT(std::abs(across_m - 10.0) < 1e-3,
+                             "the rim across the road is " + std::to_string(across_m) + " m long");
+      }
+    }
+  }
+  return true;
+}
+
 bool partial_generation_matches_the_whole(std::string& failure) {
   constexpr int kColumns = 5;
   constexpr int kRows = 4;
@@ -4043,6 +4094,7 @@ int main(int argc, char** argv) {
       {"partial_generation_matches_the_whole", partial_generation_matches_the_whole},
       {"a_structure_is_closed_along_the_road", a_structure_is_closed_along_the_road},
       {"a_structure_goes_where_its_road_goes", a_structure_goes_where_its_road_goes},
+      {"the_ground_has_an_edge_where_a_road_leaves_it", the_ground_has_an_edge_where_a_road_leaves_it},
       {"a_side_override_lowers_the_edge_it_names", a_side_override_lowers_the_edge_it_names},
       {"the_lower_of_two_openings_shows", the_lower_of_two_openings_shows},
       {"a_side_override_stays_with_its_road", a_side_override_stays_with_its_road},

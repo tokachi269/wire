@@ -19,7 +19,7 @@ export const ROAD_CLASSES: ReadonlyArray<{ key: RoadClass; label: string }> = [
 ];
 
 export type RoadStripFunction = "sidewalk" | "shoulder" | "carriageway" | "median";
-export type RoadSurfaceStyle = "asphalt" | "sidewalk" | "curb" | "median";
+export type RoadSurfaceStyle = "asphalt" | "sidewalk" | "curb" | "median" | "concrete";
 export type RoadBoundaryRole = "outer_edge" | "curb" | "lane_divider" | "median_edge";
 export type RoadMarkingRole =
   | "center_line"

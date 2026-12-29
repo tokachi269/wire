@@ -166,9 +166,10 @@ derive_segment_outline(const SavedRoadGraph &graph,
     return Out::Ok(std::move(outline));
   const auto outer = [&](std::size_t row, const Vec3d &point) {
     double by = 0.0;
-    if (row == 0 && connected(EndpointRole::kStart))
+    if (row == 0 && connected(EndpointRole::kStart) && beyond(EndpointRole::kStart) == nullptr)
       by = -kOverlapM;
-    if (row + 1 == rows.size() && connected(EndpointRole::kEnd))
+    if (row + 1 == rows.size() && connected(EndpointRole::kEnd) &&
+        beyond(EndpointRole::kEnd) == nullptr)
       by = kOverlapM;
     return internal::add(flat(point), internal::scale(tangents[row], by));
   };

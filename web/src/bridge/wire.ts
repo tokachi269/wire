@@ -38,6 +38,7 @@ import type {
 } from "../model";
 import type { RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
 import type { GroundEditInput, GroundTileData } from "../ground";
+import type { RoadStructureInput } from "../road_structures";
 import type { FenceChoice, FenceData } from "../roadside";
 import type { PackedChanges, PackedList, RoadIntervalPreview, TerrainStateHandle } from "./wasm";
 import {
@@ -728,6 +729,10 @@ export class WireBridge {
 
   roadDeleteSegment(segmentId: number): OperationResult {
     return this.roadState.deleteSegment(segmentId);
+  }
+
+  roadSetSegmentStructure(segmentId: number, structure: RoadStructureInput | null): OperationResult {
+    return this.roadState.setSegmentStructure(segmentId, structure);
   }
 
   roadAddLane(input: RoadAddLaneInput): OperationResult & { laneId?: number } {

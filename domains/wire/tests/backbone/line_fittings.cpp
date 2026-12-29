@@ -1144,7 +1144,7 @@ bool C921_poles_draw_one_device_for_each_space() {
   spec.bundles.clear();
   add_backbone_bundle(spec, BundleKind::kHighVoltage);
   add_backbone_bundle(spec, BundleKind::kLowVoltage);
-  constexpr int pole_count = 120;
+  constexpr int pole_count = 240;
   spec.path.polyline.clear();
   for (int i = 0; i < pole_count; ++i) spec.path.polyline.push_back({30.0 * i, 0.0, 0.0});
 
@@ -1241,6 +1241,38 @@ bool C939_a_lead_is_the_cable_the_device_brings() {
     }
   }
   WIRE_TEST_EXPECT_PRESENCE(carried > 0 && plain_leads == carried, "the device was not joined to both lines");
+  return true;
+}
+
+bool C940_some_poles_are_crowded_and_some_are_bare() {
+  CoreState state;
+  constexpr int kSpaces = 5;
+  constexpr double kShare = 0.6;
+  for (int space = 0; space < kSpaces; ++space) {
+    const std::string name = "space" + std::to_string(space);
+    WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(
+        pole_device(name, kShare, rigid_part(8100 + static_cast<ModelAssemblyTemplateId>(space), name, {}))).ok,
+        "register a device");
+  }
+  auto spec = hv_poly3_req(state);
+  spec.path.polyline.clear();
+  for (int i = 0; i < 120; ++i) spec.path.polyline.push_back({30.0 * i, 0.0, 0.0});
+  const auto generated = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(generated.ok, generated.error);
+  std::map<ObjectId, int> carried;
+  for (const ObjectId pole_id : generated.value.generated_pole_ids) carried[pole_id] = 0;
+  for (const auto& instance : state.view().visual_model_instances().instances) {
+    if (instance.model_key.starts_with("space")) ++carried[instance.owner_pole_id];
+  }
+  WIRE_TEST_EXPECT_PRESENCE(carried.size() > 100, "too few poles to tell");
+  const double poles = static_cast<double>(carried.size());
+  double mean = 0.0;
+  for (const auto& [at, count] : carried) mean += count / poles;
+  double variance = 0.0;
+  for (const auto& [at, count] : carried) variance += (count - mean) * (count - mean) / poles;
+  WIRE_TEST_EXPECT_ORACLE(std::abs(mean / kSpaces - kShare) < 0.08, "crowding changed how many devices there are");
+  const double on_their_own = kSpaces * kShare * (1.0 - kShare);
+  WIRE_TEST_EXPECT_ORACLE(variance > 1.4 * on_their_own, "every pole carries about as much as the next");
   return true;
 }
 

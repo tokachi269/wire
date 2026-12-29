@@ -1603,6 +1603,10 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "A lead has the gauge and colour of the device cable it joins",
                          "Invariant", false,
                          C939_a_lead_is_the_cable_the_device_brings);
+  test_registry::AddTest(tests, "C940_some_poles_are_crowded_and_some_are_bare",
+                         "Some poles are crowded with devices and some are bare",
+                         "Invariant", false,
+                         C940_some_poles_are_crowded_and_some_are_bare);
   test_registry::AddTest(tests, "C935_devices_face_the_side_the_lines_are_on",
                          "Devices face the side of the pole the lines are on",
                          "Invariant", false,

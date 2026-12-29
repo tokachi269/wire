@@ -459,6 +459,7 @@ bool C925_restyling_a_joined_route_counts_the_lines_it_shares();
 bool C926_restyling_a_midair_route_leaves_out_what_never_came();
 bool C935_devices_face_the_side_the_lines_are_on();
 bool C939_a_lead_is_the_cable_the_device_brings();
+bool C940_some_poles_are_crowded_and_some_are_bare();
 bool C936_carried_poles_take_their_lines_and_join_the_last_step();
 bool C937_a_moved_pole_takes_its_node_and_the_branches_of_its_lines();
 bool C856_route_bundle_variation_is_seed_stable_and_seed_sensitive();

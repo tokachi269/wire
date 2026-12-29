@@ -773,10 +773,18 @@ static std::vector<PoleDecorationPlacement> pole_decorations_for(const CoreView&
                                                                  const Pole& pole) {
   const VariationSettings& settings = view.variation_settings();
   std::vector<PoleDecorationPlacement> chosen{};
+  // Work gathers on some poles and passes others by. One draw shared by every
+  // space of a pole leans them all the same way, about the share each was given.
+  const double crowding = DrawAt(settings, pole.world_transform.position, 0x63726F7764ull);
   for (const auto& [space, devices] : spaces) {
     std::uint64_t key = 1469598103934665603ull;
     hash_bytes(&key, space.data(), space.size());
+    double share = 0.0;
+    for (const ModelAssemblyTemplate* device : devices) share += device->pole_share;
+    const double taken = share + std::max(0.0, std::min(share, 1.0 - share)) * crowding;
     double left = 0.5 + 0.5 * DrawAt(settings, pole.world_transform.position, key);
+    if (left >= taken) continue;
+    left *= share / taken;
     for (const ModelAssemblyTemplate* device : devices) {
       left -= device->pole_share;
       if (left >= 0.0) continue;

@@ -102,12 +102,17 @@ struct ModelAssemblySocket {
   std::string name{};
   Vec3d local_position{};
   Vec3d local_direction{1.0, 0.0, 0.0};
+  // The model's own cable that ends here; a lead joining it carries it on. Zero
+  // when the model has none, and the lead stays the line's.
+  double cable_radius_m = 0.0;
+  std::uint32_t cable_rgba = 0;
 
   bool operator==(const ModelAssemblySocket& other) const {
     return name == other.name && local_position.x == other.local_position.x &&
            local_position.y == other.local_position.y && local_position.z == other.local_position.z &&
            local_direction.x == other.local_direction.x && local_direction.y == other.local_direction.y &&
-           local_direction.z == other.local_direction.z;
+           local_direction.z == other.local_direction.z && cable_radius_m == other.cable_radius_m &&
+           cable_rgba == other.cable_rgba;
   }
 };
 

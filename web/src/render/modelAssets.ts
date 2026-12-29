@@ -218,7 +218,10 @@ function extractSockets(source: THREE.Group): ModelSocketInput[] {
     out.push({
       name,
       positionX: position.x, positionY: position.y, positionZ: position.z,
-      directionX: direction.x, directionY: direction.y, directionZ: direction.z
+      directionX: direction.x, directionY: direction.y, directionZ: direction.z,
+      ...(node.userData.cable_radius_m === undefined ? {} : {
+        cableRadiusM: node.userData.cable_radius_m as number, cableRgba: node.userData.cable_rgba as number
+      })
     });
   });
   return out.sort((a, b) => a.name.localeCompare(b.name));
@@ -258,7 +261,8 @@ function descriptorVersion(
     versionParts.push(
       socket.name,
       socket.positionX, socket.positionY, socket.positionZ,
-      socket.directionX, socket.directionY, socket.directionZ
+      socket.directionX, socket.directionY, socket.directionZ,
+      socket.cableRadiusM ?? 0, socket.cableRgba ?? 0
     );
   }
   if (radialReferenceM !== null) versionParts.push(radialReferenceM);
@@ -810,32 +814,43 @@ export async function loadDefaultModelBootstrap(): Promise<ModelAssemblyBootstra
 }
 
 // Authored colours stand for clean parts; what they are made of decides how they age.
+// The first poles, arms and insulators all came with a concrete material: the
+// insulators drawn since carry its numbered copy, and arms are zinc-dipped steel.
 const AGEING: ReadonlyArray<[RegExp, Surface]> = [
-  [/^mat_concrete/, "pole"],
+  [/^(porcelain|mat_concrete.*\.\d+$)/, "porcelain"],
+  [/^mat_concrete/, "galvanized"],
   [/^galv/, "galvanized"],
   [/^(巻看板|看板|通学路|町名札)/, "sign"],
   [/^(paint|変圧器|箱|クロージャ|スピーカー)/, "painted"]
 ];
 
-function ageParts(scene: THREE.Group, isPole: boolean): void {
+const FINISH: Partial<Record<Surface, { roughness: number; metalness: number }>> = {
+  pole: { roughness: 0.9, metalness: 0 },
+  galvanized: { roughness: 0.45, metalness: 0.25 },
+  porcelain: { roughness: 0.25, metalness: 0 },
+  capped_porcelain: { roughness: 0.3, metalness: 0 }
+};
+
+function ageParts(scene: THREE.Group, url: string): void {
+  const whole: Surface | undefined = url === poleBodyUrl ? "pole" : url === hvInsulatorUrl ? "capped_porcelain" : undefined;
   const seen = new Set<THREE.Material>();
   scene.traverse((node) => {
     if (!(node instanceof THREE.Mesh)) return;
+    if (whole === "pole") {
+      // Its surface is told from the height above the origin, which was authored halfway up.
+      node.updateMatrix();
+      node.geometry.applyMatrix4(node.matrix);
+      node.matrix.identity().decompose(node.position, node.quaternion, node.scale);
+    }
     for (const material of [node.material].flat() as THREE.Material[]) {
       if (seen.has(material) || !(material instanceof THREE.MeshStandardMaterial)) continue;
       seen.add(material);
-      const named = AGEING.find(([name]) => name.test(material.name))?.[1];
-      // The arms were authored with the pole's material, but they are zinc-dipped steel.
-      const surface = named === "pole" && !isPole ? "galvanized" : named;
+      const surface = whole ?? AGEING.find(([name]) => name.test(material.name))?.[1];
       if (surface === undefined) continue;
       weathered(material, surface);
-      if (surface === "pole") {
+      if (material.name.startsWith("mat_concrete")) {
         material.map = null;
-        material.roughness = 0.9;
-      } else if (surface !== named) {
-        material.map = null;
-        material.roughness = 0.45;
-        material.metalness = 0.25;
+        Object.assign(material, FINISH[surface]);
       }
     }
   });
@@ -843,7 +858,7 @@ function ageParts(scene: THREE.Group, isPole: boolean): void {
 
 export async function loadGltfScene(url: string): Promise<THREE.Group> {
   const gltf = await new GLTFLoader().loadAsync(url);
-  ageParts(gltf.scene, url === poleBodyUrl);
+  ageParts(gltf.scene, url);
   return gltf.scene;
 }
 

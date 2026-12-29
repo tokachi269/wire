@@ -615,6 +615,7 @@ ValidationResult CoreState::Validate() const {
         }
         if (socket.name.empty() || !socket_names.insert(socket.name).second ||
             !finite_vec3(socket.local_position) || !finite_vec3(socket.local_direction) ||
+            !std::isfinite(socket.cable_radius_m) || socket.cable_radius_m < 0.0 ||
             Length(socket.local_direction) <= kStrictLengthToleranceM) {
           result.issues.push_back({ValidationSeverity::kError, "ModelAssemblySocketInvalid",
                                    "Model assembly sockets require unique names and finite values", kInvalidObjectId});

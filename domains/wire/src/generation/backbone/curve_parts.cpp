@@ -911,6 +911,10 @@ void append_pole_decoration_curves_for_node(const CoreState& state,
     part.tangent_a = target.is_start ? side->tap.tangent : ScaleVec(side->tap.tangent, -1.0);
     part.tangent_b = ScaleVec(socket_out, -1.0);
     copy_span_appearance(state, target.section_key.logical_span_id, &part);
+    if (socket_ref.socket->cable_radius_m > 0.0) {
+      part.wire_radius_m = socket_ref.socket->cable_radius_m;
+      part.color_rgba = socket_ref.socket->cable_rgba;
+    }
     part.source_version = hash_combine(span_source_version(state, target.section_key.logical_span_id), seed);
     std::optional<Vec3d> support{};
     const Port* target_port = state.view().ports().find(target.port_id);

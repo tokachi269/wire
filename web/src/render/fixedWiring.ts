@@ -1,5 +1,60 @@
 import * as THREE from "three";
 import { makeSampledTubeGeometry, WIRE_RADIAL_SEGMENTS } from "./sampledTube";
+import { colorFromRgba } from "./wireColor";
+
+const DARK = 0x2e2e2eff;
+const TELECOM = [DARK, 0x5d5d5dff, DARK, 0xd8dcd8ff, 0x6ec9d8ff];
+const COVERS: Readonly<Record<string, readonly number[]>> = {
+  hv: [DARK], lv: [DARK, 0x1e1e1eff, 0x5d5d5dff], comm: TELECOM, optical: TELECOM
+};
+const JOINED_WITHIN_M = 0.03;
+// A fuse or an insulator may stand between a connection and the wire going on.
+const HANDED_ON_WITHIN_M = 0.45;
+const MOST_TURN_RAD = 0.22;
+const MOST_STEPS = 8;
+
+function coverOf(categories: ReadonlySet<string>, name: string): number {
+  const covers = categories.size > 0 && [...categories].every((category) => COVERS[category] === TELECOM)
+    ? TELECOM : COVERS[[...categories][0]] ?? [DARK];
+  let hash = 0x811c9dc5;
+  for (const letter of name) hash = Math.imul(hash ^ letter.codePointAt(0)!, 0x01000193) >>> 0;
+  return covers[(hash >>> 8) % covers.length];
+}
+
+/** Wires are drawn with few points; a stiff cable goes through them without a kink. */
+export function bendSmoothly(samples: Float64Array): Float64Array {
+  const points: THREE.Vector3[] = [];
+  for (let i = 0; i < samples.length; i += 3) {
+    const point = new THREE.Vector3(samples[i], samples[i + 1], samples[i + 2]);
+    if (points.length === 0 || points[points.length - 1].distanceToSquared(point) > 1e-10) points.push(point);
+  }
+  if (points.length < 3) return samples;
+  const turnAt = (i: number) => i <= 0 || i >= points.length - 1 ? 0
+    : points[i].clone().sub(points[i - 1]).angleTo(points[i + 1].clone().sub(points[i]));
+  const loop = points[0].distanceTo(points[points.length - 1]) < 1e-5;
+  const curve = new THREE.CatmullRomCurve3(loop ? points.slice(0, -1) : points, loop, "centripetal");
+  const spans = points.length - 1;
+  const out = [...points[0]];
+  for (let span = 0; span < spans; span += 1) {
+    const steps = Math.min(MOST_STEPS, Math.max(1, Math.ceil(Math.max(turnAt(span), turnAt(span + 1)) / MOST_TURN_RAD)));
+    for (let step = 1; step <= steps; step += 1) out.push(...curve.getPoint((span + step / steps) / spans));
+  }
+  return new Float64Array(out);
+}
+
+interface Connection { node: THREE.Object3D; category: string; at: THREE.Vector3 }
+
+function connections(root: THREE.Object3D): Connection[] {
+  const out: Connection[] = [];
+  root.traverse((node) => {
+    const name: unknown = node.userData.wire_socket ?? node.name;
+    const category = typeof name === "string" ? /^connect_([a-z]+)_/.exec(name)?.[1] : undefined;
+    if (category !== undefined && !(node as THREE.Mesh).isMesh) {
+      out.push({ node, category, at: node.getWorldPosition(new THREE.Vector3()) });
+    }
+  });
+  return out;
+}
 
 function wireRuns(geometry: THREE.BufferGeometry): Float64Array[] {
   const points = geometry.getAttribute("position");
@@ -42,9 +97,21 @@ export function materializeFixedWiring(root: THREE.Object3D): void {
     if (node instanceof THREE.LineSegments && node.userData.wire_radius_m !== undefined) lines.push(node);
   });
   if (lines.length === 0) return;
-  const material = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(0.047, 0.055, 0.063), metalness: 0.12, roughness: 0.58, side: THREE.DoubleSide
-  });
+  root.updateMatrixWorld(true);
+  const joined = connections(root);
+  const everyCategory = new Set(joined.map(({ category }) => category));
+  const nearest = new Map<Connection, number>();
+  const materials = new Map<number, THREE.MeshStandardMaterial>();
+  const covered = (rgba: number) => {
+    let material = materials.get(rgba);
+    if (material === undefined) {
+      material = new THREE.MeshStandardMaterial({
+        color: colorFromRgba(rgba).color, metalness: 0.12, roughness: 0.58, side: THREE.DoubleSide
+      });
+      materials.set(rgba, material);
+    }
+    return material;
+  };
   for (const line of lines) {
     const radius = line.userData.wire_radius_m;
     if (typeof radius !== "number" || !Number.isFinite(radius) || radius <= 0) {
@@ -54,8 +121,20 @@ export function materializeFixedWiring(root: THREE.Object3D): void {
     if (!Number.isInteger(sides) || sides < 3) throw new Error(`Invalid fixed wiring sides on ${line.name}`);
     const wire = new THREE.Group();
     wire.copy(line, false);
-    for (const samples of wireRuns(line.geometry)) {
-      wire.add(new THREE.Mesh(makeSampledTubeGeometry(samples, radius, sides), material));
+    const runs = wireRuns(line.geometry);
+    const ends = runs.flatMap((run) => [run.slice(0, 3), run.slice(-3)])
+      .map(([x, y, z]) => new THREE.Vector3(x, y, z).applyMatrix4(line.matrixWorld));
+    const own = joined.filter(({ at }) => ends.some((end) => end.distanceTo(at) < JOINED_WITHIN_M));
+    const rgba = coverOf(own.length > 0 ? new Set(own.map(({ category }) => category)) : everyCategory, line.name);
+    for (const connection of joined) {
+      const away = Math.min(...ends.map((end) => end.distanceTo(connection.at)));
+      if (away > HANDED_ON_WITHIN_M || away >= (nearest.get(connection) ?? Infinity)) continue;
+      nearest.set(connection, away);
+      connection.node.userData.cable_radius_m = radius;
+      connection.node.userData.cable_rgba = rgba;
+    }
+    for (const samples of runs) {
+      wire.add(new THREE.Mesh(makeSampledTubeGeometry(bendSmoothly(samples), radius, sides), covered(rgba)));
     }
     for (const child of [...line.children]) wire.add(child);
     line.parent?.add(wire);

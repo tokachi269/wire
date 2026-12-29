@@ -555,6 +555,10 @@ enum class ModelBootstrap { Configure, Restore };
             property<double>(socket_input, "directionY"),
             property<double>(socket_input, "directionZ"),
         };
+        if (!socket_input["cableRadiusM"].isUndefined()) {
+          socket.cable_radius_m = property<double>(socket_input, "cableRadiusM");
+          socket.cable_rgba = property<std::uint32_t>(socket_input, "cableRgba");
+        }
         descriptor.measurement.sockets.push_back(std::move(socket));
       }
       const auto built = city::wire::build_model_assembly_part(

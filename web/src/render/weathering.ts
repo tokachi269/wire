@@ -164,10 +164,20 @@ float scattered(vec2 at, float perMetre, float share) {
   float edge = 0.018 + 0.10 * min(width, 1.0);
   return mix(smoothstep(level - edge, level + edge, layeredNoise(p)), share, smoothstep(0.5, 2.0, width));
 }
+// Round things must be measured from their own middle: from far away, the
+// slightest turn of the normal carries the pattern across metres.
 vec2 wallPlane(vec3 at, vec3 normal) {
   vec2 along = normalize(vec2(-normal.y, normal.x) + 1e-5);
   return vec2(dot(at.xy, along), at.z);
 }
+`;
+
+const GLAZE = /* glsl */ `
+    float old = smoothstep(8.0, 45.0, yearsStanding(vOrigin.xy, 7.0));
+    float grime = layeredNoise((vSurfaceAt.xy + vSurfaceAt.z) * 9.0);
+    // Rain never washes the undersides.
+    grime = clamp(grime * 0.7 + 0.25 * max(-vSurfaceNormal.z, 0.0), 0.0, 1.0);
+    vec3 glaze = mix(vec3(0.66, 0.65, 0.60), vec3(0.34, 0.325, 0.29), mix(0.15, 0.65, old) * grime);
 `;
 
 const SURFACES = {
@@ -213,17 +223,11 @@ const SURFACES = {
     tone *= 1.0 - mix(0.05, 0.30, old) * smoothstep(0.52, 0.92, streak);
     tone *= 1.0 - mix(0.02, 0.10, old) * smoothstep(0.58, 0.72, level);
     tone *= 1.0 + mix(0.03, 0.10, old) * (mottle - 0.5);
-    // Splashed mud and shoes at the foot, torn notices at eye level.
+    // Splashed mud and shoes at the foot.
     float foot = exp(-max(from.z, 0.0) * 1.9);
     tone *= 1.0 - mix(0.18, 0.5, old) * foot * mix(0.5, 1.0, mottle);
-    vec2 notice = vec2(round * 4.0, from.z / 0.34);
-    float stuck = step(0.80, hash21(floor(notice) + floor(vOrigin.xy))) * step(1.1, from.z) * step(from.z, 2.3);
-    vec2 inside = fract(notice);
-    float torn = stuck * smoothstep(0.35, 0.6, layeredNoise(notice * vec2(4.0, 5.0) + seed))
-      * step(0.12, inside.x) * step(inside.x, 0.86) * step(0.1, inside.y) * step(inside.y, 0.9);
-    tone = mix(tone, tone * 0.62 + vec3(0.012, 0.010, 0.006), torn * mix(0.35, 0.8, old));
     // Not by the angle: where it starts over, its slope would draw a line.
-    tone *= mix(0.955, 1.045, fineNoise(wallPlane(vSurfaceAt, vSurfaceNormal) * 60.0));
+    tone *= mix(0.955, 1.045, fineNoise(wallPlane(from, vSurfaceNormal) * 60.0));
     diffuseColor.rgb = tone;
   `,
   // Zinc dulls unevenly, and rust starts from the old cut edges.
@@ -236,13 +240,22 @@ const SURFACES = {
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.17, 0.085, 0.042),
       old * 0.75 * smoothstep(0.60, 0.78, spot * 0.65 + cloud * 0.35));
   `,
+  porcelain: /* glsl */ `
+    ${GLAZE}
+    diffuseColor.rgb = glaze;
+  `,
+  // A line insulator wears a black cover down to where the wire is tied.
+  capped_porcelain: /* glsl */ `
+    ${GLAZE}
+    diffuseColor.rgb = mix(glaze, vec3(0.030, 0.031, 0.033), step(-0.045, vLocal.y));
+  `,
   // Painted steel boxes and tanks: streaks from the lid, rust where paint fails.
   painted: /* glsl */ `
     float old = smoothstep(8.0, 45.0, yearsStanding(vOrigin.xy, 5.0));
-    vec2 face = wallPlane(vSurfaceAt, vSurfaceNormal);
+    vec2 face = wallPlane(vSurfaceAt - vOrigin, vSurfaceNormal);
     float streak = layeredNoise(vec2(face.x * 14.0, face.y * 0.9) + vOrigin.xy);
     float spot = layeredNoise(face * 23.0 + vOrigin.yx);
-    diffuseColor.rgb *= mix(1.0, mix(0.98, 0.62, smoothstep(0.42, 0.72, streak)), 0.35 + 0.65 * old)
+    diffuseColor.rgb *= mix(1.0, mix(0.99, 0.74, smoothstep(0.42, 0.72, streak)), 0.35 + 0.65 * old)
       * mix(1.0, 0.86, old);
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.075, 0.035),
       old * 0.7 * smoothstep(0.66, 0.80, spot * 0.6 + streak * 0.4));
@@ -250,7 +263,7 @@ const SURFACES = {
   // Printed boards: sun takes the red first, rain leaves runs from the top edge.
   sign: /* glsl */ `
     float old = smoothstep(2.0, 40.0, yearsStanding(vOrigin.xy, 9.0));
-    vec2 face = wallPlane(vSurfaceAt, vSurfaceNormal);
+    vec2 face = wallPlane(vSurfaceAt - vOrigin, vSurfaceNormal);
     float streak = layeredNoise(vec2(face.x * 17.0, face.y * 0.8) + vOrigin.xy);
     float cloud = layeredNoise(face * 3.0 + vOrigin.yx);
     vec3 pale = mix(vec3(dot(diffuseColor.rgb, vec3(0.333))), vec3(0.55, 0.55, 0.52), 0.35);
@@ -484,6 +497,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         varying vec3 vSurfaceNormal;
         varying vec2 vSurfaceUv;
         varying vec3 vOrigin;
+        varying vec3 vLocal;
         ${hasUv ? "attribute vec2 uv0;" : ""}
         ${marks ? "attribute vec4 mark; varying vec4 vMark;" : ""}`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
@@ -494,6 +508,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         vSurfaceAt = (surfaceFrame * vec4(position, 1.0)).xyz;
         vSurfaceNormal = normalize(mat3(surfaceFrame) * normal);
         vOrigin = surfaceFrame[3].xyz;
+        vLocal = position;
         ${marks ? "vMark = mark;" : ""}
         vSurfaceUv = ${hasUv ? "uv0" : "vec2(0.0)"};`);
     shader.fragmentShader = shader.fragmentShader
@@ -502,6 +517,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         varying vec3 vSurfaceNormal;
         varying vec2 vSurfaceUv;
         varying vec3 vOrigin;
+        varying vec3 vLocal;
         uniform float uDeveloped;
         uniform float uNow;
         uniform float uUpkeep;

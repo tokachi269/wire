@@ -1206,6 +1206,44 @@ bool C921_poles_draw_one_device_for_each_space() {
   return true;
 }
 
+bool C939_a_lead_is_the_cable_the_device_brings() {
+  CoreState state;
+  auto spec = hv_poly3_req(state);
+  spec.bundles.clear();
+  add_backbone_bundle(spec, BundleKind::kLowVoltage);
+  add_backbone_bundle(spec, BundleKind::kLowVoltage);
+  constexpr Vec3d own{0.4, -0.1, 6.0};
+  constexpr Vec3d plain{0.4, 0.1, 6.0};
+  constexpr double own_radius_m = 0.0031;
+  constexpr std::uint32_t own_rgba = 0x123456FFu;
+  WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(pole_device("front", 1.0,
+      rigid_part(device_id, "device", {{"connect_lv_0", own, {1, 0, 0}, own_radius_m, own_rgba},
+                                       {"connect_lv_1", plain}}))).ok, "register a device");
+  const auto generated = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(generated.ok, generated.error);
+  const auto& all = state.view().visual_curve_parts().parts;
+  const auto bodies = select(all, Kind::kEdgeBody, Detail::kNone);
+  int carried = 0;
+  int plain_leads = 0;
+  for (const auto& device : state.view().visual_model_instances().instances) {
+    if (device.model_key != "device") continue;
+    for (const auto& lead : select(all, Kind::kSupplemental, Detail::kLocalDecoration)) {
+      if (almost_equal(lead.samples.back(), socket_world(device, own))) {
+        ++carried;
+        WIRE_TEST_EXPECT_ORACLE(lead.wire_radius_m == own_radius_m && lead.color_rgba == own_rgba,
+                                "a lead changed its gauge where it met the device's cable");
+      } else if (almost_equal(lead.samples.back(), socket_world(device, plain))) {
+        ++plain_leads;
+        const auto line = std::ranges::find(bodies, lead.source_span_id, &VisualCurvePart::source_span_id);
+        WIRE_TEST_EXPECT_ORACLE(line != bodies.end() && lead.wire_radius_m == line->wire_radius_m &&
+                                lead.color_rgba == line->color_rgba, "a lead without a cable to meet left its line's");
+      }
+    }
+  }
+  WIRE_TEST_EXPECT_PRESENCE(carried > 0 && plain_leads == carried, "the device was not joined to both lines");
+  return true;
+}
+
 bool C935_devices_face_the_side_the_lines_are_on() {
   for (const int side : {-1, 1}) {
     CoreState state;

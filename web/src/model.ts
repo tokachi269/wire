@@ -122,6 +122,9 @@ export interface ModelSocketInput {
   directionX: number;
   directionY: number;
   directionZ: number;
+  /** The model's own cable ending here; what joins it carries it on. */
+  cableRadiusM?: number;
+  cableRgba?: number;
 }
 
 export interface ModelTransformInput {

@@ -37,11 +37,14 @@ struct ModelSocket {
   ModelSocketRole role = ModelSocketRole::kMount;
   Vec3d local_position{};
   Vec3d local_direction{1.0, 0.0, 0.0};
+  double cable_radius_m = 0.0;
+  std::uint32_t cable_rgba = 0;
 
   bool operator==(const ModelSocket& other) const {
     return name == other.name && role == other.role &&
            model_descriptor_detail::same_vec3d(local_position, other.local_position) &&
-           model_descriptor_detail::same_vec3d(local_direction, other.local_direction);
+           model_descriptor_detail::same_vec3d(local_direction, other.local_direction) &&
+           cable_radius_m == other.cable_radius_m && cable_rgba == other.cable_rgba;
   }
 };
 
@@ -313,7 +316,8 @@ inline ModelAssemblyPartBuildResult build_model_assembly_part(const ModelDescrip
                                             "Model assembly socket names must be unique within one part");
       continue;
     }
-    result.part.sockets.push_back({socket.name, socket.local_position, socket.local_direction});
+    result.part.sockets.push_back({socket.name, socket.local_position, socket.local_direction,
+                                   socket.cable_radius_m, socket.cable_rgba});
   }
   return result;
 }

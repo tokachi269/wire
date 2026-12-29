@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { materializeFixedWiring } from "../src/render/fixedWiring";
+import { bendSmoothly, materializeFixedWiring } from "../src/render/fixedWiring";
 import {
   buildDefaultModelBootstrap,
   cloneSharedAsset,
@@ -215,6 +215,33 @@ describe("model asset cache", () => {
     expect(tube.geometry.getAttribute("position").count).toBe(3 * 5);
   });
 
+  it("bends a fixed wire without kinks, through every authored point", () => {
+    const authored = [0, 0, 0, 1, 0, 0, 1, 1, 0, 2, 1, 1];
+    const smooth = bendSmoothly(new Float64Array(authored));
+    const points = Array.from({ length: smooth.length / 3 }, (_, i) => new THREE.Vector3(...smooth.slice(i * 3, i * 3 + 3)));
+    for (let i = 0; i < authored.length; i += 3) {
+      const at = new THREE.Vector3(authored[i], authored[i + 1], authored[i + 2]);
+      expect(Math.min(...points.map((point) => point.distanceTo(at)))).toBeLessThan(1e-6);
+    }
+    for (let i = 1; i + 1 < points.length; i += 1) {
+      const turn = points[i].clone().sub(points[i - 1]).angleTo(points[i + 1].clone().sub(points[i]));
+      expect(turn).toBeLessThan(0.6);
+    }
+  });
+  it("tells each connection the cable that ends there", async () => {
+    const scene = await readFittings();
+    const cache = new ModelAssetCache(async () => scene);
+    const devices = await cache.loadPoleDevices();
+    expect(devices.length).toBeGreaterThan(20);
+    for (const { asset } of devices) {
+      // These end in a bushing or a sheath, with no wire of their own to carry on.
+      if (/^(switch_m_|transformer_m_01)/.test(asset.modelKey)) continue;
+      for (const socket of asset.sockets.filter(({ name }) => name.startsWith("connect_"))) {
+        expect(socket.cableRadiusM, `${asset.modelKey} ${socket.name}`).toBeGreaterThan(0.003);
+        expect(socket.cableRgba, `${asset.modelKey} ${socket.name}`).toBeGreaterThan(0);
+      }
+    }
+  });
   it.each([
     ["transformer_m_01", "pole_fittings.glb"],
     ["strain_bead", "strain_bead.glb"]

@@ -47,6 +47,8 @@ struct policy {
   double corner_cut_m = 2.0;
   double corner_cut_road_width_m = 6.0;
   double corner_cut_angle_rad = 120.0 * std::numbers::pi / 180.0;
+  // Of a walkway's width, what the straight edge behind it may leave at a corner.
+  double walkway_kept = 0.9;
   // Hokuriku Regional Bureau design manual, table 2.3
   double landing_m = 6.0;
   double crossing_through_cosine = 0.7;
@@ -105,8 +107,8 @@ endpoint_side_reaches endpoint_reaches(const SavedRoadGraph &graph,
   const double offset = section->alignment_offset_from_left_m;
   // A layout lists its strips from the right of the way it is drawn.
   const endpoint_side_reaches along_segment{
-      width - offset, offset, internal::walkway_width_m(*section, RoadSide::kLeft),
-      internal::walkway_width_m(*section, RoadSide::kRight)};
+      width - offset, offset, internal::walkway_behind_kerb_m(*section, RoadSide::kLeft),
+      internal::walkway_behind_kerb_m(*section, RoadSide::kRight)};
   if (key.endpoint_role == EndpointRole::kStart)
     return along_segment;
   return endpoint_side_reaches{along_segment.right_m, along_segment.left_m,
@@ -320,6 +322,52 @@ Result<junction_corner_resolution> resolve_junction_corner(
                    takes_corner_cut(graph, *first_segment, first.key) &&
                    takes_corner_cut(graph, *second_segment, second.key);
   const double half_angle_sine = std::sin(angle * 0.5);
+  const double first_walkway_m = std::abs(first_reach.outer_m - first_reach.kerb_m);
+  const double second_walkway_m = std::abs(second_reach.outer_m - second_reach.kerb_m);
+  if (!cut && std::max(first_walkway_m, second_walkway_m) > distance_epsilon &&
+      (first_sharp_m > 0.0 || second_sharp_m > 0.0)) {
+    // The kerb is round, and the edge of the site runs straight behind it. Where
+    // that would pinch the walkway it is cut, as short as the walkway allows.
+    const auto [first_kerb_m, second_kerb_m] =
+        meeting_m(first_reach.kerb_m, second_reach.kerb_m);
+    // Between nearly straight roads the kerbs meet at infinity, so the kerb
+    // then turns with what room there is.
+    const double farthest_m = 2.0 * std::max(first_walkway_m, second_walkway_m);
+    const double first_outer_m = std::max(0.0, first_sharp_m);
+    const double second_outer_m = std::max(0.0, second_sharp_m);
+    const double first_behind_m = std::min(first_kerb_m - first_outer_m, farthest_m);
+    const double second_behind_m = std::min(second_kerb_m - second_outer_m, farthest_m);
+    const double room_m =
+        std::min(first_derived->length_m - first_outer_m - std::max(0.0, first_behind_m),
+                 second_derived->length_m - second_outer_m - std::max(0.0, second_behind_m));
+    if (std::min(first_derived->length_m - first_outer_m,
+                 second_derived->length_m - second_outer_m) < -distance_epsilon) {
+      return Out::Fail(CommitFailureCategory::kNotImplemented,
+                       "road approach setback exceeds the segment length");
+    }
+    const double turn_m = std::min(resolved.corner.radius_m / half_angle_tangent,
+                                   std::max(0.0, room_m));
+    const double radius_m = turn_m * half_angle_tangent;
+    const auto cut_from_m = [&](double behind_m, double walkway_m) {
+      if (radius_m <= walkway_m)
+        return 0.0;
+      const double kept_m = radius_m - rules.walkway_kept * walkway_m;
+      const double off_m = radius_m - walkway_m;
+      return behind_m + turn_m - std::sqrt(kept_m * kept_m - off_m * off_m);
+    };
+    const double leg_m =
+        std::max({0.0, cut_from_m(first_behind_m, first_walkway_m),
+                  cut_from_m(second_behind_m, second_walkway_m)});
+    resolved.corner.radius_m = radius_m;
+    resolved.corner.cut_m = leg_m * 2.0 * half_angle_sine;
+    resolved.corner.first_has_walkway = first_walkway_m > distance_epsilon;
+    resolved.corner.second_has_walkway = second_walkway_m > distance_epsilon;
+    resolved.first_setback_m =
+        first_outer_m + std::max({0.0, leg_m, first_behind_m + turn_m});
+    resolved.second_setback_m =
+        second_outer_m + std::max({0.0, leg_m, second_behind_m + turn_m});
+    return Out::Ok(resolved);
+  }
   double tangent_extension_m =
       cut ? rules.corner_cut_m / (2.0 * half_angle_sine)
           : resolved.corner.radius_m / half_angle_tangent;
@@ -343,24 +391,6 @@ Result<junction_corner_resolution> resolve_junction_corner(
       cut ? tangent_extension_m * 2.0 * half_angle_sine : 0.0;
   resolved.first_setback_m = first_sharp_setback_m + tangent_extension_m;
   resolved.second_setback_m = second_sharp_setback_m + tangent_extension_m;
-  // Behind walkways of unlike widths the kerbs meet farther out on one road,
-  // and need room for the same radius there. Between nearly straight roads that
-  // place runs off to infinity, so the kerb then turns with what room there is.
-  const auto [first_kerb_m, second_kerb_m] =
-      meeting_m(first_reach.kerb_m, second_reach.kerb_m);
-  const double farthest_m =
-      2.0 * std::max(std::abs(first_reach.outer_m - first_reach.kerb_m),
-                     std::abs(second_reach.outer_m - second_reach.kerb_m));
-  const auto with_kerb = [&](double setback_m, double outer_m, double kerb_m,
-                             double length_m) {
-    const double wanted_m =
-        setback_m + std::clamp(kerb_m - std::max(0.0, outer_m), 0.0, farthest_m);
-    return std::max(setback_m, std::min(wanted_m, 0.5 * length_m));
-  };
-  resolved.first_setback_m = with_kerb(resolved.first_setback_m, first_sharp_m,
-                                       first_kerb_m, first_derived->length_m);
-  resolved.second_setback_m = with_kerb(resolved.second_setback_m, second_sharp_m,
-                                        second_kerb_m, second_derived->length_m);
   return Out::Ok(resolved);
 }
 

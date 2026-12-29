@@ -366,8 +366,13 @@ struct ResolvedJunctionCorner {
   ApproachKey first_approach{};
   ApproachKey second_approach{};
   double radius_m = 0.0;
-  // Length of the straight cut across the corner. Zero leaves it rounded.
+  // Length of the straight cut across the corner. Zero leaves it uncut.
   double cut_m = 0.0;
+  bool first_has_walkway = false;
+  bool second_has_walkway = false;
+
+  // The site's edge runs straight behind a walkway, and only the kerb is round.
+  bool walkway_behind() const { return first_has_walkway || second_has_walkway; }
 
   bool operator==(const ResolvedJunctionCorner&) const = default;
 };

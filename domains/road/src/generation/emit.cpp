@@ -164,6 +164,24 @@ segment_render_grid make_segment_render_grid(
   return grid;
 }
 
+// Whether the usual diagonal would fold a strip's quad over or flatten one half
+// of it, and the other one does not.
+bool takes_other_diagonal(const Vec3d &a, const Vec3d &b, const Vec3d &next_a,
+                          const Vec3d &next_b) {
+  const auto facing = [](const Vec3d &p, const Vec3d &q, const Vec3d &r) {
+    return cross(subtract(q, p), subtract(r, p));
+  };
+  const auto lesser = [](const Vec3d &first, const Vec3d &second) {
+    const Vec3d whole{first.x + second.x, first.y + second.y, first.z + second.z};
+    const auto share = [&whole](const Vec3d &part) {
+      return part.x * whole.x + part.y * whole.y + part.z * whole.z;
+    };
+    return std::min(share(first), share(second)) / std::max(share(whole), 1e-12);
+  };
+  const double usual = lesser(facing(a, next_a, b), facing(b, next_a, next_b));
+  return usual < 1e-3 && lesser(facing(a, next_a, next_b), facing(a, next_b, b)) > usual + 1e-3;
+}
+
 void append_strip(Mesh &mesh, const std::vector<Vec3d> &a,
                   const std::vector<Vec3d> &b,
                   const std::vector<double> &distances) {
@@ -176,6 +194,11 @@ void append_strip(Mesh &mesh, const std::vector<Vec3d> &a,
   }
   for (std::uint32_t i = 0; i + 1 < a.size(); ++i) {
     const std::uint32_t p = base + i * 2;
+    if (takes_other_diagonal(a[i], b[i], a[i + 1], b[i + 1])) {
+      append_triangle(mesh, p, p + 2, p + 3);
+      append_triangle(mesh, p, p + 3, p + 1);
+      continue;
+    }
     append_triangle(mesh, p, p + 2, p + 1);
     append_triangle(mesh, p + 1, p + 2, p + 3);
   }

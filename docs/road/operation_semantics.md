@@ -199,7 +199,7 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
   路面がねじれるので、stable IDはchordの側も同じときだけ使う。
 - ユーザーが明示した場合だけ`NodeConnectionPolicyOverride`を保存する。overrideを削除するとAutoへ戻る。
 - 実交差点の各gate位置は固定距離にしない。角度順で隣接する2 approachについて、cornerへ向く実断面side line同士の交点を求め、そこへcorner radiusの接線長を加えた値から各approachのsetbackを一度だけ決定する。断面幅を`width / sin(angle)`へ単純化せず、左右非対称とalignment offsetを両方消費する。
-- Webのjunction corner radiusは新規道路の作成値であり、既存道路を再編集しない。新規segmentへ保存し、splitは元segment、corridor extensionは終端segmentから継承する。Add Laneは変更しない。junctionでは隣接approach pairごとに小さい保存値を丸みの上限として採用し、作成順・平均・connection全体のfallback値を使わない。0m pairはgateへradius由来の追加setbackを加えず、road outerのsharp cornerを許す。gate内の各断面境界は個別の端点接線交点からG1 controlを導出し、接線余地のあるcarriageway/sidewalk境界まで直線化しない。
+- Webのjunction corner radiusは新規道路の作成値であり、既存道路を再編集しない。新規segmentへ保存し、splitは元segment、corridor extensionは終端segmentから継承する。Add Laneは変更しない。junctionでは隣接approach pairごとに小さい保存値を丸みの上限として採用し、作成順・平均・connection全体のfallback値を使わない。0m pairはgateへradius由来の追加setbackを加えず、road outerのsharp cornerを許す。歩道のある角では、丸みは縁石だけが持ち、road outerはまっすぐ延ばす。
 - 実交差点はcarriagewayだけでなく、gate断面のshoulder境界、sidewalk、curbを隣接approach間へ接続する。同じAsphaltであるcarriagewayとshoulderは交差点内で一つのsurface regionが所有し、重複meshを作らない。
 - 異なるside断面の接続はcarriageway edge同士とroad outer同士を固定し、その間のface列を対応させる。片側だけにあるshoulderはcarriageway edgeで幅0へ退化させ、gutterの上面端をroad outerへ接続しない。各gateのgutter輪郭寸法は変更しない。
 - 交差点cornerとdegree 2の屈曲connectorは、gate接線を共有するBezier形状として派生する。segment側とconnector側で接線を再解釈しない。
@@ -236,7 +236,7 @@ IDと参照の妥当性は`ValidateAuthoritativeGraph`が、断面と線が成�
 
 ## 交差点の角の状態
 
-degree 3/4の交差点の角を、隣り合う2本の道路の口と外端の線だけで分ける。曲がり始めは、外端どうしの交点から、半径を角度の半分の正接で割った長さだけ離れた位置とする。
+交差点の角を、隣り合う2本の道路の口と外端の線だけで分ける。曲がり始めは、外端どうしの交点から、半径を角度の半分の正接で割った長さだけ離れた位置とする。
 
 | 状態 | 定義 | 外端の線 |
 |---|---|---|
@@ -244,8 +244,10 @@ degree 3/4の交差点の角を、隣り合う2本の道路の口と外端の線
 | `R1` | 両方の口が曲がり始めにある | 円弧だけ |
 | `R2` | 片方の口だけが曲がり始めより遠い | 遠い側は直線を足し、円弧は変えない |
 | `R3` | 両方の口が曲がり始めより遠い | 両側に直線を足し、円弧は変えない |
-| `R4` | 半径が0 | 交点で折れる2本の直線。両方の口が交点にあれば長さがなく、線を作らない |
-| `R5` | 隅切り | 交点から等しい長さで切る直線と、その両側の直線 |
+| `R4` | 半径が0、または歩道があって切り口がない | 交点で折れる2本の直線。両方の口が交点にあれば長さがなく、線を作らない |
+| `R5` | 隅切り、または歩道があって切り口がある | 交点から等しい長さで切る直線と、その両側の直線 |
+
+歩道のある角では、丸みは縁石だけが持つ(`architecture.md`の「歩道のある角」)。`R1`〜`R3`は、どちらの道路にも歩道がない角だけの状態になる。
 
 どの状態でも、円弧と切り口は両方の道路で交点から同じ長さを使う。半径は保存値を上限とし、道路が短くて収まらないときだけ小さくする。
 
@@ -254,7 +256,7 @@ degree 3/4の交差点の角を、隣り合う2本の道路の口と外端の線
 | 平らな道路 | supported | supported | supported | supported | supported | supported |
 | 坂の道路 | supported | supported | supported | supported | supported | supported |
 
-次の条件は状態を変えるが、上の表の結果を変えない。道路幅の組、左右の歩道の有無、側溝と路肩の有無、交わる角度、T字か十字か、道路を引いた向き。車道の縁は、道路に余地があれば外端と同じかそれより大きい半径で丸める。外端の間の境界は交差せず、路面と歩道の面は重ならない。短い道路で角が収まらない場合だけ`kNotImplemented`とし、状態を変えない。
+次の条件は状態を変えるが、上の表の結果を変えない。道路幅の組、左右の歩道の有無、側溝と路肩の有無、交わる角度、T字か十字か、道路を引いた向き。車道の縁は、道路に余地があれば保存した半径以上で丸める。歩道は、同じ幅の歩道が続く角で自分の幅の85%より狭くならない。外端の間の境界は交差せず、路面と歩道の面は重ならない。短い道路で角が収まらない場合だけ`kNotImplemented`とし、状態を変えない。
 
 `every_corner_state_keeps_its_shape`がこの表を検証する。条件を掛け合わせて道路を引き、できた角を状態に分け、表の全てのセルに着いたことも確かめる。
 

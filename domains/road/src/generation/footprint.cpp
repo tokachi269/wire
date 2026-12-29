@@ -22,6 +22,7 @@ constexpr double kOverlapM = 0.05;
 constexpr double kGateToleranceM = 0.03;
 constexpr double kThinnestM2 = 1e-8;
 constexpr double kOuterCornerM = 0.1;
+constexpr double kLeanM = 0.01;
 
 bool is_convex(const std::vector<Vec2d> &points) {
   for (std::size_t index = 0; index < points.size(); ++index) {
@@ -274,9 +275,20 @@ ConnectionOutline derive_connection_outline(const SavedRoadGraph &graph,
           cross(subtract(flat(b), flat(a)), subtract(flat(c), flat(a)));
       if (std::abs(twice) <= kThinnestM2)
         continue;
-      if (twice < 0.0)
-        std::swap(b, c);
-      footprint.pieces.push_back({flat(a), flat(b), flat(c)});
+      // On a slope a kerb leans a few millimetres over its road. Its face is
+      // then folded back, and keeps its direction so that its edges still meet
+      // those beside it.
+      const double longest_m =
+          std::max({internal::magnitude(subtract(flat(b), flat(a))),
+                    internal::magnitude(subtract(flat(c), flat(b))),
+                    internal::magnitude(subtract(flat(a), flat(c)))});
+      if (twice < 0.0 && -twice < kLeanM * longest_m) {
+        footprint.pieces.push_back({flat(a), flat(c), flat(b)});
+      } else {
+        if (twice < 0.0)
+          std::swap(b, c);
+        footprint.pieces.push_back({flat(a), flat(b), flat(c)});
+      }
       for (const auto &[from, to] : {std::pair{a, b}, std::pair{b, c}, std::pair{c, a}}) {
         const PlaceKey start = place_of(from);
         const PlaceKey end = place_of(to);
@@ -293,6 +305,21 @@ ConnectionOutline derive_connection_outline(const SavedRoadGraph &graph,
         internal::dot(subtract(flat(point), flat(approach.gate.position)),
                       internal::normalize(flat(approach.gate.tangent))));
   };
+  // Beyond its road's own width the line of a gate may run along another edge.
+  const auto within_gate = [&off_gate](const ResolvedApproach &approach,
+                                       const Vec3d &point) {
+    if (off_gate(approach, point) >= kGateToleranceM)
+      return false;
+    const Vec2d first = flat(internal::gate_point_at(
+        approach.gate, approach.gate.boundaries.front().lateral_m, 0.0));
+    const Vec2d last = flat(internal::gate_point_at(
+        approach.gate, approach.gate.boundaries.back().lateral_m, 0.0));
+    const Vec2d across = subtract(last, first);
+    const double width_m = internal::magnitude(across);
+    const double at_m =
+        internal::dot(subtract(flat(point), first), internal::normalize(across));
+    return at_m > -kGateToleranceM && at_m < width_m + kGateToleranceM;
+  };
   Seams seams{};
   if (connection.nose.has_value()) {
     const std::vector<Vec3d> &seam = connection.nose->geometry.seam;
@@ -304,8 +331,8 @@ ConnectionOutline derive_connection_outline(const SavedRoadGraph &graph,
       return true;
     return std::any_of(connection.approaches.begin(), connection.approaches.end(),
                        [&](const ResolvedApproach &approach) {
-                         return off_gate(approach, side.from) < kGateToleranceM &&
-                                off_gate(approach, side.to) < kGateToleranceM;
+                         return within_gate(approach, side.from) &&
+                                within_gate(approach, side.to);
                        });
   };
   // The gate whose outer corner a rim starts or ends at.

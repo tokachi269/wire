@@ -751,10 +751,15 @@ public:
     steps_ = std::max(kLeastCornerSteps,
                       static_cast<int>(std::ceil(std::min(
                           turn_rad / kCornerStepRad, arc_m / kLeastCornerStepM))));
-    first_turn_m_ = dot(outer->tip, first_) + round_m;
-    second_turn_m_ = dot(outer->tip, second_) + round_m;
+    first_turn_m_ = first_pass_m_ = dot(outer->tip, first_) + round_m;
+    second_turn_m_ = second_pass_m_ = dot(outer->tip, second_) + round_m;
     turns_ = true;
   }
+
+  // On a side without a walkway the site's edge lies on the lines themselves,
+  // and they must pass through the place where it turns.
+  void pass_first(Vec2d at) { first_pass_m_ = std::max(first_pass_m_, dot(at, first_)); }
+  void pass_second(Vec2d at) { second_pass_m_ = std::max(second_pass_m_, dot(at, second_)); }
 
   // Every line round one corner has the same number of points.
   int steps() const { return steps_; }
@@ -808,14 +813,14 @@ public:
       const double t = (run_m - round_m) / (room_m - round_m);
       return Vec3d{at.x, at.y, turn_z + (gate.z - turn_z) * t};
     };
-    out.points.push_back(beside(start, in_z, first_, met->first_room_m, first_turn_m_));
+    out.points.push_back(beside(start, in_z, first_, met->first_room_m, first_pass_m_));
     for (int step = 0; step <= steps_; ++step) {
       out.points.push_back(cubic_point(
           {turn_in.x, turn_in.y, in_z}, {first_handle.x, first_handle.y, in_z},
           {second_handle.x, second_handle.y, out_z}, {turn_out.x, turn_out.y, out_z},
           static_cast<double>(step) / steps_));
     }
-    out.points.push_back(beside(end, out_z, second_, met->second_room_m, second_turn_m_));
+    out.points.push_back(beside(end, out_z, second_, met->second_room_m, second_pass_m_));
     out.points.push_back(end);
     return out;
   }
@@ -845,9 +850,145 @@ private:
   double outer_round_m_ = 0.0;
   double first_turn_m_ = 0.0;
   double second_turn_m_ = 0.0;
+  double first_pass_m_ = 0.0;
+  double second_pass_m_ = 0.0;
   int steps_ = kLeastCornerSteps;
   bool turns_ = false;
 };
+
+// The edge of the site behind a walkway: straight along either road, with a
+// straight cut where they meet.
+struct site_corner {
+  Vec2d tip{};
+  Vec2d first{};
+  Vec2d second{};
+  double half_angle = 0.0;
+  double leg_m = 0.0;
+  double first_room_m = 0.0;
+  double second_room_m = 0.0;
+
+  Vec2d turn_in() const { return add(tip, scale(first, leg_m)); }
+  Vec2d turn_out() const { return add(tip, scale(second, leg_m)); }
+};
+
+std::optional<site_corner> resolve_site_corner(Vec3d start, Vec3d end,
+                                               Vec3d first_tangent,
+                                               Vec3d second_tangent, double cut_m) {
+  site_corner corner{};
+  corner.first = normalize(flat(first_tangent));
+  corner.second = normalize(flat(second_tangent));
+  const double sine = cross(corner.first, corner.second);
+  if (std::abs(sine) <= 1e-9)
+    return std::nullopt;
+  const Vec2d between = subtract(flat(end), flat(start));
+  corner.first_room_m = -cross(between, corner.second) / sine;
+  corner.second_room_m = -cross(between, corner.first) / sine;
+  if (corner.first_room_m < -distance_epsilon || corner.second_room_m < -distance_epsilon)
+    return std::nullopt;
+  corner.tip = subtract(flat(start), scale(corner.first, corner.first_room_m));
+  corner.half_angle =
+      0.5 * std::acos(std::clamp(dot(corner.first, corner.second), -1.0, 1.0));
+  corner.leg_m = std::max(0.0, std::min({cut_m / (2.0 * std::sin(corner.half_angle)),
+                                         corner.first_room_m, corner.second_room_m}));
+  return corner;
+}
+
+// Its points stand across from those of the kerb.
+corner_rail site_rail(const site_corner &corner, Vec3d start, Vec3d end,
+                      const corner_rail &kerb, bool first_has_walkway,
+                      bool second_has_walkway) {
+  const auto &[tip, first, second, half_angle, leg_m, first_room_m, second_room_m] = corner;
+  // Without a walkway the edge is the kerb's own, and as high.
+  double in_z = first_has_walkway ? start.z : kerb.points[1].z;
+  double out_z = second_has_walkway ? end.z : kerb.points[kerb.points.size() - 2].z;
+  // A corner that is not cut has no length to change its height over.
+  const bool sharp = leg_m <= distance_epsilon;
+  if (sharp)
+    in_z = out_z = !first_has_walkway    ? in_z
+                   : !second_has_walkway ? out_z
+                                         : std::min(in_z, out_z);
+  const double cut_run_m = 2.0 * leg_m * std::sin(half_angle);
+  // Measured from where the cut starts: before it lies the first road's edge.
+  const auto place = [&](double at_m) {
+    const bool past = at_m > cut_run_m;
+    if (at_m >= 0.0 && !past) {
+      const double t = sharp ? 0.0 : at_m / cut_run_m;
+      const Vec2d at = add(tip, add(scale(first, leg_m * (1.0 - t)), scale(second, leg_m * t)));
+      return Vec3d{at.x, at.y, in_z + (out_z - in_z) * t};
+    }
+    const double on_m = past ? at_m - cut_run_m : -at_m;
+    const double run_m = (past ? second_room_m : first_room_m) - leg_m;
+    const double t = run_m <= distance_epsilon ? 0.0 : std::min(1.0, on_m / run_m);
+    const Vec2d at = add(tip, scale(past ? second : first, leg_m + run_m * t));
+    return past ? Vec3d{at.x, at.y, out_z + (end.z - out_z) * t}
+                : Vec3d{at.x, at.y, in_z + (start.z - in_z) * t};
+  };
+  const double side_of = cross(first, second) > 0.0 ? 1.0 : -1.0;
+  const Vec2d first_inward{-first.y * side_of, first.x * side_of};
+  const Vec2d second_inward{second.y * side_of, -second.x * side_of};
+  // What of the edge lies straight across the walkway from the kerb: where the
+  // last of its lines is passed on the way in.
+  const auto across = [&](const Vec3d &kerb_point, Vec2d inward) {
+    const Vec2d from = flat(kerb_point);
+    double farthest_m = -distance_epsilon;
+    double at_m = 0.0;
+    const auto meet = [&](Vec2d origin, Vec2d direction, Vec2d site, auto measured) {
+      const double facing = cross(inward, direction);
+      if (dot(inward, site) <= 1e-9 || std::abs(facing) <= 1e-9)
+        return;
+      const Vec2d to = subtract(origin, from);
+      const double away_m = cross(to, direction) / facing;
+      if (away_m <= farthest_m)
+        return;
+      farthest_m = away_m;
+      at_m = measured(cross(to, inward) / facing);
+    };
+    meet(tip, first, first_inward, [&](double run_m) { return std::min(0.0, leg_m - run_m); });
+    meet(tip, second, second_inward,
+         [&](double run_m) { return cut_run_m + std::max(0.0, run_m - leg_m); });
+    if (!sharp)
+      meet(add(tip, scale(first, leg_m)), normalize(subtract(second, first)),
+           normalize(add(first, second)),
+           [&](double run_m) { return std::clamp(run_m, 0.0, cut_run_m); });
+    return at_m;
+  };
+  std::vector<double> places{across(kerb.points[1], first_inward)};
+  const std::size_t steps = kerb.points.size() - 5;
+  const double turn_rad = std::numbers::pi - 2.0 * half_angle;
+  for (std::size_t step = 0; step <= steps; ++step) {
+    const double turned = turn_rad * static_cast<double>(step) / static_cast<double>(steps);
+    const Vec2d inward = add(scale(first_inward, std::cos(turned)), scale(first, std::sin(turned)));
+    places.push_back(across(kerb.points[step + 2], inward));
+  }
+  places.push_back(across(kerb.points[kerb.points.size() - 2], second_inward));
+  for (std::size_t index = 1; index < places.size(); ++index)
+    places[index] = std::max(places[index], places[index - 1]);
+  // The line has to pass through its own corners, each beside the last point of
+  // the kerb that still faces the straight before it.
+  const auto last = std::prev(places.end());
+  const auto past_start = std::ranges::upper_bound(places, distance_epsilon);
+  const auto cut_start = past_start == places.begin() ? past_start : std::prev(past_start);
+  const auto cut_end =
+      std::min(last, std::ranges::lower_bound(places, cut_run_m - distance_epsilon));
+  *cut_start = 0.0;
+  *cut_end = cut_run_m;
+  corner_rail rail{};
+  rail.start_tangent = {-first.x, -first.y, 0.0};
+  rail.end_tangent = {second.x, second.y, 0.0};
+  rail.points.push_back(start);
+  for (const double at_m : places)
+    rail.points.push_back(place(at_m));
+  rail.points.push_back(end);
+  // Faces share an edge only where their points are the very same.
+  for (std::size_t index = 1; index + 1 < rail.points.size(); ++index) {
+    for (const Vec3d &same : {kerb.points[1], kerb.points[kerb.points.size() - 2],
+                              kerb.points[index]}) {
+      if (magnitude(subtract(flat(rail.points[index]), flat(same))) <= distance_epsilon)
+        rail.points[index] = same;
+    }
+  }
+  return rail;
+}
 
 struct side {
   ApproachKey approach{};
@@ -1010,7 +1151,6 @@ generate_junction_geometry(RoadNodeId node_id,
                                crown.end());
       continue;
     }
-    const std::vector<side_pair> pairs = pair_sides(a.profile, b.profile);
     const ResolvedJunctionCorner *corner =
         corner_between(corners, a.approach, b.approach);
     if (corner == nullptr) {
@@ -1018,11 +1158,37 @@ generate_junction_geometry(RoadNodeId node_id,
           CommitFailureCategory::kInternalError,
           "road junction corner resolution is missing");
     }
+    const bool in_order = corner->first_approach == a.approach;
+    const bool walkway_a = in_order ? corner->first_has_walkway : corner->second_has_walkway;
+    const bool walkway_b = in_order ? corner->second_has_walkway : corner->first_has_walkway;
+    std::vector<side_pair> pairs{};
+    std::optional<site_corner> site{};
+    if (corner->walkway_behind()) {
+      // The kerbs are paired by themselves, so that the walkway lies behind both.
+      const auto kerb_of = [](const side &value, bool has_walkway) {
+        return std::vector<Vec2d>(value.profile.begin(),
+                                  value.profile.end() - (has_walkway ? 1 : 0));
+      };
+      pairs = pair_sides(kerb_of(a, walkway_a), kerb_of(b, walkway_b));
+      pairs.push_back({a.profile.size() - 1, b.profile.size() - 1});
+      site = resolve_site_corner(a.chain.back(), b.chain.back(), a.tangent,
+                                 b.tangent, corner->cut_m);
+    } else {
+      pairs = pair_sides(a.profile, b.profile);
+    }
     const std::optional<corner_cut> cut =
-        resolve_corner_cut(a.chain.back(), b.chain.back(), a.tangent,
-                           b.tangent, corner->cut_m);
-    const rounded_corner rounded(a.chain.back(), b.chain.back(), a.tangent,
-                                 b.tangent, corner->radius_m);
+        corner->walkway_behind()
+            ? std::nullopt
+            : resolve_corner_cut(a.chain.back(), b.chain.back(), a.tangent,
+                                 b.tangent, corner->cut_m);
+    const side_pair &round_at =
+        corner->walkway_behind() ? pairs[pairs.size() - 2] : pairs.back();
+    rounded_corner rounded(a.chain[round_at.first], b.chain[round_at.second],
+                           a.tangent, b.tangent, corner->radius_m);
+    if (site.has_value() && !walkway_a)
+      rounded.pass_first(site->turn_in());
+    if (site.has_value() && !walkway_b)
+      rounded.pass_second(site->turn_out());
     const auto rail_between = [&](Vec3d start, Vec3d end) {
       if (cut.has_value())
         return cut_corner_rail(*cut, start, end);
@@ -1043,7 +1209,19 @@ generate_junction_geometry(RoadNodeId node_id,
     };
     std::vector<corner_rail> swept{};
     for (const side_pair &pair : pairs) {
-      swept.push_back(rail_between(a.chain[pair.first], b.chain[pair.second]));
+      const Vec3d &start = a.chain[pair.first];
+      const Vec3d &end = b.chain[pair.second];
+      swept.push_back(site.has_value() && &pair == &pairs.back()
+                          ? site_rail(*site, start, end, swept.back(), walkway_a, walkway_b)
+                          : rail_between(start, end));
+      for (std::size_t index = 0; swept.size() > 1 && index < swept.back().points.size() &&
+                                  index < swept[swept.size() - 2].points.size();
+           ++index) {
+        Vec3d &point = swept.back().points[index];
+        const Vec2d same = flat(swept[swept.size() - 2].points[index]);
+        if (magnitude(subtract(flat(point), same)) <= distance_epsilon)
+          point = {same.x, same.y, point.z};
+      }
       if (swept.back().points.empty()) {
         return Result<JunctionGeometry>::Fail(
             CommitFailureCategory::kNotImplemented,

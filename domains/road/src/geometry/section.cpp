@@ -494,6 +494,24 @@ double walkway_width_m(const RoadLayoutTemplate &section, RoadSide side) {
   return width;
 }
 
+double walkway_behind_kerb_m(const RoadLayoutTemplate &section, RoadSide side) {
+  std::size_t strips = 0;
+  while (strips < section.strips.size() &&
+         section.strips[side == RoadSide::kRight ? strips
+                                                 : section.strips.size() - 1 - strips]
+                 .function == StripFunction::kSidewalk)
+    ++strips;
+  if (strips == 0)
+    return 0.0;
+  const BoundaryProfile &kerb =
+      section.boundaries[side == RoadSide::kRight ? strips
+                                                  : section.boundaries.size() - 1 - strips];
+  double top_m = 0.0;
+  for (const ProfilePoint &point : kerb.contour)
+    top_m = std::max(top_m, side == RoadSide::kRight ? -point.lateral_m : point.lateral_m);
+  return std::max(0.0, walkway_width_m(section, side) - top_m);
+}
+
 bool equivalent_section_definition(const RoadLayoutTemplate &a,
                                    const RoadLayoutTemplate &b) {
   return a.road_class == b.road_class &&

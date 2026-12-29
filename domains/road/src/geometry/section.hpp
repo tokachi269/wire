@@ -9,6 +9,8 @@ namespace city::road::internal {
 // decide whether two connected endpoints carry the same section.
 [[nodiscard]] double layout_width_m(const RoadLayoutTemplate &section);
 [[nodiscard]] double walkway_width_m(const RoadLayoutTemplate &section, RoadSide side);
+// Of the walkway, what lies behind the top of its kerb.
+[[nodiscard]] double walkway_behind_kerb_m(const RoadLayoutTemplate &section, RoadSide side);
 
 [[nodiscard]] bool equivalent_section_definition(
     const RoadLayoutTemplate &a, const RoadLayoutTemplate &b);

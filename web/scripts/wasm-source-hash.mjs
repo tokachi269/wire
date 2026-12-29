@@ -23,13 +23,12 @@ const sourceFiles = [
   "domains/road/CMakeLists.txt",
   "domains/terrain/CMakeLists.txt",
   "domains/roadside/CMakeLists.txt",
-  "web/scripts/wasm-nmake-build.cmd"
+  "web/scripts/wasm-build.cmd"
 ];
-const excludedDirectories = new Set(["build", "build-nmake"]);
 
 function collectFiles(directory, output) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    if (entry.isDirectory() && excludedDirectories.has(entry.name)) continue;
+    if (entry.isDirectory() && /^build(-|$)/.test(entry.name)) continue;
     const absolute = path.join(directory, entry.name);
     if (entry.isDirectory()) collectFiles(absolute, output);
     else if (entry.isFile()) output.push(absolute);

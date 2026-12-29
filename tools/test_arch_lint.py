@@ -171,8 +171,6 @@ class RepositoryArchitectureChecksTest(unittest.TestCase):
             "GenerateFromBackboneSpec(spec)",
             'result.set("failureCategory"',
             'result.set("reasonCode"',
-            "wireBuildSourceHash",
-            "wireBuildVersion",
         )
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

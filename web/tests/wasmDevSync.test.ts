@@ -16,8 +16,10 @@ describe("WASM dev server sync", () => {
 
     expect(isWasmSourcePath(path.join(webRoot, "src", "wasm-generated", "wire_web_core.js")))
       .toBe(false);
-    expect(isWasmSourcePath(path.join(webRoot, "wasm", "build-nmake", "wire_web_core.wasm")))
+    expect(isWasmSourcePath(path.join(webRoot, "wasm", "build-ninja", "wire_web_core.wasm")))
       .toBe(false);
+    expect(isWasmSourcePath(path.join(webRoot, "wasm", "build_info.cpp")))
+      .toBe(true);
     expect(isWasmSourcePath(path.join(repoRoot, "docs", "road", "architecture.md")))
       .toBe(false);
   });

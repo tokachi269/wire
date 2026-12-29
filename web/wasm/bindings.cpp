@@ -29,14 +29,6 @@
 
 namespace {
 
-#ifndef WIRE_BUILD_SOURCE_HASH
-#define WIRE_BUILD_SOURCE_HASH "unknown"
-#endif
-
-#ifndef WIRE_BUILD_VERSION
-#define WIRE_BUILD_VERSION "unknown"
-#endif
-
 using emscripten::val;
 using city::wire::BackboneBundleSpec;
 using city::wire::BackboneInputSpec;
@@ -55,9 +47,6 @@ using city::wire::ResolveBranchPickOptions;
 using city::wire::SpanLayer;
 using city::wire::SupportKind;
 using city::wire::Vec3d;
-
-[[nodiscard]] std::string wire_build_source_hash() { return WIRE_BUILD_SOURCE_HASH; }
-[[nodiscard]] std::string wire_build_version() { return WIRE_BUILD_VERSION; }
 
 constexpr std::array<std::string_view, 3> road_area_bay_keys{"parallel", "angled", "sawtooth"};
 
@@ -4011,8 +4000,6 @@ private:
 } // namespace
 
 EMSCRIPTEN_BINDINGS(wire_web_core) {
-  emscripten::function("wireBuildSourceHash", &wire_build_source_hash);
-  emscripten::function("wireBuildVersion", &wire_build_version);
   emscripten::class_<RoadStateBinding>("RoadState")
       .constructor<>()
       .function("addSegment", &RoadStateBinding::add_segment)

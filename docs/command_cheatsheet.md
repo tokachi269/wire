@@ -13,18 +13,18 @@ build-vs18-coretests\domains\wire\Debug\wire_core_tests.exe
 
 ## Road test
 
-`build-vs18-coretests`を「Core test」の手順でconfigureした後、PowerShellで実行する。道路、地面、道端のテストをまとめて並列に走らせる。
+`build-vs18-coretests`を「Core test」の手順でconfigureした後、PowerShellで実行する。道路、地面、道端のテストをまとめて並列に走らせる。最適化した版は、`Debug`の約5倍の速さで終わる。デバッガで追うときだけ`Debug`を使う。
 
 ```powershell
 $cmake = 'C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
-& $cmake --build build-vs18-coretests --config Debug --target road_tests road_architecture_contract_tests terrain_tests roadside_tests --parallel 8
+& $cmake --build build-vs18-coretests --config RelWithDebInfo --target road_tests road_architecture_contract_tests terrain_tests roadside_tests --parallel 8
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 $bin = Join-Path $PWD 'build-vs18-coretests\domains'
 $jobs = @(
-  15..0 | ForEach-Object { , @("$bin\road\Debug\road_architecture_contract_tests.exe", "$_", '16') }
-  0..7 | ForEach-Object { , @("$bin\road\Debug\road_tests.exe", "$_", '8') }
-  , @("$bin\terrain\Debug\terrain_tests.exe")
-  , @("$bin\roadside\Debug\roadside_tests.exe")
+  15..0 | ForEach-Object { , @("$bin\road\RelWithDebInfo\road_architecture_contract_tests.exe", "$_", '16') }
+  0..7 | ForEach-Object { , @("$bin\road\RelWithDebInfo\road_tests.exe", "$_", '8') }
+  , @("$bin\terrain\RelWithDebInfo\terrain_tests.exe")
+  , @("$bin\roadside\RelWithDebInfo\roadside_tests.exe")
 )
 $jobs | ForEach-Object -ThrottleLimit 8 -Parallel {
   $exe, $rest = $_
@@ -51,7 +51,7 @@ build-vs18-viewer-fetch\viewer\Debug\wire_viewer.exe
 
 ## 注意事項
 
-- 通常のbuildとテストでは`Ninja`は不要。
+- Coreのbuildとテストでは`Ninja`は不要。WASMのbuildは、Visual Studioに付属する`Ninja`を使う。
 - 最初に`Developer Command Prompt`または`Developer PowerShell for VS`を開いた場合、`vcvars64.bat`は不要。
 - 通常のPowerShellを使う場合は、初期化した同じシェル内でbuildと実行を行うか、`cmd.exe /c`で囲む。
 - `wire_core_tests`のbuild時には、arch lintとtest-family lintのターゲットも実行される。
@@ -131,6 +131,8 @@ npm run check
 ```
 
 `npm test`はWASMの成果物を用意してから実行し、結果を報告する際はskipが0であることを確認する。
+
+`wasm:build`は公開用で、リンク時の最適化に90秒ほどかかる。開発サーバーは、それを省いた`scripts\wasm-build.cmd quick`を使う。実行の速さはほとんど変わらない。
 
 WASMだけを個別に再構築する場合は、次のcommandを使う。
 

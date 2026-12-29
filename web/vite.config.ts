@@ -13,7 +13,7 @@ const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
 const repoRoot = path.resolve(webRoot, "..");
 const generatedRoot = path.join(webRoot, "src", "wasm-generated");
 const manifestPath = path.join(generatedRoot, "source-hash.txt");
-const wasmBuildScript = path.join(webRoot, "scripts", "wasm-nmake-build.cmd");
+const wasmBuildScript = path.join(webRoot, "scripts", "wasm-build.cmd");
 const wasmWatchRoots = [
   path.join(repoRoot, "CMakeLists.txt"),
   path.join(repoRoot, "domains", "wire", "CMakeLists.txt"),
@@ -26,7 +26,7 @@ const wasmWatchRoots = [
   path.join(repoRoot, "domains", "terrain", "include"),
   path.join(repoRoot, "domains", "terrain", "src"),
   path.join(webRoot, "wasm"),
-  path.join(webRoot, "scripts", "wasm-nmake-build.cmd")
+  path.join(webRoot, "scripts", "wasm-build.cmd")
 ];
 
 function readGitValue(command: string, fallback: string): string {
@@ -58,7 +58,7 @@ function readGeneratedWasmSourceHash(): string {
 export function isWasmSourcePath(changedPath: string): boolean {
   const normalized = path.resolve(changedPath);
   if (normalized.startsWith(path.join(webRoot, "src", "wasm-generated"))) return false;
-  if (normalized.startsWith(path.join(webRoot, "wasm", "build-nmake"))) return false;
+  if (/^build(-|$)/.test(path.relative(path.join(webRoot, "wasm"), normalized))) return false;
   return wasmWatchRoots.some((root) => normalized === root || normalized.startsWith(`${root}${path.sep}`));
 }
 
@@ -89,7 +89,7 @@ function wireWasmDevSyncPlugin(): Plugin {
     server.config.logger.info(`WASM is stale (${actual || "missing"} -> ${expected}); rebuilding.`);
     try {
       await new Promise<void>((resolve, reject) => {
-        const child = spawn(wasmBuildScript, ["build"], {
+        const child = spawn(wasmBuildScript, ["quick"], {
           cwd: webRoot,
           stdio: "inherit",
           shell: true

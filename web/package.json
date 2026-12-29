@@ -4,8 +4,8 @@
   "version": "0.2.0",
   "type": "module",
   "scripts": {
-    "wasm:configure": "scripts\\wasm-nmake-build.cmd configure",
-    "wasm:build": "scripts\\wasm-nmake-build.cmd build",
+    "wasm:configure": "scripts\\wasm-build.cmd configure",
+    "wasm:build": "scripts\\wasm-build.cmd build",
     "test": "vitest run",
     "test:with-wasm": "npm run wasm:build && vitest run",
     "build": "npm run wasm:build && vite build",

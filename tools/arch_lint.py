@@ -371,9 +371,8 @@ def check_draw_interaction_contract(root: Path) -> list[str]:
             "GenerateFromBackboneSpec(spec)",
             'result.set("failureCategory"',
             'result.set("reasonCode"',
-            "wireBuildSourceHash",
-            "wireBuildVersion",
         ),
+        "web/wasm/build_info.cpp": ("wireBuildSourceHash", "wireBuildVersion"),
         "docs/editor/commit_failure_categories.md": (
             "RequirementConstraint",
             "InvalidInput",

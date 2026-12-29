@@ -19,8 +19,8 @@ if (outputsExist && actual === expected) {
 
 console.log(`WASM is stale (${actual || "missing"} -> ${expected}); rebuilding once.`);
 const built = spawnSync(
-  path.join(webRoot, "scripts", "wasm-nmake-build.cmd"),
-  ["build"],
+  path.join(webRoot, "scripts", "wasm-build.cmd"),
+  ["quick"],
   { cwd: webRoot, stdio: "inherit", shell: true }
 );
 process.exit(built.status ?? 1);

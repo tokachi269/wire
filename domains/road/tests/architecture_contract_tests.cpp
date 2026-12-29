@@ -1346,6 +1346,87 @@ bool draw_sloped_network(RoadState& state) {
                            add({90, 80}, {150, 110}, 6.0, 6.0);
 }
 
+// The face of a kerb that stands up, at one end of a corner.
+std::vector<std::size_t> steps_of(const ProfileRun& run, std::size_t row) {
+  std::vector<std::size_t> steps{};
+  for (std::size_t face = 0; face + 1 < run.points_per_row; ++face) {
+    const Vec3d& a = run.points[row * run.points_per_row + face];
+    const Vec3d& b = run.points[row * run.points_per_row + face + 1];
+    if (std::abs(b.z - a.z) > 0.05 && std::hypot(b.x - a.x, b.y - a.y) < 0.05) steps.push_back(face);
+  }
+  return steps;
+}
+
+// The L gutter PL3 B500-H150: fewer faces than a street gutter has, and a walkway behind.
+RoadLayoutTemplate with_walkway_gutters(RoadLayoutTemplate layout) {
+  for (BoundaryProfile& boundary : layout.boundaries) {
+    if (boundary.boundary_id == 100)
+      boundary.contour = {{-0.15, 0.0}, {0.0, 0.0}, {0.015, -0.15}, {0.515, -0.12}};
+    else if (boundary.boundary_id == 300)
+      boundary.contour = {{-0.515, -0.12}, {-0.015, -0.15}, {0.0, 0.0}, {0.15, 0.0}};
+    else
+      continue;
+    boundary.segment_styles.assign(3, builtin_surface_styles::kCurb);
+  }
+  return layout;
+}
+
+bool a_kerb_runs_into_the_kerb_round_the_corner(std::string& failure) {
+  const std::array<std::pair<const char*, RoadLayoutTemplate>, 3> layouts{
+      {{"walkway", with_walkway_gutters(road_fixture::BidirectionalLayout(0))},
+       {"shoulder", with_walkway_gutters(road_fixture::ShoulderedLayout(0))},
+       {"gutter", road_fixture::LocalStreetLayout(0)}}};
+  for (const auto& [main_name, main_layout] : layouts) {
+    for (const auto& [other_name, other_layout] : layouts) {
+      for (const bool bend : {false, true}) {
+        const std::string where = std::string(other_name) + (bend ? " round a bend from " : " into ") + main_name;
+        RoadState state{};
+        const auto main = road_fixture::AddLayout(state, main_layout);
+        const auto other = road_fixture::AddLayout(state, other_layout);
+        AddSegmentRequest through{};
+        through.alignment = MakePath({MakeLine({-60.0, 0.0}, {0.0, 0.0})});
+        through.layout_template = main;
+        const auto added = state.AddSegment(through);
+        ROAD_CONTRACT_EXPECT(added.ok, where + ": " + added.error);
+        const RoadNodeId corner = state.graph().segments.find(added.value)->node_b;
+        AddSegmentConnectedToRequest next{};
+        next.start_node = corner;
+        next.layout_template = other;
+        next.alignment = MakePath({MakeLine({0.0, 0.0}, {5.0, 60.0})});
+        if (!bend) {
+          AddSegmentConnectedToRequest onward = next;
+          onward.layout_template = main;
+          onward.alignment = MakePath({MakeLine({0.0, 0.0}, {60.0, 0.0})});
+          const auto continued = state.AddSegmentConnectedTo(onward);
+          ROAD_CONTRACT_EXPECT(continued.ok, where + ": " + continued.error);
+        }
+        const auto joined = state.AddSegmentConnectedTo(next);
+        ROAD_CONTRACT_EXPECT(joined.ok, where + ": " + joined.error);
+        const auto& meshes = bend ? state.derived().connection_meshes : state.derived().junction_meshes;
+        ROAD_CONTRACT_EXPECT(!meshes.empty(), where + ": nothing was drawn");
+        std::size_t kerbs = 0;
+        for (const Mesh& mesh : meshes) {
+          for (const ProfileRun& run : mesh.runs) {
+            const auto from = steps_of(run, 0);
+            const auto to = steps_of(run, run.along_m.size() - 1);
+            kerbs += from.size();
+            ROAD_CONTRACT_EXPECT(from == to, where + ": a kerb runs into the foot of another");
+          }
+          for (std::size_t at = 0; at < mesh.indices.size(); at += 3) {
+            const Vec3d& a = mesh.vertices[mesh.indices[at]];
+            const Vec3d& b = mesh.vertices[mesh.indices[at + 1]];
+            const Vec3d& c = mesh.vertices[mesh.indices[at + 2]];
+            const double up = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            ROAD_CONTRACT_EXPECT(up > -1e-3, where + ": a face leans over its road");
+          }
+        }
+        ROAD_CONTRACT_EXPECT(kerbs >= 2, where + ": a kerb is missing");
+      }
+    }
+  }
+  return true;
+}
+
 bool road_edges_meet_round_every_corner(std::string& failure) {
   RoadState state{};
   ROAD_CONTRACT_EXPECT(draw_sloped_network(state), "the roads could not be drawn");
@@ -4088,6 +4169,7 @@ int main(int argc, char** argv) {
       {"road_follows_the_ground_without_its_bumps", road_follows_the_ground_without_its_bumps},
       {"footprint_covers_the_road_and_its_rim_goes_all_round", footprint_covers_the_road_and_its_rim_goes_all_round},
       {"road_edges_meet_round_every_corner", road_edges_meet_round_every_corner},
+      {"a_kerb_runs_into_the_kerb_round_the_corner", a_kerb_runs_into_the_kerb_round_the_corner},
       {"a_split_is_told_once", a_split_is_told_once},
       {"road_cuts_through_a_cliff", road_cuts_through_a_cliff},
       {"only_an_edit_moves_a_road_to_new_ground", only_an_edit_moves_a_road_to_new_ground},

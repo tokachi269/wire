@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <utility>
@@ -32,6 +33,8 @@ constexpr int kLeastCornerSteps = 6;
 constexpr double kCornerStepRad = std::numbers::pi / 24.0;
 // Shorter steps than this tell nobody anything.
 constexpr double kLeastCornerStepM = 0.2;
+// A step the height of a kerb tells more of a profile than the widths beside it.
+constexpr double kStepWeight = 10.0;
 
 Vec3d add3(Vec3d a, Vec3d b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 
@@ -262,16 +265,63 @@ resolve_junction_section(const ConnectionGate &gate,
   return Result<junction_section>::Ok(std::move(resolved));
 }
 
-std::size_t aligned_side_index(std::size_t size, std::size_t depth,
-                               std::size_t point) {
-  const std::size_t missing = depth - size;
-  return point < missing ? 0 : point - missing;
+// Outward from the edge of the carriageway, and up.
+std::vector<Vec2d> profile_of(const junction_side &side) {
+  std::vector<Vec2d> profile{};
+  for (const SectionBoundarySample *sample : side.chain)
+    profile.push_back({std::abs(sample->lateral_m - side.chain.front()->lateral_m),
+                       sample->height_m});
+  return profile;
 }
 
-const SectionBoundarySample *aligned_side_sample(const junction_side &side,
-                                                  std::size_t depth,
-                                                  std::size_t point) {
-  return side.chain[aligned_side_index(side.chain.size(), depth, point)];
+struct side_pair {
+  std::size_t first = 0;
+  std::size_t second = 0;
+};
+
+// Which line of one side runs into which of the other. A line may run into the
+// same place as the one beside it, but none crosses another.
+std::vector<side_pair> pair_sides(const std::vector<Vec2d> &first,
+                                  const std::vector<Vec2d> &second) {
+  const std::size_t width = second.size();
+  const auto apart = [&](std::size_t a, std::size_t b) {
+    const double across_m = first[a].x - second[b].x;
+    const double up_m = (first[a].y - second[b].y) * kStepWeight;
+    return across_m * across_m + up_m * up_m;
+  };
+  std::vector<double> least(first.size() * width);
+  std::vector<side_pair> before(least.size());
+  for (std::size_t a = 0; a < first.size(); ++a) {
+    for (std::size_t b = 0; b < width; ++b) {
+      if (a == 0 && b == 0)
+        continue;
+      double best = std::numeric_limits<double>::infinity();
+      const auto from = [&](std::size_t at_a, std::size_t at_b) {
+        if (least[at_a * width + at_b] >= best)
+          return;
+        best = least[at_a * width + at_b];
+        before[a * width + b] = {at_a, at_b};
+      };
+      if (a > 0 && b > 0) from(a - 1, b - 1);
+      if (a > 0) from(a - 1, b);
+      if (b > 0) from(a, b - 1);
+      least[a * width + b] = best + apart(a, b);
+    }
+  }
+  std::vector<side_pair> pairs{{first.size() - 1, width - 1}};
+  while (pairs.back().first != 0 || pairs.back().second != 0)
+    pairs.push_back(before[pairs.back().first * width + pairs.back().second]);
+  std::ranges::reverse(pairs);
+  return pairs;
+}
+
+// The road on which a face is the wider says what the face is.
+bool first_owns_face(const std::vector<Vec2d> &first, const std::vector<Vec2d> &second,
+                     const side_pair &from, const side_pair &to) {
+  if (from.first == to.first || from.second == to.second)
+    return from.first != to.first;
+  return magnitude(subtract(first[to.first], first[from.first])) >=
+         magnitude(subtract(second[to.second], second[from.second]));
 }
 
 Result<ConnectionGeometry> connection_geometry_from_gates(
@@ -339,43 +389,38 @@ Result<ConnectionGeometry> connection_geometry_from_gates(
                             &side_face_normal](
                                const junction_side &source,
                                const junction_side &target, bool reverse) {
-    const std::size_t depth = std::max(source.chain.size(), target.chain.size());
-    const bool owned_by_source = source.faces.size() >= target.faces.size();
-    const junction_side &face_owner = owned_by_source ? source : target;
-    const ConnectionGate &owner_gate = owned_by_source ? first : second;
+    const std::vector<Vec2d> source_profile = profile_of(source);
+    const std::vector<Vec2d> target_profile = profile_of(target);
+    const std::vector<side_pair> pairs = pair_sides(source_profile, target_profile);
     const auto rail_at = [&](std::size_t point) {
-      const std::size_t source_missing = depth - source.chain.size();
-      const std::size_t target_missing = depth - target.chain.size();
-      const bool source_exists = point == 0 || point >= source_missing;
-      const bool target_exists = point == 0 || point >= target_missing;
-      const SectionBoundarySample *source_sample =
-          aligned_side_sample(source, depth, point);
-      const SectionBoundarySample *target_sample =
-          aligned_side_sample(target, depth, point);
+      const SectionBoundarySample *source_sample = source.chain[pairs[point].first];
+      const SectionBoundarySample *target_sample = target.chain[pairs[point].second];
       return matched_rail{
           source_sample,
           target_sample,
           boundary_point(first, *source_sample),
           boundary_point(second, *target_sample),
-          source_exists,
-          target_exists,
+          point == 0 || pairs[point].first != pairs[point - 1].first,
+          point == 0 || pairs[point].second != pairs[point - 1].second,
       };
     };
+    const auto face_at = [&](std::size_t face) {
+      const bool owned_by_source = first_owns_face(source_profile, target_profile,
+                                                   pairs[face], pairs[face + 1]);
+      const junction_side &owner = owned_by_source ? source : target;
+      const std::size_t index = owned_by_source ? pairs[face].first : pairs[face].second;
+      return matched_face{owner.faces[index],
+                          side_face_normal(owned_by_source ? first : second, owner, index),
+                          owned_by_source};
+    };
     if (reverse) {
-      for (std::size_t point = depth; point-- > 0;) {
+      for (std::size_t point = pairs.size(); point-- > 0;)
         rails.push_back(rail_at(point));
-      }
-      for (std::size_t face = face_owner.faces.size(); face-- > 0;) {
-        faces.push_back(matched_face{
-            face_owner.faces[face],
-            side_face_normal(owner_gate, face_owner, face), owned_by_source});
-      }
+      for (std::size_t face = pairs.size() - 1; face-- > 0;)
+        faces.push_back(face_at(face));
     } else {
-      for (std::size_t point = 1; point < depth; ++point) {
-        const std::size_t face = point - 1;
-        faces.push_back(matched_face{
-            face_owner.faces[face],
-            side_face_normal(owner_gate, face_owner, face), owned_by_source});
+      for (std::size_t point = 1; point < pairs.size(); ++point) {
+        faces.push_back(face_at(point - 1));
         rails.push_back(rail_at(point));
       }
     }
@@ -806,8 +851,7 @@ struct side {
   ApproachKey approach{};
   Vec3d tangent{};
   std::vector<Vec3d> chain{};
-  std::vector<double> outward_m{};
-  std::vector<double> height_m{};
+  std::vector<Vec2d> profile{};
   Vec3d outward{};
   std::vector<RenderStyleRef> faces{};
   std::vector<Vec3d> face_normals{};
@@ -879,12 +923,9 @@ generate_junction_geometry(RoadNodeId node_id,
       resolved.approach = key;
       resolved.tangent = gate.tangent;
       resolved.faces = profile.faces;
-      for (const SectionBoundarySample *sample : profile.chain) {
+      resolved.profile = profile_of(profile);
+      for (const SectionBoundarySample *sample : profile.chain)
         resolved.chain.push_back(boundary_point(gate, *sample));
-        resolved.outward_m.push_back(
-            std::abs(sample->lateral_m - profile.chain.front()->lateral_m));
-        resolved.height_m.push_back(sample->height_m);
-      }
       const Vec3d segment_tangent =
           gate.approach.endpoint_role == EndpointRole::kStart
               ? gate.tangent
@@ -967,14 +1008,7 @@ generate_junction_geometry(RoadNodeId node_id,
                                crown.end());
       continue;
     }
-    const std::size_t depth = std::max(a.chain.size(), b.chain.size());
-    const auto reach = [depth](const side &value, std::size_t point) {
-      return value.chain[
-          aligned_side_index(value.chain.size(), depth, point)];
-    };
-    const std::vector<RenderStyleRef> &faces =
-        a.faces.size() >= b.faces.size() ? a.faces : b.faces;
-    const side &face_owner = a.faces.size() >= b.faces.size() ? a : b;
+    const std::vector<side_pair> pairs = pair_sides(a.profile, b.profile);
     const ResolvedJunctionCorner *corner =
         corner_between(corners, a.approach, b.approach);
     if (corner == nullptr) {
@@ -1006,8 +1040,8 @@ generate_junction_geometry(RoadNodeId node_id,
       return rail;
     };
     std::vector<corner_rail> swept{};
-    for (std::size_t point = 0; point < depth; ++point) {
-      swept.push_back(rail_between(reach(a, point), reach(b, point)));
+    for (const side_pair &pair : pairs) {
+      swept.push_back(rail_between(a.chain[pair.first], b.chain[pair.second]));
       if (swept.back().points.empty()) {
         return Result<JunctionGeometry>::Fail(
             CommitFailureCategory::kNotImplemented,
@@ -1057,9 +1091,11 @@ generate_junction_geometry(RoadNodeId node_id,
                               painted,
                               a.approach,
                               b.approach});
-    for (std::size_t face = 0; face + 1 < swept.size() && face < faces.size();
-         ++face) {
-      const bool owned_by_start = &face_owner == &a;
+    for (std::size_t face = 0; face + 1 < swept.size(); ++face) {
+      const bool owned_by_start =
+          first_owns_face(a.profile, b.profile, pairs[face], pairs[face + 1]);
+      const side &owner = owned_by_start ? a : b;
+      const std::size_t index = owned_by_start ? pairs[face].first : pairs[face].second;
       const Vec3d profile_edge =
           owned_by_start
               ? subtract3(swept[face + 1].points.front(),
@@ -1071,11 +1107,11 @@ generate_junction_geometry(RoadNodeId node_id,
                                 : swept[face].end_tangent,
                  profile_edge);
       const SurfaceWinding winding =
-          dot3(face_owner.face_normals[face], curve_normal) >= 0.0
+          dot3(owner.face_normals[index], curve_normal) >= 0.0
               ? SurfaceWinding::kLeftToRight
               : SurfaceWinding::kRightToLeft;
       geometry.surface_strips.push_back(ResolvedSurfaceStrip{
-          faces[face], a.carriageway_boundary_id, b.outer_boundary_id,
+          owner.faces[index], a.carriageway_boundary_id, b.outer_boundary_id,
           swept[face].points, swept[face + 1].points, winding});
     }
   }

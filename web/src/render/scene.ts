@@ -30,6 +30,7 @@ import { Litter } from "./litter";
 import { Daylight } from "./sky";
 import { setViewScale } from "./thinWire";
 import { CameraRig, wheelZoom, type KeyMoves } from "./cameraRig";
+import { GUIDE_COLORS, GuideMarks, GuideSegments, guideBand, guideDots, guideLine, moveGuideLine } from "./guides";
 import { WireCells } from "./wireCells";
 import { setAsphaltScan, weathered } from "./weathering";
 import { colorFromRgba } from "./wireColor";
@@ -83,6 +84,7 @@ const HORIZON_M = 1900;
 
 const BACKBONE_NODE_SNAP_PX = 24;
 const POLE_HOLD_PX = 12;
+const DRAFT_DOT_PX: [number, number] = [14, 18];
 
 /** Right, ahead and turn for each key, by where it is on the keyboard. */
 const MOVE_KEYS: Record<string, [number, number, number]> = {
@@ -93,6 +95,10 @@ const MOVE_KEYS: Record<string, [number, number, number]> = {
   KeyQ: [0, 0, -1], KeyE: [0, 0, 1],
   ShiftLeft: [0, 0, 0], ShiftRight: [0, 0, 0]
 };
+
+function lifted([x, y, z]: WorldPoint, byM = 0): [number, number, number] {
+  return [x, y, z + 0.08 + byM];
+}
 
 function isTyping(target: EventTarget | null): boolean {
   return target instanceof HTMLElement &&
@@ -512,14 +518,9 @@ export class WireScene {
   private readonly stock: THREE.Group;
   private readonly roadPreview = new THREE.Group();
   private readonly roadEditHandles = new THREE.Group();
-  private readonly snapPreviewRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.28, 0.018, 8, 32),
-    new THREE.MeshBasicMaterial({
-      color: 0xffb13b,
-      depthTest: false,
-      depthWrite: false
-    })
-  );
+  private readonly snapPreviewRing = guideDots([0, 0, 0], {
+    color: GUIDE_COLORS.hold, sizePx: [26, 40], sizeM: 1.2, ring: true, order: 60
+  });
   private readonly groundGrid = new THREE.Group();
   private readonly ground = new THREE.Group();
   private readonly fences = new THREE.Group();
@@ -540,11 +541,9 @@ export class WireScene {
   });
   private bareAround: string | null = null;
   private readonly bareGround = new THREE.Mesh(new THREE.BufferGeometry(), this.groundMaterial);
-  private readonly groundRing = new THREE.LineLoop(
-    new THREE.BufferGeometry().setAttribute(
-      "position", new THREE.BufferAttribute(new Float32Array(GROUND_RING_POINTS * 3), 3)),
-    new THREE.LineBasicMaterial({ color: 0xffb13b, depthTest: false })
-  );
+  private readonly groundRing = guideLine(new Float32Array((GROUND_RING_POINTS + 1) * 3), {
+    color: GUIDE_COLORS.hold, widthPx: 2.5, order: 61
+  });
   private groundTiles: GroundTileData[] | null = null;
   private bareGrid: THREE.LineSegments | null = null;
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
@@ -558,11 +557,10 @@ export class WireScene {
   private snapshot: ViewerSnapshot | null = null;
   private lastFrameTime: number | null = null;
   private heldPickTargets: PickTargets | null = null;
-  private readonly backboneLines = new Map<string, { line: THREE.Line; nodeA: SupportNodeInfo; nodeB: SupportNodeInfo }>();
-  private readonly backboneMarkers = new Map<string, { marker: THREE.Mesh; node: SupportNodeInfo }>();
-  private backboneLineMaterial: THREE.LineBasicMaterial | null = null;
-  private backboneNodeMaterial: THREE.MeshBasicMaterial | null = null;
-  private backboneNodeGeometry: THREE.SphereGeometry | null = null;
+  private readonly backboneLines = new GuideSegments({ color: GUIDE_COLORS.laid, widthPx: 2.5, opacity: 0.85, order: 20 });
+  private readonly backboneMarks = new GuideMarks({ color: GUIDE_COLORS.laid, sizePx: [7, 14], sizeM: 0.7, order: 22 });
+  private readonly drawnEdges = new Map<string, [SupportNodeInfo, SupportNodeInfo]>();
+  private readonly drawnNodes = new Map<string, SupportNodeInfo>();
   private backboneNodes: ViewerSnapshot["supportNodes"] | null = null;
   private backboneEdges: ViewerSnapshot["backboneEdges"] | null = null;
   private guideSignature = "";
@@ -622,6 +620,7 @@ export class WireScene {
     private readonly groundAccess?: GroundAccess,
     private readonly signModels: SignModels = new Map()
   ) {
+    this.backbone.add(this.backboneLines.object, this.backboneMarks.object);
     this.scene.add(this.backbone);
     this.scene.add(this.content);
     this.content.add(this.wireCells.group);
@@ -633,7 +632,6 @@ export class WireScene {
     this.scene.add(this.litter.group);
     this.scene.add(this.roadPreview);
     this.scene.add(this.roadEditHandles);
-    this.snapPreviewRing.renderOrder = 60;
     this.snapPreview.add(this.snapPreviewRing);
     this.snapPreview.visible = false;
     this.daylight = new Daylight(this.renderer, this.scene, this.camera);
@@ -645,8 +643,6 @@ export class WireScene {
     this.scene.add(this.ground);
     this.scene.add(this.fences);
     this.scene.add(this.signs);
-    this.groundRing.renderOrder = 61;
-    this.groundRing.frustumCulled = false;
     this.groundRing.visible = false;
     this.scene.add(this.groundRing);
 
@@ -910,9 +906,8 @@ export class WireScene {
     this.modelObjects.clear();
     this.modelBatches.clear();
     this.poleMeshes.clear();
-    this.backboneLines.clear();
-    this.backboneMarkers.clear();
-    this.disposeGroup(this.backbone);
+    this.backboneLines.dispose();
+    this.backboneMarks.dispose();
     this.disposeGroup(this.guide);
     this.disposeGroup(this.snapPreview);
     this.disposeGroup(this.roadWear);
@@ -924,7 +919,7 @@ export class WireScene {
     this.disposeGroup(this.signs);
     this.disposeGroup(this.groundGrid);
     this.bareGround.geometry.dispose();
-    this.groundRing.geometry.dispose();
+    this.disposeGroup(this.groundRing);
     this.litter.dispose();
     this.daylight.dispose();
     this.renderer.dispose();
@@ -1015,14 +1010,14 @@ export class WireScene {
   private showGroundRing(centre: WorldPoint | null): void {
     this.groundRing.visible = centre !== null && this.snapshot?.activeTool === "ground";
     if (centre === null || this.snapshot === null) return;
-    const positions = this.groundRing.geometry.getAttribute("position") as THREE.BufferAttribute;
-    for (let index = 0; index < GROUND_RING_POINTS; index += 1) {
+    const positions: number[] = [];
+    for (let index = 0; index <= GROUND_RING_POINTS; index += 1) {
       const angle = (index / GROUND_RING_POINTS) * Math.PI * 2;
       const x = centre[0] + Math.cos(angle) * this.snapshot.ground.radiusM;
       const y = centre[1] + Math.sin(angle) * this.snapshot.ground.radiusM;
-      positions.setXYZ(index, x, y, (this.groundAccess?.heightAt(x, y) ?? 0) + 0.05);
+      positions.push(x, y, (this.groundAccess?.heightAt(x, y) ?? 0) + 0.05);
     }
-    positions.needsUpdate = true;
+    moveGuideLine(this.groundRing, positions);
   }
 
   private pointerFromClient(clientX: number, clientY: number): THREE.Vector2 {
@@ -1481,12 +1476,12 @@ export class WireScene {
           ? ""
           : JSON.stringify(snapshot.road.previewRequest)),
       `delete-hover:${snapshot.road.hoveredDeleteSegmentId}`,
-      `fence-stretch:${arrayKey(snapshot.roadside.stretch ?? undefined)}`,
+      `stretch:${snapshot.activeTool}:${arrayKey(snapshot.roadside.stretch ?? undefined)}`,
       `lane-hover:${snapshot.road.hoveredLaneSegmentId}:${snapshot.road.hoveredLaneId}`,
       `lane-range:${snapshot.road.laneCorridorId}:${snapshot.road.laneEditStage}:` +
         `${snapshot.road.laneTransitionStartSegmentId}:${snapshot.road.laneTransitionStartT}:` +
         `${snapshot.road.laneTransitionCompleteSegmentId}:${snapshot.road.laneTransitionCompleteT}`,
-      `edit:${snapshot.road.operation}:${snapshot.road.selectedEditSegmentId}:` +
+      `edit:${snapshot.activeTool}:${snapshot.road.operation}:${snapshot.road.selectedEditSegmentId}:` +
         snapshot.road.editPoints.map((point) => `${point.x}:${point.y}`).join("|"),
       `area:${JSON.stringify(snapshot.road.selectedArea)}`
     ].join("|");
@@ -1662,8 +1657,8 @@ export class WireScene {
         const mesh = new THREE.Mesh(
           makeRoadMeshGeometry(data),
           new THREE.MeshStandardMaterial({
-            color: 0xe85d3f,
-            emissive: 0x522012,
+            color: GUIDE_COLORS.remove,
+            emissive: 0x7a1808,
             roughness: 0.9,
             transparent: true,
             opacity: 0.82,
@@ -1694,12 +1689,10 @@ export class WireScene {
     }
     const stretch = snapshot.roadside.stretch;
     if (stretch !== null && stretch.length > 0) {
-      const line = new THREE.Line(
-        new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(stretch, 3)),
-        new THREE.LineBasicMaterial({ color: 0xffb13b, depthTest: false, transparent: true })
-      );
+      const line = guideLine(stretch, {
+        color: snapshot.activeTool === "wire" ? GUIDE_COLORS.draft : GUIDE_COLORS.hold, widthPx: 4, order: 80
+      });
       line.position.z = 0.05;
-      line.renderOrder = 80;
       this.roadPreview.add(line);
     }
     if (snapshot.road.operation === "add-lane" &&
@@ -1708,12 +1701,6 @@ export class WireScene {
         (item) => item.id === snapshot.road.laneCorridorId
       );
       if (corridor !== undefined) {
-        const material = new THREE.LineBasicMaterial({
-          color: 0x66a8d8,
-          depthTest: false,
-          transparent: true,
-          opacity: 0.95
-        });
         const corridorDistance = (segmentId: number, t: number) => {
           let distance = 0;
           for (const ref of corridor.segments) {
@@ -1789,18 +1776,13 @@ export class WireScene {
                 snapshot.drawPlaneZ + 0.1
               );
             };
-            const line = new THREE.Line(
-              new THREE.BufferGeometry().setFromPoints([
-                pointAt(overlapStart), pointAt(overlapEnd)
-              ]),
-              material.clone()
-            );
-            line.renderOrder = 80;
-            this.roadPreview.add(line);
+            this.roadPreview.add(guideLine(
+              [...pointAt(overlapStart).toArray(), ...pointAt(overlapEnd).toArray()],
+              { color: GUIDE_COLORS.draft, widthPx: 5, order: 80 }
+            ));
           }
           segmentBegin = segmentEnd;
         }
-        material.dispose();
       }
     }
     for (const data of snapshot.road.previewMeshes) {
@@ -1839,57 +1821,34 @@ export class WireScene {
         left.push(raised.clone().add(lateral));
         right.push(raised.clone().sub(lateral));
       });
-      const material = new THREE.LineBasicMaterial({
-        color: 0x66a8d8,
-        depthTest: false,
-        transparent: true,
-        opacity: 0.9
-      });
-      for (const points of [left, right]) {
-        if (points.length < 2) continue;
-        const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), material.clone());
-        line.renderOrder = 45;
-        this.roadPreview.add(line);
+      if (left.length > 1) {
+        this.roadPreview.add(guideBand(left, right, GUIDE_COLORS.draft, 44));
+        for (const edge of [left, right]) {
+          this.roadPreview.add(guideLine(edge.flatMap((point) => point.toArray()), { color: GUIDE_COLORS.draft, order: 45 }));
+        }
+        const middle = (index: number) => left[index].clone().lerp(right[index], 0.5).toArray();
+        this.roadPreview.add(guideDots([...middle(0), ...middle(left.length - 1)],
+          { color: GUIDE_COLORS.draft, sizePx: DRAFT_DOT_PX, order: 48 }));
       }
     }
     for (const lane of snapshot.road.scene.lanePaths) {
       const hovered = lane.segmentId === snapshot.road.hoveredLaneSegmentId &&
         lane.laneId === snapshot.road.hoveredLaneId;
       if (!hovered) continue;
-      const points: THREE.Vector3[] = [];
-      for (let index = 0; index + 2 < lane.points.length; index += 3) {
-        points.push(new THREE.Vector3(lane.points[index], lane.points[index + 1], lane.points[index + 2] + 0.08));
-      }
-      if (points.length < 2) continue;
-      const line = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(points),
-        new THREE.LineBasicMaterial({ color: 0x58b9dc, depthTest: false })
-      );
-      line.renderOrder = 80;
+      if (lane.points.length < 6) continue;
+      const line = guideLine(lane.points, { color: GUIDE_COLORS.draft, widthPx: 5, order: 80 });
+      line.position.z = 0.08;
       this.roadPreview.add(line);
     }
-    if (snapshot.road.selectedArea !== null) {
-      this.roadHandles().forEach((_, index) => {
-        const handle = new THREE.Mesh(
-          new THREE.SphereGeometry(0.4, 12, 8),
-          new THREE.MeshBasicMaterial({ color: 0xffb13b, depthTest: false })
-        );
-        handle.position.copy(this.roadEditHandlePosition(index));
-        handle.renderOrder = 70;
-        this.roadEditHandles.add(handle);
-      });
-    }
-    if (snapshot.road.operation === "edit" && snapshot.road.selectedEditSegmentId !== 0) {
-      snapshot.road.editPoints.forEach((_, index) => {
-        const handle = new THREE.Mesh(
-          new THREE.SphereGeometry(index === 0 || index === snapshot.road.editPoints.length - 1 ? 0.22 : 0.18, 12, 8),
-          new THREE.MeshBasicMaterial({ color: index === 0 || index === snapshot.road.editPoints.length - 1
-            ? 0xffb13b : 0x58b9dc, depthTest: false })
-        );
-        handle.position.copy(this.roadEditHandlePosition(index));
-        handle.renderOrder = 70;
-        this.roadEditHandles.add(handle);
-      });
+    const handles = this.roadHandles().map((_, index) => this.roadEditHandlePosition(index).toArray());
+    const area = snapshot.road.selectedArea !== null;
+    if (snapshot.activeTool === "road" && handles.length > 0 && (area || (snapshot.road.operation === "edit" && snapshot.road.selectedEditSegmentId !== 0))) {
+      const ends = area ? handles : [handles[0], handles[handles.length - 1]];
+      const between = area ? [] : handles.slice(1, -1);
+      this.roadEditHandles.add(guideDots(ends.flat(), { color: GUIDE_COLORS.hold, sizePx: [18, 24], order: 70 }));
+      if (between.length > 0) {
+        this.roadEditHandles.add(guideDots(between.flat(), { color: GUIDE_COLORS.draft, sizePx: [16, 20], order: 70 }));
+      }
     }
   }
 
@@ -2281,71 +2240,30 @@ export class WireScene {
   private buildWirePreview(snapshot: ViewerSnapshot): void {
     const preview = snapshot.wirePreview;
     if (preview.state === "none" || preview.request === null) return;
-    const color = 0x39b8d4;
-    const candidate = preview.request.points.map(
-      (point) => new THREE.Vector3(point[0], point[1], point[2] + 0.08)
+    const heightM = snapshot.poleTemplates.find((item) => item.id === preview.request?.poleTypeId)?.defaultHeight ?? 0;
+    const [from, to] = preview.request.points;
+    this.guide.add(
+      guideLine([...lifted(from), ...lifted(to)], { color: GUIDE_COLORS.draft, widthPx: 4, order: 45 }),
+      guideLine([...lifted(from), ...lifted(from, heightM), ...lifted(to, heightM), ...lifted(to)],
+        { color: GUIDE_COLORS.draft, widthPx: 2.5, opacity: 0.85, order: 45 }),
+      guideDots(lifted(to), { color: GUIDE_COLORS.draft, sizePx: DRAFT_DOT_PX, order: 48 })
     );
-    const candidateLine = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(candidate),
-      new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9, depthTest: false })
-    );
-    candidateLine.renderOrder = 45;
-    this.guide.add(candidateLine);
-
   }
 
   private buildPathGuide(snapshot: ViewerSnapshot): void {
     if (snapshot.pathPoints.length === 0) return;
-
-    const guidePoints = snapshot.pathPoints.map(
-      (point) => new THREE.Vector3(point[0], point[1], point[2] + 0.12)
-    );
-    const guideLine = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(guidePoints),
-      new THREE.LineBasicMaterial({
-        color: 0x4db6d1,
-        transparent: true,
-        opacity: 0.92,
-        depthTest: false,
-        depthWrite: false
-      })
-    );
-    guideLine.renderOrder = 40;
-    this.guide.add(guideLine);
-
-    for (let index = 0; index < guidePoints.length; index += 1) {
-      const point = guidePoints[index];
-      const snapped = snapshot.pathPointSpecs[index] !== null;
-      if (snapped) {
-        this.addSnappedPathMarker(point);
-        continue;
-      }
-      const marker = new THREE.Mesh(
-        new THREE.SphereGeometry(0.18, 10, 8),
-        new THREE.MeshBasicMaterial({
-          color: 0x4db6d1,
-          depthTest: false,
-          depthWrite: false
-        })
-      );
-      marker.position.copy(point);
-      marker.renderOrder = 41;
-      this.guide.add(marker);
+    const points = snapshot.pathPoints.map((point) => lifted(point));
+    if (points.length > 1) {
+      this.guide.add(guideLine(points.flat(), { color: GUIDE_COLORS.draft, widthPx: 4, order: 40 }));
     }
-  }
-
-  private addSnappedPathMarker(point: THREE.Vector3): void {
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(0.52, 0.035, 8, 40),
-      new THREE.MeshBasicMaterial({
-        color: 0xffb13b,
-        depthTest: false,
-        depthWrite: false
-      })
-    );
-    ring.position.copy(point);
-    ring.renderOrder = 44;
-    this.guide.add(ring);
+    const snapped = points.filter((_, index) => snapshot.pathPointSpecs[index] !== null);
+    const loose = points.filter((_, index) => snapshot.pathPointSpecs[index] === null);
+    if (loose.length > 0) {
+      this.guide.add(guideDots(loose.flat(), { color: GUIDE_COLORS.draft, sizePx: DRAFT_DOT_PX, order: 47 }));
+    }
+    if (snapped.length > 0) {
+      this.guide.add(guideDots(snapped.flat(), { color: GUIDE_COLORS.hold, sizePx: [18, 26], order: 47 }));
+    }
   }
 
   private updateSnapPreview(event: PointerEvent): void {
@@ -2394,21 +2312,7 @@ export class WireScene {
     for (const node of snapshot.supportNodes) {
       nodeById.set(node.id, node);
     }
-    if (this.backboneLineMaterial === null) {
-      this.backboneLineMaterial = new THREE.LineBasicMaterial({
-        color: 0x1f6f88,
-        transparent: true,
-        opacity: 0.9,
-        depthTest: false,
-        depthWrite: false
-      });
-      this.backboneNodeMaterial = new THREE.MeshBasicMaterial({
-        color: 0xffc247,
-        depthTest: false,
-        depthWrite: false
-      });
-      this.backboneNodeGeometry = new THREE.SphereGeometry(0.14, 10, 8);
-    }
+    const onDisplayPlane = (node: SupportNodeInfo) => new THREE.Vector3(node.x, node.y, BACKBONE_DISPLAY_PLANE_Z);
     const liveEdges = new Set<string>();
     for (const edge of snapshot.backboneEdges) {
       const nodeA = nodeById.get(edge.nodeAId);
@@ -2416,84 +2320,32 @@ export class WireScene {
       if (nodeA === undefined || nodeB === undefined) continue;
       const key = `${edge.nodeAId}|${edge.nodeBId}`;
       liveEdges.add(key);
-      const endpointA: WorldPoint = [nodeA.x, nodeA.y, nodeA.z];
-      const endpointB: WorldPoint = [nodeB.x, nodeB.y, nodeB.z];
-      const held = this.backboneLines.get(key);
-      if (held !== undefined && held.nodeA === nodeA && held.nodeB === nodeB) continue;
-      const points = [
-        new THREE.Vector3(nodeA.x, nodeA.y, BACKBONE_DISPLAY_PLANE_Z),
-        new THREE.Vector3(nodeB.x, nodeB.y, BACKBONE_DISPLAY_PLANE_Z)
-      ];
-      const pickData = {
-        pickableBackbone: true,
-        pickKind: "edge",
-        nodeAId: edge.nodeAId,
-        nodeBId: edge.nodeBId,
-        endpointA,
-        endpointB
-      };
-      if (held !== undefined) {
-        held.line.geometry.dispose();
-        held.line.geometry = new THREE.BufferGeometry().setFromPoints(points);
-        held.line.userData = pickData;
-        held.nodeA = nodeA;
-        held.nodeB = nodeB;
-        continue;
-      }
-      const line = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(points),
-        this.backboneLineMaterial
-      );
-      line.renderOrder = 20;
-      line.userData = pickData;
-      this.backbone.add(line);
-      this.backboneLines.set(key, { line, nodeA, nodeB });
+      const drawn = this.drawnEdges.get(key);
+      if (drawn !== undefined && drawn[0] === nodeA && drawn[1] === nodeB) continue;
+      this.backboneLines.put(key, onDisplayPlane(nodeA), onDisplayPlane(nodeB));
+      this.drawnEdges.set(key, [nodeA, nodeB]);
     }
-    for (const [key, held] of [...this.backboneLines]) {
+    for (const key of [...this.drawnEdges.keys()]) {
       if (liveEdges.has(key)) continue;
-      this.backbone.remove(held.line);
-      held.line.geometry.dispose();
-      this.backboneLines.delete(key);
+      this.backboneLines.drop(key);
+      this.drawnEdges.delete(key);
     }
-
-    const liveNodes = new Set<string>();
-    for (const node of snapshot.supportNodes) {
-      liveNodes.add(node.id);
-      const held = this.backboneMarkers.get(node.id);
-      if (held?.node === node) continue;
-      const userData = {
-        pickableBackbone: true,
-        pickKind: "node",
-        hitId: backboneNodeHitId(node),
-        worldPoint: [node.x, node.y, node.z]
-      };
-      if (held !== undefined) {
-        held.marker.position.set(node.x, node.y, BACKBONE_DISPLAY_PLANE_Z);
-        held.marker.userData = userData;
-        held.node = node;
-        continue;
-      }
-      const marker = new THREE.Mesh(
-        this.backboneNodeGeometry as THREE.BufferGeometry,
-        this.backboneNodeMaterial as THREE.Material
-      );
-      marker.position.set(node.x, node.y, BACKBONE_DISPLAY_PLANE_Z);
-      marker.renderOrder = 21;
-      marker.userData = userData;
-      this.backbone.add(marker);
-      this.backboneMarkers.set(node.id, { marker, node });
+    for (const [id, node] of nodeById) {
+      if (this.drawnNodes.get(id) === node) continue;
+      this.backboneMarks.put(id, onDisplayPlane(node));
+      this.drawnNodes.set(id, node);
     }
-    for (const [key, held] of [...this.backboneMarkers]) {
-      if (liveNodes.has(key)) continue;
-      this.backbone.remove(held.marker);
-      this.backboneMarkers.delete(key);
+    for (const id of [...this.drawnNodes.keys()]) {
+      if (nodeById.has(id)) continue;
+      this.backboneMarks.drop(id);
+      this.drawnNodes.delete(id);
     }
   }
 
   private disposeGroup(group: THREE.Group): void {
     for (const child of [...group.children]) {
       child.traverse((object) => {
-        if (!(object instanceof THREE.Mesh || object instanceof THREE.Line)) {
+        if (!(object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points)) {
           return;
         }
         object.geometry.dispose();

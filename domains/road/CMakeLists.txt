@@ -13,6 +13,7 @@ add_library(
   src/generation/generate.cpp
   src/generation/segments.cpp
   src/generation/islands.cpp
+  src/generation/through.cpp
   src/generation/nose.cpp
   src/generation/connections.cpp
   src/generation/markings.cpp

@@ -353,6 +353,8 @@ struct ResolvedApproach {
   bool nearly_touches_next = false;
   // Whether the road goes on through the node with the section it has here.
   bool section_continues = false;
+  // Whether it is one of the two that a junction leaves unbroken.
+  bool runs_through = false;
   // How far from the gate the road keeps the grade it has there.
   double held_m = 0.0;
   std::optional<SideOpening> opening{};
@@ -442,6 +444,17 @@ struct ResolvedNose {
 
 // One connected node: what it is, the approaches after override resolution and
 // the geometry that follows from them.
+// The road that a junction leaves unbroken while the others give way.
+struct ThroughRoad {
+  ApproachKey from{};
+  ApproachKey to{};
+  // The two were drawn toward or away from each other.
+  bool mirrored = false;
+  std::vector<ResolvedSurfaceStrip> island_strips{};
+
+  bool operator==(const ThroughRoad&) const = default;
+};
+
 struct ResolvedConnection {
   RoadNodeId node_id = 0;
   NodeConnectionKind kind = NodeConnectionKind::kUnsupported;
@@ -462,6 +475,7 @@ struct ResolvedConnection {
   ConnectionGeometry connection_geometry{};
   JunctionGeometry junction_geometry{};
   std::optional<ResolvedNose> nose{};
+  std::optional<ThroughRoad> through{};
 
   bool operator==(const ResolvedConnection&) const = default;
 };

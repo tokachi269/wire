@@ -214,6 +214,7 @@ authoritative graph
 | `derive_node_incidence` | graph nodes / segments | node別のincident endpoint | `resolve_connections` |
 | `derive_segment_shapes` | node位置 + `SegmentShape` | `CanonicalAlignment`、長さ | `derive_segment_sections`、`resolve_connections`、viewer |
 | `resolve_connections` | incidence、alignment、policy override、approach override | `ResolvedConnection`(種別・approach順・auto値・resolved値・gate) | `derive_segment_sections`、`resolve_connection_geometry`、inspection |
+| `resolve_through_roads` | 道路の格、gate、口の断面 | 通り抜ける2方向 | `resolve_approach_marks`、`derive_segment_sections`、`derive_markings`、`emit_geometry` |
 | `resolve_approach_marks` | 道路の格、gate | `ResolvedApproach`の停止線と横断歩道の位置 | `derive_segment_sections`、`derive_markings` |
 | `derive_segment_sections` | alignment、テンプレート、transition、`SideOverride`、gate distance | semantic / surface distance、`SectionEvaluation` | `resolve_connection_geometry`、`derive_markings`、`emit_geometry` |
 | `derive_topology_paths` | lane connection、境界continuation | junction内のlane / 境界経路 | `derive_segment_lane_paths`、`derive_markings` |
@@ -306,7 +307,7 @@ carriagewayとshoulderは同じAsphalt surface regionとしてcurb innerまで�
 
 線は所有元segmentと境界IDで識別する。断面遷移では同じ境界IDが続く限り線を継続し、現れた位置で開始、消えた位置で終了する。隣接車線が退化している区間には線を出さない。配列indexや位置近接で別境界へつなぎ替えない。
 
-CenterLineとLaneSeparatorは交差点内でdefault gate終了とし、`JunctionMarkingOverride`が明示したsource / targetだけが接続線を作る。CarriagewayEdgeは隣接sideのrole/styleが一致する場合、解決済みjunction perimeter curveへ自動接続する。
+CenterLineとLaneSeparatorは、次の「通り抜ける道」のほかは交差点内でdefault gate終了とし、`JunctionMarkingOverride`が明示したsource / targetだけが接続線を作る。CarriagewayEdgeは隣接sideのrole/styleが一致する場合、解決済みjunction perimeter curveへ自動接続する。
 
 交差点の停止線と横断歩道は、approachの格から決める。
 
@@ -316,6 +317,13 @@ CenterLineとLaneSeparatorは交差点内でdefault gate終了とし、`Junction
 | 生活道路だけの十字 | 幅の狭い道。同じ幅ならなし | なし |
 | 生活道路と、補助または幹線が2方向以下 | 生活道路 | なし |
 | 補助または幹線が3方向以上 | すべての方向 | 補助と幹線の方向 |
+
+補助または幹線がちょうど2方向で、残りが生活道路の交差点では、その2方向を通り抜ける道とする。道路交通法の優先道路と同じく、中央線と車線境界線を交差点の中でも切らない。中央分離帯も開けない([茨城県の交差点計画](https://www.pref.ibaraki.jp/doboku/doken/manual/documents/dorokeikaku_sekkei_manual5.pdf)は、見通しのよい交差点のほかに開口部を置かないとしている)。次の両方を満たすときだけ続ける。
+
+- 2方向の折れが45度以下である。
+- 口の断面が同じである。2本を引いた向きが逆のときは、左右を入れ替えて比べる。境界の数、役割、横位置、高さ、面の種類がすべて一致すれば同じとする。
+
+交差点の路面は、続ける線と島の足元の線で分ける。どの線の上でも、路面の高さが口の断面をまっすぐ延ばした高さと一致し、線も縁石も浮かない。判定は`resolve_through_roads`がgateの直後に行い、`ResolvedConnection`が持つ。
 
 T字で突き当たる道は、最もまっすぐ向かい合う2方向を除いた残りとする。向かい合う2方向の折れが45度を超えるY字と、まっすぐさの差が5度未満で突き当たる道を選べない分かれ道では決めず、停止線を出さない。`AutoMarkingOverride`の抑制は、この結果にかける。
 
@@ -587,7 +595,8 @@ stripに挟まれた境界では、contourのlateral 0がedge datumであり、�
 |---|---|
 | 交差点 | 停止線と横断歩道の0.5 m手前を先端にして閉じる。標示がなければ交差点の口の0.5 m手前 |
 | 行き止まり | 道の端を先端にして閉じる |
-| 同じ断面が続く接続 | 閉じずに続ける |
+| 同じ断面が続く接続、交差点で通り抜ける道 | 閉じずに続ける |
+| 交差点で通り抜けるが、先の区間が短くて島を描けない | 交差点の中で、先の口の0.5 m手前を先端にして閉じる |
 | 両端の丸みが収まらない短い区間 | 島を描かない |
 | 左右の縁の角の数が違う、または島の半分の幅が縁石の幅以下 | 丸められないので、断面のまま終える |
 

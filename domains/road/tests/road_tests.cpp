@@ -319,63 +319,66 @@ bool junction_fan_is_valid(const RoadState& state, const std::string& label,
                            std::string& failure) {
   const auto junctions = road_test_view::junctions(state.derived());
   ROAD_TEST_EXPECT(junctions.size() == 1 &&
-                       junctions.front()->junction_geometry.surface_regions.size() == 1,
+                       !junctions.front()->junction_geometry.surface_regions.empty(),
                    label + " junction geometry is missing");
-  const auto& road_region =
-      junctions.front()->junction_geometry.surface_regions.front().perimeter;
-  const auto perimeter_crossing = polygon_self_intersection_2d(road_region);
-  ROAD_TEST_EXPECT(
-      !perimeter_crossing.has_value(),
-      label + " central road perimeter self-intersects between edges " +
-          (perimeter_crossing.has_value()
-               ? std::to_string(perimeter_crossing->first) + " and " +
-                     std::to_string(perimeter_crossing->second)
-               : "unknown"));
-  double perimeter_area = 0.0;
-  for (std::size_t index = 0; index < road_region.size(); ++index) {
-    const Vec3d& a = road_region[index];
-    const Vec3d& b = road_region[(index + 1) % road_region.size()];
-    perimeter_area += a.x * b.y - b.x * a.y;
-  }
-  perimeter_area = std::abs(perimeter_area * 0.5);
-  bool checked_fan = false;
-  for (const Mesh& mesh : state.derived().junction_meshes) {
-    if (mesh.style == RenderStyleFromSurface(builtin_surface_styles::kAsphalt) &&
-        mesh.uv_mapping == MeshUvMapping::kWorld &&
-        mesh.vertices.size() == road_region.size() + 1 &&
-        mesh.indices.size() == road_region.size() * 3) {
-      double triangle_area_sum = 0.0;
-      for (std::size_t face = 0; face + 2 < mesh.indices.size(); face += 3) {
-        const Vec3d& a = mesh.vertices[mesh.indices[face]];
-        const Vec3d& b = mesh.vertices[mesh.indices[face + 1]];
-        const Vec3d& c = mesh.vertices[mesh.indices[face + 2]];
-        const double area = orient_2d(a, b, c) * 0.5;
-        ROAD_TEST_EXPECT(area > 1e-9,
-                         label + " junction fan triangle has inconsistent winding");
-        const Vec2d& uva = mesh.uv0[mesh.indices[face]];
-        const Vec2d& uvb = mesh.uv0[mesh.indices[face + 1]];
-        const Vec2d& uvc = mesh.uv0[mesh.indices[face + 2]];
-        const double uv_area =
-            std::abs(((uvb.x - uva.x) * (uvc.y - uva.y) -
-                      (uvc.x - uva.x) * (uvb.y - uva.y)) *
-                     0.5);
-        ROAD_TEST_EXPECT(uv_area > 1e-12,
-                         label + " junction fan triangle has collapsed UV");
-        const Vec3d centroid{(a.x + b.x + c.x) / 3.0,
-                             (a.y + b.y + c.y) / 3.0,
-                             (a.z + b.z + c.z) / 3.0};
-        ROAD_TEST_EXPECT(point_inside_or_on_polygon_2d(centroid, road_region),
-                         label + " junction fan triangle centroid is outside the perimeter");
-        triangle_area_sum += area;
-      }
-      ROAD_TEST_EXPECT(
-          std::abs(triangle_area_sum - perimeter_area) <=
-              std::max(1e-6, perimeter_area * 1e-6),
-          label + " junction fan triangle area does not match the perimeter");
-      checked_fan = true;
+  // A road that passes unbroken cuts the surface along its lines.
+  for (const auto& region : junctions.front()->junction_geometry.surface_regions) {
+    const auto& road_region = region.perimeter;
+    const auto perimeter_crossing = polygon_self_intersection_2d(road_region);
+    ROAD_TEST_EXPECT(
+        !perimeter_crossing.has_value(),
+        label + " central road perimeter self-intersects between edges " +
+            (perimeter_crossing.has_value()
+                 ? std::to_string(perimeter_crossing->first) + " and " +
+                       std::to_string(perimeter_crossing->second)
+                 : "unknown"));
+    double perimeter_area = 0.0;
+    for (std::size_t index = 0; index < road_region.size(); ++index) {
+      const Vec3d& a = road_region[index];
+      const Vec3d& b = road_region[(index + 1) % road_region.size()];
+      perimeter_area += a.x * b.y - b.x * a.y;
     }
+    perimeter_area = std::abs(perimeter_area * 0.5);
+    bool checked_fan = false;
+    for (const Mesh& mesh : state.derived().junction_meshes) {
+      if (mesh.style == RenderStyleFromSurface(builtin_surface_styles::kAsphalt) &&
+          mesh.uv_mapping == MeshUvMapping::kWorld &&
+          mesh.vertices.size() == road_region.size() + 1 &&
+          mesh.indices.size() == road_region.size() * 3 &&
+          point_inside_or_on_polygon_2d(mesh.vertices.front(), road_region)) {
+        double triangle_area_sum = 0.0;
+        for (std::size_t face = 0; face + 2 < mesh.indices.size(); face += 3) {
+          const Vec3d& a = mesh.vertices[mesh.indices[face]];
+          const Vec3d& b = mesh.vertices[mesh.indices[face + 1]];
+          const Vec3d& c = mesh.vertices[mesh.indices[face + 2]];
+          const double area = orient_2d(a, b, c) * 0.5;
+          ROAD_TEST_EXPECT(area > 1e-9,
+                           label + " junction fan triangle has inconsistent winding");
+          const Vec2d& uva = mesh.uv0[mesh.indices[face]];
+          const Vec2d& uvb = mesh.uv0[mesh.indices[face + 1]];
+          const Vec2d& uvc = mesh.uv0[mesh.indices[face + 2]];
+          const double uv_area =
+              std::abs(((uvb.x - uva.x) * (uvc.y - uva.y) -
+                        (uvc.x - uva.x) * (uvb.y - uva.y)) *
+                       0.5);
+          ROAD_TEST_EXPECT(uv_area > 1e-12,
+                           label + " junction fan triangle has collapsed UV");
+          const Vec3d centroid{(a.x + b.x + c.x) / 3.0,
+                               (a.y + b.y + c.y) / 3.0,
+                               (a.z + b.z + c.z) / 3.0};
+          ROAD_TEST_EXPECT(point_inside_or_on_polygon_2d(centroid, road_region),
+                           label + " junction fan triangle centroid is outside the perimeter");
+          triangle_area_sum += area;
+        }
+        ROAD_TEST_EXPECT(
+            std::abs(triangle_area_sum - perimeter_area) <=
+                std::max(1e-6, perimeter_area * 1e-6),
+            label + " junction fan triangle area does not match the perimeter");
+        checked_fan = true;
+      }
+    }
+    ROAD_TEST_EXPECT(checked_fan, label + " junction fan mesh was not found");
   }
-  ROAD_TEST_EXPECT(checked_fan, label + " junction fan mesh was not found");
   return true;
 }
 

@@ -744,6 +744,63 @@ Result<bool> derive_boundary_continuation_markings(
   return Result<bool>::Ok(true);
 }
 
+Result<bool> derive_through_markings(const SavedRoadGraph &graph,
+                                     const ResolvedConnection &connection,
+                                     std::vector<DerivedMarking> &markings) {
+  if (!connection.through.has_value())
+    return Result<bool>::Ok(true);
+  const ThroughRoad &through = *connection.through;
+  const ResolvedApproach *from = find_connection_approach(connection, through.from);
+  const ResolvedApproach *to = find_connection_approach(connection, through.to);
+  if (from == nullptr || to == nullptr ||
+      from->gate.boundaries.size() != to->gate.boundaries.size())
+    return Result<bool>::Fail(CommitFailureCategory::kInternalError,
+                              "a road through a junction is missing");
+  const std::size_t count = from->gate.boundaries.size();
+  const auto left_out = [&graph](const ResolvedApproach &approach,
+                                 const SectionBoundarySample &boundary,
+                                 MarkingRole role) {
+    const RoadSegmentId id = approach.key.segment_id;
+    return is_joined_at_gate(graph, approach.key, boundary.boundary_id, role) ||
+           suppressed(graph,
+                      AutoMarkingKey{
+                          MarkingOwner{MarkingOwner::Kind::kRoadSegment, id, 0, 0},
+                          role, MarkingTrackKey{id, boundary.boundary_id, role},
+                          std::nullopt});
+  };
+  for (std::size_t index = 0; index < count; ++index) {
+    const SectionBoundarySample &boundary = from->gate.boundaries[index];
+    const SectionBoundarySample &other =
+        to->gate.boundaries[through.mirrored ? count - 1 - index : index];
+    if (!boundary.marking.enabled || !other.marking.enabled ||
+        std::min(boundary.left_strip_width_m, boundary.right_strip_width_m) <=
+            kDegenerateStripWidthM)
+      continue;
+    const MarkingRole role = role_from_boundary(boundary.role, boundary.marking);
+    if ((role != MarkingRole::kCenterLine && role != MarkingRole::kLaneSeparator) ||
+        role != role_from_boundary(other.role, other.marking) ||
+        left_out(*from, boundary, role) || left_out(*to, other, role))
+      continue;
+    const Vec3d start = gate_point(from->gate, 0.0, boundary.marking_lateral_m);
+    const Vec3d end = gate_point(to->gate, 0.0, other.marking_lateral_m);
+    DerivedMarking marking{};
+    marking.owner = MarkingOwner{MarkingOwner::Kind::kJunction, 0, connection.node_id, 0};
+    marking.boundary_id = boundary.boundary_id;
+    marking.role = role;
+    marking.style_id = boundary.marking.style_id;
+    marking.paint = boundary.marking.paint;
+    const std::vector<Vec3d> path =
+        across_node(from->gate, boundary.marking_lateral_m, 0.0, to->gate,
+                    other.marking_lateral_m, 0.0);
+    for (std::size_t point = 0; point < path.size(); ++point)
+      marking.points.push_back(point_across(
+          connection, start, end, internal::flat(path[point]),
+          static_cast<double>(point) / static_cast<double>(path.size() - 1)));
+    markings.push_back(std::move(marking));
+  }
+  return Result<bool>::Ok(true);
+}
+
 Result<bool> derive_junction_markings(const SavedRoadGraph &graph,
                                       const ResolvedConnection &connection,
                                       const SegmentIndex &segments,
@@ -973,8 +1030,10 @@ resolve_approach_marks(const SavedRoadGraph &graph,
                              paint.stop_line_before_crosswalk_m +
                              paint.stop_line_width_m;
     });
+    const bool passes_both =
+        std::ranges::all_of(ends, &ResolvedApproach::runs_through);
     for (ResolvedApproach *end : ends)
-      end->nearly_touches_next = near;
+      end->nearly_touches_next = near && !passes_both;
   }
   std::erase_if(marked, [](const marked_approach &item) {
     return item.approach->nearly_touches_next;
@@ -1101,6 +1160,8 @@ Result<std::vector<DerivedMarking>> derive_connection_markings(
   if (step.ok)
     step = derive_boundary_continuation_markings(graph, connection,
                                                  boundary_paths, markings);
+  if (step.ok)
+    step = derive_through_markings(graph, connection, markings);
   if (step.ok)
     step = derive_junction_markings(graph, connection, segments, markings);
   if (step.ok)

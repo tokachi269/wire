@@ -200,6 +200,15 @@ Result<bool> finish_connection(const SavedRoadGraph &graph,
     return Result<bool>::Fail(meshes.failure_category, meshes.error);
   part.meshes = std::move(meshes.value);
   part.outline = derive_connection_outline(graph, part.connection, part.meshes);
+  if (part.connection.through.has_value() &&
+      !part.connection.through->island_strips.empty()) {
+    ConnectionGeometry islands{};
+    islands.surface_strips = part.connection.through->island_strips;
+    meshes = emit_connection(islands);
+    if (!meshes.ok)
+      return Result<bool>::Fail(meshes.failure_category, meshes.error);
+    std::ranges::move(meshes.value, std::back_inserter(part.meshes));
+  }
   if (const RoadStructure *structure =
           graph.structures.find(part.connection.structure)) {
     part.structure = derive_connection_structure(*structure, part.connection,
@@ -299,6 +308,8 @@ Result<GeneratedRoad> generate_road(const SavedRoadGraph &graph,
   }
   Result<bool> step =
       fit_short_segment_gates(graph, between, shapes, connections);
+  if (step.ok)
+    step = resolve_through_roads(graph, shapes, connections);
   if (step.ok)
     step = resolve_approach_marks(graph, shapes, connections);
   if (!step.ok)

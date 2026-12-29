@@ -1415,6 +1415,8 @@ Result<bool> resolve_connection_geometry(const SavedRoadGraph &graph,
 
   std::vector<ConnectionGate> gates{};
   std::vector<const SectionEvaluation *> sections{};
+  std::vector<SectionEvaluation> level{};
+  level.reserve(connection.ordered_approaches.size());
   for (const ApproachKey &key : connection.ordered_approaches) {
     const ResolvedApproach *approach = approach_of(connection, key);
     const DerivedSegment *segment = segment_of(segments, key.segment_id);
@@ -1426,6 +1428,14 @@ Result<bool> resolve_connection_geometry(const SavedRoadGraph &graph,
                                                  : approach->gate);
     sections.push_back(
         FindSectionAt(*segment, approach->gate_segment_distance_m));
+    if (!approach->runs_through)
+      continue;
+    // The surface lies under the island that goes on.
+    level.push_back(*sections.back());
+    for (const DerivedIsland &island : segment->islands)
+      level_island(island, level.back());
+    sections.back() = &level.back();
+    gates.back().boundaries = level.back().boundaries;
   }
   Result<JunctionGeometry> geometry = internal::generate_junction_geometry(
       connection.node_id, connection.ordered_approaches, gates, sections,
@@ -1433,8 +1443,21 @@ Result<bool> resolve_connection_geometry(const SavedRoadGraph &graph,
   if (!geometry.ok)
     return Result<bool>::Fail(geometry.failure_category, geometry.error);
   connection.junction_geometry = std::move(geometry.value);
-  if (connection.plane.has_value())
+  JunctionGeometry islands{};
+  if (connection.through.has_value()) {
+    const Result<bool> carried =
+        run_through(*connection.through, gates, segments,
+                    connection.junction_geometry.surface_regions);
+    if (!carried.ok)
+      return carried;
+    islands.surface_strips = std::move(connection.through->island_strips);
+  }
+  if (connection.plane.has_value()) {
     lift_onto(*connection.plane, connection.junction_geometry);
+    lift_onto(*connection.plane, islands);
+  }
+  if (connection.through.has_value())
+    connection.through->island_strips = std::move(islands.surface_strips);
   return Result<bool>::Ok(true);
 }
 

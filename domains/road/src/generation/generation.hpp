@@ -5,6 +5,7 @@
 #include "emit.hpp"
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -64,6 +65,24 @@ fit_short_segment_gates(const SavedRoadGraph &graph,
                         const SegmentIndex &segments,
                         std::vector<ResolvedConnection> &connections);
 
+// Finds the junctions that one road passes without giving way.
+[[nodiscard]] Result<bool>
+resolve_through_roads(const SavedRoadGraph &graph, const SegmentIndex &segments,
+                      std::vector<ResolvedConnection> &connections);
+
+// From mouth to mouth, leaving both along their roads.
+[[nodiscard]] std::vector<Vec3d>
+across_node(const ConnectionGate &from, double from_lateral_m,
+            double from_height_m, const ConnectionGate &to,
+            double to_lateral_m, double to_height_m);
+
+// Carries the islands across, and cuts the surface so that it keeps the shape
+// of the road under every line that goes on.
+[[nodiscard]] Result<bool>
+run_through(ThroughRoad &through, const std::vector<ConnectionGate> &gates,
+            const SegmentIndex &segments,
+            std::vector<ResolvedSurfaceRegion> &regions);
+
 [[nodiscard]] Result<bool>
 resolve_approach_marks(const SavedRoadGraph &graph,
                        const SegmentIndex &segments,
@@ -96,6 +115,13 @@ void level_island(const DerivedIsland &island, SectionEvaluation &section);
 // The rounded ends of one island.
 [[nodiscard]] Result<std::vector<ResolvedSurfaceStrip>>
 island_ends(const DerivedSegment &segment, const DerivedIsland &island);
+
+// One rounded end. The place is asked for by how far beyond the straight
+// sides it lies, and across and up in the section.
+[[nodiscard]] Result<std::vector<ResolvedSurfaceStrip>>
+round_end(const SectionEvaluation &section, const DerivedIsland &island,
+          bool at_end,
+          const std::function<Result<Vec3d>(double, double, double)> &place);
 
 struct NoseRoads {
   const DerivedSegment *main = nullptr;

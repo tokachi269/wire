@@ -230,6 +230,22 @@ authoritative graph
 
 失敗分類は全工程共通で、入力不正は`kInvalidInput`、現在の対応範囲外は`kNotImplemented`、正しい正本から派生が欠ける場合は`kInternalError`とする。保留機能のデータを持たない通常道路が、その機能の処理を理由に失敗してはならない。
 
+### 広場
+
+`RoadArea`は、線に沿わない路面を外周と島の輪(`AreaRing`)で持つ。道路の断面を道なりに伸ばす生成とは別に作り、`SegmentPart`と`ConnectionPart`に並ぶ`AreaPart`になる。
+
+| 判断 | 担当 | 入力 | 出力 |
+|---|---|---|---|
+| 口になれるnodeか、参照の妥当性 | `ValidateAuthoritativeGraph` | graph | 拒否の理由 |
+| 口がなくなったときの外周の直し | `operations::Apply` | 消えたnode | `RoadArea` |
+| 輪の丸み、口のすり付け、縁の帯、路面 | `generation/area` | 輪、縁の断面、口の道路の端の断面 | `JunctionGeometry`と同じ面と帯 |
+| 停車枠の線、のこぎり形の刻み | `generation/area` | `AreaBays` | `DerivedMarking`、輪の点 |
+| 敷地との境、地面へ渡す範囲 | `generation/area` | 縁の帯 | `DerivedArea`、`RoadFootprint` |
+
+- 路面の高さは1枚の平面とする。口が1つならその端の高さで水平、2つなら両方の端を通る傾きとする。口の両端では道路の断面の高さに合わせ、そこから次の角まで直線で平面へ戻す。
+- 縁の部品は登録済みの断面を指す。Coreは縁石や歩道の寸法を持たない。停車位置の寸法と線の形はrequestで受け取る。
+- 広場を作り直すのは、広場の行、口のnode、口の道路、縁の断面のどれかが変わったときだけとする。
+
 ### 変わった範囲だけの作り直し
 
 生成結果は、区間ごとの部品と接続ごとの部品に分けて持つ。区間の部品は断面、車線の経路、線、面、footprint、接続の部品はgateの幾何、接続内の車線と境界の経路、線、面、footprintを持つ。`DerivedRoad`の一覧は部品の中身を共有して並べたもので、写しは作らない。

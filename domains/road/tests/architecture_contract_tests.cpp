@@ -3335,10 +3335,11 @@ bool vehicles_stand_along_an_area(std::string& failure) {
                                     (on_island ? ", on an island" : ", on the outline") +
                                     (reversed ? ", reversed" : "") + (clockwise ? ", clockwise: " : ": ");
           RoadState state{};
-          const auto walkway = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+          const auto walkway = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
           RoadArea area{};
-          area.outline = ring_of(corners, 6.0, walkway, RoadSide::kRight);
-          area.islands = {ring_of(island, 1.5, walkway, RoadSide::kRight)};
+          area.outline = ring_of(corners, 6.0, walkway, RoadSide::kLeft);
+          // Rounder than nothing at the foot of the kerb, and square behind it.
+          area.islands = {ring_of(island, 0.1, walkway, RoadSide::kLeft)};
           const double angle_rad =
               kind == AreaBayKind::kParallel ? 0.0 : kind == AreaBayKind::kAngled ? 0.6 : 0.2;
           const AreaBays bays{kind, 3, on_island ? 3.0 : 10.0, 12.0, 3.25, angle_rad,
@@ -3372,6 +3373,20 @@ bool vehicles_stand_along_an_area(std::string& failure) {
           const std::size_t lines = kind == AreaBayKind::kParallel ? 5 : kind == AreaBayKind::kAngled ? 4 : 9;
           ROAD_CONTRACT_EXPECT(state.derived().markings.size() == lines,
                                where + std::to_string(state.derived().markings.size()) + " lines");
+          // A shape laid along a kerb leaves out what takes up no length.
+          for (const Mesh& mesh : state.derived().area_meshes) {
+            for (const ProfileRun& run : mesh.runs) {
+              for (std::size_t row = 1; row < run.along_m.size(); ++row) {
+                for (std::size_t line = 0; line < run.points_per_row; ++line) {
+                  const Vec3d& a = run.points[(row - 1) * run.points_per_row + line];
+                  const Vec3d& b = run.points[row * run.points_per_row + line];
+                  ROAD_CONTRACT_EXPECT(std::hypot(b.x - a.x, b.y - a.y) < 1e-3 ||
+                                           run.along_m[row] - run.along_m[row - 1] > 1e-6,
+                                       where + "a kerb turns on the spot");
+                }
+              }
+            }
+          }
           const auto loaded = RoadState::Load(state.Save().value);
           ROAD_CONTRACT_EXPECT(loaded.ok && loaded.value.graph() == state.graph() &&
                                    loaded.value.derived() == state.derived(),

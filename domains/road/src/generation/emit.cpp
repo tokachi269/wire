@@ -221,10 +221,17 @@ strip_distances(const std::vector<ResolvedSurfaceStrip> &strips) {
     const std::vector<Vec3d> &left = strips[first + (end - first - 1) / 2].left;
     const std::vector<Vec3d> &right = strips[first + (end - first) / 2].right;
     std::vector<double> along(left.size(), 0.0);
+    const auto step_m = [](const std::vector<Vec3d> &a, const std::vector<Vec3d> &b,
+                           std::size_t i) {
+      return (distance(a[i - 1], a[i]) + distance(b[i - 1], b[i])) * 0.5;
+    };
     for (std::size_t i = 1; i < left.size() && i < right.size(); ++i) {
-      along[i] = along[i - 1] + (distance(left[i - 1], left[i]) +
-                                 distance(right[i - 1], right[i])) *
-                                    0.5;
+      const double middle_m = step_m(left, right, i);
+      // Where the middle turns on the spot, the outside still goes round.
+      along[i] = along[i - 1] +
+                 (middle_m > internal::distance_epsilon
+                      ? middle_m
+                      : step_m(strips[first].left, strips[end - 1].right, i));
     }
     for (std::size_t index = first; index < end; ++index)
       distances[index] = along;

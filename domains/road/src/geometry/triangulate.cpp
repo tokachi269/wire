@@ -21,18 +21,17 @@ struct Clipper {
   }
 
   bool same_place(std::uint32_t a, std::uint32_t b) const {
-    return a == b || magnitude(subtract(points[a], points[b])) <= kSamePlaceM;
+    const Vec2d apart = subtract(points[a], points[b]);
+    return dot(apart, apart) <= kSamePlaceM * kSamePlaceM;
   }
 
   bool blocks(std::uint32_t from, std::uint32_t to) const {
     for (std::size_t index = 0; index < ring.size(); ++index) {
       const std::uint32_t a = ring[index];
       const std::uint32_t b = ring[(index + 1) % ring.size()];
-      if (same_place(a, from) || same_place(b, from) || same_place(a, to) ||
-          same_place(b, to))
-        continue;
       if (turn(from, to, a) * turn(from, to, b) <= 0.0 &&
-          turn(a, b, from) * turn(a, b, to) <= 0.0)
+          turn(a, b, from) * turn(a, b, to) <= 0.0 && !same_place(a, from) &&
+          !same_place(b, from) && !same_place(a, to) && !same_place(b, to))
         return true;
     }
     return false;
@@ -67,25 +66,30 @@ struct Clipper {
     return false;
   }
 
-  // How far from a sliver the triangle is, or nothing where it is not an ear.
-  std::optional<double> ear(std::size_t at) const {
+  struct Ear {
+    // How far from a sliver the triangle is, or nothing where it is not an ear.
+    std::optional<double> worth{};
+    // A point in the triangle, while which is there it cannot be cut off.
+    std::optional<std::uint32_t> held_by{};
+  };
+
+  Ear ear(std::size_t at) const {
     const std::uint32_t a = ring[(at + ring.size() - 1) % ring.size()];
     const std::uint32_t b = ring[at];
     const std::uint32_t c = ring[(at + 1) % ring.size()];
     const double area = turn(a, b, c);
     if (area <= kFlatM2)
-      return std::nullopt;
+      return {};
     for (const std::uint32_t point : ring) {
-      if (same_place(point, a) || same_place(point, b) || same_place(point, c))
-        continue;
       if (turn(a, b, point) >= -kFlatM2 && turn(b, c, point) >= -kFlatM2 &&
-          turn(c, a, point) >= -kFlatM2)
-        return std::nullopt;
+          turn(c, a, point) >= -kFlatM2 && !same_place(point, a) &&
+          !same_place(point, b) && !same_place(point, c))
+        return {std::nullopt, point};
     }
     const double longest = std::max({magnitude(subtract(points[b], points[a])),
                                      magnitude(subtract(points[c], points[b])),
                                      magnitude(subtract(points[a], points[c]))});
-    return area / (longest * longest);
+    return {area / (longest * longest), std::nullopt};
   }
 };
 
@@ -122,26 +126,26 @@ triangulate(const std::vector<std::vector<Vec2d>> &rings) {
 
   std::vector<Triangle> triangles{};
   std::vector<std::uint32_t> &ring = clipper.ring;
-  std::vector<std::optional<double>> ears(ring.size());
+  std::vector<Clipper::Ear> ears(ring.size());
   for (std::size_t at = 0; at < ring.size(); ++at)
     ears[at] = clipper.ear(at);
   double filled_m2 = 0.0;
   while (ring.size() > 2) {
-    const auto best = std::ranges::max_element(ears);
-    if (!best->has_value())
+    const auto best = std::ranges::max_element(ears, {}, &Clipper::Ear::worth);
+    if (!best->worth.has_value())
       break;
     const auto at = static_cast<std::size_t>(best - ears.begin());
     const std::size_t before = (at + ring.size() - 1) % ring.size();
     const std::size_t after = (at + 1) % ring.size();
     triangles.push_back({ring[before], ring[at], ring[after]});
     filled_m2 += clipper.turn(ring[before], ring[at], ring[after]) * 0.5;
+    const std::uint32_t gone = ring[at];
     ring.erase(ring.begin() + static_cast<std::ptrdiff_t>(at));
     ears.erase(ears.begin() + static_cast<std::ptrdiff_t>(at));
-    // Only the two beside it have a new shape, but any may now be free.
     for (std::size_t index = 0; index < ring.size(); ++index) {
       const std::size_t next = at % ring.size();
       const std::size_t previous = (at + ring.size() - 1) % ring.size();
-      if (index == next || index == previous || !ears[index].has_value())
+      if (index == next || index == previous || ears[index].held_by == gone)
         ears[index] = clipper.ear(index);
     }
   }

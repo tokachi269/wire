@@ -3372,6 +3372,10 @@ bool vehicles_stand_along_an_area(std::string& failure) {
           const std::size_t lines = kind == AreaBayKind::kParallel ? 5 : kind == AreaBayKind::kAngled ? 4 : 9;
           ROAD_CONTRACT_EXPECT(state.derived().markings.size() == lines,
                                where + std::to_string(state.derived().markings.size()) + " lines");
+          const auto loaded = RoadState::Load(state.Save().value);
+          ROAD_CONTRACT_EXPECT(loaded.ok && loaded.value.graph() == state.graph() &&
+                                   loaded.value.derived() == state.derived(),
+                               where + "the bays do not come back from the archive: " + loaded.error);
           // Each line lies on the carriageway, and none on a kerb or a walkway.
           for (const DerivedMarking& line : state.derived().markings) {
             for (const double t : {0.1, 0.5, 0.9}) {

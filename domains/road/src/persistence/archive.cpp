@@ -338,7 +338,7 @@ void write_area_ring(ArchiveWriter& writer, const std::string& prefix, const Are
     writer.Double(at + ".bays.angle_rad", bays.angle_rad);
     writer.UInt(at + ".bays.reversed", bays.reversed ? 1 : 0);
     writer.UInt(at + ".bays.style_id", bays.style_id.value);
-    write_line_paint(writer, at + ".bays", bays.paint);
+    write_line_paint(writer, at + ".bays.line", bays.paint);
   }
 }
 
@@ -429,7 +429,7 @@ Result<AreaRing> read_area_ring(ArchiveReader& reader, const std::string& prefix
       const Result<std::uint64_t> style = reader.RequireU64(at + ".bays.style_id");
       if (!style.ok) return fail(style);
       bays.style_id = MarkingStyleId{style.value};
-      const Result<LinePaint> paint = read_line_paint(reader, at + ".bays", true, bays.style_id);
+      const Result<LinePaint> paint = read_line_paint(reader, at + ".bays.line", true, bays.style_id);
       if (!paint.ok) return fail(paint);
       bays.paint = paint.value;
     }

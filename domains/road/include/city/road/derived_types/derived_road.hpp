@@ -94,6 +94,47 @@ struct Mesh {
 
   bool operator==(const Mesh&) const = default;
 };
+// What use and repairs leave on the asphalt. docs/street_conditions.md says who
+// decides how much of it is seen.
+enum class WearKind : std::uint8_t {
+  kDug,
+  kDriven,
+  kRightEdge,
+  kLeftEdge,
+  // On the flat of a gutter, up to the foot of its kerb.
+  kRightGutter,
+  kLeftGutter,
+  // Where the road ends against the lot beside it.
+  kRightVerge,
+  kLeftVerge,
+  // A drain in the middle of what the water leaves before it.
+  kDrain,
+  kManhole,
+  kLid,
+};
+struct WearMark {
+  WearKind kind = WearKind::kDug;
+  // The lower, the sooner it is there on an ageing road.
+  double share = 0.0;
+  // How new a repair is, or how busy a lane.
+  double strength = 0.0;
+  double length_m = 0.0;
+  double width_m = 0.0;
+  std::uint32_t first_vertex = 0;
+  std::uint32_t vertex_count = 0;
+
+  bool operator==(const WearMark&) const = default;
+};
+struct WearMesh {
+  RoadSegmentId owner_segment_id = 0;
+  std::vector<Vec3d> vertices{};
+  std::vector<std::uint32_t> indices{};
+  // Along and across each mark, in metres from its corner.
+  std::vector<Vec2d> uv0{};
+  std::vector<WearMark> marks{};
+
+  bool operator==(const WearMesh&) const = default;
+};
 // What one segment, connection or area asks of the ground: where it hides it, the
 // edges the ground beside it has to meet, and what it has to stay below.
 struct RoadFootprint {
@@ -591,6 +632,7 @@ struct DerivedRoad {
   SharedList<Mesh> junction_meshes{};
   SharedList<Mesh> marking_meshes{};
   SharedList<Mesh> structure_meshes{};
+  SharedList<WearMesh> wear_meshes{};
   SharedList<DerivedArea> areas{};
   SharedList<Mesh> area_meshes{};
   SharedList<RoadFootprint> footprints{};

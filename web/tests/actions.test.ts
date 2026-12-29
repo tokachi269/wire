@@ -772,6 +772,7 @@ function actionBridge(overrides: BridgeOverrides = {}): WireBridge {
       editableSegments: [],
       surfaceMeshes: [],
       markingMeshes: [],
+      wearMeshes: [],
       piers: [],
       lowPlaces: [],
       areas: []
@@ -2910,14 +2911,14 @@ describe("road section catalogue", () => {
 
     actions.updateSelectedRoadLayoutTemplate({
       roadClass: "collector", sidewalkWidthM: 0, laneWidthM: 2.5, medianWidthM: 0,
-      hasCenterLine: false, hasOuterLines: true
+      hasCenterLine: false, hasOuterLines: false
     });
     expect(updated).toHaveBeenCalledWith(expect.objectContaining({
       id: added, roadClass: "collector", alignmentOffsetFromLeftM: 2.5, lines: []
     }));
     actions.updateSelectedRoadLayoutTemplate({
       roadClass: "local", sidewalkWidthM: 0, laneWidthM: 2, medianWidthM: 0,
-      hasCenterLine: true, hasOuterLines: true
+      hasCenterLine: true, hasOuterLines: false
     });
     expect(updated.mock.lastCall![0].lines).toEqual([
       { boundaryId: 200, marking: expect.objectContaining({ role: "center_line" }) }

@@ -261,7 +261,7 @@ const centerLine = (laneCount: number): RoadSectionMarkingInput => ({
   placement: "center",
   paint: laneCount < 3 ? line(0.15, 5, 5) : laneCount === 3 ? line(0.2) : line(0.15, 0, 0, 0.15)
 });
-const LEAST_WIDTH_WITH_CENTER_LINE_M = 5.5;
+const LEAST_WIDTH_WITH_LINES_M = 5.5;
 
 const junctionPaint = (laneCount: number): RoadJunctionPaintInput => ({
   stopLineStyle: "stop_line",
@@ -566,6 +566,8 @@ export function composeRoadSection(
   const carriagewayWidthM = strips
     .filter((strip) => strip.function === "carriageway")
     .reduce((sum, strip) => sum + strip.widthM, 0);
+  const wide = carriagewayWidthM >= LEAST_WIDTH_WITH_LINES_M;
+  const shouldered = strips.some((strip) => strip.function === "shoulder");
   // A road that simply ends beside its lanes has no edge to paint until asked.
   const open = new Set(
     [parts.left === "none" ? sideIds.left.end : 0, parts.right === "none" ? sideIds.right.end : 0]
@@ -573,8 +575,8 @@ export function composeRoadSection(
   const lines = roadSectionLines(
     { strips, lanes: carriageway.lanes, boundaries },
     {
-      between: adjusted?.hasCenterLine ?? carriagewayWidthM >= LEAST_WIDTH_WITH_CENTER_LINE_M,
-      outer: adjusted?.hasOuterLines ?? true
+      between: adjusted?.hasCenterLine ?? wide,
+      outer: adjusted?.hasOuterLines ?? (wide || shouldered)
     }
   );
   return {

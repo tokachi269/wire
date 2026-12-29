@@ -187,6 +187,13 @@ derive_segment_markings(const SavedRoadGraph &graph,
                         const DerivedSegment &segment,
                         const std::vector<ResolvedApproach> &approaches);
 
+[[nodiscard]] Result<std::vector<WearMesh>>
+derive_segment_wear(const SavedRoadGraph &graph, const DerivedSegment &segment);
+
+// Of the gutters round its corners alone.
+[[nodiscard]] std::vector<WearMesh>
+derive_connection_wear(const ResolvedConnection &connection);
+
 [[nodiscard]] Result<std::vector<DerivedMarking>> derive_connection_markings(
     const SavedRoadGraph &graph, const ResolvedConnection &connection,
     const SegmentIndex &segments,
@@ -256,6 +263,7 @@ struct SegmentPart {
   // What the ground is asked for in place of the outline.
   std::optional<RoadFootprint> ground{};
   std::vector<Mesh> marking_meshes{};
+  std::vector<WearMesh> wear{};
 };
 
 struct ConnectionPart {
@@ -267,6 +275,7 @@ struct ConnectionPart {
   TopologyPaths paths{};
   std::vector<DerivedMarking> markings{};
   std::vector<Mesh> meshes{};
+  std::vector<WearMesh> wear{};
   ConnectionOutline outline{};
   StructureOutput structure{};
   std::optional<RoadFootprint> ground{};

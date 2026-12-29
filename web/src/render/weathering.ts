@@ -6,8 +6,14 @@ const conditions = {
   uDeveloped: { value: SUBURB.developed },
   uNow: { value: SUBURB.now },
   uUpkeep: { value: SUBURB.upkeep },
-  uGreen: { value: SUBURB.green }
+  uGreen: { value: SUBURB.green },
+  uAsphalt: { value: null as THREE.Texture | null }
 };
+
+/** What patches and pavements show of the stones the road is laid with. */
+export function setAsphaltScan(scan: THREE.Texture): void {
+  conditions.uAsphalt.value = scan;
+}
 
 export function setWeatheringConditions(next: StreetConditions): void {
   conditions.uDeveloped.value = next.developed;
@@ -46,7 +52,41 @@ ${NOISE_GLSL}
 // Detail finer than a pixel settles to its average instead of shimmering.
 float fineNoise(vec2 p) {
   float width = max(length(dFdx(p)), length(dFdy(p)));
-  return mix(valueNoise(p), 0.5, smoothstep(0.35, 1.0, width));
+  // Turned, or its rows and columns would line up with the road.
+  return mix(valueNoise(mat2(0.8, 0.6, -0.6, 0.8) * p), 0.5, smoothstep(0.25, 0.8, width));
+}
+// The scan is a metre across; laid side by side it would show as a grid.
+vec4 untiled(sampler2D scan, vec2 at) {
+  float place = valueNoise(at * 0.7 + 31.0) * 8.0;
+  vec2 here = sin(vec2(3.0, 7.0) * floor(place));
+  vec2 next = sin(vec2(3.0, 7.0) * (floor(place) + 1.0));
+  vec2 dx = dFdx(at);
+  vec2 dy = dFdy(at);
+  vec4 a = textureGrad(scan, at + here, dx, dy);
+  vec4 b = textureGrad(scan, at + next, dx, dy);
+  return mix(a, b, smoothstep(0.2, 0.8, fract(place) - 0.1 * dot(a.rgb - b.rgb, vec3(1.0))));
+}
+float stoneAt(vec2 at) { return dot(untiled(uAsphalt, at).rgb, vec3(0.333)) / ASPHALT_MEAN; }
+// How far the line of sight moves across the surface for each metre it goes in.
+vec2 sightAcross(vec2 at) {
+  vec3 up = normalize(vSurfaceNormal);
+  vec3 sight = normalize(vSurfaceAt - cameraPosition);
+  vec3 px = dFdx(vSurfaceAt);
+  vec3 py = dFdy(vSurfaceAt);
+  vec3 a = cross(py, up);
+  vec3 b = cross(up, px);
+  float size = dot(px, a);
+  if (abs(size) < 1e-12) return vec2(0.0);
+  sight /= size * max(-dot(sight, up), 0.06);
+  return dFdx(at) * dot(a, sight) + dFdy(at) * dot(b, sight);
+}
+// How dark a groove is, seen into: its far wall while the sight is slanting,
+// its floor from above. from is measured from the middle of the groove.
+float groove(float from, float halfWidth, float depth, float across, float pixel) {
+  float open = (1.0 - smoothstep(halfWidth - 0.5 * pixel, halfWidth + 0.5 * pixel, abs(from)))
+    * min(1.0, 2.0 * halfWidth / pixel);
+  float wall = (halfWidth - sign(across) * clamp(from, -halfWidth, halfWidth)) / max(abs(across), 1e-4);
+  return open * (0.30 + 0.70 * min(1.0, wall / depth));
 }
 float jointLine(float at, float every, float halfWidth) {
   float width = max(fwidth(at), 1e-5);
@@ -80,6 +120,50 @@ float yearsStanding(vec2 where, float topic) {
   float kept = smoothstep(0.48, 0.52, byPlace(where, topic));
   return years * mix(byPlace(where, topic + 0.5), 1.0, kept);
 }
+// Whole stretches of road are laid at once, so this changes slowly.
+float yearsPaved(vec2 at) {
+  float every = mix(45.0, 18.0, uUpkeep);
+  return min(max(uNow - uDeveloped, 0.0), every) * mix(0.3, 1.0, smoothstep(0.2, 0.8, valueNoise(at * 0.006 + 5.0)));
+}
+float roadAge(vec2 at) { return clamp(yearsPaved(at) / 30.0, 0.0, 1.0); }
+// Binder is black when laid; sun and tyres bare the paler stone.
+vec3 asphaltTone(float old) { return mix(vec3(0.072, 0.070, 0.067), vec3(0.213, 0.200, 0.174), sqrt(old)); }
+// The binder goes first over the stones, so an old surface is the more speckled.
+vec3 laidStones(vec3 tone, vec2 at, float old) {
+  tone *= mix(0.84, 1.16, fineNoise(at * 90.0));
+  tone = mix(tone, vec3(0.40, 0.375, 0.33), 0.55 * old * smoothstep(0.76, 0.90, fineNoise(at * 210.0)));
+  return tone * (1.0 - 0.35 * smoothstep(0.76, 0.92, fineNoise(at * 180.0 + 40.0)));
+}
+// Where two cells of a broken surface meet.
+float crackLine(vec2 p, float halfWidth) {
+  float width = max(length(fwidth(p)), 1e-5);
+  p += (vec2(valueNoise(p * 2.3), valueNoise(p * 2.3 + 19.0)) - 0.5) * 0.45
+    + (vec2(valueNoise(p * 9.0 + 7.0), valueNoise(p * 9.0 + 31.0)) - 0.5) * 0.16
+    + (vec2(valueNoise(p * 31.0 + 3.0), valueNoise(p * 31.0 + 47.0)) - 0.5) * 0.05;
+  // Opens and closes along its length.
+  halfWidth *= mix(0.25, 1.5, valueNoise(p * 5.0 + 90.0));
+  vec2 cell = floor(p);
+  float first = 9.0;
+  float second = 9.0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    vec2 c = cell + vec2(float(x), float(y));
+    float far = length(c + 0.15 + 0.7 * vec2(hash21(c), hash21(c + 57.0)) - p);
+    if (far < first) { second = first; first = far; } else if (far < second) second = far;
+  }
+  float line = 1.0 - smoothstep(halfWidth - 0.5 * width, halfWidth + 0.5 * width, 0.5 * (second - first));
+  return line * min(1.0, 2.0 * halfWidth / width);
+}
+// Growths and flakes covering about share of the ground: clear, ragged edges,
+// from a hand's breadth down to a few millimetres.
+float scattered(vec2 at, float perMetre, float share) {
+  vec2 p = at * perMetre * 0.22;
+  float width = max(length(fwidth(p)), 1e-4);
+  share = clamp(share, 0.0, 0.98);
+  // Layered noise lies close around a half; this is where that much lies above.
+  float level = 0.5 + 0.075 * log((1.0 - share) / max(share, 1e-3));
+  float edge = 0.018 + 0.10 * min(width, 1.0);
+  return mix(smoothstep(level - edge, level + edge, layeredNoise(p)), share, smoothstep(0.5, 2.0, width));
+}
 vec2 wallPlane(vec3 at, vec3 normal) {
   vec2 along = normalize(vec2(-normal.y, normal.x) + 1e-5);
   return vec2(dot(at.xy, along), at.z);
@@ -88,13 +172,16 @@ vec2 wallPlane(vec3 at, vec3 normal) {
 
 const SURFACES = {
   asphalt: /* glsl */ `
-    float worn = layeredNoise(vSurfaceAt.xy * 0.16);
-    float blotch = layeredNoise(vSurfaceAt.xy * 0.9 + 31.0);
-    float grain = fineNoise(vSurfaceAt.xy * 90.0);
-    diffuseColor.rgb = mix(vec3(dot(diffuseColor.rgb, vec3(0.333))), diffuseColor.rgb, 0.35);
-    float speck = fineNoise(vSurfaceAt.xy * 23.0);
-    diffuseColor.rgb *= mix(0.74, 1.22, worn) * mix(0.9, 1.1, blotch) * mix(0.72, 1.28, grain)
-      * mix(0.9, 1.1, speck) * streetDirt();
+    vec2 at = vSurfaceAt.xy;
+    float old = roadAge(at);
+    float stone = dot(diffuseColor.rgb, vec3(0.333)) / ASPHALT_MEAN;
+    // One mix was laid in one day: even from afar, all its contrast in the stones.
+    vec3 tone = asphaltTone(old) * mix(1.0, stone, mix(0.7, 1.1, old));
+    tone = laidStones(tone * mix(0.965, 1.035, layeredNoise(at * 0.16)), at, old);
+    float cracked = smoothstep(0.35, 1.0, old);
+    float split = crackLine(at * 0.42 + 3.0, 0.0009) * smoothstep(0.50, 0.62, layeredNoise(at * 0.21 + 90.0));
+    float broken = crackLine(at * 5.5, 0.014) * smoothstep(0.62, 0.74, layeredNoise(at * 0.33 + 140.0));
+    diffuseColor.rgb = tone * (1.0 - cracked * min(1.0, 0.6 * split + 0.42 * broken));
   `,
   concrete: /* glsl */ `
     bool upright = abs(vSurfaceNormal.z) < 0.6;
@@ -115,7 +202,7 @@ const SURFACES = {
     vec3 from = vSurfaceAt - vOrigin;
     float round = atan(from.y, from.x) / 6.2832;
     round = fract(round + 1.0);
-    vec3 tone = mix(vec3(0.375, 0.375, 0.362), vec3(0.290, 0.270, 0.234), old * mix(0.7, 1.0, byPlace(vOrigin.xy, 3.0)));
+    vec3 tone = mix(vec3(0.380, 0.375, 0.350), vec3(0.292, 0.268, 0.222), old * mix(0.7, 1.0, byPlace(vOrigin.xy, 3.0)));
     float up = from.z + seed;
     float cloud = roundNoise(vec2(round, up * 0.55), 3.0, 1.0) * 0.6 + roundNoise(vec2(round, up * 1.7), 6.0, 2.0) * 0.4;
     // A run fades out below where it began, so none goes the whole way down.
@@ -172,25 +259,169 @@ const SURFACES = {
       * mix(1.0, 0.72, smoothstep(0.50, 0.78, streak) * (0.25 + 0.75 * old));
   `,
   paving: /* glsl */ `
-    float stain = layeredNoise(vSurfaceAt.xy * 2.3 + 11.0);
-    float grain = fineNoise(vSurfaceAt.xy * 70.0);
-    diffuseColor.rgb *= streetDirt() * mix(0.86, 1.14, stain) * mix(0.86, 1.14, grain);
+    // Walkways are paved with a coarser, more open mix than the road.
+    float old = roadAge(vSurfaceAt.xy + 900.0);
+    vec3 tone = mix(vec3(0.095, 0.092, 0.086), vec3(0.235, 0.218, 0.186), sqrt(old));
+    tone = laidStones(tone * mix(1.0, stoneAt(vSurfaceAt.xy * 0.8 + 13.0), 0.9), vSurfaceAt.xy + 7.0, old);
+    tone *= mix(0.965, 1.035, layeredNoise(vSurfaceAt.xy * 0.4 + 53.0));
+    tone *= 1.0 - 0.5 * smoothstep(0.45, 1.0, old) * crackLine(vSurfaceAt.xy * 0.5 + 60.0, 0.0009) * smoothstep(0.50, 0.62, layeredNoise(vSurfaceAt.xy * 0.24 + 20.0));
+    diffuseColor.rgb = tone;
+  `,
+  // What lies on the asphalt. vMark is length, width, kind and share, strength.
+  wear: /* glsl */ `
+    vec2 at = vSurfaceAt.xy;
+    vec2 size = vMark.xy;
+    // Seen edge on, a pixel can be read from just outside the mark.
+    vec2 along = clamp(vSurfaceUv, vec2(0.0), size);
+    float kind = floor(vMark.z + 0.001);
+    float share = fract(vMark.z + 0.001);
+    float strength = vMark.w;
+    float old = roadAge(at);
+    float grain = fineNoise(at * 90.0);
+    vec3 tone = asphaltTone(old);
+    float cover = 0.0;
+    vec2 inside = min(along, size - along);
+    if (kind == KIND_DUG) {
+      if (share > old * mix(0.75, 0.35, uUpkeep)) discard;
+      float seamWidth = max(length(fwidth(along)), 1e-4);
+      float in_m = min(inside.x, inside.y);
+      float own = old * (1.0 - 0.45 * strength * strength);
+      tone = laidStones(asphaltTone(own) * mix(1.0, stoneAt(at + 5.0), mix(0.7, 1.1, own)), at, own);
+      tone *= 1.0 - 0.45 * old * crackLine(at * 0.6 + share * 40.0, 0.0016) * step(0.5, 1.0 - strength);
+      float ragged = 0.002 + 0.005 * layeredNoise(at * 7.0);
+      float seam = (1.0 - smoothstep(ragged - 0.5 * seamWidth, ragged + 0.5 * seamWidth, in_m)) * min(1.0, 2.0 * ragged / seamWidth);
+      // Some seams were sealed with a band of tar.
+      float sealed = step(0.95, hash21(vec2(floor(share * 997.0), 4.0))) * (1.0 - smoothstep(0.045, 0.055 + seamWidth, in_m + 0.02 * layeredNoise(at * 9.0)));
+      tone = mix(tone, vec3(0.035, 0.034, 0.033), max(0.50 * seam, 0.70 * sealed));
+      cover = 1.0;
+    } else if (kind == KIND_DRIVEN) {
+      float side = abs(along.y - 0.5 * size.y);
+      float wheel = 1.0 - smoothstep(0.13, 0.36, abs(side - 0.74));
+      float oil = 1.0 - smoothstep(0.05, 0.30, side);
+      float ends = smoothstep(0.0, 4.0, inside.x);
+      float broken = crackLine(vec2(along.x * 6.5, along.y * 7.5), 0.015)
+        * smoothstep(0.62, 0.74, layeredNoise(at * 0.27 + 300.0)) * smoothstep(0.5, 1.0, old);
+      tone = vec3(0.045, 0.043, 0.041);
+      cover = ends * (0.10 * wheel * mix(0.5, 1.0, strength) + 0.04 * oil) + 0.45 * broken * max(wheel, 0.15);
+    } else if (kind == KIND_RIGHT_EDGE || kind == KIND_LEFT_EDGE) {
+      float out_m = kind == KIND_RIGHT_EDGE ? along.y : size.y - along.y;
+      float unswept = mix(1.0, 0.4, uUpkeep);
+      tone = vec3(0.185, 0.165, 0.130);
+      cover = 0.22 * unswept * exp(-out_m * 9.0) * mix(0.5, 1.0, grain);
+    } else if (kind == KIND_RIGHT_GUTTER || kind == KIND_LEFT_GUTTER) {
+      float foot_m = kind == KIND_RIGHT_GUTTER ? along.y : size.y - along.y;
+      float unswept = mix(1.0, 0.35, uUpkeep);
+      float pixel = max(fwidth(foot_m), 1e-5);
+      float lip_m = size.y - OVER_GUTTER_M;
+      // Soil comes to rest along the foot, more in some lengths than in others.
+      float reach_m = unswept * mix(0.045, 0.15, smoothstep(0.35, 0.72, layeredNoise(at * 0.8 + 40.0)));
+      float bank = 1.0 - smoothstep(-0.030, 0.030, foot_m - reach_m + 0.030 * (fineNoise(at * 260.0) - 0.5) + 0.09 * (layeredNoise(at * 5.0) - 0.5));
+      tone = mix(vec3(0.150, 0.128, 0.093), vec3(0.262, 0.226, 0.168), fineNoise(at * 170.0)) * mix(0.8, 1.15, grain);
+      tone *= 1.0 - 0.45 * exp(-foot_m * 160.0);
+      cover = max(0.85 * bank, 0.34 * unswept * exp(-foot_m * 6.0));
+      // The paving was rolled up to the gutter and a little over it.
+      float edge_m = lip_m - 0.004 - 0.020 * layeredNoise(at * 2.1 + 70.0) * layeredNoise(at * 0.5 + 9.0) - 0.008 * fineNoise(at * 45.0);
+      float over = smoothstep(edge_m - 0.5 * pixel, edge_m + 0.5 * pixel, foot_m) * (1.0 - step(lip_m, foot_m));
+      tone = mix(tone, laidStones(asphaltTone(old) * mix(1.0, stoneAt(at), mix(0.7, 1.1, old)), at, old), over);
+      cover = max(cover, over);
+      float towards = sightAcross(along).y * (kind == KIND_RIGHT_GUTTER ? 1.0 : -1.0);
+      float seam = groove(foot_m - edge_m, mix(0.0025, 0.0065, smoothstep(0.25, 0.75, layeredNoise(at * 3.3 + 20.0))), 0.012, towards, pixel);
+      // Grit has filled it here and there.
+      seam *= mix(0.60, 0.96, smoothstep(0.32, 0.46, layeredNoise(at * 1.6 + 120.0)));
+      tone = mix(tone, vec3(0.030, 0.025, 0.020), seam);
+      cover = max(cover, seam);
+    } else if (kind == KIND_RIGHT_VERGE || kind == KIND_LEFT_VERGE) {
+      float out_m = kind == KIND_RIGHT_VERGE ? along.y : size.y - along.y;
+      float soil = exp(-out_m * 40.0) * mix(0.6, 1.0, fineNoise(at * 45.0));
+      tone = mix(vec3(0.075, 0.060, 0.038), vec3(0.150, 0.125, 0.085), fineNoise(at * 110.0));
+      cover = 0.6 * soil;
+    } else if (kind == KIND_DRAIN) {
+      // The mark reaches as far as the silt; the lid is in its middle.
+      float beside_m = abs(along.x - 0.5 * size.x);
+      float silt = exp(-max(beside_m - 0.25, 0.0) * 6.0) * step(0.5, strength) * mix(0.6, 1.0, fineNoise(at * 60.0));
+      if (beside_m > 0.25) {
+        tone = mix(vec3(0.060, 0.047, 0.031), vec3(0.150, 0.122, 0.085), fineNoise(at * 100.0));
+        cover = 0.30 * silt;
+      } else {
+      along.x -= 0.5 * size.x - 0.25;
+      size.x = 0.5;
+      inside = min(along, size - along);
+      float edge = max(length(fwidth(along)), 1e-4);
+      float in_m = min(inside.x, inside.y);
+      vec3 concrete = mix(vec3(0.262, 0.243, 0.204), vec3(0.36, 0.35, 0.32), 0.6 * hash21(vec2(floor(strength * 997.0), 2.0)))
+        * mix(0.80, 1.08, layeredNoise(at * 5.0)) * mix(0.90, 1.10, grain);
+      bool grating = strength > 0.45;
+      float frame = 1.0 - smoothstep(0.004, 0.004 + edge, abs(in_m - 0.012));
+      vec2 held = along - vec2(0.045, 0.045);
+      vec2 room = size - 0.09;
+      float within = step(0.0, held.x) * step(0.0, held.y) * step(held.x, room.x) * step(held.y, room.y);
+      // Bars run along the gutter; a concrete lid has a few wide slots instead.
+      float open = grating
+        ? step(0.26, fract(held.x / 0.033)) * step(0.06, fract(held.y / 0.105))
+        : step(0.62, fract(held.x / 0.072)) * step(0.055, held.y) * step(held.y, room.y - 0.055);
+      open = mix(open, grating ? 0.68 : 0.30, smoothstep(0.010, 0.030, edge)) * within;
+      vec3 bar = grating ? mix(vec3(0.27, 0.26, 0.245), vec3(0.16, 0.085, 0.045), 0.75 * smoothstep(0.42, 0.70, layeredNoise(at * 8.0))) : concrete;
+      tone = mix(concrete, mix(bar, vec3(0.014, 0.013, 0.011), open), within);
+      tone = mix(tone, vec3(0.03), 0.8 * frame * min(1.0, 0.008 / edge));
+      cover = 1.0;
+      }
+    } else {
+      vec2 from = along - 0.5 * size;
+      float r = length(from);
+      bool hole = kind == KIND_MANHOLE;
+      if (!hole && share > 0.75) discard;
+      float rim = hole ? 0.325 : 0.5 * size.x * mix(0.55, 0.95, strength);
+      float edge = max(fwidth(r), 1e-4);
+      float iron = 1.0 - smoothstep(rim - 0.5 * edge, rim + 0.5 * edge, r);
+      float gap = 1.0 - smoothstep(0.004, 0.004 + edge, abs(r - rim + (hole ? 0.028 : 0.018)));
+      float angle = atan(from.y, from.x);
+      float raised = hole
+        ? smoothstep(0.35, 0.65, valueNoise(vec2(angle * 9.55, r * 42.0))) * 0.6 + 0.4 * step(0.5, fract(r * 13.0))
+        : step(0.5, fract(from.x * 34.0)) * step(0.5, fract(from.y * 34.0));
+      raised = mix(raised, 0.5, smoothstep(0.004, 0.02, edge));
+      vec3 metal = mix(vec3(0.060, 0.056, 0.052), vec3(0.165, 0.152, 0.138), raised) * mix(0.85, 1.15, layeredNoise(at * 6.0));
+      tone = mix(metal, vec3(0.020), 0.85 * gap * min(1.0, 0.008 / edge));
+      // The asphalt was cut round when the frame was last lifted.
+      float relaid = hole ? step(0.45, strength) * (1.0 - smoothstep(0.52, 0.52 + edge, r)) : 0.0;
+      vec3 collar = asphaltTone(old * (1.0 - strength)) * mix(0.84, 1.16, grain);
+      collar = mix(collar, vec3(0.04), 0.6 * (1.0 - smoothstep(0.008, 0.008 + edge, abs(r - 0.512))));
+      tone = mix(collar, tone, iron);
+      cover = max(iron, relaid);
+    }
+    diffuseColor = vec4(tone, cover);
   `,
   // Precast blocks laid end to end, 0.6 m each. uv0 runs along the road and
   // down the profile in metres, so a joint crosses every face in line.
   precast: /* glsl */ `
-    float stain = layeredNoise(vSurfaceUv * vec2(1.7, 3.0) + 11.0);
-    float grain = fineNoise(vSurfaceUv * 80.0);
-    float tone = mix(0.9, 1.08, hash21(vec2(floor(vSurfaceUv.x / 0.6), 3.0)));
-    float joint = jointLine(vSurfaceUv.x, 0.6, 0.004);
-    if (abs(vSurfaceNormal.z) < 0.6) tone *= mix(1.02, 0.8, stain);
-    diffuseColor.rgb *= streetDirt() * tone * mix(0.86, 1.12, stain) * mix(0.88, 1.12, grain)
-      * mix(1.0, 0.42, joint);
+    float stood = clamp(max(uNow - uDeveloped, 0.0) / 40.0, 0.0, 1.0);
+    float dirty = stood * mix(1.0, 0.45, uUpkeep);
+    vec2 at = vSurfaceUv;
+    float one = floor(at.x / 0.6);
+    float self = hash21(vec2(one, 3.0) + floor(vSurfaceAt.xy * 0.02));
+    float renewed = step(0.97, hash21(vec2(one, 8.0))) * stood;
+    dirty *= mix(mix(0.6, 1.1, self), 0.2, renewed);
+    float from = (fract(at.x / 0.6 + 0.5) - 0.5) * 0.6;
+    float joint_m = abs(from);
+    float joint = groove(from, mix(0.0025, 0.0065, layeredNoise(at * vec2(3.0, 9.0) + 15.0)), 0.02, sightAcross(at).x, max(fwidth(at.x), 1e-5));
+    bool upright = abs(vSurfaceNormal.z) < 0.6;
+    vec3 tone = mix(vec3(0.40, 0.39, 0.36), vec3(0.345, 0.318, 0.268), stood * (1.0 - 0.3 * renewed));
+    tone *= mix(0.84, 1.12, self) * mix(0.78, 1.16, layeredNoise(at * 3.2 + self * 50.0)) * mix(0.88, 1.10, layeredNoise(at * 19.0)) * (1.0 - 0.14 * exp(-joint_m * 28.0)) * mix(0.95, 1.05, fineNoise(at * 85.0)) * mix(0.88, 1.12, fineNoise(at * 420.0));
+    tone *= 1.0 - 0.35 * stood * smoothstep(0.80, 0.92, fineNoise(at * 240.0 + 9.0));
+    // Moss lives in the pores: a brown cast near the damp joints, never a patch.
+    float moss = dirty * mix(0.10, 0.45, exp(-joint_m * 14.0)) * mix(0.5, 1.2, fineNoise(at * 60.0));
+    tone = mix(tone, vec3(0.150, 0.118, 0.066), 0.55 * moss);
+    if (upright) tone *= 1.0 - 0.18 * dirty;
+    diffuseColor.rgb = mix(tone, vec3(0.016, 0.014, 0.012), joint);
   `,
+  // Paint goes first where the stone below stands proud, and breaks off in flakes.
   marking: /* glsl */ `
-    float worn = layeredNoise(vSurfaceAt.xy * 5.0);
-    float grain = fineNoise(vSurfaceAt.xy * 60.0);
-    diffuseColor.rgb *= mix(0.74, 1.0, smoothstep(0.25, 0.6, worn * 0.7 + grain * 0.3));
+    vec2 at = vSurfaceAt.xy;
+    float painted = clamp(max(uNow - uDeveloped, 0.0) / 6.0, 0.0, 1.0) * mix(1.0, 0.35, uUpkeep);
+    // Mostly whole; a few lengths are worn down to the tops of the stones.
+    float gone = painted * (0.03 + 0.42 * smoothstep(0.55, 0.75, layeredNoise(at * 0.16 + 200.0)));
+    float off = mix(scattered(at, 330.0, gone), gone, 0.25);
+    vec3 paint = diffuseColor.rgb * mix(vec3(0.66), vec3(0.58, 0.57, 0.54), painted) * mix(0.96, 1.03, fineNoise(at * 60.0));
+    diffuseColor.rgb = mix(paint, asphaltTone(roadAge(at)) * mix(0.8, 1.2, fineNoise(at * 90.0)), 0.92 * off);
   `,
   grass: /* glsl */ `
     // Steep ground is read from the side, or the pattern smears down the slope.
@@ -201,10 +432,10 @@ const SURFACES = {
     float tuft = layeredNoise(at * 3.1 + 71.0);
     float blade = fineNoise(at * vec2(13.0, 11.0)) * 0.35 + fineNoise(at * vec2(38.0, 31.0)) * 0.35
       + fineNoise(at * 97.0) * 0.3;
-    vec3 green = mix(vec3(0.115, 0.118, 0.058), vec3(0.165, 0.158, 0.080), patchy);
+    vec3 green = mix(vec3(0.075, 0.102, 0.040), vec3(0.128, 0.148, 0.062), patchy);
     vec3 straw = vec3(0.270, 0.210, 0.105);
     vec3 soil = vec3(0.115, 0.090, 0.062);
-    vec3 cover = mix(green, straw, 0.85 * smoothstep(0.30, 0.72, field * 0.7 + tuft * 0.3));
+    vec3 cover = mix(green, straw, 0.50 * smoothstep(0.36, 0.78, field * 0.7 + tuft * 0.3));
     cover = mix(cover, soil, 0.6 * smoothstep(0.60, 0.80, patchy * 0.55 + tuft * 0.45));
     diffuseColor.rgb = cover * mix(0.25, 1.75, blade) * mix(0.86, 1.14, tuft);
   `,
@@ -232,11 +463,19 @@ const SURFACES = {
   `
 } as const;
 
+// In the order of the road's WearKind.
+const WEAR_KINDS = ["DUG", "DRIVEN", "RIGHT_EDGE", "LEFT_EDGE", "RIGHT_GUTTER", "LEFT_GUTTER", "RIGHT_VERGE", "LEFT_VERGE", "DRAIN", "MANHOLE", "LID"]
+  .map((name, index) => `#define KIND_${name} ${index}.0`).join("\n");
+// Average of the asphalt picture, so that the colour is decided here and the
+// picture only gives the stones.
+const ASPHALT_MEAN = "0.0615";
+
 export type Surface = keyof typeof SURFACES;
 
 /** Gives a flat colour the unevenness of the real thing, placed by where it stands in the world. */
 export function weathered<T extends THREE.MeshStandardMaterial>(material: T, surface: Surface): T {
-  const hasUv = surface === "block" || surface === "precast" || surface === "wire_mesh";
+  const marks = surface === "wear";
+  const hasUv = marks || surface === "block" || surface === "precast" || surface === "wire_mesh";
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, conditions);
     shader.vertexShader = shader.vertexShader
@@ -245,7 +484,8 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         varying vec3 vSurfaceNormal;
         varying vec2 vSurfaceUv;
         varying vec3 vOrigin;
-        ${hasUv ? "attribute vec2 uv0;" : ""}`)
+        ${hasUv ? "attribute vec2 uv0;" : ""}
+        ${marks ? "attribute vec4 mark; varying vec4 vMark;" : ""}`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
         mat4 surfaceFrame = modelMatrix;
         #ifdef USE_INSTANCING
@@ -254,6 +494,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         vSurfaceAt = (surfaceFrame * vec4(position, 1.0)).xyz;
         vSurfaceNormal = normalize(mat3(surfaceFrame) * normal);
         vOrigin = surfaceFrame[3].xyz;
+        ${marks ? "vMark = mark;" : ""}
         vSurfaceUv = ${hasUv ? "uv0" : "vec2(0.0)"};`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>
@@ -265,9 +506,20 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         uniform float uNow;
         uniform float uUpkeep;
         uniform float uGreen;
+        ${marks ? "varying vec4 vMark;" : ""}
+        ${WEAR_KINDS}
+        #define ASPHALT_MEAN ${ASPHALT_MEAN}
+        #define OVER_GUTTER_M 0.02
+        uniform sampler2D uAsphalt;
         ${SURFACE_GLSL}`)
       .replace("#include <color_fragment>", `#include <color_fragment>
         { ${SURFACES[surface]} }`);
+    if (surface === "asphalt") {
+      for (const chunk of ["map_fragment", "normal_fragment_maps", "roughnessmap_fragment", "lights_physical_fragment"] as const) {
+        shader.fragmentShader = shader.fragmentShader.replace(`#include <${chunk}>`,
+          THREE.ShaderChunk[chunk].replace(/texture2D\(/g, "untiled("));
+      }
+    }
   };
   material.customProgramCacheKey = () => `weathered:${surface}`;
   return material;

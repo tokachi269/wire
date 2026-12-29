@@ -168,6 +168,10 @@ Result<bool> finish_segment(const SavedRoadGraph &graph, SegmentPart &part) {
   if (!markings.ok)
     return Result<bool>::Fail(markings.failure_category, markings.error);
   part.markings = std::move(markings.value);
+  Result<std::vector<WearMesh>> wear = derive_segment_wear(graph, part.segment);
+  if (!wear.ok)
+    return Result<bool>::Fail(wear.failure_category, wear.error);
+  part.wear = std::move(wear.value);
   Result<segment_output> surface = emit_segment_geometry(part.segment);
   if (!surface.ok)
     return Result<bool>::Fail(surface.failure_category, surface.error);
@@ -215,6 +219,7 @@ Result<bool> finish_connection(const SavedRoadGraph &graph,
   if (!meshes.ok)
     return Result<bool>::Fail(meshes.failure_category, meshes.error);
   part.meshes = std::move(meshes.value);
+  part.wear = derive_connection_wear(part.connection);
   part.outline = derive_connection_outline(graph, part.connection, part.meshes);
   if (part.connection.through.has_value() &&
       !part.connection.through->island_strips.empty()) {
@@ -478,6 +483,7 @@ Result<GeneratedRoad> generate_road(const SavedRoadGraph &graph,
     derived.junction_meshes.erase(owner);
     derived.marking_meshes.erase(owner);
     derived.structure_meshes.erase(owner);
+    derived.wear_meshes.erase(owner);
     derived.footprints.erase(owner);
     derived.edges.erase(owner);
     derived.corner_edges.erase(owner);
@@ -507,6 +513,7 @@ Result<GeneratedRoad> generate_road(const SavedRoadGraph &graph,
     put(derived.segment_meshes, owner, part, part->surface.surface_meshes);
     put(derived.marking_meshes, owner, part, part->marking_meshes);
     put(derived.structure_meshes, owner, part, part->structure.meshes);
+    put(derived.wear_meshes, owner, part, part->wear);
     put_ground(owner, part);
     put(derived.edges, owner, part, part->outline.edges);
   }
@@ -566,6 +573,7 @@ Result<GeneratedRoad> generate_road(const SavedRoadGraph &graph,
     derived.connection_meshes.erase(owner);
     put(junction ? derived.junction_meshes : derived.connection_meshes, owner,
         part, part->meshes);
+    put(derived.wear_meshes, owner, part, part->wear);
     put(derived.marking_meshes, owner, part, part->marking_meshes);
   }
   std::set<RoadAreaId> areas = touched.areas;

@@ -14,7 +14,7 @@ import { GROUND_TILE_CELLS, GROUND_TILE_M, type GroundTileData } from "../ground
 import type { RoadSnapInfo } from "../road";
 import { areaHandles } from "../road_areas";
 import type { FenceData } from "../roadside";
-import type { RoadMeshData, RoadSegmentInput, RoadLayoutTemplateData } from "../road";
+import type { RoadMeshData, RoadSegmentInput, RoadLayoutTemplateData, RoadWearData } from "../road";
 import { pierFeet, pierMesh, type RoadPierData } from "../road_piers";
 import roadAlbedoUrl from "../assets/road/materials/Asphalt025A_2K-JPG_Color.jpg";
 import roadNormalUrl from "../assets/road/materials/Asphalt025A_2K-JPG_NormalGL.jpg";
@@ -25,9 +25,10 @@ import {
   modelAssetCache
 } from "./modelAssets";
 import { materializeWirePattern } from "./wirePatternAssets";
+import { Litter } from "./litter";
 import { Overcast } from "./overcast";
 import { setViewScale, setWireRadius, THIN_LAYER, thinWire } from "./thinWire";
-import { weathered } from "./weathering";
+import { setAsphaltScan, weathered } from "./weathering";
 
 function colorFromRgba(rgba: number): { color: THREE.Color; opacity: number } {
   const red = (rgba >>> 24) & 0xff;
@@ -266,6 +267,12 @@ export function makeRoadMeshGeometry(data: {
   return geometry;
 }
 
+function makeRoadWearGeometry(data: RoadWearData): THREE.BufferGeometry {
+  const geometry = makeRoadMeshGeometry(data);
+  geometry.setAttribute("mark", new THREE.BufferAttribute(new Float32Array(data.marks), 4));
+  return geometry;
+}
+
 export function roadSurfaceColor(material: string): number {
   if (material === "sidewalk") return 0x8a8884;
   if (material === "curb") return 0xa9a8a3;
@@ -398,15 +405,13 @@ function makeRoadTextureSet(material: string): RoadTextureSet {
     specular: loadRoadTexture(definition.specularUrl, THREE.NoColorSpace, fallback.specular)
   };
   roadTextureSets.set(material, set);
+  setAsphaltScan(set.albedo);
   return set;
 }
 
 function usesRoadSurfaceTexture(material: string): boolean {
   return material === "asphalt";
 }
-
-// The scan is of new asphalt; streets have faded.
-const ASPHALT_FADED = 2.0;
 
 export function makeRoadSurfaceMaterial(material: string): THREE.MeshPhysicalMaterial {
   if (!usesRoadSurfaceTexture(material)) {
@@ -420,7 +425,6 @@ export function makeRoadSurfaceMaterial(material: string): THREE.MeshPhysicalMat
   }
   const textures = makeRoadTextureSet(material);
   return weathered(new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color().setScalar(ASPHALT_FADED),
     map: textures.albedo,
     normalMap: textures.normal,
     normalScale: new THREE.Vector2(0.6, 0.6),
@@ -430,6 +434,16 @@ export function makeRoadSurfaceMaterial(material: string): THREE.MeshPhysicalMat
     specularIntensity: 1,
     specularIntensityMap: textures.specular
   }), "asphalt");
+}
+
+function makeRoadWearMaterial(): THREE.MeshStandardMaterial {
+  return weathered(new THREE.MeshStandardMaterial({
+    roughness: 0.9,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1
+  }), "wear");
 }
 
 export function roadGuideHalfWidth(
@@ -509,6 +523,7 @@ export class WireScene {
   private groundTiles: GroundTileData[] | null = null;
   private bareGrid: THREE.LineSegments | null = null;
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
+  private readonly litter = new Litter();
   private readonly overcast: Overcast;
   private readonly unsubscribe: () => void;
   private frame = 0;
@@ -534,7 +549,7 @@ export class WireScene {
   private contentSolidSupportRender: boolean | null = null;
   private roadSurfaceMeshes: ViewerSnapshot["road"]["scene"]["surfaceMeshes"] | null = null;
   private roadMarkingMeshes: ViewerSnapshot["road"]["scene"]["markingMeshes"] | null = null;
-  private roadDrawn = new Map<RoadMeshData, THREE.Mesh>();
+  private roadDrawn = new Map<RoadMeshData | RoadWearData, THREE.Mesh>();
   private roadPiers: RoadPierData[] | null = null;
   private piersDrawn = new Map<RoadPierData, { feet: string; mesh: THREE.Mesh }>();
   private cameraFov: number | null = null;
@@ -585,6 +600,7 @@ export class WireScene {
     this.scene.add(this.guide);
     this.scene.add(this.snapPreview);
     this.scene.add(this.road);
+    this.scene.add(this.litter.group);
     this.scene.add(this.roadPreview);
     this.scene.add(this.roadEditHandles);
     this.snapPreviewRing.renderOrder = 60;
@@ -821,6 +837,7 @@ export class WireScene {
     this.disposeGroup(this.groundGrid);
     this.bareGround.geometry.dispose();
     this.groundRing.geometry.dispose();
+    this.litter.dispose();
     this.overcast.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -1210,6 +1227,7 @@ export class WireScene {
     }
     this.lastFrameTime = time;
     this.keepDepthFine();
+    this.litter.update(this.camera.position);
     this.overcast.render(this.cameraTarget);
     this.frame = requestAnimationFrame(this.animate);
   };
@@ -1501,8 +1519,8 @@ export class WireScene {
 
   // Core hands back the same object for a mesh it did not make again.
   private syncRoadContent(snapshot: ViewerSnapshot): void {
-    const drawn = new Map<RoadMeshData, THREE.Mesh>();
-    const draw = (data: RoadMeshData, make: () => THREE.Mesh) => {
+    const drawn = new Map<RoadMeshData | RoadWearData, THREE.Mesh>();
+    const draw = (data: RoadMeshData | RoadWearData, make: () => THREE.Mesh) => {
       const kept = this.roadDrawn.get(data);
       const mesh = kept ?? make();
       if (kept === undefined) this.road.add(mesh);
@@ -1522,6 +1540,14 @@ export class WireScene {
         material.polygonOffset = true;
         material.polygonOffsetFactor = -2;
         return new THREE.Mesh(makeRoadMeshGeometry(data), material);
+      });
+    }
+    this.litter.setRoads(snapshot.road.scene.wearMeshes);
+    for (const data of snapshot.road.scene.wearMeshes) {
+      draw(data, () => {
+        const mesh = new THREE.Mesh(makeRoadWearGeometry(data), makeRoadWearMaterial());
+        mesh.receiveShadow = true;
+        return mesh;
       });
     }
     const gone = new THREE.Group();

@@ -258,6 +258,26 @@ template <typename Point>
   return result;
 }
 
+// Every vertex carries the mark it belongs to, as the shader reads them:
+// length, width, kind and share together, strength.
+[[nodiscard]] val road_wear_value(const city::road::WearMesh& mesh) {
+  std::vector<double> marks{};
+  marks.reserve(mesh.vertices.size() * 4);
+  for (const auto& mark : mesh.marks) {
+    for (std::uint32_t index = 0; index < mark.vertex_count; ++index) {
+      marks.insert(marks.end(), {mark.length_m, mark.width_m,
+                                 static_cast<double>(mark.kind) + 0.99 * mark.share, mark.strength});
+    }
+  }
+  val result = val::object();
+  result.set("ownerSegmentId", static_cast<double>(mesh.owner_segment_id));
+  result.set("vertices", road_point_array(mesh.vertices));
+  result.set("indices", road_number_array(mesh.indices.data(), mesh.indices.size()));
+  result.set("uv0", road_point_array(mesh.uv0));
+  result.set("marks", road_number_array(marks.data(), marks.size()));
+  return result;
+}
+
 [[nodiscard]] val road_point_value(const city::road::Vec3d& point) {
   val value = val::array();
   value.call<void>("push", point.x);
@@ -3225,6 +3245,9 @@ public:
     val marking_meshes = val::array();
     values_.append(marking_meshes, derived.marking_meshes, road_mesh_value);
     marking_meshes = marking_meshes.call<val>("flat");
+    val wear_meshes = val::array();
+    values_.append(wear_meshes, derived.wear_meshes, road_wear_value);
+    wear_meshes = wear_meshes.call<val>("flat");
     val piers = val::array();
     values_.append(piers, derived.piers, road_pier_value);
     piers = piers.call<val>("flat");
@@ -3362,6 +3385,7 @@ public:
     result.set("editableSegments", editable_segments);
     result.set("surfaceMeshes", surface_meshes);
     result.set("markingMeshes", marking_meshes);
+    result.set("wearMeshes", wear_meshes);
     result.set("piers", piers);
     result.set("lowPlaces", low_places);
     result.set("areas", areas);

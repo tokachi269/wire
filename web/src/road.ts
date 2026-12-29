@@ -55,6 +55,15 @@ export interface RoadSegmentInput extends RoadSpanInput {
   structure?: RoadStructureInput | null;
 }
 
+/** What use and repairs leave on one road. `marks` holds length, width, kind and share, strength. */
+export interface RoadWearData {
+  ownerSegmentId: number;
+  vertices: Float64Array;
+  indices: Uint32Array;
+  uv0: Float64Array;
+  marks: Float64Array;
+}
+
 export interface RoadMeshData {
   ownerSegmentId: number;
   material: string;
@@ -93,6 +102,7 @@ export interface RoadSceneData {
   editableSegments: RoadEditableSegmentData[];
   surfaceMeshes: RoadMeshData[];
   markingMeshes: RoadMeshData[];
+  wearMeshes: RoadWearData[];
   piers: RoadPierData[];
   lowPlaces: RoadLowPlaceData[];
   areas: RoadAreaData[];
@@ -434,6 +444,7 @@ export function emptyRoadScene(): RoadSceneData {
     editableSegments: [],
     surfaceMeshes: [],
     markingMeshes: [],
+    wearMeshes: [],
     piers: [],
     lowPlaces: [],
     areas: [],

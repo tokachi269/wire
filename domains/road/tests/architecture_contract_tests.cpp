@@ -4325,6 +4325,109 @@ bool lay_ladder(RoadState& state, RoadLayoutTemplateId layout, int rungs, std::v
 
 // Counted rather than timed: what an edit makes again in a long street is what
 // it makes again in a short one.
+struct WearPlace {
+  WearKind kind{};
+  double share = 0.0;
+  Vec2d middle{};
+};
+
+std::vector<WearPlace> wear_places(const RoadState& state) {
+  std::vector<WearPlace> places{};
+  for (const WearMesh& mesh : state.derived().wear_meshes) {
+    for (const WearMark& mark : mesh.marks) {
+      if (mark.kind != WearKind::kManhole && mark.kind != WearKind::kLid && mark.kind != WearKind::kDrain) continue;
+      const Vec3d& first = mesh.vertices[mark.first_vertex];
+      const Vec3d& last = mesh.vertices[mark.first_vertex + mark.vertex_count - 1];
+      places.push_back({mark.kind, mark.share, {(first.x + last.x) * 0.5, (first.y + last.y) * 0.5}});
+    }
+  }
+  return places;
+}
+
+// How many of `before` are gone, or further off than `slack_m`.
+std::size_t wear_lost(const std::vector<WearPlace>& before, const std::vector<WearPlace>& after, double slack_m) {
+  return static_cast<std::size_t>(std::ranges::count_if(before, [&](const WearPlace& was) {
+    return std::ranges::none_of(after, [&](const WearPlace& is) {
+      return is.kind == was.kind && is.share == was.share &&
+             std::hypot(is.middle.x - was.middle.x, is.middle.y - was.middle.y) <= slack_m;
+    });
+  }));
+}
+
+bool wear_stays_where_it_is(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  const auto road = state.AddSegment(
+      AddSegmentRequest{MakePath({MakeLine({3.0, 1.0}, {603.0, 1.0})}), layout});
+  ROAD_CONTRACT_EXPECT(road.ok, road.error);
+  const std::vector<WearPlace> before = wear_places(state);
+  ROAD_CONTRACT_EXPECT(before.size() > 20, "too little wear to tell");
+
+  constexpr double too_small_to_see_m = 0.01;
+  RoadState split = state;
+  ROAD_CONTRACT_EXPECT(split.SplitSegmentAtDistance({road.value, 101.0}).ok, "the road was not split");
+  ROAD_CONTRACT_EXPECT(wear_lost(before, wear_places(split), too_small_to_see_m) <= 2, "a split moved the wear");
+  ROAD_CONTRACT_EXPECT(wear_lost(wear_places(split), before, too_small_to_see_m) == 0, "a split added wear");
+
+  RoadState moved = state;
+  const RoadSegment before_move = *moved.graph().segments.find(road.value);
+  ROAD_CONTRACT_EXPECT(moved.MoveNode({before_move.node_b, {603.0, 1.4}}).ok, "the road was not moved");
+  ROAD_CONTRACT_EXPECT(wear_lost(before, wear_places(moved), 0.5) <= before.size() / 10,
+                       "a small move laid the wear anew");
+  return true;
+}
+
+bool a_raised_road_is_not_dug_up(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  const auto road = state.AddSegment(
+      AddSegmentRequest{MakePath({MakeLine({0.0, 0.0}, {240.0, 0.0})}), layout});
+  ROAD_CONTRACT_EXPECT(road.ok, road.error);
+  const auto kinds = [&state] {
+    std::set<WearKind> found{};
+    for (const WearMesh& mesh : state.derived().wear_meshes) {
+      for (const WearMark& mark : mesh.marks) found.insert(mark.kind);
+    }
+    return found;
+  };
+  ROAD_CONTRACT_EXPECT(kinds().contains(WearKind::kDug) && kinds().contains(WearKind::kDriven),
+                       "a road on the ground shows no wear");
+  for (const RoadStructure& kind : {bridge(), tunnel()}) {
+    const auto structure = state.AddRoadStructure({kind});
+    ROAD_CONTRACT_EXPECT(structure.ok, structure.error);
+    ROAD_CONTRACT_EXPECT(state.SetSegmentStructure({{road.value}, structure.value}).ok, "the road was not carried");
+    const std::set<WearKind> now = kinds();
+    ROAD_CONTRACT_EXPECT(now.contains(WearKind::kDriven), "nobody drives on a carried road");
+    ROAD_CONTRACT_EXPECT(!now.contains(WearKind::kDug) && !now.contains(WearKind::kManhole),
+                         "a carried road was dug up");
+  }
+  return true;
+}
+
+bool gutter_dirt_lies_in_the_gutter(std::string& failure) {
+  for (const RoadLayoutTemplate& kerbed : {road_fixture::LocalStreetLayout(0), road_fixture::GutteredLayout(0),
+                                           with_walkway_gutters(road_fixture::BidirectionalLayout(0))}) {
+    RoadState state{};
+    const auto layout = road_fixture::AddLayout(state, kerbed);
+    std::vector<RoadNodeId> nodes{};
+    if (!lay_ladder(state, layout, 3, nodes, failure)) return false;
+    std::size_t along_roads = 0;
+    std::size_t round_corners = 0;
+    for (const WearMesh& mesh : state.derived().wear_meshes) {
+      for (const WearMark& mark : mesh.marks) {
+        if (mark.kind != WearKind::kRightGutter && mark.kind != WearKind::kLeftGutter) continue;
+        ++(mesh.owner_segment_id == 0 ? round_corners : along_roads);
+        const auto laid = std::span{mesh.vertices}.subspan(mark.first_vertex, mark.vertex_count);
+        const auto [low, high] = std::ranges::minmax(laid, {}, &Vec3d::z);
+        ROAD_CONTRACT_EXPECT(high.z - low.z < 0.06, "the gutter's dirt climbs the kerb");
+      }
+    }
+    ROAD_CONTRACT_EXPECT(along_roads > 0, "a guttered road has no dirt in its gutter");
+    ROAD_CONTRACT_EXPECT(round_corners > 0, "the gutter's dirt stops at the corner");
+  }
+  return true;
+}
+
 bool an_edit_reaches_as_far_in_a_town_of_any_size(std::string& failure) {
   std::vector<std::vector<std::size_t>> reached{};
   for (const int rungs : {8, 40}) {
@@ -5702,6 +5805,9 @@ int main(int argc, char** argv) {
       {"partial_generation_carries_an_added_lane", partial_generation_carries_an_added_lane},
       {"partial_generation_lets_go_of_an_anchor", partial_generation_lets_go_of_an_anchor},
       {"row_tables_answer_as_a_map_does", row_tables_answer_as_a_map_does},
+      {"wear_stays_where_it_is", wear_stays_where_it_is},
+      {"gutter_dirt_lies_in_the_gutter", gutter_dirt_lies_in_the_gutter},
+      {"a_raised_road_is_not_dug_up", a_raised_road_is_not_dug_up},
       {"an_edit_reaches_as_far_in_a_town_of_any_size", an_edit_reaches_as_far_in_a_town_of_any_size},
       {"checking_a_change_answers_as_checking_everything", checking_a_change_answers_as_checking_everything},
       {"corridor_layout_template_is_extension_default_only",

@@ -18,6 +18,7 @@ add_library(
   src/generation/nose.cpp
   src/generation/connections.cpp
   src/generation/markings.cpp
+  src/generation/wear.cpp
   src/generation/emit.cpp
   src/generation/lay_along.cpp
   src/generation/footprint.cpp

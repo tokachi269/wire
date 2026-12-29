@@ -3229,6 +3229,9 @@ describe("road wasm smoke", () => {
     try {
       const added = road.addRoadLayoutTemplate(composeRoadSection({
         carriageway: "local-street", left: "gutter", right: "none"
+      }, {
+        roadClass: "local", sidewalkWidthM: 0, laneWidthM: 2, medianWidthM: 0,
+        hasCenterLine: false, hasOuterLines: true
       }));
       expect(added.ok, added.error).toBe(true);
       const id = added.roadLayoutTemplateId!;

@@ -26,7 +26,7 @@ import type {
   VisualSettings,
   VariationSettings
 } from "../model";
-import type { CornerCut, JunctionPriority, RoadLowPlaceData, RoadMeshData, RoadSegmentInput } from "../road";
+import type { CornerCut, JunctionPriority, RoadLowPlaceData, RoadMeshData, RoadSegmentInput, RoadWearData } from "../road";
 import type { RoadPierData } from "../road_piers";
 import type { RefusedStreet, StreetPlanInput } from "../street_kinds";
 import type { RoadAreaData } from "../road_areas";
@@ -319,6 +319,7 @@ export interface RoadScenePayload {
   }>;
   surfaceMeshes: RoadMeshPayload[];
   markingMeshes: RoadMeshPayload[];
+  wearMeshes: RoadWearData[];
   piers: RoadPierData[];
   lowPlaces: RoadLowPlaceData[];
   areas: RoadAreaData[];

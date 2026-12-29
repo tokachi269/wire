@@ -113,6 +113,7 @@ describe("road rendering", () => {
     const scene = Object.create(WireScene.prototype) as any;
     scene.road = new THREE.Group();
     scene.roadDrawn = new Map();
+    scene.litter = { setRoads: () => {} };
     const mesh = (ownerSegmentId: number, x: number) => ({
       ownerSegmentId,
       material: "asphalt",

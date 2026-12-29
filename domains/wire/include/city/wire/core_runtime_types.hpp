@@ -112,7 +112,13 @@ enum class VisualSupplementalKind : std::uint8_t {
   kLocalDecoration = 3,
   kGroundWire,
   kGripWire,
+  // Rings a thick cable hangs in, well below its messenger.
+  kHanger,
 };
+
+[[nodiscard]] constexpr bool winds_round_cable(VisualSupplementalKind kind) {
+  return kind == VisualSupplementalKind::kHelix || kind == VisualSupplementalKind::kHanger;
+}
 
 enum class NodePatchClassification : std::uint8_t {
   kNone = 0,

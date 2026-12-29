@@ -1923,6 +1923,57 @@ bool C905_route_population_follows_the_saved_bundle() {
   return true;
 }
 
+bool C938_a_trunk_hangs_in_rings_below_its_messenger() {
+  using namespace city::wire;
+  CoreState state;
+  WIRE_TEST_EXPECT(configure_non_hv_model_fixtures(&state), "configure trunk supports");
+  RouteBundleVariationInput recipe{};
+  recipe.pole_type_id = 2;
+  recipe.route_seed = 12345;
+  recipe.preferred_side_sign = -1;
+  recipe.rules = {{kDefaultCommunicationBundleTemplateId, 7, 7, 1, 5.3, 6.5, 0.15, 0.5}};
+  const auto made = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0, 0, 0}, {25, 0, 0}, {50, 0, 0}}), recipe);
+  WIRE_TEST_EXPECT(made.ok, made.error);
+  const auto& view = state.view();
+  const double usual_m =
+      0.5 * view.cable_templates().at(view.bundle_templates().at(kDefaultCommunicationBundleTemplateId).cable_template_id)
+                .outer_diameter_m;
+  std::map<ObjectId, std::vector<const VisualCurvePart*>> cables;
+  std::map<ObjectId, const VisualCurvePart*> messengers, rings;
+  for (const auto& part : view.visual_curve_parts().parts) {
+    if (part.kind == VisualCurvePartKind::kEdgeBody) cables[part.source_span_id].push_back(&part);
+    if (part.supplemental_kind == VisualSupplementalKind::kSupportPath) messengers[part.source_span_id] = &part;
+    if (part.supplemental_kind == VisualSupplementalKind::kHanger) rings[part.source_span_id] = &part;
+  }
+  const auto height_at = [](const VisualCurvePart& part, double x) {
+    for (std::size_t index = 1; index < part.samples.size(); ++index) {
+      const Vec3d& a = part.samples[index - 1];
+      const Vec3d& b = part.samples[index];
+      if ((a.x - x) * (b.x - x) <= 0.0) return std::lerp(a.z, b.z, (x - a.x) / (b.x - a.x));
+    }
+    return std::numeric_limits<double>::quiet_NaN();
+  };
+  WIRE_TEST_EXPECT_PRESENCE(!rings.empty() && rings.size() < cables.size(),
+                            "a route carries neither only trunks nor none");
+  for (const auto& [span, members] : cables) {
+    const bool trunk = rings.contains(span);
+    WIRE_TEST_EXPECT_ORACLE(!trunk || members.size() == 1, "a trunk is one cable");
+    if (!trunk) continue;
+    const VisualCurvePart& cable = *members.front();
+    const VisualCurvePart& messenger = *messengers.at(span);
+    const double radius_m = rings.at(span)->resolved_helix_radius_m;
+    WIRE_TEST_EXPECT_ORACLE(cable.wire_radius_m > 1.5 * usual_m, "a trunk is thicker than the lines beside it");
+    WIRE_TEST_EXPECT_ORACLE(!cable.tied_to_messenger, "a trunk is too stiff to sag between its rings");
+    const double middle_m = 0.5 * (cable.samples.front().x + cable.samples.back().x);
+    const double below_m = height_at(messenger, middle_m) - height_at(cable, middle_m);
+    WIRE_TEST_EXPECT_ORACLE(std::abs(below_m - (2.0 * radius_m - cable.wire_radius_m - messenger.wire_radius_m)) < 1e-3,
+                            "a trunk lies at the bottom of its rings");
+    WIRE_TEST_EXPECT_ORACLE(below_m > cable.wire_radius_m + messenger.wire_radius_m, "a trunk runs through its messenger");
+  }
+  return true;
+}
+
 bool C864_non_hv_span_visual_variation_preserves_attachment_contracts() {
   using namespace city::wire;
   auto generate = [](CoreState* state, BundleTemplateId template_id, int count,

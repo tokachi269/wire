@@ -517,6 +517,7 @@ bool C931_cables_round_a_corner_in_a_plain_arc_clear_of_the_pole();
 bool C932_running_a_route_on_reads_no_more_as_the_world_grows();
 bool C933_lines_branching_in_midair_each_tap_a_line_of_their_own();
 bool C934_an_edit_copies_only_the_records_it_touches();
+bool C938_a_trunk_hangs_in_rings_below_its_messenger();
 bool C918_a_rehearsal_leaves_the_world_it_drew_in_alone();
 bool C910_a_rejected_edit_leaves_the_derived_caches_alone();
 bool C911_undo_lands_on_the_state_that_was_kept();

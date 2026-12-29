@@ -137,6 +137,21 @@ describe("wire pattern assets", () => {
     expect(Math.max(...reach)).toBeLessThan(0.2);
   });
 
+  it("hangs a trunk in rings that pass under it and over its messenger", () => {
+    const rings = toPoints(materializeWirePattern(
+      part({ kind: 3, supplementalKind: 6, resolvedHelixRadius: 0.03, tiedToMessenger: false }),
+      new Float64Array([0, 0, 0, 20, 0, 0])));
+    expect(rings.every((point, index) => index === 0 || point.x >= rings[index - 1].x)).toBe(true);
+    expect(Math.min(...rings.map((point) => point.z))).toBeCloseTo(-0.03, 6);
+    const tops = rings.filter((point, index) => index > 0 && index + 1 < rings.length &&
+      point.z > rings[index - 1].z && point.z >= rings[index + 1].z);
+    expect(tops.length).toBeGreaterThan(36);
+    expect(tops.length).toBeLessThan(52);
+    expect(new Set(tops.map((point) => point.z.toFixed(4))).size).toBeGreaterThan(20);
+    const between = tops.slice(1).map((point, index) => point.x - tops[index].x);
+    expect(Math.min(...between), "a turn was squeezed in at the end").toBeGreaterThan(0.2);
+  });
+
   it("bends only where the pattern was drawn", async () => {
     const cache = await shippedPatterns();
     const drawn = new Set(cache.variants("cable").flatMap(({ points }) => points.map(({ x }) => x.toFixed(4))));

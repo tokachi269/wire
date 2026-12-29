@@ -28,9 +28,13 @@ using SpanVisualAssemblyEndpointMap =
 struct RouteSection {
   int member_count = 1;
   double gauge_spread = 0.0;
+  // Above one for a trunk: a single cable of many pairs, hung in rings.
+  double trunk_gauge = 1.0;
   double spread_scale = 0.0;
   double twist_rad = 0.0;
   std::uint64_t key = 0;
+
+  [[nodiscard]] bool is_trunk() const { return trunk_gauge > 1.0; }
 };
 using RouteMemberCounts = std::unordered_map<ObjectId, RouteSection>;
 // Only returns an override when a generated bundle differs from its template.

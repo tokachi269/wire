@@ -1522,6 +1522,9 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C934_an_edit_copies_only_the_records_it_touches",
                          "Picking a line and extending a route copy no more records in a larger world",
                          "Invariant", false, C934_an_edit_copies_only_the_records_it_touches);
+  test_registry::AddTest(tests, "C938_a_trunk_hangs_in_rings_below_its_messenger",
+                         "A trunk is one thick cable at the bottom of rings that hang from its messenger",
+                         "Invariant", false, C938_a_trunk_hangs_in_rings_below_its_messenger);
   test_registry::AddTest(tests, "C918_a_rehearsal_leaves_the_world_it_drew_in_alone",
                          "A rehearsal leaves the world and every derived cache as it found them",
                          "Invariant", false, C918_a_rehearsal_leaves_the_world_it_drew_in_alone);

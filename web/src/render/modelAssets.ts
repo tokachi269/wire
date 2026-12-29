@@ -817,19 +817,25 @@ const AGEING: ReadonlyArray<[RegExp, Surface]> = [
   [/^(paint|変圧器|箱|クロージャ|スピーカー)/, "painted"]
 ];
 
-function ageParts(scene: THREE.Group): void {
+function ageParts(scene: THREE.Group, isPole: boolean): void {
   const seen = new Set<THREE.Material>();
   scene.traverse((node) => {
     if (!(node instanceof THREE.Mesh)) return;
     for (const material of [node.material].flat() as THREE.Material[]) {
       if (seen.has(material) || !(material instanceof THREE.MeshStandardMaterial)) continue;
       seen.add(material);
-      const surface = AGEING.find(([name]) => name.test(material.name))?.[1];
+      const named = AGEING.find(([name]) => name.test(material.name))?.[1];
+      // The arms were authored with the pole's material, but they are zinc-dipped steel.
+      const surface = named === "pole" && !isPole ? "galvanized" : named;
       if (surface === undefined) continue;
       weathered(material, surface);
       if (surface === "pole") {
         material.map = null;
         material.roughness = 0.9;
+      } else if (surface !== named) {
+        material.map = null;
+        material.roughness = 0.45;
+        material.metalness = 0.25;
       }
     }
   });
@@ -837,7 +843,7 @@ function ageParts(scene: THREE.Group): void {
 
 export async function loadGltfScene(url: string): Promise<THREE.Group> {
   const gltf = await new GLTFLoader().loadAsync(url);
-  ageParts(gltf.scene);
+  ageParts(gltf.scene, url === poleBodyUrl);
   return gltf.scene;
 }
 

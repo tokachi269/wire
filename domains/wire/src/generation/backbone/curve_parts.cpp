@@ -1301,7 +1301,7 @@ Takeoffs fit_midspan_branches(const CoreState& state, std::vector<source_lead_sp
   for (auto& part : cache.parts) {
     if (part.supplemental_kind == VisualSupplementalKind::kSupportPath) {
       paths[part.source_span_id].support = &part;
-    } else if (part.supplemental_kind == VisualSupplementalKind::kHelix) {
+    } else if (winds_round_cable(part.supplemental_kind)) {
       paths[part.source_span_id].helix = &part;
     } else if (part.has_section_key && part.section_key.rule_owner_id == 0 && part.section_key.rule_id == 0) {
       if (part.kind == VisualCurvePartKind::kLead) paths[part.source_span_id].leads.push_back(&part);
@@ -1478,7 +1478,7 @@ void insert_inline_attachment(const LineFitting &fit, const std::vector<VisualCu
   }
   for (const auto& [member, total, cut] : cuts) {
     const auto& points = member->samples;
-    const bool wrap = member->supplemental_kind == VisualSupplementalKind::kHelix;
+    const bool wrap = winds_round_cable(member->supplemental_kind);
     auto left = slice_path(points, 0, std::max(0.0, cut.start_m - ramp));
     auto right = slice_path(points, std::min(total, cut.end_m + ramp), total);
     if (!wrap) {
@@ -1535,7 +1535,7 @@ GripSeats add_span_equipment(const CoreState& state, const std::vector<curve_end
       carriers[part.source_span_id].push_back(&part);
     if (part.supplemental_kind == VisualSupplementalKind::kSupportPath)
       suspended.emplace(part.source_span_id, &part);
-    if (part.supplemental_kind == VisualSupplementalKind::kHelix)
+    if (winds_round_cable(part.supplemental_kind))
       carriers[part.source_span_id].push_back(&part);
   }
   for (const auto& ep : endpoints) {

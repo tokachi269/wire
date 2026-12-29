@@ -76,6 +76,10 @@ Route Variationで生成した独立した束だけは、保存済みの所属�
 
 表示断面は本線、柱を回る接続、分岐、ジャンパーで共通とし、延長・同じseedでの密度変更・保存復元で存続する束の断面を引き直さない。変化するのは断面内の各線で、線の中心経路・金具・たるみの計算は元の定義に従う。
 
+Route Variationで生成した束のうち、支持線を持ち、2本以上を基準とする物の一部は、複数の線の代わりに太い1本の幹線になる。どの束が幹線になるかと太さは、束のplacement keyから決める。幹線は内径60 mm以上の輪で支持線から吊る。支持線は輪の上端、幹線は輪の底を通るので、間に空きが見える。幹線は自分の硬さで滑らかに張り、結束された線の模様を付けない。輪は`VisualSupplementalKind::kHanger`で、Coreは中心線と半径だけを決める。輪の形は既製品なので、Blenderの模様を使わず、描画側が約46 cmの間隔で少しずつ変えて作る。
+
+内径60 mmの輪は[東京電力パワーグリッドの共架の資料](https://www4.tepco.co.jp/pg/consignment/pole/pdf/sank20-j.pdf)の計算例、輪の間隔は従来の吊り金具の50〜60 cm([特許の記載](https://patents.google.com/patent/JP4098552B2/ja))と写真を参考にした。幹線の割合と太さ(基準の2.1〜3.6倍)は写真に合わせた値で、規格ではない。
+
 logical cable centerlineは通常のsag curveを維持し、束全体または個別memberへ見た目だけのrandom wander、phase、twistを加えない。
 
 main spanのsupport pathとmembersはhelixの内側に置き、support pathは内周上部に接し、membersは下側に配置する。helixはendpoint trim区間だけ生成し、電柱やattachmentへ接続しない。

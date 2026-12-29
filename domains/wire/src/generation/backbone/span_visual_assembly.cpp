@@ -17,6 +17,23 @@
 #include <unordered_map>
 
 namespace city::wire::generation::backbone {
+namespace {
+
+constexpr std::uint64_t kTrunkTopic = 0x5452554e4bull;
+constexpr double kTrunkShare = 0.45;
+constexpr double kLeastTrunkGauge = 2.1;
+constexpr double kMostTrunkGauge = 3.6;
+// Rings used to gather lines on shared poles are 60 mm across inside.
+constexpr double kLeastRingRadiusM = 0.030;
+constexpr double kRingClearanceM = 0.006;
+
+// 0..1 from a hash, for pushes that only ever go one way.
+double unit_fraction(std::uint64_t seed) {
+  return static_cast<double>(support::splitmix64(seed) >> 11) * (1.0 / 9007199254740992.0);
+}
+
+} // namespace
+
 std::optional<RouteSection> route_member_count(const CoreView& view, ObjectId bundle_id) {
   const auto* bundle = view.bundles().find(bundle_id);
   if (!bundle) return std::nullopt;
@@ -53,6 +70,13 @@ std::optional<RouteSection> route_member_count(const CoreView& view, ObjectId bu
   // Members only ever move away from the section centre, so a looser bundle can
   // never close the clearance its spacing already guarantees.
   out.spread_scale = std::abs(draw) * settings.section_spread_variation_scale;
+  if (settings.enabled && section.support_path_enabled && base > 1 &&
+      unit_fraction(support::hash_combine(out.key, kTrunkTopic)) < kTrunkShare) {
+    out.member_count = 1;
+    out.gauge_spread = 0.0;
+    out.trunk_gauge = std::lerp(kLeastTrunkGauge, kMostTrunkGauge,
+                                unit_fraction(support::hash_combine(out.key, kTrunkTopic + 1)));
+  }
   out.twist_rad = draw * settings.section_twist_variation_scale;
   return out;
 }
@@ -60,11 +84,6 @@ std::optional<RouteSection> route_member_count(const CoreView& view, ObjectId bu
 namespace {
 
 constexpr double kTwoPi = 6.28318530717958647692;
-
-// 0..1 from a hash, for pushes that only ever go one way.
-double unit_fraction(std::uint64_t seed) {
-  return static_cast<double>(support::splitmix64(seed) >> 11) * (1.0 / 9007199254740992.0);
-}
 
 Vec3d unit_or(const Vec3d& value, const Vec3d& fallback) {
   // R5 fallback: legitimate degenerate visual sampling. Support/helix visuals keep finite frames for clamped samples.
@@ -272,7 +291,7 @@ std::vector<VisualCurvePart> make_visual_members(
     const VisualCurvePart& center) {
   const auto it = counts.find(center.source_bundle_id);
   const RouteSection section = it == counts.end()
-      ? RouteSection{settings.visual_member_count, 0.0, 0.0, 0.0, 0}
+      ? RouteSection{.member_count = settings.visual_member_count}
       : it->second;
   const int count = section.member_count;
   // Change gauge and pitch together, keeping the compact section's clearance.
@@ -281,7 +300,8 @@ std::vector<VisualCurvePart> make_visual_members(
   std::vector<double> radii(static_cast<std::size_t>(count));
   for (std::size_t index = 0; index < radii.size(); ++index) {
     const double draw = unit_fraction(support::hash_combine(section.key, 0x47415547ull + index)) * 2.0 - 1.0;
-    radii[index] = center.wire_radius_m * scale * ScaleFromDraw(draw, section.gauge_spread);
+    radii[index] = center.wire_radius_m *
+        (section.is_trunk() ? section.trunk_gauge : scale * ScaleFromDraw(draw, section.gauge_spread));
   }
   const double spacing = count < 2 ? 0.0 :
       std::max(*std::ranges::max_element(radii) * 2.0 + kLengthToleranceM,
@@ -435,6 +455,32 @@ VisualCurvePart make_helix_part(const VisualCurvePart& support, const SpanVisual
   helix.boundary_b = helix.samples.back();
   helix.bounds = bounds_for(helix.samples);
   return helix;
+}
+
+// The rings hold the messenger at their top and the cable at their bottom.
+VisualCurvePart hang_in_rings(const VisualCurvePart& support, const SpanVisualAssemblyTemplate& settings,
+                              VisualCurvePart* cable) {
+  const double radius = std::max(kLeastRingRadiusM, cable->wire_radius_m + support.wire_radius_m + kRingClearanceM);
+  const double drop = 2.0 * radius - support.wire_radius_m - cable->wire_radius_m;
+  const double total = PolylineLength(cable->samples);
+  double distance = 0.0;
+  for (std::size_t index = 0; index < cable->samples.size(); ++index) {
+    const path_sample above = sample_normalized(support.samples, total <= kLengthToleranceM ? 0.0 : distance / total);
+    const double envelope = endpoint_envelope(distance, total, settings.endpoint_trim_m);
+    if (index + 1 < cable->samples.size())
+      distance += Length(cable->samples[index + 1] - cable->samples[index]);
+    Vec3d lateral{};
+    Vec3d up{};
+    frame_for(above.tangent, &lateral, &up);
+    Vec3d& point = cable->samples[index];
+    point = point + ScaleVec(above.point - ScaleVec(up, drop) - point, envelope);
+  }
+  cable->boundary_a = cable->samples.front();
+  cable->boundary_b = cable->samples.back();
+  cable->bounds = bounds_for(cable->samples);
+  VisualCurvePart rings = make_helix_part(support, settings, radius);
+  rings.supplemental_kind = VisualSupplementalKind::kHanger;
+  return rings;
 }
 
 void separate_support_from_member(VisualCurvePart* support,
@@ -641,7 +687,11 @@ void apply_span_visual_assemblies(const CoreState& state, const RouteMemberCount
     for (VisualCurvePart& member : visual_members) member.tied_to_messenger = lashed;
     VisualCurvePart support = std::move(*support_result);
     std::optional<VisualCurvePart> helix_part{};
-    if (settings.helix_enabled) {
+    const auto section = counts.find(center.source_bundle_id);
+    if (section != counts.end() && section->second.is_trunk()) {
+      VisualCurvePart rings = hang_in_rings(support, settings, &visual_members.front());
+      if (rings.samples.size() >= 2) helix_part = std::move(rings);
+    } else if (settings.helix_enabled) {
       const double fitted_radius = auto_fit_radius(support, visual_member_ptrs,
                                                    settings.helix_clearance_m);
       const double radius = std::max(settings.helix_radius_m, fitted_radius);

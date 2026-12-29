@@ -119,6 +119,49 @@ export function planWirePatternPieces(
 
 const EDGE_BODY = 0;
 const HELIX = 2;
+const HANGER = 6;
+
+// Ready-made spiral rings, stretched along the messenger by hand.
+const RING_EVERY_M = 0.46;
+const RING_POINTS = 12;
+
+/** Rings from under the cable to over the messenger, a turn at a time. */
+function hangRings(partKey: string, core: THREE.Vector3[], distances: number[], total: number, radius: number): THREE.Vector3[] {
+  const out: THREE.Vector3[] = [];
+  const tangent = new THREE.Vector3();
+  const lateral = new THREE.Vector3(1, 0, 0);
+  const up = new THREE.Vector3();
+  const way = (stableHash(partKey) & 1) === 0 ? 1 : -1;
+  let segment = 1;
+  let start = 0;
+  for (let turn = 0; start < total - 1e-6; turn += 1) {
+    const roll = stableHash(`${partKey}:ring:${turn}`);
+    const usual = RING_EVERY_M * (0.86 + 0.28 * ((roll >>> 8) & 255) / 255);
+    const last = total - start < 1.5 * usual;
+    const every = last ? total - start : usual;
+    const tall = 1.25 + 0.45 * ((roll >>> 16) & 255) / 255;
+    for (let step = 0; step < RING_POINTS + (last ? 1 : 0); step += 1) {
+      const part = step / RING_POINTS;
+      const at = Math.min(total, start + part * every);
+      while (segment + 1 < core.length && distances[segment] < at) segment += 1;
+      tangent.subVectors(core[segment], core[segment - 1]);
+      const length = tangent.length();
+      const point = core[segment - 1].clone()
+        .addScaledVector(tangent, length > 0 ? (at - distances[segment - 1]) / length : 0);
+      tangent.normalize();
+      up.set(-tangent.y, tangent.x, 0);
+      if (up.lengthSq() > 1e-12) lateral.copy(up).normalize();
+      up.crossVectors(tangent, lateral).normalize();
+      const angle = 2 * Math.PI * part;
+      const high = -Math.cos(angle);
+      out.push(point
+        .addScaledVector(lateral, way * Math.sin(angle) * radius * 0.8)
+        .addScaledVector(up, high * radius * (high > 0 ? tall : 1)));
+    }
+    start += every;
+  }
+  return out;
+}
 
 export function wirePatternFamily(part: VisualPartInfo): WirePatternFamily | null {
   if (part.supplementalKind === HELIX) return "helix";
@@ -166,7 +209,8 @@ export function materializeWirePattern(
   toleranceM = 0
 ): Float64Array {
   const family = wirePatternFamily(part);
-  if (family === null) return coreSamples;
+  const inRings = part.supplementalKind === HANGER;
+  if (family === null && !inRings) return coreSamples;
   const core: THREE.Vector3[] = [];
   const distances: number[] = [];
   let total = 0;
@@ -177,6 +221,10 @@ export function materializeWirePattern(
     distances.push(total);
   }
   if (core.length < 2 || !(total > 0)) throw new Error("wire curve requires two distinct Core samples");
+  if (family === null) {
+    const rings = hangRings(part.partKey, core, distances, total, part.resolvedHelixRadius);
+    return new Float64Array((toleranceM > 0 ? simplify(rings, toleranceM) : rings).flatMap((point) => point.toArray()));
+  }
 
   const patterns = catalog.variants(family);
   const pieces = planWirePatternPieces(total, patterns[0].length, patterns.length, part.partKey);

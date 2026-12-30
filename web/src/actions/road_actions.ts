@@ -829,6 +829,12 @@ export class RoadActions {
   undoCommitted(): void {
     const result = this.ctx.bridge.roadUndoSegment();
     this.finish(result, "road undo");
+    // The section that was chosen may have been added since.
+    const { selectedRoadLayoutTemplateId, scene } = this.ctx.readSnapshot().road;
+    const { roadLayoutTemplates } = scene;
+    if (roadLayoutTemplates.length > 0 && !roadLayoutTemplates.some(({ id }) => id === selectedRoadLayoutTemplateId)) {
+      this.selectRoadLayoutTemplate(roadLayoutTemplates[0].id);
+    }
   }
 
   // Clearing throws away the whole road state, sections included, so the

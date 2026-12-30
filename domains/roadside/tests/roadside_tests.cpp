@@ -279,13 +279,16 @@ bool what_stands_by_a_road_goes_on_with_its_part(std::string& failure) {
 
 bool a_pole_stands_against_the_kerb_or_the_plot(std::string& failure) {
   const city::roadside::PostClearance pole{0.19, 0.2, 0.25, 3.0};
-  ROADSIDE_EXPECT(post_insets(0.0, pole).size() == 1 && post_insets(0.5, pole).size() == 1,
+  ROADSIDE_EXPECT(post_insets(0.0, 0.0, pole).size() == 1 && post_insets(0.5, 0.0, pole).size() == 1,
                   "a pole stands on a walkway too narrow for it");
-  const auto narrow = post_insets(2.0, pole);
-  const auto wide = post_insets(3.5, pole);
+  const auto narrow = post_insets(2.0, 0.0, pole);
+  const auto wide = post_insets(3.5, 0.0, pole);
   ROADSIDE_EXPECT(narrow.size() == 2 && near(narrow[1], 1.61), "a pole does not touch the kerb of a narrow walkway");
   ROADSIDE_EXPECT(wide.size() == 2 && near(wide[1], 3.06), "a pole is not 0.25 m clear of the carriageway");
-  const auto sign = post_insets(2.0, {0.03, 0.2, 0.25, 0.0});
+  const auto street = post_insets(0.0, 0.45, pole);
+  ROADSIDE_EXPECT(street.size() == 2 && near(street[1], 0.45), "a pole does not stand where the gutter meets the asphalt");
+  ROADSIDE_EXPECT(post_insets(2.0, 0.65, pole) == narrow, "a gutter beside a walkway moved the pole");
+  const auto sign = post_insets(2.0, 0.0, {0.03, 0.2, 0.25, 0.0});
   ROADSIDE_EXPECT(sign.size() == 2 && near(sign[0], 0.03) && near(sign[1], 1.72), "a thin post keeps the room of a pole");
   return true;
 }
@@ -305,7 +308,7 @@ bool a_stop_sign_faces_the_traffic_that_stops(std::string& failure) {
         ROADSIDE_EXPECT(signs.size() == 1, where + "no sign stands");
         const StopSign& sign = signs.front();
         ROADSIDE_EXPECT(near(sign.at.x, at_m) && near(sign.at.z, at_m * 0.1), where + "it does not stand by the line");
-        const double inset = post_insets(walkway_m, kSignRules.clearance).back();
+        const double inset = post_insets(walkway_m, 0.0, kSignRules.clearance).back();
         ROADSIDE_EXPECT(near(sign.at.y, out * (2.0 - inset)), where + "it stands on the wrong line");
         ROADSIDE_EXPECT(near(sign.toward.x, end == End::kEnd ? -1.0 : 1.0) && near(sign.toward.z, 0.0),
                         where + "it turns its back on the traffic");
@@ -473,6 +476,31 @@ struct Street {
     return std::ranges::find(state.standings(), object, &Standing::object) != state.standings().end();
   }
   Point At(std::uint64_t object) { return owner.Find(object)->at; }
+
+  struct Moment {
+    std::vector<Road> roads{};
+    RoadsideState state{};
+    std::vector<Standing> after{};
+  };
+  // Changes the roads, and says how to take that back.
+  Moment Edit(std::vector<Road> changed, const std::vector<RoadSplit>& splits = {}) {
+    Moment moment{roads, state};
+    roads = std::move(changed);
+    RoadChange change{splits, {}};
+    for (const Road& road : roads) change.roads.push_back(road.id);
+    state.Follow(change);
+    history.Follow(change);
+    moment.after = state.standings();
+    Settle();
+    return moment;
+  }
+  void TakeBack(const Moment& moment) {
+    const std::vector<Standing> now = state.standings();
+    roads = moment.roads;
+    state = moment.state;
+    history.Return(state, moment.after, now);
+    Settle();
+  }
 };
 
 bool posts_follow_the_road_through_their_owners_history(std::string& failure) {
@@ -603,6 +631,51 @@ bool posts_follow_the_road_through_their_owners_history(std::string& failure) {
     street.state = {};
     street.Settle();
     ROADSIDE_EXPECT(street.Stands(1) && near(street.At(1).y, -0.8), "a post read from a save was set on a line");
+  }
+  return true;
+}
+
+bool posts_go_back_with_a_road_that_is_undone(std::string& failure) {
+  const auto fresh = [] {
+    Street street{};
+    street.Settle();
+    street.PutUp(1, 10.0, -0.6);
+    street.PutUp(2, 30.0, -0.6);
+    return street;
+  };
+  {
+    Street street = fresh();
+    const auto moved = street.Edit({{1, 0.0, 40.0, 3.0}});
+    ROADSIDE_EXPECT(near(street.At(1).y, 2.61), "a post did not follow the road");
+    street.Move(2, 28.0, 2.2);
+    street.PutUp(3, 20.0, 2.4);
+    street.TakeBack(moved);
+    ROADSIDE_EXPECT(near(street.At(1).y, -0.39) && street.Stands(1), "a post did not go back with its road");
+    ROADSIDE_EXPECT(near(street.At(2).x, 28.0) && near(street.At(2).y, 2.2), "a post moved by hand since was moved again");
+    ROADSIDE_EXPECT(near(street.At(3).y, 2.61), "a post put up since was moved");
+  }
+  {
+    Street street = fresh();
+    const auto split = street.Edit({{1, 0.0, 22.0}, {2, 22.0, 18.0}}, {{1, 2, 22.0, 40.0}});
+    const auto shifted = street.Edit({{1, 0.0, 22.0}, {2, 22.0, 18.0, 1.0}});
+    street.TakeBack(shifted);
+    street.TakeBack(split);
+    ROADSIDE_EXPECT(near(street.At(2).x, 30.0) && near(street.At(2).y, -0.39) && street.state.standings().size() == 2,
+                    "a post was lost where a split was taken back");
+    for (const Standing& standing : street.state.standings())
+      ROADSIDE_EXPECT(standing.edge.road == 1, "a post stands by a part that is no more");
+    street.owner.Undo();
+    street.Settle();
+    street.owner.Redo();
+    street.Settle();
+    ROADSIDE_EXPECT(street.Stands(2) && near(street.At(2).x, 30.0), "its owner's history no longer knows the road");
+  }
+  {
+    Street street = fresh();
+    const auto removed = street.Edit({});
+    ROADSIDE_EXPECT(!street.Stands(1), "a post stands by a road that was removed");
+    street.TakeBack(removed);
+    ROADSIDE_EXPECT(street.Stands(1) && near(street.At(1).y, -0.39), "a post did not find the road that came back");
   }
   return true;
 }
@@ -828,6 +901,7 @@ int main() {
       {"a_row_of_posts_is_spaced_along_the_road", a_row_of_posts_is_spaced_along_the_road},
       {"a_row_of_posts_keeps_to_a_bend_and_off_a_driveway", a_row_of_posts_keeps_to_a_bend_and_off_a_driveway},
       {"a_row_of_posts_joins_the_wires_it_meets", a_row_of_posts_joins_the_wires_it_meets},
+      {"posts_go_back_with_a_road_that_is_undone", posts_go_back_with_a_road_that_is_undone},
       {"posts_keep_to_the_road_whatever_is_done", posts_keep_to_the_road_whatever_is_done},
   };
   int failures = 0;

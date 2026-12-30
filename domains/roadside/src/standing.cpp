@@ -50,12 +50,13 @@ std::optional<Point> place_of(const Standing& standing, const EdgeLine& edge) {
                a.z + (b.z - a.z) * t};
 }
 
-std::vector<double> post_insets(double walkway_m, const PostClearance& clearance) {
+std::vector<double> post_insets(double walkway_m, double gutter_m, const PostClearance& clearance) {
   std::vector<double> insets{clearance.radius_m};
   const double at_kerb =
       walkway_m - clearance.radius_m -
       (walkway_m >= clearance.wide_walkway_m ? clearance.off_carriageway_m : clearance.kerb_top_m);
   if (at_kerb > clearance.radius_m) insets.push_back(at_kerb);
+  else if (gutter_m > clearance.radius_m) insets.push_back(gutter_m);
   return insets;
 }
 

@@ -39,7 +39,7 @@ std::vector<StopSign> derive_stop_signs(const RoadsideState& state, const std::v
     if (found == edge_of[side_index(place.side)].end()) continue;
     const PostEdge& edge = *found->second;
     const auto heading = heading_at(edge.line, place.at_m);
-    const std::vector<double> insets = post_insets(edge.walkway_m, rules.clearance);
+    const std::vector<double> insets = post_insets(edge.walkway_m, 0.0, rules.clearance);
     const auto own = place_of({0, edge.line.key, {End::kStart, place.at_m}, insets.back()}, edge.line);
     if (!heading.has_value() || !own.has_value()) continue;
 

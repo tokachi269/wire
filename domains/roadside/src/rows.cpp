@@ -35,7 +35,7 @@ std::vector<Room> rooms_of(const std::vector<RowEdge>& edges, const RowRules& ru
     if (line.points.size() < 2) continue;
     double open_m = line.along_m.front() + rules.off_corner_m;
     const double end_m = line.along_m.back() - rules.off_corner_m;
-    const double inset_m = post_insets(item.edge.walkway_m, rules.clearance).back();
+    const double inset_m = post_insets(item.edge.walkway_m, item.edge.gutter_m, rules.clearance).back();
     std::vector<std::pair<double, double>> clear = item.kept_clear;
     std::ranges::sort(clear);
     clear.emplace_back(end_m, end_m);

@@ -204,9 +204,9 @@ struct PostClearance {
   double wide_walkway_m = 0.0;
 };
 
-// How far in from the edge a post may stand: against the plot, and against the
-// kerb where there is a walkway.
-[[nodiscard]] std::vector<double> post_insets(double walkway_m, const PostClearance& clearance);
+// How far in from the edge a post may stand: against the plot, and either
+// against the kerb of a walkway or where a gutter meets the carriageway.
+[[nodiscard]] std::vector<double> post_insets(double walkway_m, double gutter_m, const PostClearance& clearance);
 
 // Where the traffic into a junction has to stop with no lights to tell it so.
 struct StopPlace {
@@ -246,6 +246,8 @@ struct Post {
 struct PostEdge {
   EdgeLine line{};
   double walkway_m = 0.0;
+  // 0 where there is none, or no room to stand beyond it.
+  double gutter_m = 0.0;
 };
 
 struct PostRules {
@@ -279,6 +281,9 @@ public:
   // The posts as they stand once the owner has moved those it could.
   void Keep(const RoadsideState& state, const std::vector<Post>& posts);
   void Follow(const RoadChange& change);
+  // An edit of the roads is taken back: `state` is as it was before the edit.
+  // `after` has what stood right after it, and `now` what stands at present.
+  void Return(RoadsideState& state, const std::vector<Standing>& after, const std::vector<Standing>& now);
   void Restart() { *this = {}; }
 
 private:

@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <cmath>
 #include <iomanip>
 #include <map>
@@ -13,6 +14,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
 #include <unordered_map>
 #include <vector>
@@ -2661,7 +2663,7 @@ public:
       return road_result_value(false, "no stop line without lights is here", city::road::CommitFailureCategory::kInvalidInput);
     const auto& taken_down = roadside_.unsigned_mouths();
     const bool shown = std::ranges::find(taken_down, found->mouth) == taken_down.end();
-    const auto result = roadside_.SetSignShown(found->mouth, !shown);
+    const auto result = edit([&] { return roadside_.SetSignShown(found->mouth, !shown); }, Follows::kNothing);
     return road_result_value(result.ok, result.error, city::road::CommitFailureCategory::kInvalidInput);
   }
 
@@ -2688,13 +2690,50 @@ public:
       return road_result_value(false, "no road edge is here", city::road::CommitFailureCategory::kInvalidInput);
     const auto& edge = *found->first;
     if (const auto* opening = opening_at(edge, found->second)) {
-      const auto removed = state_->RemoveSideOverride({opening->id});
+      const auto removed = edit([&] { return state_->RemoveSideOverride({opening->id}); });
       return road_result_value(removed.ok, removed.error, removed.failure_category);
     }
-    const auto added = state_->AddSideOverride({edge.segment_id, edge.side, found->second,
-                                                input["lengthM"].as<double>(), input["edgeStepM"].as<double>(),
-                                                input["rampM"].as<double>()});
+    const auto added = edit([&] {
+      return state_->AddSideOverride({edge.segment_id, edge.side, found->second, input["lengthM"].as<double>(),
+                                      input["edgeStepM"].as<double>(), input["rampM"].as<double>()});
+    });
     return road_result_value(added.ok, added.error, added.failure_category);
+  }
+
+  // Where two roads go straight on into each other there is no corner, but the
+  // edge of one still goes on as that of the other.
+  std::vector<city::road::RoadCornerEdge> corners_and_joints() const {
+    const auto& derived = state_->derived();
+    std::vector<city::road::RoadCornerEdge> corners{derived.corner_edges.begin(), derived.corner_edges.end()};
+    std::unordered_set<city::road::RoadNodeId> turned{};
+    for (const auto& corner : corners) turned.insert(corner.from.node_id);
+    std::map<city::road::RoadNodeId, std::vector<city::road::ApproachKey>> meeting{};
+    for (const auto& segment : state_->graph().segments) {
+      meeting[segment.node_a].push_back({segment.node_a, segment.id, city::road::EndpointRole::kStart});
+      meeting[segment.node_b].push_back({segment.node_b, segment.id, city::road::EndpointRole::kEnd});
+    }
+    std::map<std::pair<city::road::RoadSegmentId, city::road::RoadSide>, const city::road::RoadEdge*> edges{};
+    for (const auto& edge : derived.edges) edges.emplace(std::pair{edge.segment_id, edge.side}, &edge);
+    const auto tip = [&edges](const city::road::ApproachKey& key, city::road::RoadSide side) -> std::optional<city::road::Vec3d> {
+      const auto found = edges.find({key.segment_id, side});
+      if (found == edges.end() || found->second->points.empty()) return std::nullopt;
+      return key.endpoint_role == city::road::EndpointRole::kStart ? found->second->points.front() : found->second->points.back();
+    };
+    for (const auto& [node, ends] : meeting) {
+      if (ends.size() != 2 || turned.contains(node)) continue;
+      for (const bool swapped : {false, true}) {
+        const auto& to = ends[swapped ? 1 : 0];
+        const auto& from = ends[swapped ? 0 : 1];
+        const bool to_end = to.endpoint_role == city::road::EndpointRole::kEnd;
+        const bool from_end = from.endpoint_role == city::road::EndpointRole::kEnd;
+        const auto to_side = to_end ? city::road::RoadSide::kLeft : city::road::RoadSide::kRight;
+        const auto from_side = from_end ? city::road::RoadSide::kRight : city::road::RoadSide::kLeft;
+        const auto a = tip(from, from_side);
+        const auto b = tip(to, to_side);
+        if (a.has_value() && b.has_value()) corners.push_back({from, from_side, to, to_side, {*a, *b}});
+      }
+    }
+    return corners;
   }
 
   // The roads as the houses beside them are told of them, in JSON. The other
@@ -2761,7 +2800,7 @@ public:
       list(item.segment_distances_m, number);
       out << '}';
     });
-    rows("corners", derived.corner_edges, [&](const city::road::RoadCornerEdge& item) {
+    rows("corners", corners_and_joints(), [&](const city::road::RoadCornerEdge& item) {
       out << "{\"from\":";
       approach(item.from, item.from_side);
       out << ",\"to\":";
@@ -2786,10 +2825,8 @@ public:
                         (from_m + to_m) * 0.5, to_m - from_m, input["edgeStepM"].as<double>(),
                         input["rampM"].as<double>()});
     }
-    const bool undoable = undo_ != nullptr && state_->graph() == undo_->graph_after;
+    // The houses follow the edits of the roads, and are no edit of their own.
     const auto set = state_->SetGeneratedSideOverrides(wanted);
-    // The houses follow the edit, so the edit can still be undone.
-    if (set.ok && undoable) undo_->graph_after = state_->graph();
     val result = road_result_value(set.ok, set.error, set.failure_category);
     if (set.ok) result.set("leftOut", static_cast<double>(set.value));
     return result;
@@ -2829,7 +2866,7 @@ public:
     auto chosen = city::road::JunctionPriority::kAuto;
     if (priority == "one_road_passes") chosen = city::road::JunctionPriority::kOneRoadPasses;
     if (priority == "all_stop") chosen = city::road::JunctionPriority::kAllStop;
-    const auto set = state_->SetJunctionPriority({found.connection->node_id, chosen, found.approach});
+    const auto set = edit([&] { return state_->SetJunctionPriority({found.connection->node_id, chosen, found.approach}); });
     return road_result_value(set.ok, set.error, set.failure_category);
   }
 
@@ -2840,7 +2877,7 @@ public:
     auto chosen = city::road::CornerCut::kAuto;
     if (cut == "none") chosen = city::road::CornerCut::kNone;
     if (cut == "cut") chosen = city::road::CornerCut::kCut;
-    const auto set = state_->SetCornerCut({found.corner->first_approach, chosen});
+    const auto set = edit([&] { return state_->SetCornerCut({found.corner->first_approach, chosen}); });
     return road_result_value(set.ok, set.error, set.failure_category);
   }
 
@@ -2852,8 +2889,9 @@ public:
     if (kind == "block") chosen = city::roadside::FenceKind::kBlock;
     if (kind == "block_and_mesh") chosen = city::roadside::FenceKind::kBlockAndMesh;
     const auto& edge = *found->first;
-    const auto result = roadside_.SetFenceAt(edge_key(edge.segment_id, edge.side), found->second, chosen,
-                                             edge.segment_length_m);
+    const auto result = edit([&] {
+      return roadside_.SetFenceAt(edge_key(edge.segment_id, edge.side), found->second, chosen, edge.segment_length_m);
+    }, Follows::kNothing);
     return road_result_value(result.ok, result.error, city::road::CommitFailureCategory::kInvalidInput);
   }
 
@@ -2884,7 +2922,7 @@ public:
 
     std::vector<city::roadside::RowEdge> edges{};
     for (const Walked& step : row) {
-      city::roadside::RowEdge edge{{edge_line(*step.edge), walkway_m(*step.edge)}, step.forward, {}};
+      city::roadside::RowEdge edge{{edge_line(*step.edge), walkway_m(*step.edge), gutter_m(*step.edge)}, step.forward, {}};
       if (const auto* segment = city::road::FindDerivedSegment(state_->derived(), step.edge->segment_id)) {
         for (const auto& opening : segment->side_overrides)
           if (opening.drawn && opening.side == step.edge->side) edge.kept_clear.emplace_back(opening.from_m, opening.to_m);
@@ -3000,8 +3038,7 @@ public:
   val set_segment_structure(std::uint64_t segment_id, const val& structure) {
     const auto known = structure_in(*state_, structure);
     if (!known.ok) return road_result_value(false, known.error, known.failure_category);
-    const auto result = state_->SetSegmentStructure({{segment_id}, known.value});
-    if (result.ok) follow_roads();
+    const auto result = edit([&] { return state_->SetSegmentStructure({{segment_id}, known.value}); });
     return road_result_value(result.ok, result.error, result.failure_category);
   }
 
@@ -3124,7 +3161,7 @@ public:
       return road_result_value(false, "unknown line beside the added lane",
                                city::road::CommitFailureCategory::kInvalidInput);
     }
-    const auto result = state_->AddLane(
+    const auto result = edit([&] { return state_->AddLane(
         city::road::AddLaneRequest{
             input["corridorId"].as<city::road::RoadCorridorId>(),
             road_lane_direction(input["direction"].as<int>()),
@@ -3135,8 +3172,7 @@ public:
             city::road::SegmentPosition{
                 input["completeSegmentId"].as<city::road::RoadSegmentId>(),
                 input["completeT"].as<double>()},
-            input["laneWidthM"].as<double>(), *divider});
-    if (result.ok) follow_roads();
+            input["laneWidthM"].as<double>(), *divider}); });
     val output = road_result_value(result.ok, result.error, result.failure_category,
                                    result.reason_code);
     if (result.ok) output.set("laneId", static_cast<double>(result.value));
@@ -3144,7 +3180,7 @@ public:
   }
 
   val end_lane(const val& input) {
-    const auto result = state_->EndLane(
+    const auto result = edit([&] { return state_->EndLane(
         city::road::EndLaneRequest{
             input["corridorId"].as<city::road::RoadCorridorId>(),
             road_lane_direction(input["direction"].as<int>()),
@@ -3154,8 +3190,7 @@ public:
                 input["startT"].as<double>()},
             city::road::SegmentPosition{
                 input["completeSegmentId"].as<city::road::RoadSegmentId>(),
-                input["completeT"].as<double>()}});
-    if (result.ok) follow_roads();
+                input["completeT"].as<double>()}}); });
     val output = road_result_value(result.ok, result.error, result.failure_category,
                                    result.reason_code);
     if (result.ok) output.set("laneId", static_cast<double>(result.value));
@@ -3163,8 +3198,7 @@ public:
   }
 
   val add_segment(const val& input) {
-    const auto result = add_segment_to(*state_, input);
-    if (result.ok) follow_roads();
+    const auto result = edit([&] { return add_segment_to(*state_, input); });
     val output = road_result_value(result.ok, result.error, result.failure_category);
     if (result.ok) {
       output.set("segmentId", static_cast<double>(result.value));
@@ -3638,18 +3672,15 @@ private:
 public:
 
   val delete_segment(std::uint64_t segment_id) {
-    const auto result = state_->DeleteSegment(
-        city::road::DeleteSegmentRequest{segment_id});
-    if (result.ok) follow_roads();
+    const auto result = edit([&] { return state_->DeleteSegment({segment_id}); });
     return road_result_value(result.ok, result.error, result.failure_category);
   }
 
   val split_segment_at_distance(const val& input) {
-    const auto result = state_->SplitSegmentAtDistance(
-        city::road::SplitSegmentAtDistanceRequest{
-            input["segmentId"].as<city::road::RoadSegmentId>(),
-            input["segmentDistanceM"].as<double>()});
-    if (result.ok) follow_roads();
+    const auto result = edit([&] {
+      return state_->SplitSegmentAtDistance({input["segmentId"].as<city::road::RoadSegmentId>(),
+                                             input["segmentDistanceM"].as<double>()});
+    });
     val output =
         road_result_value(result.ok, result.error, result.failure_category);
     if (result.ok) {
@@ -3659,9 +3690,10 @@ public:
   }
 
   val move_node(const val& input) {
-    const auto result = state_->MoveNode(city::road::MoveNodeRequest{
-        input["nodeId"].as<city::road::RoadNodeId>(),
-        city::road::Vec2d{input["x"].as<double>(), input["y"].as<double>()}});
+    const auto result = edit([&] {
+      return state_->MoveNode({input["nodeId"].as<city::road::RoadNodeId>(),
+                               {input["x"].as<double>(), input["y"].as<double>()}});
+    });
     return road_result_value(result.ok, result.error, result.failure_category);
   }
 
@@ -3707,7 +3739,7 @@ public:
   val edit_segment(std::uint64_t segment_id, const val& input) {
     const auto shape = city::road::SegmentShapeFromPath(road_path_value(input));
     if (!shape.ok) return road_result_value(false, shape.error, shape.failure_category);
-    const auto result = state_->EditSegmentShape(city::road::EditSegmentShapeRequest{segment_id, shape.value});
+    const auto result = edit([&] { return state_->EditSegmentShape({segment_id, shape.value}); });
     return road_result_value(result.ok, result.error, result.failure_category);
   }
 
@@ -3789,7 +3821,7 @@ public:
       }
       boundary->marking = *policy;
     }
-    const auto result = state_->EditRoadLayoutTemplate(city::road::EditRoadLayoutTemplateRequest{std::move(section)});
+    const auto result = edit([&] { return state_->EditRoadLayoutTemplate({std::move(section)}); });
     return road_result_value(result.ok, result.error, result.failure_category);
   }
 
@@ -3811,11 +3843,9 @@ public:
     }
     const auto plan = city::road::PlanStreets(request);
     if (!plan.ok) return road_result_value(false, plan.error, plan.failure_category);
-    auto before = std::make_unique<Undo>(Undo{*state_, roadside_, posts_});
+    Moment before{*state_, roadside_};
     const auto laid = city::road::LayStreets(*state_, plan.value, [this] { follow_roads(); });
-    before->graph_after = state_->graph();
-    before->roadside_after = roadside_.Save();
-    if (laid.laid > 0) undo_ = std::move(before);
+    if (laid.laid > 0) remember(std::move(before));
     val output = road_result_value(laid.laid > 0, laid.refused.empty() ? std::string{} : laid.refused.front().why,
                                    city::road::CommitFailureCategory::kInvalidInput);
     output.set("laid", static_cast<double>(laid.laid));
@@ -3833,29 +3863,30 @@ public:
     return output;
   }
 
-  // Streets laid together go together, and an area goes back to what it was,
-  // while nothing has been changed since.
+  // docs/road/operation_semantics.md has the table. Does nothing with no edit left.
   val undo_segment() {
-    if (undo_ != nullptr && state_->graph() == undo_->graph_after &&
-        roadside_.Save() == undo_->roadside_after) {
-      *state_ = std::move(undo_->roads);
-      roadside_ = std::move(undo_->roadside);
-      posts_ = std::move(undo_->posts);
-      undo_.reset();
-      read_ground();
-      return road_result_value(true, {});
+    if (undo_.empty()) return road_result_value(true, {});
+    Moment moment = std::move(undo_.back());
+    undo_.pop_back();
+    const std::vector<city::roadside::Standing> now = roadside_.standings();
+    std::vector<city::road::AddSideOverrideRequest> driveways{};
+    for (const auto& item : state_->graph().side_overrides) {
+      const auto* segment = city::road::FindDerivedSegment(state_->derived(), item.segment_id);
+      if (!item.generated || segment == nullptr) continue;
+      const double middle_m =
+          item.middle.kind == city::road::DistanceRefKind::kFromStart ? item.middle.value : segment->length_m - item.middle.value;
+      driveways.push_back({item.segment_id, item.side, middle_m, item.length_m, item.edge_step_m, item.ramp_m});
     }
-    if (state_->graph().segments.empty()) {
-      return road_result_value(true, {});
-    }
-    const auto result = state_->DeleteSegment(
-        city::road::DeleteSegmentRequest{state_->graph().segments.back().id});
-    if (result.ok) follow_roads();
-    return road_result_value(result.ok, result.error, result.failure_category);
+    *state_ = std::move(moment.roads);
+    roadside_ = std::move(moment.roadside);
+    posts_.Return(roadside_, moment.after, now);
+    read_ground();
+    const auto kept = state_->SetGeneratedSideOverrides(driveways);
+    return road_result_value(kept.ok, kept.error, kept.failure_category);
   }
 
   val clear() {
-    undo_.reset();
+    undo_.clear();
     state_ = std::make_unique<city::road::RoadState>();
     roadside_ = {};
     posts_.Restart();
@@ -3882,7 +3913,7 @@ public:
       if (!beside.ok)
         return road_result_value(false, beside.error, city::road::CommitFailureCategory::kInvalidInput);
     }
-    undo_.reset();
+    undo_.clear();
     roadside_ = std::move(roadside);
     posts_.Restart();
     *state_ = loaded.value;
@@ -4236,7 +4267,7 @@ private:
       city::roadside::EdgeLine line{edge_key(edge.segment_id, edge.side), {}, edge.segment_distances_m,
                                     edge.segment_length_m};
       for (const auto& point : edge.points) line.points.push_back({point.x, point.y, point.z});
-      edges.push_back({std::move(line), walkway_m(edge)});
+      edges.push_back({std::move(line), walkway_m(edge), gutter_m(edge)});
     }
     return edges;
   }
@@ -4371,16 +4402,10 @@ private:
     return found == segment->side_overrides.end() ? nullptr : &*found;
   }
 
-  // After every edit that can part or remove a road.
   template <typename Change> val change_area(const Change& change) {
-    auto before = std::make_unique<Undo>(Undo{*state_, roadside_, posts_});
-    const auto changed = change();
+    const auto changed = edit(change);
     val result = road_result_value(changed.ok, changed.error, changed.failure_category);
-    if (!changed.ok) return result;
-    before->graph_after = state_->graph();
-    before->roadside_after = roadside_.Save();
-    undo_ = std::move(before);
-    result.set("areaId", static_cast<double>(changed.value));
+    if (changed.ok) result.set("areaId", static_cast<double>(changed.value));
     return result;
   }
 
@@ -4397,6 +4422,20 @@ private:
           });
     }
     return meshes;
+  }
+
+  enum class Follows { kRoads, kNothing };
+
+  // Every edit a person makes, which an undo takes back. Nothing follows an
+  // edit of the roadside alone, or the last split would be followed twice.
+  template <typename Change>
+  std::invoke_result_t<const Change&> edit(const Change& change, Follows follows = Follows::kRoads) {
+    Moment before{*state_, roadside_};
+    auto result = change();
+    if (!result.ok) return result;
+    if (follows == Follows::kRoads) follow_roads();
+    remember(std::move(before));
+    return result;
   }
 
   void follow_roads() {
@@ -4425,15 +4464,38 @@ private:
     return width_m;
   }
 
-  struct Undo {
+  // The gutter at the outer end of a road, where a pole beside it leaves room
+  // for a car.
+  double gutter_m(const city::road::RoadEdge& edge) const {
+    constexpr double kLeastRoadM = 3.5;
+    const auto& graph = state_->graph();
+    const auto* segment = graph.segments.find(edge.segment_id);
+    const auto* section = segment == nullptr ? nullptr : graph.layout_templates.find(segment->layout_template);
+    if (section == nullptr || section->boundaries.empty()) return 0.0;
+    double width_m = 0.0;
+    for (const auto& strip : section->strips) width_m += strip.width_m;
+    const auto& end = edge.side == city::road::RoadSide::kRight ? section->boundaries.front() : section->boundaries.back();
+    if (width_m < kLeastRoadM || end.role != city::road::BoundaryRole::kCurb) return 0.0;
+    double inward_m = 0.0;
+    for (const auto& point : end.contour) inward_m = std::max(inward_m, std::abs(point.lateral_m));
+    return inward_m;
+  }
+
+  // As it was before an edit, and what stood right after it.
+  struct Moment {
     city::road::RoadState roads{};
     city::roadside::RoadsideState roadside{};
-    city::roadside::PostHistory posts{};
-    city::road::SavedRoadGraph graph_after{};
-    std::string roadside_after{};
+    std::vector<city::roadside::Standing> after{};
   };
+  static constexpr std::size_t kMostUndone = 30;
 
-  std::unique_ptr<Undo> undo_{};
+  void remember(Moment before) {
+    before.after = roadside_.standings();
+    undo_.push_back(std::move(before));
+    if (undo_.size() > kMostUndone) undo_.pop_front();
+  }
+
+  std::deque<Moment> undo_{};
   std::unique_ptr<city::road::RoadState> state_;
   city::roadside::RoadsideState roadside_{};
   city::roadside::PostHistory posts_{};

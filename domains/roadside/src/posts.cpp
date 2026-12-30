@@ -40,7 +40,7 @@ struct Reach {
 std::vector<Reach> reaches_of(const std::vector<PostEdge>& edges, const PostRules& rules) {
   std::vector<Reach> reaches{};
   for (const PostEdge& edge : edges) {
-    const double by = std::max({rules.outside_m, edge.walkway_m, rules.clearance.radius_m}) + rules.draw_in_m;
+    const double by = std::max({rules.outside_m, edge.walkway_m, edge.gutter_m, rules.clearance.radius_m}) + rules.draw_in_m;
     Reach reach{&edge};
     for (const Point& point : edge.line.points) {
       reach.low_x = std::min(reach.low_x, point.x - by);
@@ -63,7 +63,7 @@ std::optional<Berth> berth_for(const Post& post, const std::vector<Reach>& reach
     if (!spot.has_value()) continue;
     Berth berth{edge.line.key, *spot, edge.line.road_length_m,
                 std::numeric_limits<double>::infinity(), 0.0};
-    for (const double inset : post_insets(edge.walkway_m, rules.clearance)) {
+    for (const double inset : post_insets(edge.walkway_m, edge.gutter_m, rules.clearance)) {
       const double off = std::abs(spot->inset_m - inset);
       if (off >= berth.off_line_m) continue;
       berth.off_line_m = off;
@@ -196,6 +196,30 @@ void PostHistory::Follow(const RoadChange& change) {
     for (KeptPost& kept : step) {
       const auto standing = followed.find(kept.post.object);
       kept.standing = standing == followed.end() ? std::nullopt : std::optional{*standing->second};
+    }
+  }
+}
+
+void PostHistory::Return(RoadsideState& state, const std::vector<Standing>& after, const std::vector<Standing>& now) {
+  std::unordered_map<std::uint64_t, Standing> earlier{};
+  for (const Standing& standing : state.standings()) earlier.emplace(standing.object, standing);
+  std::unordered_map<std::uint64_t, Standing> left{};
+  for (const Standing& standing : after) left.emplace(standing.object, standing);
+  // What its owner has moved since finds its place among the roads anew.
+  const auto back = [&](const Standing& standing) -> std::optional<Standing> {
+    const auto was = left.find(standing.object);
+    const auto before = earlier.find(standing.object);
+    if (was == left.end() || before == earlier.end() || !(was->second == standing)) return std::nullopt;
+    return before->second;
+  };
+  std::vector<Standing> standings{};
+  for (const Standing& standing : now) {
+    if (const auto found = back(standing)) standings.push_back(*found);
+  }
+  state.Restore(std::move(standings));
+  for (std::vector<KeptPost>& step : steps_) {
+    for (KeptPost& kept : step) {
+      if (kept.standing.has_value()) kept.standing = back(*kept.standing);
     }
   }
 }

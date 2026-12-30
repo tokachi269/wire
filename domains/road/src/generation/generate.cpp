@@ -219,7 +219,11 @@ Result<bool> finish_connection(const SavedRoadGraph &graph,
   if (!meshes.ok)
     return Result<bool>::Fail(meshes.failure_category, meshes.error);
   part.meshes = std::move(meshes.value);
-  part.wear = derive_connection_wear(part.connection);
+  Result<std::vector<WearMesh>> wear =
+      derive_connection_wear(graph, part.connection, segments, part.meshes);
+  if (!wear.ok)
+    return Result<bool>::Fail(wear.failure_category, wear.error);
+  part.wear = std::move(wear.value);
   part.outline = derive_connection_outline(graph, part.connection, part.meshes);
   if (part.connection.through.has_value() &&
       !part.connection.through->island_strips.empty()) {

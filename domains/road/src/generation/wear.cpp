@@ -6,8 +6,10 @@
 #include "vertical.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -124,6 +126,15 @@ double height_at(const Row &row, double lateral_m) {
              ? next->height_m
              : std::lerp(before.height_m, next->height_m,
                          (lateral_m - before.lateral_m) / width_m);
+}
+
+double busy_of(const RoadLayoutTemplate &layout) {
+  return std::min(1.0, 0.25 * static_cast<double>(layout.lane_bands.size()));
+}
+
+// Too narrow to keep to a side: everyone drives down the middle.
+bool keeps_to_middle(const RoadLayoutTemplate &layout, double paved_m) {
+  return paved_m < kNarrowLaneM * static_cast<double>(layout.lane_bands.size());
 }
 
 struct Slot {
@@ -519,6 +530,225 @@ void lay_corner_gutter(const std::vector<const std::vector<Vec3d> *> &rails, Wea
                         static_cast<std::uint32_t>(mesh.vertices.size()) - base});
 }
 
+// The wheels at one mouth. Without lanes to keep to, they come and go in one line.
+struct Wheels {
+  Vec2d at{};
+  bool comes = true;
+  bool goes = true;
+};
+struct Mouth {
+  Vec2d away{};
+  double paved_m = 0.0;
+  double strength = 0.0;
+  std::vector<Wheels> wheels{};
+};
+
+Result<std::vector<Mouth>> mouths_of(const SavedRoadGraph &graph, const ResolvedConnection &connection,
+                                     const SegmentIndex &segments) {
+  using Out = Result<std::vector<Mouth>>;
+  std::vector<Mouth> mouths{};
+  for (const ResolvedApproach &approach : connection.approaches) {
+    const DerivedSegment *segment = segments.find(approach.key.segment_id);
+    const SectionEvaluation *section =
+        segment == nullptr ? nullptr : FindSectionAt(*segment, approach.gate_segment_distance_m);
+    if (section == nullptr)
+      return Out::Fail(CommitFailureCategory::kInternalError, "wheels have no road to come from");
+    const auto paved = internal::find_paved_span(section->surface_styles);
+    if (!paved.has_value())
+      continue;
+    const Result<RoadLayoutTemplate> layout =
+        internal::template_at(graph, *internal::find_segment(graph, approach.key.segment_id),
+                              approach.gate_segment_distance_m, segment->length_m);
+    if (!layout.ok)
+      return Out::Fail(layout.failure_category, layout.error);
+    const bool starts_here = approach.key.endpoint_role == EndpointRole::kStart;
+    const double right_m = section->boundaries[paved->first].lateral_m;
+    const double left_m = section->boundaries[paved->last + 1].lateral_m;
+    const auto at = [&](double lateral_m) {
+      const double across_m = starts_here ? lateral_m : -lateral_m;
+      return Vec2d{approach.gate.position.x + approach.gate.lateral.x * across_m,
+                   approach.gate.position.y + approach.gate.lateral.y * across_m};
+    };
+    Mouth mouth{{approach.gate.tangent.x, approach.gate.tangent.y}, left_m - right_m,
+                std::lerp(0.5, 1.0, busy_of(layout.value))};
+    if (keeps_to_middle(layout.value, mouth.paved_m)) {
+      mouth.wheels.push_back({at(0.5 * (right_m + left_m))});
+    } else {
+      for (const LaneBand &lane : layout.value.lane_bands) {
+        const Result<internal::LaneSectionPosition> middle = internal::lane_position(layout.value, lane, *section);
+        if (!middle.ok)
+          return Out::Fail(middle.failure_category, middle.error);
+        const bool leaves = (lane.direction == LaneTravelDirection::kAlongSegment) == starts_here;
+        mouth.wheels.push_back({at(middle.value.lateral_m), !leaves, leaves});
+      }
+    }
+    mouths.push_back(std::move(mouth));
+  }
+  return Out::Ok(std::move(mouths));
+}
+
+std::optional<double> surface_height_at(const std::vector<Mesh> &meshes, Vec2d at) {
+  // A mouth lies on the very edge of the surface.
+  constexpr double kBesideM = 0.02;
+  const RenderStyleRef asphalt = RenderStyleFromSurface(builtin_surface_styles::kAsphalt);
+  for (const Mesh &mesh : meshes) {
+    if (mesh.style != asphalt)
+      continue;
+    for (std::size_t index = 0; index + 2 < mesh.indices.size(); index += 3) {
+      const Vec3d &a = mesh.vertices[mesh.indices[index]];
+      const Vec3d &b = mesh.vertices[mesh.indices[index + 1]];
+      const Vec3d &c = mesh.vertices[mesh.indices[index + 2]];
+      const double twice_m2 = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+      if (std::abs(twice_m2) <= distance_epsilon)
+        continue;
+      const auto part = [&](const Vec3d &from, const Vec3d &to) {
+        const double value = ((to.x - from.x) * (at.y - from.y) - (to.y - from.y) * (at.x - from.x)) / twice_m2;
+        const double outside_m = -value * std::abs(twice_m2) / std::max(distance_epsilon, std::hypot(to.x - from.x, to.y - from.y));
+        return outside_m <= kBesideM ? std::optional{value} : std::nullopt;
+      };
+      const auto of_a = part(b, c);
+      const auto of_b = part(c, a);
+      const auto of_c = part(a, b);
+      if (of_a && of_b && of_c)
+        return a.z * *of_a + b.z * *of_b + c.z * *of_c;
+    }
+  }
+  return std::nullopt;
+}
+
+void lay_driven_band(const std::vector<Mesh> &meshes, const Mouth &from, Vec2d start,
+                     const Mouth &to, Vec2d end, double strength, WearMesh &mesh) {
+  constexpr double kRowM = 0.4;
+  const double apart_m = std::hypot(end.x - start.x, end.y - start.y);
+  const double width_m = std::min({kDrivenWidthM, from.paved_m, to.paved_m});
+  if (apart_m <= kRowM || width_m <= distance_epsilon)
+    return;
+  const double reach_m = 0.39 * apart_m;
+  const Vec2d first{start.x - from.away.x * reach_m, start.y - from.away.y * reach_m};
+  const Vec2d second{end.x - to.away.x * reach_m, end.y - to.away.y * reach_m};
+  const auto rows = static_cast<std::uint32_t>(std::max(2.0, std::ceil(1.2 * apart_m / kRowM)));
+  const auto faces = static_cast<std::uint32_t>(std::max(1.0, std::ceil(width_m / kWidestFaceM)));
+  const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
+  std::vector<bool> lies{};
+  Vec2d before = start;
+  double along_m = 0.0;
+  for (std::uint32_t row = 0; row <= rows; ++row) {
+    const double t = static_cast<double>(row) / rows;
+    const double u = 1.0 - t;
+    const auto blend = [&](double a, double b, double c, double d) {
+      return u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
+    };
+    const auto slope = [&](double a, double b, double c, double d) {
+      return u * u * (b - a) + 2.0 * u * t * (c - b) + t * t * (d - c);
+    };
+    const Vec2d at{blend(start.x, first.x, second.x, end.x), blend(start.y, first.y, second.y, end.y)};
+    const Vec2d ahead{slope(start.x, first.x, second.x, end.x), slope(start.y, first.y, second.y, end.y)};
+    const double speed = std::max(distance_epsilon, std::hypot(ahead.x, ahead.y));
+    along_m += std::hypot(at.x - before.x, at.y - before.y);
+    before = at;
+    for (std::uint32_t across = 0; across <= faces; ++across) {
+      const double part = static_cast<double>(across) / faces;
+      const double beside_m = (part - 0.5) * width_m;
+      const Vec2d place{at.x - ahead.y / speed * beside_m, at.y + ahead.x / speed * beside_m};
+      const std::optional<double> height_m = surface_height_at(meshes, place);
+      lies.push_back(height_m.has_value());
+      mesh.vertices.push_back({place.x, place.y, height_m.value_or(0.0) + kAboveSurfaceM});
+      mesh.uv0.push_back({along_m, part * width_m});
+    }
+  }
+  const std::size_t indices = mesh.indices.size();
+  for (std::uint32_t row = 0; row < rows; ++row) {
+    for (std::uint32_t across = 0; across < faces; ++across) {
+      const std::uint32_t a = row * (faces + 1) + across;
+      const std::uint32_t b = a + faces + 1;
+      if (lies[a] && lies[b] && lies[a + 1] && lies[b + 1])
+        mesh.indices.insert(mesh.indices.end(), {base + a, base + b, base + a + 1, base + a + 1, base + b, base + b + 1});
+    }
+  }
+  if (mesh.indices.size() == indices) {
+    mesh.vertices.resize(base);
+    mesh.uv0.resize(base);
+    return;
+  }
+  mesh.marks.push_back({WearKind::kDrivenAcross, 0.0, strength, along_m, width_m, base,
+                        static_cast<std::uint32_t>(mesh.vertices.size()) - base});
+}
+
+std::vector<std::size_t> from_left(const Mouth &mouth, Vec2d heading, bool Wheels::*uses) {
+  std::vector<std::size_t> order{};
+  for (std::size_t index = 0; index < mouth.wheels.size(); ++index) {
+    if (mouth.wheels[index].*uses)
+      order.push_back(index);
+  }
+  std::ranges::sort(order, std::ranges::greater{}, [&](std::size_t index) {
+    const Vec2d at = mouth.wheels[index].at;
+    return heading.x * at.y - heading.y * at.x;
+  });
+  return order;
+}
+
+Result<bool> lay_driven_across(const SavedRoadGraph &graph, const ResolvedConnection &connection,
+                               const SegmentIndex &segments, const std::vector<Mesh> &meshes, WearMesh &mesh) {
+  constexpr double kStraightOn = 0.87;
+  Result<std::vector<Mouth>> found = mouths_of(graph, connection, segments);
+  if (!found.ok)
+    return Result<bool>::Fail(found.failure_category, found.error);
+  const std::vector<Mouth> &mouths = found.value;
+  struct Band {
+    std::array<std::size_t, 2> mouth{};
+    std::array<std::size_t, 2> wheels{};
+    double weight = 0.0;
+  };
+  std::vector<Band> bands{};
+  std::vector<std::vector<std::array<double, 2>>> taken(mouths.size());
+  for (std::size_t mouth = 0; mouth < mouths.size(); ++mouth)
+    taken[mouth].resize(mouths[mouth].wheels.size());
+  for (std::size_t from = 0; from < mouths.size(); ++from) {
+    for (std::size_t to = 0; to < mouths.size(); ++to) {
+      if (from == to)
+        continue;
+      const Vec2d heading{-mouths[from].away.x, -mouths[from].away.y};
+      const Vec2d leaving = mouths[to].away;
+      const bool straight = heading.x * leaving.x + heading.y * leaving.y > kStraightOn;
+      // Lanes keep their order from left to right; who turns drives on the side of the turn.
+      std::vector<std::size_t> comes = from_left(mouths[from], heading, &Wheels::comes);
+      std::vector<std::size_t> goes = from_left(mouths[to], leaving, &Wheels::goes);
+      if (comes.empty() || goes.empty())
+        continue;
+      if (!straight) {
+        const bool to_left = heading.x * leaving.y - heading.y * leaving.x > 0.0;
+        comes = {to_left ? comes.front() : comes.back()};
+        goes = {to_left ? goes.front() : goes.back()};
+      }
+      std::vector<Band> here{};
+      for (std::size_t lane = 0; lane < std::min(comes.size(), goes.size()); ++lane) {
+        // The same line both ways is one band.
+        if (from < to || !mouths[from].wheels[comes[lane]].goes || !mouths[to].wheels[goes[lane]].comes)
+          here.push_back({{from, to}, {comes[lane], goes[lane]}, straight ? 2.0 : 1.0});
+      }
+      for (const Band &band : here) {
+        taken[from][band.wheels[0]][0] += band.weight;
+        taken[to][band.wheels[1]][1] += band.weight;
+        const Wheels &source = mouths[from].wheels[band.wheels[0]];
+        const Wheels &target = mouths[to].wheels[band.wheels[1]];
+        if (source.goes) taken[from][band.wheels[0]][1] += band.weight;
+        if (target.comes) taken[to][band.wheels[1]][0] += band.weight;
+        bands.push_back(band);
+      }
+    }
+  }
+  for (const Band &band : bands) {
+    const auto share = [&](std::size_t end) {
+      const auto &all = taken[band.mouth[end]][band.wheels[end]];
+      return mouths[band.mouth[end]].strength * band.weight / std::max(all[0], all[1]);
+    };
+    lay_driven_band(meshes, mouths[band.mouth[0]], mouths[band.mouth[0]].wheels[band.wheels[0]].at,
+                    mouths[band.mouth[1]], mouths[band.mouth[1]].wheels[band.wheels[1]].at,
+                    0.5 * (share(0) + share(1)), mesh);
+  }
+  return Result<bool>::Ok(true);
+}
+
 Result<std::vector<Row>> asphalt_rows(const DerivedSegment &segment) {
   using Out = Result<std::vector<Row>>;
   std::vector<Row> rows{};
@@ -573,8 +803,7 @@ derive_segment_wear(const SavedRoadGraph &graph, const DerivedSegment &segment) 
     lay_relaid(road);
     lay_dug_places(road, lay_pipes(road));
   }
-  const double busy =
-      std::min(1.0, 0.25 * static_cast<double>(layout.value.lane_bands.size()));
+  const double busy = busy_of(layout.value);
   const auto lay_driven = [&road, busy](auto middle) {
     const auto side = [&middle](const Row &row, double beside_m) {
       return std::clamp(middle(row) + beside_m, row.right_m, row.left_m);
@@ -585,8 +814,7 @@ derive_segment_wear(const SavedRoadGraph &graph, const DerivedSegment &segment) 
   };
   const Row &half_way = road.row_at(0.5 * (road.from_m() + road.to_m()));
   const double paved_m = half_way.left_m - half_way.right_m;
-  if (paved_m < kNarrowLaneM * static_cast<double>(layout.value.lane_bands.size())) {
-    // Too narrow to keep to a side: everyone drives down the middle.
+  if (keeps_to_middle(layout.value, paved_m)) {
     lay_driven([](const Row &row) { return 0.5 * (row.right_m + row.left_m); });
   } else {
     for (const LaneBand &lane : layout.value.lane_bands) {
@@ -620,8 +848,13 @@ derive_segment_wear(const SavedRoadGraph &graph, const DerivedSegment &segment) 
   return Out::Ok({std::move(mesh)});
 }
 
-std::vector<WearMesh> derive_connection_wear(const ResolvedConnection &connection) {
+Result<std::vector<WearMesh>>
+derive_connection_wear(const SavedRoadGraph &graph, const ResolvedConnection &connection,
+                       const SegmentIndex &segments, const std::vector<Mesh> &meshes) {
+  using Out = Result<std::vector<WearMesh>>;
   WearMesh mesh{};
+  if (const Result<bool> driven = lay_driven_across(graph, connection, segments, meshes, mesh); !driven.ok)
+    return Out::Fail(driven.failure_category, driven.error);
   const RenderStyleRef asphalt = RenderStyleFromSurface(builtin_surface_styles::kAsphalt);
   using Rails = std::vector<const std::vector<Vec3d> *>;
 
@@ -651,8 +884,8 @@ std::vector<WearMesh> derive_connection_wear(const ResolvedConnection &connectio
     lay_corner_gutter(right, mesh);
   }
   if (mesh.marks.empty())
-    return {};
-  return {std::move(mesh)};
+    return Out::Ok({});
+  return Out::Ok({std::move(mesh)});
 }
 
 } // namespace city::road::generation

@@ -4755,6 +4755,75 @@ bool a_raised_road_is_not_dug_up(std::string& failure) {
   return true;
 }
 
+bool wheels_run_on_through_a_junction(std::string& failure) {
+  struct Case {
+    RoadLayoutTemplate layout{};
+    std::vector<Vec2d> arms{};
+    std::size_t bands = 0;
+  };
+  const std::vector<Vec2d> tee{{60.0, 0.0}, {-60.0, 0.0}, {6.0, 60.0}};
+  const std::vector<Case> cases{
+      {road_fixture::LocalStreetLayout(0, 3.6), tee, 3},
+      {road_fixture::LocalStreetLayout(0, 3.6), {{60.0, 0.0}, {-60.0, 0.0}, {0.0, 60.0}, {0.0, -60.0}}, 6},
+      {road_fixture::LocalStreetLayout(0, 3.6), {{60.0, 0.0}, {-50.0, 30.0}}, 1},
+      {road_fixture::BidirectionalLayout(0), tee, 6},
+  };
+  for (std::size_t number = 0; number < cases.size(); ++number) {
+    const std::string name = "case " + std::to_string(number) + ": ";
+    RoadState state{};
+    const auto layout = road_fixture::AddLayout(state, cases[number].layout);
+    RoadNodeId node = 0;
+    for (const Vec2d& arm : cases[number].arms) {
+      const auto added = node == 0 ? state.AddSegment(AddSegmentRequest{MakePath({MakeLine({0.0, 0.0}, arm)}), layout})
+                                   : state.AddSegmentConnectedTo(AddSegmentConnectedToRequest{MakePath({MakeLine({0.0, 0.0}, arm)}), layout, node});
+      ROAD_CONTRACT_EXPECT(added.ok, name + added.error);
+      if (node == 0) node = state.graph().segments.find(added.value)->node_a;
+    }
+    std::vector<Vec2d> road_ends{};
+    std::vector<Vec2d> band_ends{};
+    double entering = 0.0;
+    for (const WearMesh& mesh : state.derived().wear_meshes) {
+      for (const WearMark& mark : mesh.marks) {
+        if (mark.kind != WearKind::kDriven && mark.kind != WearKind::kDrivenAcross) continue;
+        const auto middle_at = [&](double along_m) {
+          Vec2d sum{};
+          double count = 0.0;
+          for (std::uint32_t at = mark.first_vertex; at < mark.first_vertex + mark.vertex_count; ++at) {
+            if (std::abs(mesh.uv0[at].x - along_m) > 1e-6) continue;
+            sum = {sum.x + mesh.vertices[at].x, sum.y + mesh.vertices[at].y};
+            count += 1.0;
+          }
+          return Vec2d{sum.x / count, sum.y / count};
+        };
+        auto& ends = mark.kind == WearKind::kDriven ? road_ends : band_ends;
+        for (const double along_m : {0.0, mark.length_m}) ends.push_back(middle_at(along_m));
+        if (mark.kind == WearKind::kDrivenAcross) entering += 2.0 * mark.strength;
+      }
+    }
+    ROAD_CONTRACT_EXPECT(band_ends.size() == 2 * cases[number].bands,
+                         name + std::to_string(band_ends.size() / 2) + " bands cross the junction");
+    for (const Vec2d& end : band_ends)
+      ROAD_CONTRACT_EXPECT(std::ranges::any_of(road_ends, [&](const Vec2d& other) {
+                             return std::hypot(other.x - end.x, other.y - end.y) < 0.02;
+                           }), name + "a band does not go on from the wheels of a road");
+    // As much goes in as comes along the roads.
+    std::size_t mouths = 0;
+    for (const Vec2d& end : road_ends) mouths += std::hypot(end.x, end.y) < 30.0 ? 1 : 0;
+    const double each = entering / static_cast<double>(mouths);
+    ROAD_CONTRACT_EXPECT(each > 0.45 && each < 1.0 + 1e-9, name + "the wheels in the junction are " + std::to_string(each) + " of those on the road");
+    double above_m = 0.0;
+    for (const WearMesh& mesh : state.derived().wear_meshes) {
+      for (const WearMark& mark : mesh.marks) {
+        if (mark.kind != WearKind::kDrivenAcross) continue;
+        for (std::uint32_t at = mark.first_vertex; at < mark.first_vertex + mark.vertex_count; ++at)
+          above_m = std::max(above_m, std::abs(mesh.vertices[at].z));
+      }
+    }
+    ROAD_CONTRACT_EXPECT(above_m < 0.15, name + "a band leaves the surface");
+  }
+  return true;
+}
+
 bool gutter_dirt_lies_in_the_gutter(std::string& failure) {
   for (const RoadLayoutTemplate& kerbed : {road_fixture::LocalStreetLayout(0), road_fixture::GutteredLayout(0),
                                            with_walkway_gutters(road_fixture::BidirectionalLayout(0))}) {
@@ -6161,6 +6230,7 @@ int main(int argc, char** argv) {
       {"partial_generation_lets_go_of_an_anchor", partial_generation_lets_go_of_an_anchor},
       {"row_tables_answer_as_a_map_does", row_tables_answer_as_a_map_does},
       {"wear_stays_where_it_is", wear_stays_where_it_is},
+      {"wheels_run_on_through_a_junction", wheels_run_on_through_a_junction},
       {"gutter_dirt_lies_in_the_gutter", gutter_dirt_lies_in_the_gutter},
       {"dug_places_reach_the_edge_they_name", dug_places_reach_the_edge_they_name},
       {"a_raised_road_is_not_dug_up", a_raised_road_is_not_dug_up},

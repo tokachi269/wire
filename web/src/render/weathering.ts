@@ -399,15 +399,17 @@ const SURFACES = {
       tone = mix(tone, filling, joint);
       tone = mix(tone, vec3(0.035, 0.034, 0.033), 0.70 * sealed);
       cover = max(cover, max(joint, 0.85 * sealed));
-    } else if (kind == KIND_DRIVEN) {
+    } else if (kind == KIND_DRIVEN || kind == KIND_DRIVEN_ACROSS) {
+      bool goesOn = kind == KIND_DRIVEN;
       float side = abs(along.y - 0.5 * size.y);
       float wheel = 1.0 - smoothstep(0.13, 0.36, abs(side - 0.74));
       float oil = 1.0 - smoothstep(0.05, 0.30, side);
-      float ends = smoothstep(0.0, 4.0, inside.x);
       float broken = crackLine(vec2(along.x * 6.5, along.y * 7.5), 0.015)
         * smoothstep(0.62, 0.74, layeredNoise(at * 0.27 + 300.0)) * smoothstep(0.5, 1.0, old);
       tone = vec3(0.045, 0.043, 0.041);
-      cover = ends * (0.10 * wheel * mix(0.5, 1.0, strength) + 0.04 * oil) + 0.45 * broken * max(wheel, 0.15);
+      // Roads crack along their wheels; a junction would show the cracks of every way through it.
+      float used = goesOn ? mix(0.5, 1.0, strength) : strength;
+      cover = used * (0.24 * wheel + 0.07 * oil) * mix(0.45, 1.25, layeredNoise(at * 0.35 + 210.0)) + (goesOn ? 0.45 * broken * max(wheel, 0.15) : 0.0);
     } else if (kind == KIND_RIGHT_EDGE || kind == KIND_LEFT_EDGE) {
       float out_m = kind == KIND_RIGHT_EDGE ? along.y : size.y - along.y;
       float unswept = mix(1.0, 0.4, uUpkeep);
@@ -569,7 +571,7 @@ const SURFACES = {
 } as const;
 
 // In the order of the road's WearKind.
-const WEAR_KINDS = ["DUG", "DRIVEN", "RIGHT_EDGE", "LEFT_EDGE", "RIGHT_GUTTER", "LEFT_GUTTER", "RIGHT_VERGE", "LEFT_VERGE", "DRAIN", "MANHOLE", "LID",
+const WEAR_KINDS = ["DUG", "DRIVEN", "DRIVEN_ACROSS", "RIGHT_EDGE", "LEFT_EDGE", "RIGHT_GUTTER", "LEFT_GUTTER", "RIGHT_VERGE", "LEFT_VERGE", "DRAIN", "MANHOLE", "LID",
   "DUG_TO_RIGHT", "DUG_TO_LEFT", "DUG_ACROSS"]
   .map((name, index) => `#define KIND_${name} ${index}.0`).join("\n");
 // Average of the asphalt picture, so that the colour is decided here and the

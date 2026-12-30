@@ -190,9 +190,10 @@ derive_segment_markings(const SavedRoadGraph &graph,
 [[nodiscard]] Result<std::vector<WearMesh>>
 derive_segment_wear(const SavedRoadGraph &graph, const DerivedSegment &segment);
 
-// Of the gutters round its corners alone.
-[[nodiscard]] std::vector<WearMesh>
-derive_connection_wear(const ResolvedConnection &connection);
+// `meshes` are those of the connection's own surface.
+[[nodiscard]] Result<std::vector<WearMesh>>
+derive_connection_wear(const SavedRoadGraph &graph, const ResolvedConnection &connection,
+                       const SegmentIndex &segments, const std::vector<Mesh> &meshes);
 
 [[nodiscard]] Result<std::vector<DerivedMarking>> derive_connection_markings(
     const SavedRoadGraph &graph, const ResolvedConnection &connection,

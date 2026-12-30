@@ -99,6 +99,8 @@ struct Mesh {
 enum class WearKind : std::uint8_t {
   kDug,
   kDriven,
+  // From one mouth of a junction to another. The strength is a part of kDriven's.
+  kDrivenAcross,
   kRightEdge,
   kLeftEdge,
   // On the flat of a gutter, up to the foot of its kerb.

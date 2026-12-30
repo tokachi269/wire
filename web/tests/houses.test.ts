@@ -15,7 +15,7 @@ import { SampleActions, sampleIn } from "../src/actions/sample_actions";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
 import {
-  depthIn, DISTRICTS, lotLevels, lotsUnder, townAreas,
+  depthIn, lotLevels, lotsUnder, townAreas,
   type District, type HouseAnswer, type HouseOpening, type HouseRequest, type LotRing, type TownArea
 } from "../src/houses";
 import { joinFaces, readHouseFile } from "../src/render/houseMesh";
@@ -484,10 +484,11 @@ describe("houses beside the roads", () => {
       expect(loose).toEqual([]);
     });
 
-    it("differs from place to place", async () => {
+    it("is one town that differs by degrees from place to place", async () => {
       await open(() => maker.done(["a/0"]));
       const { areas } = maker.last;
-      expect(new Set(areas.map(({ like }) => like))).toEqual(new Set(DISTRICTS));
+      expect(new Set(areas.map(({ like }) => like))).toEqual(new Set(["suburb"]));
+      expect(new Set(areas.map(({ lot }) => lot)).size).toBeGreaterThan(1);
       expect(now().areas).toEqual(areas);
       const width = ({ segment, points: [[x, y]] }: Edge) => Math.min(...edges()
         .filter((other) => other.segment === segment && other.side === "right")

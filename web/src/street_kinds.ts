@@ -77,58 +77,49 @@ export const RESIDENTIAL_STREETS: StreetPattern = {
   streets: [
     { longM: 520, shortM: 520, sections: [["shouldered-four-lane", 1]] },
     {
-      longM: 190,
-      shortM: 130,
+      longM: 250,
+      shortM: 175,
       sections: [["urban-two-lane", 2], ["one-walk-two-lane", 1], ["gutter-two-lane", 1]],
       mostLeanRad: 0.2,
       mostOffCentre: 0.12
     }
   ],
+  // One town throughout: its parts differ by degrees, never in kind.
   quarters: [
     {
-      weight: 1,
+      weight: 2,
       town: { like: "suburb" },
       streets: [{
-        longM: 90,
-        shortM: 37,
-        sections: [["local-street", 3], ["narrow-street", 2], ["broad-street", 1]],
-        mostLeanRad: 0.08,
-        forms: [["straight", 1], ["curved", 2], ["stepped", 1], ["turned", 2], ["blind", 1, [["narrow-street", 1]]]]
-      }]
-    },
-    {
-      weight: 1,
-      town: { like: "inner" },
-      streets: [{
-        longM: 68,
-        shortM: 28,
-        sections: [["narrow-street", 3], ["local-street", 2], ["alley", 2]],
-        mostLeanRad: 0.14,
-        mostOffCentre: 0.28,
-        forms: [["curved", 4], ["crooked", 1], ["stepped", 2], ["turned", 1], ["blind", 3, [["alley", 2], ["narrow-street", 1]]]]
-      }]
-    },
-    {
-      weight: 1,
-      town: { like: "estate" },
-      streets: [{
-        longM: 105,
+        longM: 84,
         shortM: 35,
-        sections: [["estate-street", 3], ["broad-street", 1]],
-        mostLeanRad: 0,
-        mostOffCentre: 0.06,
-        forms: [["straight", 1], ["turned", 2], ["looped", 3]]
+        sections: [["local-street", 4], ["narrow-street", 1], ["broad-street", 1]],
+        mostLeanRad: 0.08,
+        mostOffCentre: 0.08,
+        forms: [["straight", 2], ["curved", 2], ["stepped", 1], ["turned", 2], ["blind", 2, [["narrow-street", 1], ["local-street", 1]]]]
       }]
     },
     {
-      weight: 0.6,
-      town: { like: "villas" },
+      weight: 1,
+      town: { like: "suburb", lot: 104, front: 6.9, coverage: 0.54, green: 0.55, upkeep: 0.42 },
       streets: [{
-        longM: 110,
-        shortM: 45,
-        sections: [["estate-street", 1], ["broad-street", 2]],
+        longM: 74,
+        shortM: 31,
+        sections: [["local-street", 3], ["narrow-street", 2]],
+        mostLeanRad: 0.12,
+        mostOffCentre: 0.2,
+        forms: [["curved", 3], ["crooked", 1], ["stepped", 2], ["turned", 1], ["blind", 3, [["alley", 1], ["narrow-street", 2]]]]
+      }]
+    },
+    {
+      weight: 1,
+      town: { like: "suburb", lot: 142, front: 8.4, green: 0.6, upkeep: 0.58 },
+      streets: [{
+        longM: 95,
+        shortM: 38,
+        sections: [["local-street", 2], ["broad-street", 2]],
         mostLeanRad: 0.05,
-        forms: [["straight", 1], ["curved", 3], ["turned", 1]]
+        mostOffCentre: 0.05,
+        forms: [["straight", 3], ["curved", 1], ["turned", 2]]
       }]
     }
   ]

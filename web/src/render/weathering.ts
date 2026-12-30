@@ -134,7 +134,7 @@ float yearsPaved(vec2 at) {
 }
 float roadAge(vec2 at) { return clamp(yearsPaved(at) / 30.0, 0.0, 1.0); }
 // Binder is black when laid; sun and tyres bare the paler stone.
-vec3 asphaltTone(float old) { return mix(vec3(0.072, 0.070, 0.067), vec3(0.213, 0.200, 0.174), sqrt(old)); }
+vec3 asphaltTone(float old) { return mix(vec3(0.072, 0.070, 0.067), vec3(0.114, 0.112, 0.106), sqrt(old)); }
 // The binder goes first over the stones, so an old surface is the more speckled.
 vec3 laidStones(vec3 tone, vec2 at, float old) {
   tone *= mix(0.84, 1.16, fineNoise(at * 90.0));

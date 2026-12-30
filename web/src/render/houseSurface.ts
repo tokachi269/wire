@@ -39,6 +39,25 @@ vec2 bond(vec2 at, vec2 piece, float gap, float shift) {
   float own = mix(hash21(cell), 0.5, smoothstep(0.4, 1.2, max(wide.x, wide.y)));
   return vec2(own, max(jointLine(at.x, piece.x, gap * 0.5), jointLine(at.y, piece.y, gap * 0.5)));
 }
+// Crushed stones side by side, none lying level: how light each is, how far it
+// is to the gap, and how high here.
+vec3 crushed(vec2 p) {
+  float width = max(length(dFdx(p)), length(dFdy(p)));
+  vec2 cell = floor(p);
+  float nearest = 9.0;
+  float second = 9.0;
+  float own = 0.5;
+  float rise = 0.0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    vec2 other = cell + vec2(x, y);
+    float light = hash21(other + 3.0);
+    vec2 to = other + vec2(hash21(other + 17.0), hash21(other + 41.0)) - p;
+    float far = max(abs(to.x * 0.8 + to.y * (light - 0.5)), abs(to.y)) + 0.35 * length(to);
+    if (far < nearest) { second = nearest; nearest = far; own = light; rise = dot(to, vec2(hash21(other + 71.0), hash21(other + 97.0)) - 0.5); }
+    else second = min(second, far);
+  }
+  return mix(vec3(own, smoothstep(0.0, 0.6, second - nearest), rise), vec3(0.5, 0.55, 0.0), smoothstep(0.25, 0.9, width));
+}
 // Water from the upper edge: every trail has its own length and thins out below.
 float trails(float along, float fall, float width, float reach) {
   float x = along / width;
@@ -65,12 +84,15 @@ vec3 housed(vec3 tone, vec2 at, vec3 p, float grime, float film) {
   return tone * mix(vec3(1.0), vec3(0.100, 0.089, 0.072), min(crust * film * pores * grime, 0.9));
 }
 vec3 roofed(vec3 tone, vec2 at, float grime) {
-  float bleached = grime * (0.3 + 0.4 * layeredNoise(at * 0.5));
-  tone = mix(tone, mix(vec3(dot(tone, vec3(0.333))), vec3(0.168, 0.156, 0.130), 0.45), bleached);
+  float strong = max(tone.r, max(tone.g, tone.b));
+  // Coloured paint stays coloured, where black coating goes grey.
+  float kept = smoothstep(0.35, 0.75, (strong - min(tone.r, min(tone.g, tone.b))) / max(strong, 1e-4));
+  float bleached = min(1.0, grime + 0.12) * (0.45 + 0.4 * layeredNoise(at * 0.5)) * mix(1.0, 0.45, kept);
+  tone = mix(tone, mix(vec3(dot(tone, vec3(0.333))), vec3(0.254, 0.262, 0.274), 0.6), bleached);
   float north = mix(0.15, 1.0, smoothstep(-0.35, 0.2, vSurfaceNormal.y));
   houseDirt = bleached;
   float grown = north * smoothstep(0.35, 0.65, layeredNoise(at * 0.7 + 5.0)) * mix(0.25, 1.0, fineNoise(at * 38.0));
-  return mix(tone, vec3(0.078, 0.084, 0.045), min(0.9 * grown * grime, 0.8));
+  return mix(tone, vec3(0.078, 0.084, 0.045), min(0.6 * grown * grime, 0.6));
 }
 `;
 
@@ -186,14 +208,21 @@ export const HOUSE_SURFACE = /* glsl */ `
     tone = laidStones(asphaltTone(0.45), p.xy, 0.45) * mix(0.9, 1.1, cloud);
     houseRough = 0.92;
   } else if (kind == HOUSE_SOIL_GRAVEL) {
-    float stones = fineNoise(p.xy * 42.0) * 0.6 + fineNoise(p.xy * 95.0) * 0.4;
-    tone = mix(vec3(0.105, 0.100, 0.092), vec3(0.42, 0.40, 0.37), smoothstep(0.25, 0.8, stones)) * mix(0.88, 1.08, cloud);
-    houseRelief = 0.012 * stones;
+    vec3 stone = crushed(p.xy * 42.0);
+    vec3 chips = crushed(p.xy * 95.0 + 9.0);
+    bool big = stone.x > 0.4 && stone.y > 0.12;
+    float laid = big ? stone.y : 0.8 * chips.y;
+    float lit = big ? fract(stone.x * 7.0) : chips.x;
+    tone = mix(vec3(0.15, 0.147, 0.142), vec3(0.33, 0.32, 0.30), lit) * mix(0.42, 1.15, sqrt(laid)) * mix(0.88, 1.08, cloud);
+    tone = mix(tone, tone * vec3(0.86, 0.78, 0.66), smoothstep(0.35, 0.75, layeredNoise(p.xy * 0.6 + 20.0)));
+    // Weeds come through wherever nobody walks.
+    tone = mix(tone, vec3(0.085, 0.098, 0.044), 0.6 * smoothstep(0.42, 0.80, layeredNoise(p.xy * 0.4 + 60.0)) * smoothstep(0.40, 0.62, fineNoise(p.xy * 9.0)));
+    houseRelief = big ? 0.006 * laid + 0.028 * stone.z : 0.003 * laid + 0.010 * chips.z;
     houseRough = 0.95;
   } else if (kind == HOUSE_SOIL_EARTH) {
     float clods = fineNoise(p.xy * 30.0);
-    tone = mix(vec3(0.112, 0.074, 0.041), vec3(0.195, 0.135, 0.080), clods) * mix(0.8, 1.15, cloud);
-    tone = mix(tone, vec3(0.095, 0.100, 0.045), 0.7 * smoothstep(0.48, 0.66, layeredNoise(p.xy * 1.3)));
+    tone = mix(vec3(0.120, 0.094, 0.064), vec3(0.245, 0.200, 0.145), clods) * mix(0.8, 1.15, cloud);
+    tone = mix(tone, vec3(0.078, 0.094, 0.038) * mix(0.7, 1.3, fineNoise(p.xy * 55.0)), 0.85 * smoothstep(0.24, 0.66, 0.6 * layeredNoise(p.xy * 0.35) + 0.4 * fineNoise(p.xy * 6.0)));
     houseRelief = 0.010 * clods;
     houseRough = 0.96;
   } else if (kind == HOUSE_TILES) {

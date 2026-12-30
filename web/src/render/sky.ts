@@ -14,7 +14,7 @@ const CLOUDED_SUN = new THREE.Color(0xfffaf2).multiplyScalar(0.7);
 const CLOUDED_SUN_FROM = new THREE.Vector3(-14, -20, 60).normalize();
 // What falls on level ground, once the camera has set its exposure.
 const CLOUDED_LEVEL = 4.3;
-const FAIR_LEVEL = 7.0;
+const FAIR_LEVEL = 6.0;
 // Cameras take sunlight as white, nearly, which leaves shade and sky blue.
 const BALANCED = 0.72;
 // They deepen its blue as well.

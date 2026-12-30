@@ -1,182 +1,365 @@
 import * as THREE from "three";
-import { hash, tuft } from "./litter";
+import type { HouseProp } from "./houseMesh";
+import { metresPerPixelAtOneMetre } from "./thinWire";
+
+// A leaf as long as this many points of the picture is worth drawing by itself.
+const LEAF_PX = 9;
+// Leaves go more slowly than they shrink from sight, and grow less than would keep their
+// area: a crown has many more of them than it needs to hide what is behind it.
+const FEWER = 2;
+const LARGER = 0.35;
+const LEAST = 0.008;
+const SMALLEST_PX = 2;
+const TRUNK_M = 0.028;
+const OUTLINED_M = 7;
+const SHADED_M = 0.3;
+// A shadow is blurred anyway, so it takes fewer and larger leaves.
+const SHADED_SHARE = 0.25;
+const SHADED_AWAY_M = 60;
+// The parts of the leaves that are given to the graphics card; the shader takes them away one by one.
+const PARTS = [1, 0.4, 0.16, 0.064, 0.026, 0.01];
 
 type Point = [number, number, number];
 
-// The generator's plants have one face for every real leaf. Here a face stands
-// for a few, so that a street of gardens can still be drawn.
-const LEAVES_PER_FACE = { near: 2, far: 9 };
-export type PlantDetail = keyof typeof LEAVES_PER_FACE;
+interface Head {
+  height: number;
+  leaves: number;
+  unit: number;
+  blades: Array<Array<[side: number, along: number]>>;
+  stems: Array<[color: string, line: Point[], radii: number[], sides: number]>;
+  fruits: Array<[color: string, x: number, y: number, z: number, radius: number]>;
+}
 
-class Growth {
-  private readonly points: number[] = [];
-  private readonly normals: number[] = [];
-  private readonly colors: number[] = [];
-  private rolled = 0;
+/** A plant that stands somewhere. */
+export interface Standing {
+  name: string;
+  at: Point;
+  size: number;
+  matrix: THREE.Matrix4;
+}
 
-  constructor(private readonly topic: number, private readonly perFace: number) {}
+/** Its shape for each part of its leaves, the first one with their outlines. */
+export interface PlantShape {
+  height: number;
+  leafM: number;
+  levels: THREE.BufferGeometry[];
+  /** Where its leaves begin in the index of each of these. */
+  leavesFrom: number[];
+}
 
-  between(from: number, to: number): number {
-    return from + (to - from) * hash(this.rolled++, this.topic, 77);
+export function standing([name, x, y, z, size, turn, lean]: HouseProp): Standing {
+  const matrix = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(lean, 0, turn, "ZYX"));
+  return { name, at: [x, y, z], size, matrix: matrix.scale(new THREE.Vector3(size, size, size)).setPosition(x, y, z) };
+}
+
+/** What part of its leaves a plant shows from so far away. */
+export function shareAt(leafM: number, awayM: number, pixelM: number): number {
+  return Math.min(1, Math.max(LEAST, (leafM / (LEAF_PX * pixelM * Math.max(awayM, 1e-3))) ** FEWER));
+}
+
+class Surface {
+  readonly offsets: number[] = [];
+  readonly places: number[] = [];
+  readonly longs: number[] = [];
+  readonly normals: number[] = [];
+  readonly colors: number[] = [];
+  readonly corners: number[] = [];
+
+  add(offset: ArrayLike<number>, place: ArrayLike<number>, order: number, long: number, normal: ArrayLike<number>, color: ArrayLike<number>): number {
+    this.offsets.push(offset[0], offset[1], offset[2], 0);
+    this.longs.push(long, 0);
+    this.places.push(place[0], place[1], place[2], order);
+    this.normals.push(Math.round(normal[0]), Math.round(normal[1]), Math.round(normal[2]), 0);
+    this.colors.push(color[0], color[1], color[2], 255);
+    return this.offsets.length / 4 - 1;
   }
 
-  leaves(centre: Point, radii: Point, count: number, size: number, color: number): void {
-    const tone = new THREE.Color();
-    const out = new THREE.Vector3();
-    const along = new THREE.Vector3();
-    const across = new THREE.Vector3();
-    for (let index = 0; index < count / this.perFace; index += 1) {
-      const turned = this.between(0, 2 * Math.PI);
-      const up = this.between(-1, 1);
-      const flat = Math.sqrt(1 - up * up);
-      out.set(flat * Math.cos(turned), flat * Math.sin(turned), up);
-      const deep = Math.sqrt(this.between(0.45, 1)) * (1 + 0.22 * Math.sin(5 * turned + 3 * up) * Math.sin(4 * up + turned));
-      const at = [0, 1, 2].map((axis) => centre[axis] + radii[axis] * out.getComponent(axis) * deep);
-      along.set(this.between(-1, 1), this.between(-1, 1), this.between(-1, 1)).addScaledVector(out, 0.5).normalize();
-      across.set(this.between(-1, 1), this.between(-1, 1), this.between(-1, 1)).cross(along).normalize();
-      const long = size * Math.sqrt(this.perFace) * this.between(0.55, 0.95);
-      // Darker inside and below, where little light comes in.
-      tone.set(color).multiplyScalar(this.between(0.6, 1.4) * (0.45 + 0.4 * deep + 0.2 * up));
-      const corner = (u: number, v: number) => {
-        this.points.push(...[0, 1, 2].map((axis) => at[axis] + long * (u * 0.42 * across.getComponent(axis) + v * along.getComponent(axis))));
-        // Lit as the bush they make up, so that it does not glitter.
-        this.normals.push(out.x, out.y, out.z + 0.35);
-        this.colors.push(tone.r, tone.g, tone.b);
-      };
-      for (const [u, v] of [[0, -1], [1, -0.1], [0, 1], [0, -1], [0, 1], [-1, -0.1]]) corner(u, v);
-    }
-  }
-
-  stem(line: Point[], radii: number[], color: number, sides = 5): void {
-    const tone = new THREE.Color(color);
-    const ring = (at: number, side: number): Point => {
-      const angle = (2 * Math.PI * side) / sides;
-      return [line[at][0] + radii[at] * Math.cos(angle), line[at][1] + radii[at] * Math.sin(angle), line[at][2]];
-    };
-    for (let at = 0; at + 1 < line.length; at += 1) {
-      for (let side = 0; side < sides; side += 1) {
-        const middle = (2 * Math.PI * (side + 0.5)) / sides;
-        for (const [step, turn] of [[0, 0], [0, 1], [1, 1], [0, 0], [1, 1], [1, 0]]) {
-          this.points.push(...ring(at + step, side + turn));
-          this.normals.push(Math.cos(middle), Math.sin(middle), 0);
-          this.colors.push(tone.r, tone.g, tone.b);
-        }
-      }
-    }
-  }
-
-  finish(): THREE.BufferGeometry {
+  geometry(first: number, count: number): THREE.BufferGeometry {
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute("position", new THREE.Float32BufferAttribute(this.points, 3));
-    geometry.setAttribute("normal", new THREE.Float32BufferAttribute(this.normals, 3));
-    geometry.setAttribute("color", new THREE.Float32BufferAttribute(this.colors, 3));
-    geometry.normalizeNormals();
+    // All normalized: Direct3D reads no other small numbers, and the browser would convert them for every frame.
+    geometry.setAttribute("position", new THREE.BufferAttribute(new Int16Array(this.offsets), 4, true));
+    geometry.setAttribute("leaf", new THREE.BufferAttribute(new Int16Array(this.places), 4, true));
+    geometry.setAttribute("leafLong", new THREE.BufferAttribute(new Int16Array(this.longs), 2, true));
+    geometry.setAttribute("normal", new THREE.BufferAttribute(new Int8Array(this.normals), 4, true));
+    geometry.setAttribute("tone", new THREE.BufferAttribute(new Uint8Array(this.colors), 4, true));
+    geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(this.corners), 1));
+    geometry.setDrawRange(first, count);
     return geometry;
   }
 }
 
-/** Shapes and sizes follow plants() of the generator's blender_street.py. */
-const GROWN: Record<string, (grow: Growth) => void> = {
-  shrub: (grow) => {
-    for (let part = 0; part < 7; part += 1) {
-      grow.leaves([grow.between(-0.25, 0.25), grow.between(-0.25, 0.25), grow.between(0.3, 0.75)], [0.32, 0.32, 0.3], 750, 0.035, 0x4f6338);
+/** Reads a file of tools/houses/plants.py. */
+export function readPlant(data: ArrayBuffer): PlantShape {
+  const headLength = new DataView(data).getUint32(0, true);
+  const head = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, headLength))) as Head;
+  const count = head.leaves;
+  const start = 4 + headLength;
+  const rows = new Int16Array(data, start, count * 10);
+  const towards = new Int8Array(data, start + count * 20, count * 3);
+  const tones = new Uint8Array(data, start + count * 23, count * 3);
+  const longs = Array.from({ length: count }, (_, at) => 2 * Math.hypot(rows[at * 10 + 3], rows[at * 10 + 4], rows[at * 10 + 5])).sort((a, b) => a - b);
+  const long = Math.min(32767, longs[Math.floor(count * 0.9)] ?? 0);
+
+  const build = (outlined: boolean) => {
+    const surface = new Surface();
+    const thin = head.stems.filter(([, , radii]) => Math.max(...radii) < TRUNK_M);
+    const thick = head.stems.filter((stem) => !thin.includes(stem));
+    for (const stem of thin) tube(surface, stem, head.unit);
+    for (const fruit of head.fruits) ball(surface, fruit, head.unit);
+    const trunks = surface.corners.length;
+    for (const stem of thick) tube(surface, stem, head.unit);
+    const leaves = surface.corners.length;
+    const outlines = head.blades.map((blade) => outlined ? blade : diamond(blade));
+    const ends: number[] = [];
+    const normal = new THREE.Vector3();
+    const along = new THREE.Vector3();
+    const across = new THREE.Vector3();
+    const out = new THREE.Vector3();
+    for (let leaf = 0; leaf < count; leaf += 1) {
+      const row = rows.subarray(leaf * 10, leaf * 10 + 10);
+      along.fromArray(row, 3);
+      across.fromArray(row, 6);
+      out.fromArray(towards, leaf * 3).normalize();
+      // The whole crown turns to the light more than the single leaf does.
+      normal.crossVectors(across, along).normalize();
+      if (normal.dot(out) < 0) normal.negate();
+      normal.multiplyScalar(0.7).add(out).normalize().multiplyScalar(127);
+      const place = [row[0], row[1], row[2]];
+      const order = Math.floor((leaf / count) * 32767);
+      const outline = outlines[row[9]];
+      const ring = [...outline, ...outline.slice(1, -1).reverse().map(([side, up]) => [-side, up])].map(([side, up]) =>
+        surface.add([0, 1, 2].map((axis) => Math.round(side * across.getComponent(axis) + up * along.getComponent(axis))), place, order, long,
+          normal.toArray(), tones.subarray(leaf * 3, leaf * 3 + 3)));
+      for (let at = 1; at + 1 < ring.length; at += 1) surface.corners.push(ring[0], ring[at], ring[at + 1]);
+      ends.push(surface.corners.length);
     }
-  },
-  ball: (grow) => grow.leaves([0, 0, 0.42], [0.42, 0.42, 0.4], 5200, 0.026, 0x47592f),
-  hedge: (grow) => {
-    for (let part = 0; part < 5; part += 1) {
-      grow.leaves([grow.between(-0.1, 0.1), 0, grow.between(0.35, 1.25)], [0.3, 0.24, 0.3], 620, 0.038, 0x465a30);
+    return { surface, trunks, leaves, end: (part: number) => ends[Math.ceil(part * count) - 1] ?? leaves };
+  };
+
+  const near = build(true);
+  const far = build(false);
+  const whole = far.surface.geometry(0, far.end(1));
+  return {
+    height: head.height,
+    leafM: long * head.unit,
+    leavesFrom: [near.leaves, ...PARTS.map(() => far.leaves)],
+    levels: [
+      near.surface.geometry(0, near.end(1)),
+      ...PARTS.map((part, level) => {
+        const first = level === 0 ? 0 : far.trunks;
+        const geometry = new THREE.BufferGeometry();
+        for (const [name, attribute] of Object.entries(whole.attributes)) geometry.setAttribute(name, attribute);
+        geometry.setIndex(whole.index);
+        geometry.setDrawRange(first, far.end(part) - first);
+        return geometry;
+      })
+    ]
+  };
+}
+
+/** Four corners that cover as much as the outline does. */
+function diamond(outline: Array<[number, number]>): Array<[number, number]> {
+  let area = 0;
+  for (let at = 1; at < outline.length; at += 1) {
+    area += (outline[at][1] - outline[at - 1][1]) * (outline[at][0] + outline[at - 1][0]) / 2;
+  }
+  return [[0, -1], [area, 0], [0, 1]];
+}
+
+const screen = (color: string) => [1, 3, 5].map((at) => Number.parseInt(color.slice(at, at + 2), 16));
+
+function tube(surface: Surface, [color, line, radii, sides]: Head["stems"][number], unit: number): void {
+  const points = line.map((point) => new THREE.Vector3(...point));
+  const whole = points[points.length - 1].clone().sub(points[0]).normalize();
+  const tone = screen(color);
+  const rings = points.map((point, at) => {
+    const way = points[Math.min(at + 1, points.length - 1)].clone().sub(points[Math.max(at - 1, 0)]).normalize();
+    if (way.dot(whole) < 0.5) way.copy(whole);
+    const a = new THREE.Vector3(Math.abs(way.x) < 0.8 ? 1 : 0, Math.abs(way.x) < 0.8 ? 0 : 1, 0).cross(way).normalize();
+    const b = way.clone().cross(a);
+    return Array.from({ length: sides }, (_, side) => {
+      const turn = (2 * Math.PI * side) / sides;
+      const out = a.clone().multiplyScalar(Math.cos(turn)).addScaledVector(b, Math.sin(turn));
+      const place = point.clone().addScaledVector(out, radii[at]).divideScalar(unit).round();
+      return surface.add([0, 0, 0], place.toArray(), -1, 0, out.multiplyScalar(127).toArray(), tone);
+    });
+  });
+  for (let at = 0; at + 1 < rings.length; at += 1) {
+    for (let side = 0; side < sides; side += 1) {
+      const next = (side + 1) % sides;
+      surface.corners.push(rings[at][side], rings[at][next], rings[at + 1][next], rings[at][side], rings[at + 1][next], rings[at + 1][side]);
     }
-  },
-  loose: (grow) => {
-    for (let part = 0; part < 16; part += 1) {
-      const turned = grow.between(0, 6.3);
-      const tall = grow.between(0.6, 1.25);
-      const lean = grow.between(0.15, 0.5);
-      const at = (t: number): Point => [lean * t * Math.cos(turned), lean * t * Math.sin(turned), tall * t];
-      grow.stem([at(0), at(1)], [0.006, 0.004], 0x5d4f3e, 3);
-      for (const t of [0.45, 0.7, 0.95]) grow.leaves(at(t), [0.13, 0.13, 0.16], 70, 0.045, 0x5e6f3a);
+  }
+}
+
+const BALL = new THREE.OctahedronGeometry(1, 1);
+
+function ball(surface: Surface, [color, x, y, z, radius]: Head["fruits"][number], unit: number): void {
+  const from = BALL.getAttribute("position");
+  const tone = screen(color);
+  for (let corner = 0; corner < from.count; corner += 1) {
+    const out = new THREE.Vector3().fromBufferAttribute(from, corner);
+    const place = [x, y, z].map((middle, axis) => Math.round((middle + radius * out.getComponent(axis)) / unit));
+    surface.corners.push(surface.add([0, 0, 0], place, -1, 0, out.multiplyScalar(127).toArray(), tone));
+  }
+}
+
+const eye = { value: new THREE.Vector3() };
+
+const LEAF_PARS = /* glsl */ `
+attribute vec4 leaf;
+attribute vec4 tone;
+uniform vec3 uEye;
+uniform float uPixelM;
+`;
+
+const LEAF_VERTEX = /* glsl */ `
+  float plantSize = length(instanceMatrix[0].xyz);
+  float full = leafLong * 32767.0 * PLANT_UNIT * plantSize / (${LEAF_PX.toFixed(1)} * uPixelM);
+  float share = clamp(PLANT_SHARE * pow(full / max(distance(uEye, instanceMatrix[3].xyz), 1e-3), ${FEWER.toFixed(2)}), ${LEAST.toFixed(4)}, PLANT_SHARE);
+  // The last ones of those that are left are just going.
+  float going = 0.25 * smoothstep(1.0, 0.7, share);
+  float order = leaf.w;
+  float grown = leaf.w < 0.0 ? 1.0 : clamp((share - order) / max(going * share, 1e-5), 0.0, 1.0) * pow(share, ${(-LARGER).toFixed(2)});
+  vec3 transformed = (leaf.xyz + position * grown) * 32767.0 * PLANT_UNIT;
+`;
+
+function leafy<T extends THREE.Material>(material: T, unit: number, coloured: boolean): T {
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { uEye: eye, uPixelM: metresPerPixelAtOneMetre });
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", `#include <common>\n${LEAF_PARS}\nattribute float leafLong;\n${coloured ? "varying vec3 vTone;" : ""}`)
+      .replace("#include <begin_vertex>", `${LEAF_VERTEX.replaceAll("PLANT_UNIT", unit.toFixed(5)).replaceAll("PLANT_SHARE", (coloured ? 1 : SHADED_SHARE).toFixed(2))}
+        ${coloured ? `// No two plants of a kind are quite the same green.
+        vec3 own = fract(sin(dot(instanceMatrix[3].xy, vec2(12.9898, 78.233))) * vec3(43758.5453, 22578.1459, 19642.3490));
+        vTone = tone.rgb * (tone.rgb * (tone.rgb * 0.305306011 + 0.682171111) + 0.012522878);
+        vTone = mix(vec3(dot(vTone, vec3(0.2126, 0.7152, 0.0722))), vTone, mix(0.78, 1.05, own.x));
+        vTone *= mix(0.86, 1.14, own.y) * mix(vec3(1.05, 1.0, 0.95), vec3(0.95, 1.0, 1.05), own.z);` : ""}`);
+    if (!coloured) return;
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vTone;")
+      .replace("#include <color_fragment>", "diffuseColor.rgb = vTone;")
+      // A leaf is lit as part of its crown, whichever side of it is seen.
+      .replace("#include <normal_fragment_begin>", THREE.ShaderChunk.normal_fragment_begin
+        .replace("float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;", "float faceDirection = 1.0;"));
+  };
+  material.customProgramCacheKey = () => `leafy ${coloured}`;
+  return material;
+}
+
+const UNIT = 0.0002;
+
+/** All that grows: from further away a plant has fewer and larger leaves, but it is always there. */
+export class Plants {
+  readonly group = new THREE.Group();
+  readonly material = leafy(new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide }), UNIT, true);
+  private readonly shadow = leafy(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide }), UNIT, false);
+  private readonly shapes = new Map<string, PlantShape | "loading">();
+  private readonly drawn = new Map<PlantShape, Array<THREE.InstancedMesh | undefined>>();
+  private disposed = false;
+
+  constructor(private readonly load: (file: string) => Promise<ArrayBuffer>, private readonly grew: () => void) {}
+
+  /** Asks for the shapes that are not here yet. */
+  want(files: Record<string, string>): void {
+    for (const [name, file] of Object.entries(files)) {
+      if (this.shapes.has(name)) continue;
+      this.shapes.set(name, "loading");
+      this.load(file).then((data) => {
+        if (this.disposed) return;
+        this.shapes.set(name, readPlant(data));
+        this.grew();
+      }).catch((error: unknown) => {
+        this.shapes.delete(name);
+        console.warn("[plants]", error);
+      });
     }
-  },
-  tree: (grow) => {
-    grow.stem([[0, 0, 0], [0.05, 0.02, 0.9], [0.02, 0.1, 1.9], [0.1, 0.06, 2.8]], [0.075, 0.06, 0.045, 0.02], 0x6a5c4c, 7);
-    for (let part = 0; part < 15; part += 1) {
-      const turned = grow.between(0, 6.3);
-      const z = grow.between(1.35, 3.2);
-      const wide = 0.75 * (1 - Math.abs(z - 2.1) / 2.2);
-      const at: Point = [wide * Math.cos(turned), wide * Math.sin(turned), z];
-      grow.stem([[0.03, 0.05, z - 0.5], at], [0.013, 0.008], 0x6a5c4c, 3);
-      grow.leaves(at, [0.45, 0.45, 0.33], 620, 0.042, 0x43562f);
-    }
-  },
-  slender: (grow) => {
-    for (let part = 0; part < 4; part += 1) {
-      const turned = grow.between(0, 6.3);
-      const lean = grow.between(0.2, 0.55);
-      const at = (t: number): Point => [lean * t * t * Math.cos(turned), lean * t * t * Math.sin(turned), 3.1 * t];
-      grow.stem([0, 0.3, 0.6, 0.85, 1].map(at), [0.028, 0.024, 0.018, 0.012, 0.006], 0x8a8071);
-      for (const t of [0.42, 0.52, 0.62, 0.72, 0.82, 0.92, 1]) {
-        const [x, y, z] = at(t);
-        grow.leaves([x + grow.between(-0.22, 0.22), y + grow.between(-0.22, 0.22), z], [0.3, 0.3, 0.2], 150, 0.042, 0x6f8a45);
+  }
+
+  /** The eye may go `stepM` further before this is called again. What it does not see still casts its shadow. */
+  update(camera: THREE.Vector3, stepM: number, lots: Iterable<{ plants: readonly Standing[]; awayM: number; seen: boolean }>): void {
+    const pixelM = metresPerPixelAtOneMetre.value;
+    const found = new Map<PlantShape, Array<{ seen: Standing[]; shading: Standing[] } | undefined>>();
+    for (const { plants, awayM, seen } of lots) {
+      if (!seen && awayM > SHADED_AWAY_M) continue;
+      for (const plant of plants) {
+        const shape = this.shapes.get(plant.name);
+        if (shape === undefined || shape === "loading") continue;
+        const tall = shape.height * plant.size;
+        if (tall < SMALLEST_PX * pixelM * awayM) continue;
+        const [x, y, z] = plant.at;
+        const away = Math.hypot(x - camera.x, y - camera.y, z - camera.z);
+        if (tall < SMALLEST_PX * pixelM * away) continue;
+        let levels = found.get(shape);
+        if (levels === undefined) found.set(shape, levels = []);
+        const same = levels[levelAt(shape, plant.size, Math.max(0, away - stepM), pixelM)] ??= { seen: [], shading: [] };
+        (seen ? same.seen : same.shading).push(plant);
       }
     }
-  },
-  conifer: (grow) => cone(grow, 0x4c6340),
-  broad: (grow) => {
-    grow.stem([[0, 0, 0], [0.06, 0.03, 1.2], [0, 0.1, 2.4], [0.12, 0.04, 4]], [0.13, 0.11, 0.08, 0.03], 0x5f5346, 9);
-    for (let part = 0; part < 26; part += 1) {
-      const turned = grow.between(0, 6.3);
-      const z = grow.between(1.9, 4.9);
-      const wide = 1.5 * (1 - Math.abs(z - 3.2) / 2.6);
-      const at: Point = [wide * Math.cos(turned), wide * Math.sin(turned), z];
-      grow.stem([[0.03, 0.06, z - 0.9], at], [0.035, 0.012], 0x5f5346, 4);
-      grow.leaves(at, [0.62, 0.62, 0.42], 820, 0.055, 0x3d5030);
+    for (const shape of new Set([...this.drawn.keys(), ...found.keys()])) {
+      const levels = found.get(shape);
+      for (let level = 0; level < shape.levels.length; level += 1) {
+        const same = levels?.[level];
+        if (same !== undefined || this.drawn.get(shape)?.[level] !== undefined) this.draw(shape, level, same?.seen ?? [], same?.shading ?? []);
+      }
     }
-  },
-  flower: (grow) => {
-    grow.leaves([0, 0, 0.36], [0.36, 0.36, 0.34], 2600, 0.026, 0x4d5f33);
-    grow.leaves([0, 0, 0.4], [0.38, 0.38, 0.35], 260, 0.02, 0xc97a8f);
-  },
-  pot: (grow) => potted(grow, 0x7d4f38, 0.13),
-  "flower pot": (grow) => {
-    potted(grow, 0xc9c5bb, 0.15);
-    grow.leaves([0, 0, 0.485], [0.2, 0.2, 0.17], 90, 0.022, 0xc4627a);
-  },
-  "tall pot": (grow) => {
-    const top = 0.304;
-    grow.stem([[0, 0, 0], [0, 0, 0.272], [0, 0, 0.312]], [0.115, 0.16, 0.17], 0x4a4a48, 14);
-    grow.stem([[0, 0, top], [0, 0.02, top + 0.9]], [0.012, 0.012], 0x6a5c4c, 4);
-    grow.leaves([0, 0, top + 0.75], [0.26, 0.26, 0.38], 700, 0.045, 0x52683a);
-  },
-  "golden conifer": (grow) => cone(grow, 0x84803a)
-};
+  }
 
-function cone(grow: Growth, green: number): void {
-  grow.stem([[0, 0, 0], [0, 0, 0.5]], [0.05, 0.05], 0x6a5c4c);
-  for (let part = 0; part < 11; part += 1) {
-    const wide = 0.46 * (1 - (part / 11) ** 1.7) + 0.05;
-    grow.leaves([0, 0, 0.25 + 0.21 * part], [wide, wide, 0.22], 560, 0.03, green);
+  /** The leaves go on changing while the eye moves between two updates. */
+  see(camera: THREE.Vector3): void {
+    eye.value.copy(camera);
+  }
+
+  private draw(shape: PlantShape, level: number, seen: readonly Standing[], shading: readonly Standing[]): void {
+    let meshes = this.drawn.get(shape);
+    if (meshes === undefined) this.drawn.set(shape, meshes = []);
+    const shades = shape.height > SHADED_M && level < shape.levels.length - 1;
+    const total = seen.length + (shades ? shading.length : 0);
+    let mesh = meshes[level];
+    if (mesh === undefined || mesh.instanceMatrix.count < total) {
+      if (total === 0) return;
+      mesh?.removeFromParent();
+      mesh?.dispose();
+      mesh = new THREE.InstancedMesh(shape.levels[level], this.material, Math.max(8, Math.ceil(total * 1.5)));
+      mesh.customDepthMaterial = this.shadow;
+      mesh.castShadow = shades;
+      mesh.receiveShadow = true;
+      // Lies all round the camera, so it is never all out of view.
+      mesh.frustumCulled = false;
+      meshes[level] = mesh;
+      this.group.add(mesh);
+    }
+    seen.forEach(({ matrix }, index) => mesh.setMatrixAt(index, matrix));
+    if (shades) shading.forEach(({ matrix }, index) => mesh.setMatrixAt(seen.length + index, matrix));
+    mesh.count = seen.length;
+    mesh.visible = total > 0;
+    mesh.instanceMatrix.needsUpdate = true;
+    const { start, count } = mesh.geometry.drawRange;
+    const stems = shape.leavesFrom[level] - start;
+    const shaded = stems + Math.ceil(((count - stems) * SHADED_SHARE) / 3) * 3;
+    mesh.onBeforeShadow = () => {
+      mesh.count = total;
+      mesh.geometry.setDrawRange(start, shaded);
+    };
+    mesh.onAfterShadow = () => {
+      mesh.count = seen.length;
+      mesh.geometry.setDrawRange(start, count);
+    };
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const meshes of this.drawn.values()) for (const mesh of meshes) mesh?.dispose();
+    for (const shape of this.shapes.values()) if (shape !== "loading") shape.levels.forEach((level) => level.dispose());
+    this.material.dispose();
+    this.shadow.dispose();
   }
 }
 
-function potted(grow: Growth, clay: number, size: number): void {
-  grow.stem([[0, 0, 0], [0, 0, size * 1.7], [0, 0, size * 1.95]], [size * 0.72, size, size * 1.08], clay, 14);
-  grow.leaves([0, 0, size * 1.9 + 0.14], [0.19, 0.19, 0.2], 520, 0.034, 0x5b7040);
-}
-
-export function plantShape(kind: string, detail: PlantDetail): THREE.BufferGeometry {
-  if (kind === "weed") {
-    const weed = tuft(14, (index) => ({
-      lean: 0.2 + 0.7 * hash(index, 1, 78), tall: 0.25 + 0.75 * hash(index, 2, 78), half: 0.028, droop: 0.4 * hash(index, 3, 78)
-    }));
-    const green = new THREE.Color(0x6c7a42);
-    const colors = weed.getAttribute("color");
-    for (let index = 0; index < colors.count; index += 1) {
-      colors.setXYZ(index, colors.getX(index) * green.r, colors.getY(index) * green.g, colors.getZ(index) * green.b);
-    }
-    return weed.scale(0.15, 0.15, 0.15);
-  }
-  const grow = new Growth(Object.keys(GROWN).indexOf(kind) + 1, LEAVES_PER_FACE[detail]);
-  (GROWN[kind] ?? GROWN.shrub)(grow);
-  return grow.finish();
+function levelAt(shape: PlantShape, size: number, awayM: number, pixelM: number): number {
+  if (awayM < OUTLINED_M) return 0;
+  const share = shareAt(shape.leafM * size, awayM, pixelM);
+  let level = PARTS.length - 1;
+  while (PARTS[level] < share) level -= 1;
+  return level + 1;
 }

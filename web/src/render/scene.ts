@@ -492,6 +492,7 @@ export class WireScene {
   private readonly snapPreview = new THREE.Group();
   private readonly road = new THREE.Group();
   private readonly roadWear = new THREE.Group();
+  private readonly roadMaterials = new Map<string, THREE.Material>();
   private readonly stock: THREE.Group;
   private readonly roadPreview = new THREE.Group();
   private readonly roadEditHandles = new THREE.Group();
@@ -541,6 +542,7 @@ export class WireScene {
   private resizeObserver: ResizeObserver | null = null;
   private detachInput: (() => void) | null = null;
   private snapshot: ViewerSnapshot | null = null;
+  private readonly towards = new THREE.Vector3();
   private lastFrameTime: number | null = null;
   private heldPickTargets: PickTargets | null = null;
   private readonly backboneLines = new GuideSegments({ color: GUIDE_COLORS.laid, widthPx: 2.5, opacity: 0.85, order: 20 });
@@ -870,8 +872,8 @@ export class WireScene {
   private makeStock(): THREE.Group {
     const stock = new THREE.Group();
     const shape = new THREE.PlaneGeometry();
-    const flat = ["asphalt", "road_marking", "curb", "concrete", "paving"].map(makeRoadSurfaceMaterial);
-    for (const material of [...flat, makeRoadWearMaterial(), this.fenceBlockMaterial, this.fenceMeshMaterial, this.wallMaterial, this.groundMaterial]) {
+    const flat = ["asphalt", "road_marking", "curb", "concrete", "paving"].map((name) => this.roadMaterial(name));
+    for (const material of [...flat, this.roadMaterial("wear"), this.fenceBlockMaterial, this.fenceMeshMaterial, this.wallMaterial, this.groundMaterial]) {
       stock.add(new THREE.Mesh(shape, material));
     }
     const fitted = new Set<THREE.Material>();
@@ -879,7 +881,8 @@ export class WireScene {
       for (const { material } of this.modelMeshSources(asset)) [material].flat().forEach((one) => fitted.add(one));
     }
     for (const material of fitted) stock.add(new THREE.InstancedMesh(shape, material, 1));
-    for (const material of [this.houses.solid, this.houses.clear]) stock.add(new THREE.Mesh(shape, material));
+    for (const material of [this.houses.solid, this.houses.fine, this.houses.clear]) stock.add(new THREE.Mesh(shape, material));
+    stock.add(new THREE.InstancedMesh(shape, this.houses.plants.material, 1), ...this.houses.plain.samples());
     const coloured = shape.clone().setAttribute("color", new THREE.BufferAttribute(new Float32Array(16), 4));
     stock.add(new THREE.Mesh(coloured, this.wireCells.material));
     return stock;
@@ -912,6 +915,7 @@ export class WireScene {
     this.disposeGroup(this.groundGrid);
     this.bareGround.geometry.dispose();
     this.disposeGroup(this.groundRing);
+    for (const material of this.roadMaterials.values()) material.dispose();
     this.litter.dispose();
     this.houses.dispose();
     this.services.dispose();
@@ -1364,7 +1368,10 @@ export class WireScene {
     this.rig.update(seconds);
     this.keepDepthFine();
     this.litter.update(this.camera.position);
-    this.houses.update(this.camera.position);
+    this.houses.update(this.camera.position, {
+      towards: this.camera.getWorldDirection(this.towards),
+      spreadRad: Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * Math.hypot(1, this.camera.aspect))
+    });
     this.services.update(this.camera.position);
     this.stays.update(this.camera.position);
     this.daylight.render(this.cameraTarget);
@@ -1635,7 +1642,7 @@ export class WireScene {
     };
     for (const data of snapshot.road.scene.surfaceMeshes) {
       draw(data, () => {
-        const mesh = new THREE.Mesh(makeRoadMeshGeometry(data), makeRoadSurfaceMaterial(data.material));
+        const mesh = new THREE.Mesh(makeRoadMeshGeometry(data), this.roadMaterial(data.material));
         mesh.receiveShadow = true;
         mesh.castShadow = true;
         return mesh;
@@ -1643,16 +1650,13 @@ export class WireScene {
     }
     for (const data of snapshot.road.scene.markingMeshes) {
       draw(data, () => {
-        const material = makeRoadSurfaceMaterial(data.material);
-        material.polygonOffset = true;
-        material.polygonOffsetFactor = -2;
-        return new THREE.Mesh(makeRoadMeshGeometry(data), material);
+        return new THREE.Mesh(makeRoadMeshGeometry(data), this.roadMaterial(data.material, true));
       });
     }
     this.litter.setRoads(snapshot.road.scene.wearMeshes);
     for (const data of snapshot.road.scene.wearMeshes) {
       draw(data, () => {
-        const mesh = new THREE.Mesh(makeRoadWearGeometry(data), makeRoadWearMaterial());
+        const mesh = new THREE.Mesh(makeRoadWearGeometry(data), this.roadMaterial("wear"));
         mesh.receiveShadow = true;
         return mesh;
       }, this.roadWear);
@@ -1665,6 +1669,22 @@ export class WireScene {
     this.roadDrawn = drawn;
   }
 
+  /** One for all meshes of a kind: a change of material costs more than a mesh. */
+  private roadMaterial(name: string, onTop = false): THREE.Material {
+    const key = `${name} ${onTop}`;
+    let material = this.roadMaterials.get(key);
+    if (material === undefined) {
+      material = name === "wear" ? makeRoadWearMaterial() : makeRoadSurfaceMaterial(name);
+      if (onTop) {
+        material.polygonOffset = true;
+        material.polygonOffsetFactor = -2;
+      }
+      material.userData.shared = true;
+      this.roadMaterials.set(key, material);
+    }
+    return material;
+  }
+
   private syncPiers(piers: RoadPierData[]): void {
     const drawn: typeof this.piersDrawn = new Map();
     const gone = new THREE.Group();
@@ -1674,7 +1694,7 @@ export class WireScene {
       const feet = feetM.map((foot) => foot.toFixed(2)).join();
       let kept = this.piersDrawn.get(pier);
       if (kept?.feet !== feet) {
-        const mesh = new THREE.Mesh(makeRoadMeshGeometry(pierMesh(pier, feetM)), makeRoadSurfaceMaterial(pier.material));
+        const mesh = new THREE.Mesh(makeRoadMeshGeometry(pierMesh(pier, feetM)), this.roadMaterial(pier.material));
         mesh.receiveShadow = true;
         mesh.castShadow = true;
         this.road.add(mesh);
@@ -2379,7 +2399,7 @@ export class WireScene {
           ? object.material
           : [object.material];
         for (const material of materials) {
-          material.dispose();
+          if (material.userData.shared !== true) material.dispose();
         }
       });
       group.remove(child);

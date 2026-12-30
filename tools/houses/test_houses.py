@@ -38,7 +38,7 @@ def read(data):
     for name, (count, indices) in head['groups'].items():
         made = {}
         for kind, code, each, items in (('points', 'h', 2, count*4), ('normals', 'b', 1, count*4), ('paint', 'B', 1, count*4),
-                                        ('surfaces', 'B', 1, count*4), ('indices', 'I', 4, indices)):
+                                        ('surfaces', 'B', 1, count*4), ('laid', 'h', 2, count*2), ('indices', 'I', 4, indices)):
             made[kind] = array(code, data[at:at+items*each])
             at += items*each
         groups[name] = made
@@ -58,12 +58,39 @@ class Pack(unittest.TestCase):
         return whole[0], {**whole[1], **near[1]}
 
     def test_parts_faces_by_width_and_light(self):
-        cases = [(('mortar', '#ffffff'), 1., 'wide'), (('iron', '#111111'), .03, 'narrow'), (('glass', 'clear'), 1., 'clear'),
-                 (('glass', 'dark'), 1., 'wide'), (('car', '#223344'), .045, 'wide')]
+        cases = [(('mortar', '#ffffff'), 1., 'big'), (('mortar', '#ffffff'), .4, 'wide'), (('iron', '#111111'), .03, 'narrow'),
+                 (('glass', 'clear'), 1., 'clear'), (('glass', 'dark'), 1., 'big'), (('car', '#223344'), .045, 'big')]
         for key, width, name in cases:
             with self.subTest(key=key, width=width):
                 _, groups = self.packed((key, wall(width)))
                 self.assertEqual({k: len(g['indices']) for k, g in groups.items() if g['indices']}, {name: 6})
+
+    def test_draws_a_thing_whole_or_not_at_all(self):
+        """The narrow sides of a board go with it, and a loose bar beside it does not."""
+        def box(x, y, z, a, b, c):
+            low = [(x, y, z), (x+a, y, z), (x+a, y+b, z), (x, y+b, z)]
+            high = [(px, py, z+c) for px, py, _ in low]
+            return [low[::-1], high, *([p, q, s, r] for p, q, r, s in zip(low, low[1:]+low[:1], high, high[1:]+high[:1]))]
+        key = ('paint', '#445566')
+        _, groups = self.packed(*[(key, face) for face in (*box(100., 50., 0., 1., .02, 1.), *box(102., 50., 0., .02, .02, 1.))])
+        self.assertEqual({name: len(g['indices']) for name, g in groups.items() if g['indices']}, {'big': 36, 'narrow': 36})
+        self.assertEqual(len(set(groups['big']['surfaces'][3::4])), 1)
+        self.assertGreater(groups['big']['surfaces'][3], groups['narrow']['surfaces'][3])
+
+    def test_lays_a_pattern_along_the_longest_edge(self):
+        turn = lambda p, q: (100.+.8*p-.6*q, 50.+.6*p+.8*q, .1)
+        floor = [turn(0., 0.), turn(0., 1.), turn(3., 1.), turn(3., 0.)][::-1]
+        for key, expected in ((('tiles', '#888888'), {(0, 0), (3000, 0), (0, 1000), (3000, 1000)}), (('mortar', '#888888'), {(mesh.UNLAID,)*2})):
+            with self.subTest(key):
+                _, groups = self.packed((key, floor))
+                places = groups['big']['laid']
+                self.assertEqual(set(zip(places[::2], places[1::2])), expected)
+
+    def test_tells_how_far_a_sheet_is_from_its_lower_edge(self):
+        for key, expected in ((('tin', '#667788'), {0, 150}), (('mortar', '#667788'), {255})):
+            with self.subTest(key):
+                _, groups = self.packed((key, [(x, y, z+.4) for x, y, z in wall(2., 1.5)]))
+                self.assertEqual(set(groups['big']['surfaces'][2::4]), expected)
 
     def test_leaves_out_what_cannot_be_seen(self):
         _, groups = self.packed((('iron', '#111111'), wall(.004, .05)))
@@ -77,19 +104,19 @@ class Pack(unittest.TestCase):
             with self.subTest(pieces):
                 head, groups = self.packed((mesh.BELOW, slope), ((pieces, '#805040', .5), piece), (mesh.BELOW, upright))
                 kinds = {name: {head['kinds'][k] for k in g['surfaces'][::4]} for name, g in groups.items()}
-                self.assertEqual(kinds, {'wide': {pattern, 'paint'}, 'clear': set(), 'narrow': {pieces, 'paint'}})
-                self.assertEqual({name: len(g['indices']) for name, g in groups.items()}, {'wide': 12, 'clear': 0, 'narrow': 12})
-                self.assertLess(min(groups['wide']['points'][2::4])*head['scale'], 3.)
+                self.assertEqual(kinds, {'big': {pattern, 'paint'}, 'wide': set(), 'clear': set(), 'narrow': {pieces, 'paint'}})
+                self.assertEqual({name: len(g['indices']) for name, g in groups.items()}, {'big': 12, 'wide': 0, 'clear': 0, 'narrow': 12})
+                self.assertLess(min(groups['big']['points'][2::4])*head['scale'], 3.)
         _, groups = self.packed((('kawara', '#805040', .5), piece))
-        self.assertEqual(len(groups['wide']['indices']), 6)
+        self.assertEqual(sum(len(groups[name]['indices']) for name in ('big', 'wide')), 6)
 
     def test_keeps_place_colour_and_dirt(self):
         head, groups = self.packed((('siding', 'tile', '#102030', .5), wall(3.)), props=[('ball', 1., 2., .12, 1., 0.)])
-        points = groups['wide']['points']
+        points = groups['big']['points']
         at = {tuple(round(head['origin'][k]*(k < 2)+points[i+k]*head['scale'], 3) if k < 2 else round(points[i+2]*head['scale'], 3)
                     for k in range(3)) for i in range(0, len(points), 4)}
         self.assertEqual(at, set(wall(3.)))
-        self.assertEqual(list(groups['wide']['paint'][:4]), [16, 32, 48, 128])
+        self.assertEqual(list(groups['big']['paint'][:4]), [16, 32, 48, 128])
         self.assertEqual(head['kinds'], ['siding tile'])
         self.assertEqual(head['props'], [['ball', 1., 2., .12, 1., 0.]])
 
@@ -229,18 +256,38 @@ class Lots(unittest.TestCase):
 
         def _divide(district, ring, key, plan):
             divided.append(key)
-            return [f'{key} of {district}'], {'key': key}, plan is not None
+            return [SimpleNamespace(key=f'{key}/{district}')], {'key': key}, plan is not None
+        rings = [[SimpleNamespace(a=(x, 0.))] for x in (100., 0.)]
 
-        def ask(lots, *plans):
+        def ask(lots, *plans, seen=None):
             divided.clear()
-            return lots.each(_divide, ['suburb', 'inner'], ['ring', 'ring'], ['a', 'b'], plans), divided[:]
-        first = [(['a of suburb'], {'key': 'a'}, False), (['b of inner'], {'key': 'b'}, False)]
+            lots.seen = seen
+            return lots.each(_divide, ['suburb', 'inner'], rings, ['a', 'b'], plans), divided[:]
+        first = [([SimpleNamespace(key='a/suburb')], {'key': 'a'}, False), ([SimpleNamespace(key='b/inner')], {'key': 'b'}, False)]
         self.assertEqual(ask(self.lots(), None, None), (first, ['a', 'b']))
         self.assertEqual(ask(self.lots(), None, None), (first, []))
         self.assertEqual(ask(self.lots('2'), None, None), (first, ['a', 'b']))
         # A plan is followed again, which is quick and hardly ever the same twice.
         self.assertEqual(ask(self.lots(), {'key': 'a'}, None)[1], ['a'])
         self.assertEqual(ask(self.lots(), {'key': 'a'}, None)[1], ['a'])
+        # The page can show a block that is divided before all of them are.
+        self.told.clear()
+        near = {'at': [0., 0.], 'toward': [1., 0.], 'wide': 1.}
+        self.assertEqual(ask(self.lots('3'), None, None, seen=near), (first, ['b', 'a']))
+        self.assertEqual([site['lot'] for site in self.told[0]['sites']], ['a/suburb', 'b/inner'], 'as older code divided them')
+        self.told.clear()
+        lots = self.lots('4')
+        for path in self.out.glob('*.sites'):
+            path.unlink()
+        ask(lots, None, None, seen=near)
+        self.assertEqual([site['lot'] for site in self.told[0]['sites']], ['b/inner'])
+
+    def test_gives_up_when_nobody_waits(self):
+        lots = self.lots()
+        lots.gone = True
+        with self.assertRaises(serve.Gone):
+            self.ask(lots, ('a/0', 9., None))
+        self.assertEqual(self.pool.built, [])
 
     def test_outlives_the_process_but_not_the_code_or_the_file(self):
         self.ask(self.lots(), ('a/0', 9., None))

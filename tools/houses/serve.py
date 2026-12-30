@@ -2,13 +2,13 @@
 """Builds houses for the web page with the neighbouring repository roof_generator.
 
 Reads one request per line from stdin and answers with lines of JSON: one for every lot
-as soon as it stands, then one with ``done``. The outlines of all lots go ahead of them. A line with
-nothing but ``seen`` tells where the camera has gone meanwhile. docs/houses/architecture.md says who asks
-for what; the shapes of the lots are written to ``--out`` in the form of ``mesh.py``.
+as soon as it stands, then one with ``done``. The outlines of the lots go ahead of them, told again as more are known. A line with
+nothing but ``seen`` tells where the camera has gone meanwhile, and one with ``gone`` that nobody waits any more. docs/houses/architecture.md says who asks
+for what; the shapes of the lots are written to ``--out`` in the form of ``mesh.py``, and what grows on them in that of ``plants.py``.
 """
 import argparse
 from collections import Counter, defaultdict
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, as_completed, wait
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, replace
 import hashlib
@@ -21,6 +21,7 @@ import pickle
 import queue
 import sys
 import threading
+import time
 import traceback
 import uuid
 
@@ -30,6 +31,7 @@ MAKER = Path(os.environ.get('ROOF_GENERATOR') or HERE.parents[2]/'roof_generator
 sys.path[:0] = [str(HERE), str(MAKER/'python'), str(MAKER/'addon')]
 
 import mesh
+import plants
 
 # The shape of a roof is not kept; no roof of a house rises higher than this over the place for a line.
 ROOF_ABOVE_ENTRY = 3.
@@ -38,11 +40,13 @@ CAR_ROAD = 2.4
 # What is this near counts as seen, and what is not seen as this many times as far off.
 BESIDE = 15.
 UNSEEN = 4.
+# The page lays out its plain houses anew for every answer.
+DIVIDED_EVERY = .4
 
 
 def code_version():
     """Changes with every edit of the code that decides what a lot looks like."""
-    files = sorted([*(MAKER/'python'/'street').rglob('*.py'), *(MAKER/'addon').rglob('*.py'), HERE/'serve.py', HERE/'mesh.py'])
+    files = sorted([*(MAKER/'python'/'street').rglob('*.py'), *(MAKER/'addon').rglob('*.py'), HERE/'serve.py', HERE/'mesh.py', HERE/'plants.py'])
     code = hashlib.sha256()
     for path in files:
         text = path.read_bytes()
@@ -117,10 +121,14 @@ def build_lot(out, name, args):
     from street.parts import Parts
     from street.town import _house
     built, why = _house(*args)
-    whole, near = mesh.pack(built.parts, built.props, built.place.points)
+    whole, near = mesh.pack(built.parts, built.props, built.place.points, plants.files(out, {prop[0] for prop in built.props}))
     write(out/f'{name}.near', near)
     write(out/f'{name}.mesh', whole)
     return replace(built, parts=Parts(), props=[]), why
+
+
+class Gone(Exception):
+    """Nobody waits for the answer any more."""
 
 
 class Lots:
@@ -129,6 +137,7 @@ class Lots:
         self.pool, self.out, self.version, self.tell, self.ahead = pool, out, version, tell, ahead
         self.built = {}
         self.seen = None
+        self.gone = False
         self.kept = []
         self.last = None
 
@@ -138,7 +147,7 @@ class Lots:
             return self.divide(work, rows)
         rows = [on_its_road(args) for args in rows]
         rings = [ring_of(args[1]) for args in rows]
-        self.tell({'kept': self.kept, 'sites': [{'lot': args[1].key, 'ring': ring} for args, ring in zip(rows, rings)]})
+        self.tell({'kept': self.kept, 'sites': self.sites_of([[args[1] for args in rows]])})
         results, left, running = [None]*len(rows), [], {}
 
         def turns(seen):
@@ -155,6 +164,7 @@ class Lots:
         left.reverse()
         # What the pool has been given waits its turn there, wherever the camera goes.
         while left or running:
+            self.stay()
             while left and len(running) < self.ahead:
                 if self.seen is not seen:
                     seen = self.seen
@@ -169,21 +179,53 @@ class Lots:
                 self.remember(rows[i], name, *job.result())
         return results
 
+    def stay(self):
+        if self.gone:
+            raise Gone('the page went away')
+
+    def tell_sites(self, divisions, older):
+        """Of every block by its division, or by an older one while there is none."""
+        blocks = [self.sites_of(new) if new else old for new, old in zip(divisions, older)]
+        self.tell({'kept': self.kept, 'sites': [site for block in blocks if block for site in block]})
+
     def divide(self, work, rows):
-        """What a block was divided into without a plan takes long to find, and is the same every time."""
+        """What a block was divided into without a plan takes long to find, and is the same every time.
+        Its lots are told of as they are found, those near the camera first."""
         files = [self.out/f'{name_of(self.version, args)}.division' for args in rows]
+        # What older code made of the same blocks is near enough to be shown meanwhile.
+        older = [self.out/f'{name_of("", args)}.sites' for args in rows]
         results = [None]*len(rows)
+        shown = [None]*len(rows)
         waiting = {}
-        for i, (args, file) in enumerate(zip(rows, files)):
+        wait_of = far_from(self.seen)
+        for i in sorted(range(len(rows)), key=lambda i: wait_of(rows[i][1][0].a)):
+            args, file = rows[i], files[i]
             try:
                 results[i] = pickle.loads(file.read_bytes())
             except (OSError, EOFError, pickle.UnpicklingError):
-                waiting[i] = self.pool.submit(work, *args)
-        for i, job in waiting.items():
+                waiting[self.pool.submit(work, *args)] = i
+                shown[i] = json.loads(older[i].read_bytes()) if older[i].exists() else None
+        told = 0.
+        if any(shown):
+            self.tell_sites(results, shown)
+        for job in as_completed(waiting):
+            if self.gone:
+                for other in waiting:
+                    other.cancel()
+                self.stay()
+            i = waiting[job]
             results[i] = job.result()
             if rows[i][-1] is None:
                 write(files[i], pickle.dumps(results[i]))
+                write(older[i], json.dumps(self.sites_of(results[i])).encode())
+            if time.monotonic()-told > DIVIDED_EVERY:
+                told = time.monotonic()
+                self.tell_sites(results, shown)
         return results
+
+    @staticmethod
+    def sites_of(division):
+        return [{'lot': lot.key, 'ring': ring_of(lot)} for lot in division[0]]
 
     def known(self, name):
         if name not in self.built:
@@ -208,7 +250,7 @@ class Lots:
 
 
 def forget_old(out, most=1 << 30):
-    files = sorted(((p.stat().st_mtime, p.stat().st_size, p) for p in out.iterdir()), reverse=True)
+    files = sorted(((p.stat().st_mtime, p.stat().st_size, p) for p in out.iterdir() if p.suffix != '.plant'), reverse=True)
     size = 0
     for _, bytes_, path in files:
         size += bytes_
@@ -300,8 +342,12 @@ def listen(lines, asked, lots):
     """The camera moves on while a request is being answered."""
     for line in lines:
         said = json.loads(line)
+        if said.pop('gone', False):
+            lots.gone = True
+            continue
         lots.seen = said.pop('seen', None)
         if said:
+            lots.gone = False
             asked.put(said)
     asked.put(None)
 
@@ -339,6 +385,8 @@ def main():
                 return tell({'stale': True})
             try:
                 tell(answer(lots, request))
+            except Gone as why:
+                tell({'failed': str(why)})
             except Exception as error:
                 traceback.print_exc()
                 tell({'failed': f'{type(error).__name__}: {error}'})

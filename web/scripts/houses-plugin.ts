@@ -5,7 +5,7 @@ import path from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { Plugin } from "vite";
 
-const FILE = /^\/([0-9a-f]{32}\.(?:mesh|near))$/;
+const FILE = /^\/([0-9a-f]{32}\.(?:mesh|near|plant))$/;
 
 /** Hands requests for houses to the generator next door. docs/houses/architecture.md. */
 export function housesPlugin(
@@ -82,10 +82,15 @@ export function housesPlugin(
     let done!: () => void;
     turn = new Promise((resolve) => (done = resolve));
     await before;
+    const gone = () => {
+      if (!response.writableEnded) maker?.child.stdin!.write(`${JSON.stringify({ gone: true })}\n`);
+    };
+    response.once("close", gone);
     try {
       const tell = (line: string) => void response.write(`${line}\n`);
       if (!response.destroyed && await ask(body, tell)) await ask(body, tell);
     } finally {
+      response.off("close", gone);
       done();
       response.end();
     }
@@ -96,6 +101,8 @@ export function housesPlugin(
     apply: "serve",
     configureServer(server) {
       server.httpServer?.once("close", () => maker?.child.kill());
+      // It takes seconds to be ready for the first page.
+      maker = start();
       server.middlewares.use("/__wire_houses", (request, response) => {
         const file = FILE.exec(request.url ?? "")?.[1];
         if (request.method === "GET" && file !== undefined && existsSync(path.join(out, file))) {

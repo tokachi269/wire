@@ -289,7 +289,7 @@ export type HouseMaker = (request: HouseRequest, hear: (answer: HouseAnswer) => 
 
 const SERVICE = "/__wire_houses";
 
-export const meshAddress = (mesh: string, part: "mesh" | "near") => `${SERVICE}/${mesh}.${part}`;
+export const meshAddress = (mesh: string, part: "mesh" | "near" | "plant") => `${SERVICE}/${mesh}.${part}`;
 
 const LOOK_EVERY_MS = 1000;
 const MOVED_M = 5;

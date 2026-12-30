@@ -3,7 +3,7 @@ import * as THREE from "three";
 /** Drawn, but left out of the corner darkening, which turns lines this thin into dots. */
 export const THIN_LAYER = 1;
 
-const metresPerPixelAtOneMetre = { value: 0.001 };
+export const metresPerPixelAtOneMetre = { value: 0.001 };
 
 export function setViewScale(camera: THREE.PerspectiveCamera, heightPx: number): void {
   metresPerPixelAtOneMetre.value =

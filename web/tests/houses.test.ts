@@ -22,7 +22,7 @@ import { joinFaces, readHouseFile } from "../src/render/houseMesh";
 import { HOUSE_KINDS, houseKind } from "../src/render/houseSurface";
 import { Houses } from "../src/render/houses";
 import { plainPlace } from "../src/render/plainHouses";
-import { plantShape } from "../src/render/plants";
+import { readPlant, shareAt, standing } from "../src/render/plants";
 import { DRIVEWAY, ROAD_TEMPLATE_PRESETS } from "../src/road_templates";
 import { RESIDENTIAL_STREETS } from "../src/street_kinds";
 import { ViewerStore } from "../src/store/viewer";
@@ -484,19 +484,23 @@ describe("houses beside the roads", () => {
     });
 
     it("says what it is doing and draws between one road and the next", async () => {
+      // As on a machine that takes a second for every road.
+      let clock = 0;
+      const now = vi.spyOn(performance, "now").mockImplementation(() => (clock += 1001));
       const seen: string[] = [];
       let polesAt = 0;
       let mostAtOnce = 0;
       const stop = ctx.store.value.subscribe(({ laying, poles }) => {
-        const now = laying === null ? "" : laying.what === "poles" ? `${laying.done}/${laying.of}` : laying.what;
-        if (now !== seen[seen.length - 1]) {
-          seen.push(now);
+        const step = laying === null ? "" : laying.what === "poles" ? `${laying.done}/${laying.of}` : laying.what;
+        if (step !== seen[seen.length - 1]) {
+          seen.push(step);
           mostAtOnce = Math.max(mostAtOnce, poles.length - polesAt);
           polesAt = poles.length;
         }
       });
       await open(() => maker.done(["a/0"]));
       stop();
+      now.mockRestore();
       const roadsWithEdges = new Set(edges().map(({ segment }) => segment)).size;
       expect(seen.slice(0, 4)).toEqual(["", "streets", "", `0/${roadsWithEdges}`]);
       expect(seen[seen.length - 1]).toBe("");
@@ -650,30 +654,51 @@ describe("the height of a lot", () => {
 });
 
 /** A file as tools/houses/mesh.py writes it, with one triangle. */
-function houseFile(origin: Place, group: "wide" | "narrow", kind = "tile", props: unknown[] = []): ArrayBuffer {
-  const groups = group === "wide" ? { wide: [3, 3], clear: [0, 0] } : { narrow: [3, 3] };
-  let head = JSON.stringify({ origin, scale: 0.01, kinds: ["mortar", kind], props, groups });
+function houseFile(origin: Place, group: "big" | "wide" | "narrow", kind = "tile", props: unknown[] = []): ArrayBuffer {
+  const groups = group === "narrow" ? { narrow: [3, 3] }
+    : { big: [0, 0], wide: [0, 0], clear: [0, 0], [group]: [3, 3] };
+  let head = JSON.stringify({ origin, scale: 0.01, kinds: ["mortar", kind], props, plants: props.length > 0 ? { "azalea 1": "file" } : {}, groups });
   head += " ".repeat((4 - (head.length % 4)) % 4);
   const text = new TextEncoder().encode(head);
-  const data = new ArrayBuffer(4 + text.length + 3 * 20 + 12);
+  const data = new ArrayBuffer(4 + text.length + 3 * 24 + 12);
   new DataView(data).setUint32(0, text.length, true);
   new Uint8Array(data, 4).set(text);
   const at = 4 + text.length;
   new Int16Array(data, at, 12).set([0, 0, 0, 0, 100, 0, 0, 0, 0, 0, 200, 0]);
   new Int8Array(data, at + 24, 12).set([0, 127, 0, 0, 0, 127, 0, 0, 0, 127, 0, 0]);
   new Uint8Array(data, at + 36, 12).set([10, 20, 30, 40, 10, 20, 30, 40, 10, 20, 30, 40]);
-  new Uint8Array(data, at + 48, 12).set([1, 7, 0, 0, 1, 7, 0, 0, 1, 7, 0, 0]);
-  new Uint32Array(data, at + 60, 3).set([0, 1, 2]);
+  new Uint8Array(data, at + 48, 12).set([1, 7, 12, 90, 1, 7, 12, 90, 1, 7, 12, 90]);
+  new Int16Array(data, at + 60, 6).set([5, 6, 1005, 6, 5, 2006]);
+  new Uint32Array(data, at + 72, 3).set([0, 1, 2]);
+  return data;
+}
+
+/** A file as tools/houses/plants.py writes it: a trunk, a twig and some leaves one centimetre long. */
+function plantFile(leaves = 64): ArrayBuffer {
+  let head = JSON.stringify({
+    height: 1, leaves, unit: 0.0002, blades: [[[0, -1], [0.7, -0.5], [1, 0], [0.7, 0.5], [0, 1]]],
+    stems: [["#806040", [[0, 0, 0], [0, 0, 1]], [0.05, 0.04], 4], ["#806040", [[0, 0, 0], [0.2, 0, 1]], [0.005, 0.004], 4]], fruits: []
+  });
+  head += " ".repeat((4 - (head.length % 4)) % 4);
+  const text = new TextEncoder().encode(head);
+  const data = new ArrayBuffer(4 + text.length + leaves * 26);
+  new DataView(data).setUint32(0, text.length, true);
+  new Uint8Array(data, 4).set(text);
+  const rows = new Int16Array(data, 4 + text.length, leaves * 10);
+  for (let leaf = 0; leaf < leaves; leaf += 1) rows.set([leaf, 0, 2500, 0, 0, 25, 10, 0, 0, 0], leaf * 10);
+  new Int8Array(data, 4 + text.length + leaves * 20, leaves * 3).fill(70);
+  new Uint8Array(data, 4 + text.length + leaves * 23, leaves * 3).fill(120);
   return data;
 }
 
 describe("the shapes of houses", () => {
   it("are set down on their ground", () => {
-    const { groups, props } = readHouseFile(houseFile([50, 60], "wide", "tile", [["ball", 51, 61, 0.12, 1, 0]]), 3);
+    const { groups, props } = readHouseFile(houseFile([50, 60], "wide", "tile", [["azalea 1", 51, 61, 0.12, 1, 0, 0.1]]), 3);
     expect([...groups.wide.positions]).toEqual([50, 60, 3, 51, 60, 3, 50, 60, 5]);
     expect([...groups.wide.made.slice(0, 2)]).toEqual([houseKind("tile"), 7]);
-    expect(groups.wide.made[10]).toBe(100);
-    expect(props).toEqual([["ball", 51, 61, 3.12, 1, 0]]);
+    expect([...groups.wide.made.slice(10, 12)]).toEqual([100, 90]);
+    expect([...groups.wide.laid]).toEqual([5, 6, 12, 0, 1005, 6, 12, 0, 5, 2006, 12, 0]);
+    expect(props).toEqual([["azalea 1", 51, 61, 3.12, 1, 0, 0.1]]);
   });
 
   it("are joined into one", () => {
@@ -689,17 +714,39 @@ describe("the shapes of houses", () => {
     expect(houseKind("something new")).toBe(0);
   });
 
-  it("have plants of finite size, finer close by", () => {
-    for (const kind of ["shrub", "ball", "loose", "hedge", "tree", "slender", "conifer", "broad", "flower", "pot", "flower pot", "tall pot", "weed"]) {
-      const [near, far] = (["near", "far"] as const).map((detail) => plantShape(kind, detail));
-      for (const shape of [near, far]) {
-        shape.computeBoundingBox();
-        const size = shape.boundingBox!.getSize(new THREE.Vector3());
-        expect(size.length(), kind).toBeGreaterThan(0.05);
-        expect(size.length(), kind).toBeLessThan(9);
-      }
-      expect(near.getAttribute("position").count, kind).toBeGreaterThanOrEqual(far.getAttribute("position").count);
-    }
+  it("have plants that lose leaves with the distance and never their trunk", () => {
+    const { levels, leafM } = readPlant(plantFile());
+    expect(leafM).toBeCloseTo(0.01);
+    const trunk = 4 * 2;
+    const drawn = levels.map(({ index, drawRange }) =>
+      Array.from(index!.array.slice(drawRange.start, drawRange.start + drawRange.count)));
+    expect(drawn.map((corners) => corners.length / 3)).toEqual([
+      2 * trunk + 64 * 6, 2 * trunk + 64 * 2, ...[26, 11, 5, 2, 1].map((leaves) => trunk + leaves * 2)
+    ]);
+    // The leaves left are the first ones of the more detailed shape, so that none comes back or moves.
+    for (let level = 2; level < drawn.length; level += 1) expect(drawn[1].slice(trunk * 3)).toEqual(expect.arrayContaining(drawn[level]));
+    levels.forEach((geometry, level) => {
+      const order = geometry.getAttribute("leaf");
+      const last = Math.max(...drawn[level].map((corner) => order.getW(corner)));
+      expect(last).toBeLessThan([1, 1, 0.4, 0.16, 0.064, 0.026, 0.01][level]);
+    });
+  });
+
+  it("have plants whose leaves go steadily", () => {
+    const pixelM = 0.001;
+    const shares = Array.from({ length: 300 }, (_, awayM) => shareAt(0.05, awayM, pixelM));
+    expect(shares[5]).toBe(1);
+    expect(shares.at(-1)).toBeGreaterThan(0);
+    shares.slice(1).forEach((share, at) => {
+      expect(share).toBeLessThanOrEqual(shares[at]);
+      expect(share).toBeGreaterThan(shares[at] * 0.6);
+    });
+  });
+
+  it("have plants that lean before they are turned", () => {
+    const { matrix } = standing(["azalea 1", 5, 6, 1, 2, Math.PI / 2, Math.PI / 2]);
+    const top = new THREE.Vector3(0, 0, 1).applyMatrix4(matrix);
+    [7, 6, 1].forEach((value, axis) => expect(top.getComponent(axis)).toBeCloseTo(value));
   });
 
   describe("on the scene", () => {
@@ -710,10 +757,11 @@ describe("the shapes of houses", () => {
       vi.useFakeTimers();
       asked = [];
       shown = new Houses(async (mesh, part) => {
+        if (part === "plant") return plantFile();
         asked.push(`${mesh}.${part}`);
         if (mesh === "broken") throw new Error("no such file");
         const x = Number(mesh.split("@")[1] ?? 0);
-        return houseFile([x, 0], part === "near" ? "narrow" : "wide", "tile", part === "near" ? [] : [["ball", x, 0, 0, 1, 0]]);
+        return houseFile([x, 0], part === "near" ? "narrow" : "wide", "tile", part === "near" ? [] : [["azalea 1", x, 0, 0, 1, 0, 0]]);
       });
     });
     afterEach(() => {
@@ -803,20 +851,20 @@ describe("the shapes of houses", () => {
       expect([triangles(), plain()]).toEqual([1, 1]);
     });
 
-    it("have their fine parts and plants near the eye alone", async () => {
+    it("have their fine parts near the eye alone, but plants from afar", async () => {
       shown.sync([lot("a@0/0", 0, "a@0"), lot("b@500/0", 500, "b@500")]);
       await load();
       await from(20);
       expect(asked).toContain("a@0.near");
       expect(asked).not.toContain("b@500.near");
       expect(triangles()).toBe(3);
-      const plants = () => shown.group.children.reduce((sum, child) => sum + (child instanceof THREE.InstancedMesh ? child.count : 0), 0);
-      expect(plants()).toBe(1);
+      const plants = () => shown.plants.group.children.reduce((sum, child) => sum + (child as THREE.InstancedMesh).count, 0);
+      expect(plants()).toBe(2);
       await from(55);
       expect(triangles()).toBe(3);
-      await from(-900);
+      await from(-450);
       expect(triangles()).toBe(2);
-      expect(plants()).toBe(0);
+      expect(plants()).toBe(1);
     });
 
     it("give way to a plain one when a file is gone", async () => {
@@ -928,15 +976,20 @@ describe("the development server's way to the generator", () => {
     const lines = require("node:readline").createInterface({ input: process.stdin });
     let count = 0;
     let looked = null;
+    let slow = null;
     lines.on("line", (line) => {
-      const { say, seen } = JSON.parse(line);
+      const { say, seen, gone } = JSON.parse(line);
+      if (gone) { clearTimeout(slow); if (slow) console.log(JSON.stringify({ failed: "gone" })); slow = null; return; }
       if (seen !== undefined) { looked = seen; return; }
       count += 1;
       if (say === "stop") { console.error("it broke"); process.exit(1); }
       if (say === "stale" && count > 1) { console.log(JSON.stringify({ stale: true })); process.exit(0); }
       console.log(JSON.stringify({ sites: [] }));
       console.log(JSON.stringify({ lot: "a/0", process: process.pid }));
-      setTimeout(() => console.log(JSON.stringify({ done: true, say, count, looked })), say === "slow" ? 600 : 30);
+      slow = setTimeout(() => {
+        slow = null;
+        console.log(JSON.stringify({ done: true, say, count, looked }));
+      }, say === "endless" ? 60000 : say === "slow" ? 600 : 30);
     });
   `;
 
@@ -983,6 +1036,17 @@ describe("the development server's way to the generator", () => {
     const slow = ask("slow");
     await tell({ at: [1, 2] });
     expect((await slow)[2]).toMatchObject({ say: "slow", looked: { at: [1, 2] } });
+  });
+
+  it("gives up what nobody waits for any more", async () => {
+    const page = new AbortController();
+    const left = await fetch(at, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ say: "endless" }), signal: page.signal
+    });
+    await left.body!.getReader().read();
+    const next = ask("one");
+    page.abort();
+    expect((await next)[2]).toMatchObject({ done: true, say: "one", count: 2 });
   });
 
   it("starts the generator anew when its code has changed", async () => {

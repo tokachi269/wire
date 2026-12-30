@@ -40,6 +40,7 @@ THREE.ShaderChunk.fog_fragment = /* glsl */ `
 #endif`;
 const SKY_CUBE_PX = 1024;
 const SUN_FROM_M = 65;
+const SHADOWS_LAST_MS = 250;
 
 const skyVertex = /* glsl */ `
 varying vec3 vDirection;
@@ -137,6 +138,19 @@ function clearSkyTexture(seen: (direction: [number, number, number]) => Light, s
   return texture;
 }
 
+/** Hands on the depth that is drawn already, so that the corners do not draw every thing again. */
+class DepthPass extends Pass {
+  constructor(private readonly corners: GTAOPass) {
+    super();
+    this.needsSwap = false;
+  }
+
+  render(_renderer: THREE.WebGLRenderer, _written: THREE.WebGLRenderTarget, drawn: THREE.WebGLRenderTarget): void {
+    // The two targets change places from frame to frame.
+    for (const { uniforms } of [this.corners.gtaoMaterial, this.corners.pdMaterial]) uniforms.tDepth.value = drawn.depthTexture;
+  }
+}
+
 /** Draws thin things once the corners are dark, or the dark behind a wire would lie over it. */
 class ThinPass extends Pass {
   private readonly depth = new THREE.ShaderMaterial({
@@ -193,6 +207,8 @@ export class Daylight {
   private readonly composer: EffectComposer;
   private readonly corners: GTAOPass;
   private readonly panini: PaniniPass;
+  private readonly shadedAt = new THREE.Vector3(Infinity, 0, 0);
+  private shadedMs = 0;
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
@@ -231,13 +247,15 @@ export class Daylight {
     scene.onAfterRender = () => camera.layers.disable(THIN_LAYER);
 
     this.composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, {
-      type: THREE.HalfFloatType, samples: 4
+      type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(1, 1)
     }));
     this.corners = new GTAOPass(scene, camera, 1, 1);
+    this.corners.setGBuffer(this.composer.readBuffer.depthTexture!);
     this.corners.updateGtaoMaterial({ radius: 1.1, distanceExponent: 1.4, thickness: 1.2, scale: 1.25, samples: 16 });
     this.corners.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });
     this.sun.layers.enable(THIN_LAYER);
     this.composer.addPass(new RenderPass(scene, camera));
+    this.composer.addPass(new DepthPass(this.corners));
     this.composer.addPass(this.corners);
     this.composer.addPass(new ThinPass(scene, camera, this.corners.gtaoMaterial));
     this.composer.addPass(new OutputPass());
@@ -323,10 +341,10 @@ export class Daylight {
   }
 
   async translatePasses(): Promise<void> {
-    const { gtaoMaterial, pdMaterial, normalMaterial, blendMaterial } = this.corners;
+    const { gtaoMaterial, pdMaterial, blendMaterial } = this.corners;
     const quad = new THREE.PlaneGeometry(2, 2);
     const passes = new THREE.Scene();
-    for (const material of [gtaoMaterial, pdMaterial, normalMaterial, blendMaterial]) passes.add(new THREE.Mesh(quad, material));
+    for (const material of [gtaoMaterial, pdMaterial, blendMaterial]) passes.add(new THREE.Mesh(quad, material));
     await this.translate(passes, passes);
     quad.dispose();
   }
@@ -340,7 +358,13 @@ export class Daylight {
       Math.round(lookingAt.z / step) * step
     );
     this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunFrom, SUN_FROM_M);
-    this.renderer.shadowMap.needsUpdate = true;
+    // Nothing tells when a thing moves or comes, so the shadows of those follow a moment later.
+    const now = performance.now();
+    if (now - this.shadedMs > SHADOWS_LAST_MS || !this.shadedAt.equals(this.sun.position)) {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.shadedMs = now;
+      this.shadedAt.copy(this.sun.position);
+    }
     this.composer.render();
   }
 

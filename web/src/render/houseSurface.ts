@@ -4,7 +4,7 @@ export const HOUSE_KINDS = [
   "siding panel", "facing brick", "facing square", "boards", "tin", "ribs", "seam", "deck", "slate", "tile", "metal",
   "concrete", "block", "asphalt", "soil earth", "soil gravel", "tiles", "panel", "door", "car", "car glass", "tyre",
   "iron", "mirror", "headlamp", "paintline", "lamp", "glass dark", "glass clear", "glass frosted", "screen", "lace",
-  "sheet", "plastic", "ceramic", "tarp", "stucco", "slabs", "kawara", "stone"
+  "sheet", "plastic", "ceramic", "tarp", "stucco", "slabs", "kawara", "stone", "net", "bag", "cloth", "soil tilled"
 ] as const;
 
 /** What has no colour of its own in the generator, or a paint it does not name. */
@@ -25,7 +25,9 @@ function defined(name: string): string {
 export const HOUSE_PARS = /* glsl */ `
 ${DEFINES}
 varying vec4 vPaint;
-varying vec3 vMade;
+varying vec4 vMade;
+varying vec3 vLaid;
+uniform float uPixelM;
 float houseRelief = 0.0;
 float houseRough = 0.6;
 float houseMetal = 0.0;
@@ -70,28 +72,52 @@ vec3 housed(vec3 tone, vec2 at, vec3 p, float grime, float film) {
   float above = vMade.z * 0.02;
   float rough = layeredNoise(at * 3.5);
   float pores = mix(0.75, 1.12, fineNoise(at * 75.0));
-  float soot = 0.55 * (0.5 * trails(at.x, fall, 0.03, 2.2) + 0.5 * trails(at.x, fall, 0.13, 1.5))
-    + 0.16 * smoothstep(0.35, 0.7, layeredNoise(at * vec2(0.8, 0.4)));
+  // Where no rain runs down, dust stays, evenly.
+  float soot = 0.55 * (0.5 * trails(at.x, fall, 0.03, 2.2) + 0.5 * trails(at.x, fall, 0.13, 1.5)) + (vMade.y > 254.5 ? 0.06 : 0.0);
   float splash = 0.55 * (1.0 - smoothstep(0.2, 0.62, above + 0.35 * rough));
   float north = mix(0.12, 1.0, smoothstep(-0.1, 0.8, vSurfaceNormal.y));
-  float algae = north * mix(1.0, 0.25, smoothstep(0.6, 3.2, above + 1.6 * rough)) * smoothstep(0.42, 0.72, layeredNoise(at * 0.9 + 11.0));
+  // Algae climb from the damp foot, and hang on where water runs down from a top.
+  float damp = max(1.0 - smoothstep(0.15, 1.3, above + 0.7 * rough), 0.45 * (1.0 - smoothstep(0.0, 0.5, fall + 0.4 * rough)));
+  float algae = north * damp * smoothstep(0.30, 0.62, layeredNoise(at * 9.0 + 11.0));
   houseDirt = min((soot + splash + algae) * pores * grime, 1.0);
   tone *= mix(vec3(1.0), vec3(0.159, 0.144, 0.117), min(soot * pores * grime, 0.95));
   tone *= mix(vec3(1.0), vec3(0.254, 0.188, 0.122), min(splash * pores * grime, 0.95));
   tone *= mix(vec3(1.0), vec3(0.212, 0.254, 0.133), min(algae * pores * grime, 0.95));
   float crust = 0.6 * trails(at.x, fall, 0.25, 1.6) + 0.3 * trails(at.x, fall, 0.05, 1.3) + 0.22 * (1.0 - smoothstep(0.0, 0.28, fall))
-    + 0.6 * (1.0 - smoothstep(0.12, 0.5, above + 0.3 * rough)) + 0.42 * smoothstep(0.3, 0.72, layeredNoise(at * 1.3 + 3.0));
+    + 0.6 * (1.0 - smoothstep(0.12, 0.5, above + 0.3 * rough)) + 0.12;
   return tone * mix(vec3(1.0), vec3(0.100, 0.089, 0.072), min(crust * film * pores * grime, 0.9));
+}
+// Rust starts from the lower edge of a sheet and from the nails, never in the middle of it.
+vec3 rusted(vec3 tone, vec2 at, float grime, float nails) {
+  float old = clamp(1.4 * grime - 0.25, 0.0, 1.0);
+  if (old <= 0.0 || vLaid.z > 2.5) return tone;
+  float fall = vMade.y > 254.5 ? 9.0 : vMade.y * 0.01;
+  float bite = layeredNoise(at * 21.0) * smoothstep(0.3, 0.7, valueNoise(at * 1.7)) * (0.26 * old + 0.02);
+  float rust = 1.0 - smoothstep(-0.03, 0.012, vLaid.z - bite);
+  if (nails > 0.0) {
+    float row = at.x / nails;
+    float own = hash21(vec2(floor(row), 5.0));
+    float far = own * own * 0.9 * old + 0.05;
+    float half_ = mix(0.07, 0.16, clamp(fall / (far + 0.02), 0.0, 1.0));
+    float trail = (1.0 - smoothstep(0.0, half_, abs(fract(row) - 0.5))) * (1.0 - smoothstep(0.0, far, fall));
+    rust = max(rust, trail * mix(0.3, 0.95, smoothstep(0.25, 0.6, layeredNoise(vec2(at.x * 60.0, fall * 6.0)))));
+  }
+  float stain = 1.0 - smoothstep(-0.05, 0.05, vLaid.z - 2.4 * bite);
+  tone *= mix(vec3(1.0), vec3(0.296, 0.162, 0.078), 0.4 * old * stain);
+  houseDirt = max(houseDirt, rust);
+  return mix(tone, mix(vec3(0.117, 0.047, 0.022), vec3(0.033, 0.018, 0.012), layeredNoise(at * 45.0)), 0.92 * rust);
 }
 vec3 roofed(vec3 tone, vec2 at, float grime) {
   float strong = max(tone.r, max(tone.g, tone.b));
   // Coloured paint stays coloured, where black coating goes grey.
   float kept = smoothstep(0.35, 0.75, (strong - min(tone.r, min(tone.g, tone.b))) / max(strong, 1e-4));
-  float bleached = min(1.0, grime + 0.12) * (0.45 + 0.4 * layeredNoise(at * 0.5)) * mix(1.0, 0.45, kept);
+  float bleached = min(1.0, grime + 0.12) * 0.62 * mix(1.0, 0.45, kept);
   tone = mix(tone, mix(vec3(dot(tone, vec3(0.333))), vec3(0.254, 0.262, 0.274), 0.6), bleached);
   float north = mix(0.15, 1.0, smoothstep(-0.35, 0.2, vSurfaceNormal.y));
   houseDirt = bleached;
-  float grown = north * smoothstep(0.35, 0.65, layeredNoise(at * 0.7 + 5.0)) * mix(0.25, 1.0, fineNoise(at * 38.0));
+  // Further down more water has passed, and it dries last.
+  float fall = vMade.y > 254.5 ? 0.0 : vMade.y * 0.01;
+  float grown = north * smoothstep(0.48, 0.74, layeredNoise(at * 6.0 + 5.0) + 0.22 * smoothstep(0.3, 2.5, fall)) * mix(0.25, 1.0, fineNoise(at * 38.0));
   return mix(tone, vec3(0.078, 0.084, 0.045), min(0.6 * grown * grime, 0.6));
 }
 `;
@@ -102,23 +128,32 @@ export const HOUSE_SURFACE = /* glsl */ `
   vec3 n = normalize(vSurfaceNormal);
   bool level = abs(n.z) > 0.985;
   vec3 across = level ? vec3(1.0, 0.0, 0.0) : normalize(vec3(-n.y, n.x, 0.0));
-  vec2 at = vec2(dot(p, across), dot(p, cross(n, across)));
+  vec2 at = vLaid.x > -32.7 ? vLaid.xy : vec2(dot(p, across), dot(p, cross(n, across)));
+  // Round a curve the way across turns, and what is counted along it from afar would jump.
+  if (kind == HOUSE_CAR) at = p.xy + 0.7 * p.z;
+  #ifdef HOUSE_FINE
+    // A small thing goes as a whole, grain by grain, before it is thinner than a pixel.
+    float away = length(cameraPosition - p);
+    float covers = 0.0005 * exp2(vMade.w / 20.0) / max(uPixelM * away, 1e-6);
+    float left = min(smoothstep(0.35, 1.1, covers), 1.0 - smoothstep(30.0, FINE_M, away));
+    if (left < 1.0 && left <= fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
+  #endif
   vec3 paint = fromScreen(vPaint.rgb);
   float grime = vPaint.a;
-  float cloud = layeredNoise(at * 1.3 + 17.0);
   float grain = fineNoise(at * 150.0);
-  vec3 tone = paint * mix(0.92, 1.05, cloud);
+  vec3 tone = paint;
   float film = 0.0;
   bool roof = false;
+  bool washed = false;
   float cover = 1.0;
   if (kind == HOUSE_MORTAR) {
-    tone = paint * mix(0.90, 1.06, cloud) * mix(0.82, 1.08, grain);
+    tone = paint * mix(0.80, 1.06, grain);
     houseRelief = 0.0045 * fineNoise(at * 120.0) + 0.003 * fineNoise(at * 45.0);
     houseRough = 0.93;
   } else if (kind == HOUSE_STUCCO) {
     // Thrown on in lumps and pressed a little: dust stays between them.
     float lumps = smoothstep(0.36, 0.62, fineNoise(at * 62.0));
-    tone = mix(paint * mix(0.92, 1.05, cloud), paint * 0.45, (1.0 - lumps) * (0.3 + 0.35 * grime));
+    tone = mix(paint, paint * 0.45, (1.0 - lumps) * (0.3 + 0.35 * grime));
     houseRelief = 0.005 * lumps + 0.0015 * grain;
     houseRough = 0.93;
   } else if (kind == HOUSE_STONE) {
@@ -169,17 +204,30 @@ export const HOUSE_SURFACE = /* glsl */ `
   } else if (kind == HOUSE_TIN || kind == HOUSE_RIBS || kind == HOUSE_SEAM) {
     float every = kind == HOUSE_RIBS ? 0.06 : 0.333;
     float line = kind == HOUSE_TIN ? 0.0 : jointLine(at.x, every, kind == HOUSE_RIBS ? 0.008 : 0.006);
-    tone = paint * mix(0.85, 1.12, cloud);
     if (kind == HOUSE_SEAM) { tone = roofed(tone, at, 0.7 * grime); roof = true; }
-    float rust = smoothstep(0.60, 0.74, layeredNoise(at * (kind == HOUSE_TIN ? 7.0 : 2.6) + 31.0)) * clamp(grime - 0.15, 0.0, 1.0);
-    tone = mix(tone, mix(vec3(0.147, 0.049, 0.019), vec3(0.050, 0.023, 0.014), grain), 0.85 * rust);
+    else tone = housed(tone, at, p, grime, 0.0);
+    tone = rusted(tone, at, kind == HOUSE_SEAM ? grime - 0.1 : grime, kind == HOUSE_RIBS ? 0.12 : 0.0);
+    washed = true;
     tone *= 1.0 - 0.42 * line;
     houseRelief = 0.010 * line;
     houseRough = 0.45 + 0.3 * grime;
     houseMetal = 0.2 * (1.0 - grime);
   } else if (kind == HOUSE_DECK) {
-    tone = paint * mix(0.7, 1.1, layeredNoise(at * 0.8));
-    houseRough = 0.85;
+    // Sheets a metre wide, sealed over each other. Dust is washed against the seams, and each
+    // time a hollow dries the edge of the water leaves its own.
+    float seam = fract(at.y);
+    float hollow = valueNoise(at * 0.33) * 0.7 + valueNoise(at * 0.9 + 4.0) * 0.3;
+    float rings = 0.0;
+    for (int ring = 0; ring < 3; ring++) rings += 1.0 - smoothstep(0.0, 0.008, abs(hollow - 0.62 - 0.035 * float(ring)));
+    float beside = (1.0 - smoothstep(0.0, 0.16, seam)) * smoothstep(0.3, 0.7, layeredNoise(at * 5.0));
+    float dust = min(0.35 * beside + 0.25 * smoothstep(0.62, 0.66, hollow) + 0.3 * rings, 0.85) * (0.35 + 0.5 * grime);
+    tone = paint * mix(0.96, 1.03, hash21(vec2(floor(at.y), 3.0)));
+    tone = mix(tone, vec3(0.114, 0.100, 0.076), dust);
+    tone *= 1.0 - 0.5 * jointLine(at.y, 1.0, 0.006);
+    houseDirt = dust;
+    houseRelief = 0.003 * smoothstep(0.0, 0.02, seam);
+    houseRough = 0.8;
+    washed = true;
   } else if (kind == HOUSE_SLATE || kind == HOUSE_TILE) {
     roof = true;
     vec2 piece = kind == HOUSE_SLATE ? vec2(0.455, 0.182) : vec2(0.3, 0.28);
@@ -199,14 +247,15 @@ export const HOUSE_SURFACE = /* glsl */ `
   } else if (kind == HOUSE_SLABS || kind == HOUSE_KAWARA) {
     // Each piece has its shape, so only its skin is drawn.
     roof = true;
-    tone = roofed(paint * mix(0.82, 1.15, valueNoise(at * 4.0)) * mix(0.9, 1.08, grain), at, grime);
+    tone = roofed(paint * mix(0.9, 1.08, grain), at, grime);
     houseRough = kind == HOUSE_SLABS ? 0.8 : 0.6;
   } else if (kind == HOUSE_METAL) {
     houseRough = 0.38 + 0.25 * grime;
     houseMetal = 0.35 - 0.25 * grime;
-    grime *= 0.8;
+    tone = rusted(housed(tone, at, p, 0.8 * grime, 0.0), at, grime, 0.0);
+    washed = true;
   } else if (kind == HOUSE_CONCRETE) {
-    tone = paint * mix(0.86, 1.08, cloud) * mix(0.80, 1.05, grain) * (1.0 - 0.35 * smoothstep(0.80, 0.92, fineNoise(at * 60.0)));
+    tone = paint * mix(0.80, 1.05, grain) * (1.0 - 0.35 * smoothstep(0.80, 0.92, fineNoise(at * 60.0)));
     grime = min(1.0, grime + 0.15);
     film = level ? 0.35 : 0.7;
     houseRelief = 0.002 * grain;
@@ -220,7 +269,7 @@ export const HOUSE_SURFACE = /* glsl */ `
     houseRelief = 0.0035 * fineNoise(at * 110.0) - 0.006 * laid.y + 0.003 * laid.x;
     houseRough = 0.95;
   } else if (kind == HOUSE_ASPHALT) {
-    tone = laidStones(asphaltTone(0.45), p.xy, 0.45) * mix(0.9, 1.1, cloud);
+    tone = laidStones(asphaltTone(0.45), p.xy, 0.45);
     houseRough = 0.92;
   } else if (kind == HOUSE_SOIL_GRAVEL) {
     vec3 stone = crushed(p.xy * 42.0);
@@ -228,21 +277,29 @@ export const HOUSE_SURFACE = /* glsl */ `
     bool big = stone.x > 0.4 && stone.y > 0.12;
     float laid = big ? stone.y : 0.8 * chips.y;
     float lit = big ? fract(stone.x * 7.0) : chips.x;
-    tone = mix(vec3(0.15, 0.147, 0.142), vec3(0.33, 0.32, 0.30), lit) * mix(0.42, 1.15, sqrt(laid)) * mix(0.88, 1.08, cloud);
-    tone = mix(tone, tone * vec3(0.86, 0.78, 0.66), smoothstep(0.35, 0.75, layeredNoise(p.xy * 0.6 + 20.0)));
+    tone = mix(vec3(0.15, 0.147, 0.142), vec3(0.33, 0.32, 0.30), lit) * mix(0.42, 1.15, sqrt(laid));
     // Weeds come through wherever nobody walks.
     tone = mix(tone, vec3(0.085, 0.098, 0.044), 0.6 * smoothstep(0.42, 0.80, layeredNoise(p.xy * 0.4 + 60.0)) * smoothstep(0.40, 0.62, fineNoise(p.xy * 9.0)));
     houseRelief = big ? 0.006 * laid + 0.028 * stone.z : 0.003 * laid + 0.010 * chips.z;
     houseRough = 0.95;
   } else if (kind == HOUSE_SOIL_EARTH) {
-    float clods = fineNoise(p.xy * 30.0);
-    tone = mix(vec3(0.120, 0.094, 0.064), vec3(0.245, 0.200, 0.145), clods) * mix(0.8, 1.15, cloud);
-    tone = mix(tone, vec3(0.078, 0.094, 0.038) * mix(0.7, 1.3, fineNoise(p.xy * 55.0)), 0.85 * smoothstep(0.24, 0.66, 0.6 * layeredNoise(p.xy * 0.35) + 0.4 * fineNoise(p.xy * 6.0)));
-    houseRelief = 0.010 * clods;
-    houseRough = 0.96;
+    // Trodden earth with grit, dry on top; moss and seedlings hold on to its hollows.
+    float clods = layeredNoise(p.xy * 11.0);
+    tone = mix(vec3(0.150, 0.127, 0.091), vec3(0.254, 0.219, 0.162), fineNoise(p.xy * 30.0));
+    tone = mix(tone, vec3(0.30, 0.29, 0.26), 0.5 * smoothstep(0.80, 0.90, fineNoise(p.xy * 90.0)));
+    float moss = (1.0 - smoothstep(0.42, 0.56, clods)) * mix(0.15, 0.75, smoothstep(0.3, 0.62, valueNoise(p.xy * 0.7)));
+    tone = mix(tone, mix(vec3(0.109, 0.114, 0.058), vec3(0.184, 0.184, 0.102), fineNoise(p.xy * 55.0)), moss);
+    houseRelief = 0.012 * clods + 0.003 * fineNoise(p.xy * 60.0);
+    houseRough = 0.97;
+  } else if (kind == HOUSE_SOIL_TILLED) {
+    float clods = layeredNoise(p.xy * 13.0);
+    tone = mix(vec3(0.050, 0.035, 0.023), vec3(0.153, 0.104, 0.061), clods);
+    houseRelief = 0.03 * clods;
+    houseRough = 0.97;
   } else if (kind == HOUSE_TILES) {
-    vec2 laid = bond(p.xy, vec2(0.3), 0.005, 0.0);
-    tone = paint * mix(0.84, 1.06, laid.x) * mix(1.0, 0.55, laid.y) * mix(0.80, 1.05, layeredNoise(p.xy * 0.9));
+    vec2 laid = bond(at, vec2(0.3), 0.005, 0.0);
+    // What is swept into the joints stays there.
+    tone = paint * mix(0.88, 1.05, laid.x) * mix(0.94, 1.04, grain) * mix(1.0, 0.45, laid.y);
     houseRelief = -0.003 * laid.y;
   } else if (kind == HOUSE_PANEL) {
     tone = mix(paint * 1.05, vec3(0.093, 0.104, 0.124), bond(at, vec2(0.16), 0.003, 0.0).y);
@@ -282,23 +339,39 @@ export const HOUSE_SURFACE = /* glsl */ `
     houseRough = 0.8;
   } else if (kind == HOUSE_LACE) {
     tone = paint * mix(0.82, 1.0, 0.5 + 0.5 * sin(at.x * 55.0 + 3.0 * valueNoise(at * 2.0)));
-    cover = 0.85;
     houseRough = 0.9;
+    washed = true;
   } else if (kind == HOUSE_SHEET) {
     cover = 0.62;
     houseRough = 0.25;
+  } else if (kind == HOUSE_NET) {
+    // Nearby one sees through between the threads.
+    vec2 to = abs(fract(at / 0.018) - 0.5);
+    float holes = step(to.x, 0.34) * step(to.y, 0.34);
+    cover = mix(1.0 - holes, 0.54, smoothstep(0.3, 0.9, length(fwidth(at)) / 0.018));
+    houseRough = 0.7;
+  } else if (kind == HOUSE_BAG) {
+    // Folded film, with what is inside as a darker cloud.
+    tone = paint * mix(0.62, 1.0, smoothstep(0.42, 0.62, valueNoise(at * 9.0)));
+    houseRelief = 0.012 * layeredNoise(at * 9.0);
+    cover = 0.88;
+    houseRough = 0.28;
+  } else if (kind == HOUSE_CLOTH) {
+    tone = paint * mix(0.9, 1.05, fineNoise(at * 220.0));
+    houseRelief = 0.008 * valueNoise(at * vec2(9.0, 2.0));
+    houseRough = 0.95;
   } else if (kind == HOUSE_PLASTIC) {
     houseRough = 0.45;
   } else if (kind == HOUSE_CERAMIC) {
     houseRough = 0.2;
   } else if (kind == HOUSE_TARP) {
-    tone = paint * mix(0.8, 1.1, layeredNoise(at * 5.0));
+    tone = paint;
     houseRelief = 0.012 * layeredNoise(at * vec2(4.0, 1.5));
     houseRough = 0.42;
   }
-  if (!roof && cover == 1.0 && grime > 0.0) tone = housed(tone, at, p, grime, film);
+  if (!roof && !washed && cover == 1.0 && grime > 0.0) tone = housed(tone, at, p, grime, film);
   // Thin sheets are never quite flat, which shows when they shine.
-  if (kind == HOUSE_METAL || kind == HOUSE_TIN || kind == HOUSE_SEAM || kind == HOUSE_CAR) houseRelief += 0.004 * valueNoise(at * 2.0);
+  if (kind == HOUSE_METAL || kind == HOUSE_TIN || kind == HOUSE_SEAM) houseRelief += 0.004 * valueNoise(at * 2.0);
   if (cover == 1.0) {
     houseRough *= mix(0.82, 1.2, valueNoise(at * 2.3)) * mix(0.9, 1.1, fineNoise(at * 85.0));
     houseRough = clamp(houseRough + houseDirt * (0.95 - houseRough), 0.04, 1.0);

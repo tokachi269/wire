@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { SUBURB, type StreetConditions } from "../street_conditions";
 import { HOUSE_PARS, HOUSE_RELIEF, HOUSE_SURFACE } from "./houseSurface";
+import { metresPerPixelAtOneMetre } from "./thinWire";
 
 // Direct3D unrolls a loop whose length it knows, and then takes seconds to
 // translate each shader when a page first opens. This one it cannot know.
@@ -13,7 +14,8 @@ const conditions = {
   uUpkeep: { value: SUBURB.upkeep },
   uGreen: { value: SUBURB.green },
   uNoiseLayers: { value: NOISE_LAYERS },
-  uAsphalt: { value: null as THREE.Texture | null }
+  uAsphalt: { value: null as THREE.Texture | null },
+  uPixelM: metresPerPixelAtOneMetre
 };
 
 /** What patches and pavements show of the stones the road is laid with. */
@@ -592,7 +594,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         varying vec3 vLocal;
         ${hasUv ? "attribute vec2 uv0;" : ""}
         ${marks ? "attribute vec4 mark; varying vec4 vMark;" : ""}
-        ${house ? "attribute vec4 paint; attribute vec4 made; varying vec4 vPaint; varying vec3 vMade;" : ""}`)
+        ${house ? "attribute vec4 paint; attribute vec4 made; attribute vec4 laid; varying vec4 vPaint; varying vec4 vMade; varying vec3 vLaid;" : ""}`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
         mat4 surfaceFrame = modelMatrix;
         #ifdef USE_INSTANCING
@@ -603,7 +605,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         vOrigin = surfaceFrame[3].xyz;
         vLocal = position;
         ${marks ? "vMark = mark;" : ""}
-        ${house ? "vPaint = paint; vMade = made.xyz;" : ""}
+        ${house ? "vPaint = paint; vMade = made * 255.0; vLaid = vec3(laid.xy * 32.767, laid.z * 327.67);" : ""}
         vSurfaceUv = ${hasUv ? "uv0" : "vec2(0.0)"};`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>

@@ -10,6 +10,7 @@ import { newRouteSeed } from "./draw_defaults";
 // docs/roadside/architecture.md says where the number comes from.
 const USUAL_SPACING_M = 30;
 const MARK_M = 11;
+const SHOW_EVERY_MS = 1000;
 
 type Lines = {
   templates: number[];
@@ -51,6 +52,13 @@ export class PoleRowActions {
       if (points.length > 0) sides.set(segment, [...(sides.get(segment) ?? []), points[Math.floor(points.length / 2)]]);
     }
     let done = 0;
+    let shownAt = performance.now();
+    let waiting = false;
+    const show = (): void => {
+      this.ctx.refreshScene();
+      shownAt = performance.now();
+      waiting = false;
+    };
     // The wide roads carry the main lines, and the rest branch off them.
     const widestFirst = [...sides].sort(([a], [b]) => widths.get(b)! - widths.get(a)!);
     for (const [segment, middles] of widestFirst) {
@@ -60,13 +68,17 @@ export class PoleRowActions {
       // Either side will do, but a road needs only one.
       if (middles.some(([x, y]) => !bridge.poleRow(x, y, this.spacing()).ok)) continue;
       const before = this.ctx.readSnapshot().lastCommitFailure;
-      const { kind } = this.lay(middles[segment % middles.length]);
+      const { kind } = this.lay(middles[segment % middles.length], false);
       if (kind === "commit-rejected") store.update((current) => ({ ...current, lastCommitFailure: before }));
+      else waiting = true;
+      // Reading what is to be drawn takes several times as long as laying a row.
+      if (waiting && performance.now() - shownAt > SHOW_EVERY_MS) show();
     }
+    if (waiting) show();
     store.update((current) => ({ ...current, laying: null }));
   }
 
-  lay(point: WorldPoint): DrawActionResult {
+  lay(point: WorldPoint, show = true): DrawActionResult {
     const { bridge, store } = this.ctx;
     const refuse = (error: string, reasonCode: string, failureCategory: CommitFailureCategory): DrawActionResult => {
       store.setCommitFailure({ ok: false, error, failureCategory, reasonCode }, "poles along a road", point);
@@ -118,7 +130,7 @@ export class PoleRowActions {
         ? refuse("the road is too short for a line of poles", "pole_row_short", CommitFailureCategory.RequirementConstraint)
         : refuse(why.error, why.reasonCode ?? "pole_row_rejected", why.failureCategory ?? CommitFailureCategory.InternalError);
     }
-    this.ctx.refreshScene();
+    if (show) this.ctx.refreshScene();
     store.update((current) => ({
       ...current,
       roadside: { ...current.roadside, stretch: null },

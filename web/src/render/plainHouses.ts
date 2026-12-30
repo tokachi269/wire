@@ -133,6 +133,15 @@ export class PlainHouses {
   private readonly roof = plainHouse("roof");
   private readonly places = new Map<string, { ring: LotRing; place: PlainPlace | null }>();
 
+  /** One of each kind that show() makes, for its shaders. */
+  samples(): THREE.Mesh[] {
+    return [...[this.solid, this.faint].map((material) => {
+      const mesh = new THREE.InstancedMesh(this.walls, material, 1);
+      mesh.setColorAt(0, new THREE.Color());
+      return mesh;
+    }), new THREE.Mesh(this.walls, this.ground)];
+  }
+
   show(lots: readonly HouseLot[], covered: readonly HouseLot[]): void {
     this.clear();
     const known = new Set([...lots, ...covered].map(({ key }) => key));

@@ -632,6 +632,47 @@ void append_patch_section(const Vec3d& a, const Vec3d& start_direction, const Ve
   append_cubic_section(a, start_tangent, b, end_tangent, include_start, controls, samples, extra_turn_rad);
 }
 
+const Pole* pole_for_saved_node(const CoreState& state, ObjectId node_id) {
+  const SavedBackboneNode* node = state.view().backbone_node(node_id);
+  if (node == nullptr || node->pole_id == kInvalidObjectId) {
+    return nullptr;
+  }
+  return state.view().poles().find(node->pole_id);
+}
+
+struct InlineChoice {
+  double along = 0.0;
+  double pick = 0.0;
+};
+
+// Whether a span carries a line fitting, and the draws that place it. Keyed on
+// where the span runs, never on an id, so a rebuild puts the fitting back in the
+// same place. The world layer makes one stretch of road carry its closures
+// differently from the next.
+std::optional<InlineChoice> inline_choice(const CoreState& state, const BundleTemplate& bundle, const Vec3d& place) {
+  const auto& settings = state.view().variation_settings();
+  const auto flow = static_cast<std::uint64_t>(bundle.id);
+  // A splice is where one reel ran out, so most spans have none.
+  if (bundle.category != ConnectionCategory::kHighVoltage && DrawAt(settings, place, flow) > 0.0) return std::nullopt;
+  std::uint64_t local = flow;
+  for (const double component : {place.x, place.y, place.z})
+    local = support::hash_combine(local, std::bit_cast<std::uint64_t>(component));
+  return InlineChoice{DrawAt(settings, place, local), DrawAt(settings, place, hash_combine(local, 1))};
+}
+
+// An enclosure hangs right beside its pole, which leaves no room for spare cable.
+bool enclosure_hangs_at(const CoreState& state, const curve_endpoint_ref& endpoint, const DetailCurve& curve) {
+  const BundleTemplate& bundle = state.view().bundle_templates().at(endpoint.bundle_template_id);
+  const SavedBackboneEdge* edge = state.view().backbone_edge(endpoint.edge_id);
+  if (bundle.inline_distance_m <= 0.0 || bundle.inline_assembly_id == kInvalidModelAssemblyTemplateId ||
+      !bundle.span_visual_assembly.support_path_enabled || edge == nullptr) return false;
+  const auto choice = inline_choice(state, bundle, curve.EvaluatePosition(0.5));
+  if (!choice) return false;
+  const bool here = pole_for_saved_node(state, endpoint.node_id) != nullptr;
+  const bool there = pole_for_saved_node(state, edge->node_a == endpoint.node_id ? edge->node_b : edge->node_a) != nullptr;
+  return inline_sits_at_end(choice->along, endpoint.is_start ? here : there, endpoint.is_start ? there : here) != endpoint.is_start;
+}
+
 // How far out along its span a cable leaves the messenger. Each side of each
 // pole was tied off by eye. Round a corner it may cut inside only so far, or it
 // would run through the pole.
@@ -644,7 +685,8 @@ double crossing_reach(const CoreState& state, const curve_endpoint_ref& endpoint
                              hash_combine(cable, endpoint.is_start ? 1 : 2));
   const double slack_m = template_connection_slack(state, endpoint.bundle_template_id);
   const double reach =
-      kNodePatchHorizontalLengthM + (slack_m > kLengthToleranceM ? kUsualReachM + kReachSpreadM * draw : 0.0);
+      kNodePatchHorizontalLengthM +
+      (slack_m > kLengthToleranceM && !enclosure_hangs_at(state, endpoint, curve) ? kUsualReachM + kReachSpreadM * draw : 0.0);
   const double cut = std::tan(turn_rad * 0.25);
   const double corner = cut * reach <= kMostCornerCutM ? reach : std::max(kNodePatchHorizontalLengthM, kMostCornerCutM / cut);
   return std::min(corner, endpoint.span_length_m * kNodePatchMaxSpanFraction);
@@ -661,14 +703,6 @@ void copy_span_appearance(const CoreState& state, ObjectId span_id, VisualCurveP
 }
 
 std::uint64_t span_source_version(const CoreState& state, ObjectId span_id);
-
-const Pole* pole_for_saved_node(const CoreState& state, ObjectId node_id) {
-  const SavedBackboneNode* node = state.view().backbone_node(node_id);
-  if (node == nullptr || node->pole_id == kInvalidObjectId) {
-    return nullptr;
-  }
-  return state.view().poles().find(node->pole_id);
-}
 
 Vec3d socket_direction_world(const Transformd& part_world, Vec3d local_direction) {
   const Vec3d scaled{
@@ -1516,17 +1550,33 @@ void insert_inline_attachment(const LineFitting &fit, const std::vector<VisualCu
     VisualCurvePart* member;
     double total;
     CurveLengthInterval cut;
+    bool before = true;
+    bool after = true;
   };
   std::vector<MemberCut> cuts;
+  const auto carrier_cut = attachment_interval(PolylineLength(carrier.samples), distance_on_path(carrier.samples, axis.point),
+                                               fit.entry->local_position, fit.exit->local_position);
   for (auto* member : members) {
     const auto& points = member->samples;
     const double total = PolylineLength(points);
+    if (winds_round_cable(member->supplemental_kind)) {
+      // The winding begins some way from the pole, perhaps behind the enclosure.
+      const double first = distance_on_path(carrier.samples, points.front());
+      const double last = distance_on_path(carrier.samples, points.back());
+      if (first >= carrier_cut.end_m || last <= carrier_cut.start_m) continue;
+      const bool before = first < carrier_cut.start_m - ramp;
+      const bool after = last > carrier_cut.end_m + ramp;
+      if (!before && !after) return;
+      cuts.push_back({member, total, {before ? distance_on_path(points, entry) : 0.0, after ? distance_on_path(points, exit) : total},
+                      before, after});
+      continue;
+    }
     const auto cut = attachment_interval(total, distance_on_path(points, axis.point),
                                          fit.entry->local_position, fit.exit->local_position);
     if (cut.start_m <= ramp || total - cut.end_m <= ramp) return;
     cuts.push_back({member, total, cut});
   }
-  for (const auto& [member, total, cut] : cuts) {
+  for (const auto& [member, total, cut, before, after] : cuts) {
     const auto& points = member->samples;
     const bool wrap = winds_round_cable(member->supplemental_kind);
     auto left = slice_path(points, 0, std::max(0.0, cut.start_m - ramp));
@@ -1540,6 +1590,10 @@ void insert_inline_attachment(const LineFitting &fit, const std::vector<VisualCu
       auto join = connection_bend(exit, axis.tangent, right.front(), exit_direction, cable, bow);
       join.insert(join.end(), right.begin() + 1, right.end());
       right = std::move(join);
+    }
+    if (!before || !after) {
+      set_path(*member, std::move(before ? left : right));
+      continue;
     }
     VisualCurvePart tail = *member;
     tail.piece_index = 1;
@@ -1628,28 +1682,14 @@ GripSeats add_span_equipment(const CoreState& state, const std::vector<curve_end
     const auto place_inline = [&](const std::vector<VisualCurvePart*>& members) {
       const auto& carrier = *members.front();
       if (carrier.samples.size() < 2) return;
-      // Keyed on where the span runs, never on an id, so a rebuild puts the
-      // fitting back in the same place. The world layer makes one stretch of
-      // road carry its closures differently from the next.
-      VariationContext context{};
-      context.world_position = ScaleVec(carrier.samples.front() + carrier.samples.back(), 0.5);
-      context.flow_key = static_cast<std::uint64_t>(tpl.id);
-      context.local_key = context.flow_key;
-      for (const double component : {context.world_position.x, context.world_position.y,
-                                     context.world_position.z}) {
-        context.local_key = support::hash_combine(context.local_key,
-                                                  std::bit_cast<std::uint64_t>(component));
-      }
-      const auto& settings = state.view().variation_settings();
-      // A splice is where one reel ran out, so most spans have none.
-      if (tpl.category != ConnectionCategory::kHighVoltage &&
-          DrawAt(settings, context.world_position, context.flow_key) > 0.0) return;
-      const double draw = DrawAt(settings, context.world_position, context.local_key);
-      const auto fit = fitting_for(state, tpl.inline_assembly_id,
-                                   DrawAt(settings, context.world_position, hash_combine(context.local_key, 1)));
+      const auto choice = inline_choice(state, tpl, tpl.category == ConnectionCategory::kHighVoltage
+                                                        ? ScaleVec(carrier.samples.front() + carrier.samples.back(), 0.5)
+                                                        : source_curves.at(ep.source_curve_index).EvaluatePosition(0.5));
+      if (!choice) return;
+      const auto fit = fitting_for(state, tpl.inline_assembly_id, choice->pick);
       if (!fit.part) return;
       const auto along = inline_placement(
-          tpl, PolylineLength(carrier.samples), draw, pole_for_saved_node(state, ep.node_id) != nullptr,
+          tpl, PolylineLength(carrier.samples), choice->along, pole_for_saved_node(state, ep.node_id) != nullptr,
           pole_for_saved_node(state, edge->node_a == ep.node_id ? edge->node_b : edge->node_a) != nullptr);
       if (!along) return;
       const auto anchor = sample_at_distance(carrier.samples, *along);

@@ -501,6 +501,7 @@ bool C896_visual_curve_semantics_are_stable_without_asset_catalog_knowledge();
 bool C897_backbone_grips_and_ground_wire_are_independent_of_bead();
 bool C898_backbone_connection_slack_changes_only_the_free_bend();
 bool C899_backbone_optical_splice_yields_only_to_a_bound_takeoff();
+bool C945_a_splice_hangs_right_beside_its_pole();
 bool C901_fitting_placement_is_atomic_and_persistent();
 bool C902_support_style_follows_actual_consumers();
 bool C903_display_members_retain_grips_and_joints();

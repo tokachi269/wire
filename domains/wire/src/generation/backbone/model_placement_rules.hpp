@@ -32,6 +32,9 @@ struct ModelPlacementRule {
 [[nodiscard]] std::optional<double> inline_placement(const BundleTemplate& bundle, double length_m,
                                                      double draw, bool starts_at_pole, bool ends_at_pole);
 
+// Which of its two ends a fitting that belongs to a pole sits at.
+[[nodiscard]] bool inline_sits_at_end(double draw, bool starts_at_pole, bool ends_at_pole);
+
 struct SpanAnchorFrame {
   Transformd transform{};
   double t = 0.0;

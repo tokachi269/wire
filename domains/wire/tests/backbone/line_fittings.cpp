@@ -418,6 +418,47 @@ bool C899_backbone_optical_splice_yields_only_to_a_bound_takeoff() {
   return true;
 }
 
+bool C945_a_splice_hangs_right_beside_its_pole() {
+  constexpr double kMostFromPoleM = 1.5;
+  int placed = 0;
+  for (const double length_m : {12.0, 21.0, 34.0}) {
+    for (int row = 0; row < 12; ++row) {
+      CoreState state;
+      WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(line_part(inline_id, "splice")).ok, "install optical enclosure");
+      auto optical = state.view().bundle_templates().at(kDefaultOpticalBundleTemplateId);
+      optical.inline_assembly_id = inline_id;
+      WIRE_TEST_EXPECT(state.UpdateBundleTemplate(optical).ok, "assign the enclosure");
+      auto spec = line_req(state);
+      const double y = 137.0 * row;
+      spec.path.polyline = {{0, y, 0}, {length_m, y, 0}, {2 * length_m, y, 0}};
+      spec.bundles.clear();
+      add_backbone_bundle(spec, BundleKind::kOptical);
+      WIRE_TEST_EXPECT(state.GenerateFromBackboneSpec(spec).ok, "lay an optical cable");
+      const auto& parts = state.view().visual_curve_parts().parts;
+      const auto bodies = select(parts, Kind::kEdgeBody, Detail::kNone);
+      const auto windings = select(parts, Kind::kSupplemental, Detail::kHelix);
+      WIRE_TEST_EXPECT_PRESENCE(!windings.empty(), "nothing winds round the cable");
+      for (const auto& owner : bodies) {
+        if (owner.fittings.empty()) continue;
+        ++placed;
+        const auto& fitting = owner.fittings.front();
+        const double from_m = socket_world(fitting, inlet).x;
+        const double to_m = socket_world(fitting, outlet).x;
+        const double middle_m = (from_m + to_m) / 2.0;
+        const double away_m = std::abs(middle_m - length_m * std::round(middle_m / length_m));
+        WIRE_TEST_EXPECT_ORACLE(away_m > 0.6 && away_m < kMostFromPoleM, "the enclosure is " + std::to_string(away_m) + " m off its pole");
+        for (const auto& winding : windings) {
+          for (const Vec3d& point : winding.samples)
+            WIRE_TEST_EXPECT_ORACLE(point.x < std::min(from_m, to_m) + 0.05 || point.x > std::max(from_m, to_m) - 0.05,
+                                    "the winding runs through the enclosure");
+        }
+      }
+    }
+  }
+  WIRE_TEST_EXPECT_PRESENCE(placed >= 5, "too few enclosures were placed: " + std::to_string(placed));
+  return true;
+}
+
 bool C900_backbone_device_leads_follow_bound_members_and_authored_outlets() {
   CoreState state;
   auto spec = line_req(state);

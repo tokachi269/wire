@@ -1465,6 +1465,9 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C899_backbone_optical_splice_yields_only_to_a_bound_takeoff",
                          "A bound takeoff updates the host enclosure and connects cable and messenger separately",
                          "Invariant", false, C899_backbone_optical_splice_yields_only_to_a_bound_takeoff);
+  test_registry::AddTest(tests, "C945_a_splice_hangs_right_beside_its_pole",
+                         "An enclosure sits within reach of the pole and the winding starts beyond it",
+                         "Invariant", false, C945_a_splice_hangs_right_beside_its_pole);
   test_registry::AddTest(tests, "C901_fitting_placement_is_atomic_and_persistent",
                          "Reject invalid placement before saving and roundtrip valid edits",
                          "Invariant", false, C901_fitting_placement_is_atomic_and_persistent);

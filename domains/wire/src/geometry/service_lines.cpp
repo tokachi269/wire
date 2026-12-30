@@ -11,6 +11,7 @@
 
 #include "city/wire/coord_utils.hpp"
 #include "city/wire/core_view.hpp"
+#include "city/wire/support/numeric_tolerances.hpp"
 
 namespace city::wire {
 namespace {
@@ -160,7 +161,7 @@ std::vector<Source> sources_of(const CoreView& view) {
 /** On the shaft, on the side of what the line goes to. */
 Vec3d held_at(const Source& source, const Vec3d& toward) {
   const Vec3d& axis = source.axis;
-  const double share = source.off_axis_m / std::max(flat_distance(axis, toward), 1e-6);
+  const double share = source.off_axis_m / std::max(flat_distance(axis, toward), kGeometryToleranceM);
   return {axis.x + share * (toward.x - axis.x), axis.y + share * (toward.y - axis.y), axis.z};
 }
 

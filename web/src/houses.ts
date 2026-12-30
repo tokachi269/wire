@@ -82,26 +82,62 @@ const NEIGHBOURHOOD_M = 8;
  * its own driveway.
  */
 export function lotLevels(roads: string, stepM: number): (front: readonly [number, number]) => number {
-  const { edges } = JSON.parse(roads) as { edges: Array<{ points: Array<[number, number, number]> }> };
+  const nearestLine = nearestOf(roadOutlines(roads));
   return ([x, y]) => {
-    let nearest = Infinity;
-    let along = edges[0]?.points ?? [];
-    for (const { points } of edges) {
-      for (let index = 1; index < points.length; index += 1) {
-        const [ax, ay] = points[index - 1];
-        const [dx, dy] = [points[index][0] - ax, points[index][1] - ay];
-        const part = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / Math.max(1e-9, dx * dx + dy * dy)));
-        const far = Math.hypot(ax + dx * part - x, ay + dy * part - y);
-        if (far < nearest) [nearest, along] = [far, points];
-      }
-    }
-    if (along.length < 2) return 0;
+    const along = nearestLine(x, y);
+    if (along === null) return 0;
     const [first, last] = [along[0], along[along.length - 1]];
     const long = Math.max(1e-9, Math.hypot(last[0] - first[0], last[1] - first[1]));
     const slope = (px: number, py: number) => first[2] + (last[2] - first[2]) *
       ((px - first[0]) * (last[0] - first[0]) + (py - first[1]) * (last[1] - first[1])) / (long * long);
     const over = along.filter(([px, py]) => Math.hypot(px - x, py - y) < NEIGHBOURHOOD_M).map(([px, py, z]) => z - slope(px, py));
     return slope(x, y) + Math.max(0, ...over) - stepM + OVER_LOWERED_EDGE_M - PAVING_M;
+  };
+}
+
+/** Finds the line nearest to a place by looking only at what runs there, and further out if nothing does. */
+function nearestOf(lines: readonly Line[]): (x: number, y: number) => Line | null {
+  const cells = new Map<string, Array<[line: Line, index: number]>>();
+  const cellOf = (at: number) => Math.floor(at / CELL_M);
+  const [low, high] = [[Infinity, Infinity], [-Infinity, -Infinity]];
+  for (const line of lines) {
+    for (let index = 1; index < line.length; index += 1) {
+      const [a, b] = [line[index - 1], line[index]];
+      const from = [0, 1].map((axis) => cellOf(Math.min(a[axis], b[axis])));
+      const to = [0, 1].map((axis) => cellOf(Math.max(a[axis], b[axis])));
+      for (const axis of [0, 1]) {
+        low[axis] = Math.min(low[axis], from[axis]);
+        high[axis] = Math.max(high[axis], to[axis]);
+      }
+      for (let x = from[0]; x <= to[0]; x += 1) {
+        for (let y = from[1]; y <= to[1]; y += 1) {
+          const cell = cells.get(`${x}/${y}`);
+          if (cell === undefined) cells.set(`${x}/${y}`, [[line, index]]);
+          else cell.push([line, index]);
+        }
+      }
+    }
+  }
+  return (x, y) => {
+    const [cellX, cellY] = [cellOf(x), cellOf(y)];
+    const reach = Math.max(high[0] - cellX, cellX - low[0], high[1] - cellY, cellY - low[1]);
+    let nearest = Infinity;
+    let found: Line | null = null;
+    const inset = Math.min(x - cellX * CELL_M, (cellX + 1) * CELL_M - x, y - cellY * CELL_M, (cellY + 1) * CELL_M - y);
+    for (let ring = 0; ring <= reach && (ring === 0 || (ring - 1) * CELL_M + inset < nearest); ring += 1) {
+      for (let dx = -ring; dx <= ring; dx += 1) {
+        for (let dy = -ring; dy <= ring; dy += Math.abs(dx) === ring ? 1 : Math.max(1, 2 * ring)) {
+          for (const [line, index] of cells.get(`${cellX + dx}/${cellY + dy}`) ?? []) {
+            const [ax, ay] = line[index - 1];
+            const [bx, by] = [line[index][0] - ax, line[index][1] - ay];
+            const part = Math.max(0, Math.min(1, ((x - ax) * bx + (y - ay) * by) / Math.max(1e-9, bx * bx + by * by)));
+            const far = Math.hypot(ax + bx * part - x, ay + by * part - y);
+            if (far < nearest) [nearest, found] = [far, line];
+          }
+        }
+      }
+    }
+    return found;
   };
 }
 
@@ -161,18 +197,21 @@ function hull<Point extends readonly [number, number, ...number[]]>(points: Poin
   return [...half(sorted), ...half(sorted.reverse())];
 }
 
+type Boxed = { lot: HouseLot; low: [number, number]; high: [number, number] };
+
 /** The lots that any of the lines runs into, further than along their edges. */
 export function lotsUnder(lots: readonly HouseLot[], lines: readonly Line[]): Set<string> {
   const under = new Set<string>();
   if (lots.length === 0) return under;
-  const cells = new Map<string, HouseLot[]>();
+  const cells = new Map<string, Boxed[]>();
   for (const lot of lots) {
     const [xs, ys] = [0, 1].map((axis) => lot.ring.map((at) => at[axis]));
-    for (let x = Math.floor(Math.min(...xs) / CELL_M); x <= Math.floor(Math.max(...xs) / CELL_M); x += 1) {
-      for (let y = Math.floor(Math.min(...ys) / CELL_M); y <= Math.floor(Math.max(...ys) / CELL_M); y += 1) {
+    const boxed: Boxed = { lot, low: [Math.min(...xs), Math.min(...ys)], high: [Math.max(...xs), Math.max(...ys)] };
+    for (let x = Math.floor(boxed.low[0] / CELL_M); x <= Math.floor(boxed.high[0] / CELL_M); x += 1) {
+      for (let y = Math.floor(boxed.low[1] / CELL_M); y <= Math.floor(boxed.high[1] / CELL_M); y += 1) {
         const cell = cells.get(`${x}/${y}`);
-        if (cell === undefined) cells.set(`${x}/${y}`, [lot]);
-        else cell.push(lot);
+        if (cell === undefined) cells.set(`${x}/${y}`, [boxed]);
+        else cell.push(boxed);
       }
     }
   }
@@ -184,7 +223,8 @@ export function lotsUnder(lots: readonly HouseLot[], lines: readonly Line[]): Se
       for (let step = 0; step <= steps; step += 1) {
         const part = step / steps;
         const [x, y, z] = [ax + (bx - ax) * part, ay + (by - ay) * part, az + (bz - az) * part];
-        for (const lot of cells.get(`${Math.floor(x / CELL_M)}/${Math.floor(y / CELL_M)}`) ?? []) {
+        for (const { lot, low, high } of cells.get(`${Math.floor(x / CELL_M)}/${Math.floor(y / CELL_M)}`) ?? []) {
+          if (x < low[0] || x > high[0] || y < low[1] || y > high[1]) continue;
           if (!under.has(lot.key) && z > lot.groundM - BENEATH_M && depthIn(lot.ring, x, y) > TOUCHING_M) under.add(lot.key);
         }
       }
@@ -222,6 +262,13 @@ export type HouseAnswer =
   | { missing: string }
   | { failed: string };
 
+/** Where the camera is and the way it looks, seen from above; `wide` is half the angle it takes in. */
+export interface HouseView {
+  at: [number, number];
+  toward: [number, number];
+  wide: number;
+}
+
 export interface HouseRequest {
   /** JSON, as the roads were told of. */
   roads: string;
@@ -229,6 +276,8 @@ export interface HouseRequest {
   district: District;
   areas: readonly TownArea[];
   plan: Record<string, unknown> | null;
+  /** What it sees now is built first, also when that changes on the way. */
+  view: () => HouseView | null;
 }
 
 export type HouseMaker = (request: HouseRequest, hear: (answer: HouseAnswer) => void) => Promise<void>;
@@ -237,13 +286,35 @@ const SERVICE = "/__wire_houses";
 
 export const meshAddress = (mesh: string, part: "mesh" | "near") => `${SERVICE}/${mesh}.${part}`;
 
+const LOOK_EVERY_MS = 1000;
+const MOVED_M = 5;
+const TURNED = Math.cos(0.4);
+
+const post = (address: string, body: string) =>
+  fetch(address, { method: "POST", headers: { "content-type": "application/json" }, body });
+
 export const askHouses: HouseMaker = async (request, hear) => {
-  const { roads, ...rest } = request;
-  const response = await fetch(SERVICE, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: `{"roads":${roads},${JSON.stringify(rest).slice(1)}`
-  });
+  const { roads, view, ...rest } = request;
+  let seen = view();
+  const looking = setInterval(() => {
+    const now = view();
+    if (now === null || (seen !== null && sameView(seen, now))) return;
+    seen = now;
+    void post(`${SERVICE}/seen`, JSON.stringify(now)).catch(() => undefined);
+  }, LOOK_EVERY_MS);
+  try {
+    await hearAll(await post(SERVICE, `{"roads":${roads},${JSON.stringify({ ...rest, seen }).slice(1)}`), hear);
+  } finally {
+    clearInterval(looking);
+  }
+};
+
+function sameView(a: HouseView, b: HouseView): boolean {
+  return Math.hypot(a.at[0] - b.at[0], a.at[1] - b.at[1]) < MOVED_M && a.wide === b.wide &&
+    a.toward[0] * b.toward[0] + a.toward[1] * b.toward[1] > TURNED;
+}
+
+async function hearAll(response: Response, hear: (answer: HouseAnswer) => void): Promise<void> {
   if (!response.ok || response.body === null) {
     hear({ failed: response.status === 404 ? "houses are only built by the development server" : await response.text() });
     return;
@@ -257,4 +328,4 @@ export const askHouses: HouseMaker = async (request, hear) => {
     held = lines.pop()!;
     for (const line of lines) if (line !== "") hear(JSON.parse(line) as HouseAnswer);
   }
-};
+}

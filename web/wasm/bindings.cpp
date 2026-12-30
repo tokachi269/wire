@@ -2852,7 +2852,21 @@ public:
       out << ']';
     };
     // To the millimetre, so that nothing is built anew for a rounding error.
-    const auto number = [&out](double value) { out << std::llround(value * 1000.0) / 1000.0; };
+    const auto number = [&out](double value) {
+      const long long rounded = std::llround(value * 1000.0);
+      const unsigned long long parts = rounded < 0 ? -static_cast<unsigned long long>(rounded) : rounded;
+      char text[24];
+      char* at = std::end(text);
+      unsigned long long left = parts;
+      // Streams take ten times as long to write a double.
+      for (int place = 0; place < 4 || left > 0; ++place) {
+        if (place == 3) *--at = '.';
+        *--at = static_cast<char>('0' + left % 10);
+        left /= 10;
+      }
+      if (rounded < 0) *--at = '-';
+      out.write(at, std::end(text) - at);
+    };
     const auto list = [&](const auto& items, const auto& write) {
       out << '[';
       const char* between = "";
@@ -2879,7 +2893,6 @@ public:
       out << '[' << key.segment_id << (end_of(key) == city::roadside::End::kStart ? ",\"start\"," : ",\"end\",")
           << side_name(side) << ']';
     };
-    out << std::fixed << std::setprecision(3);
     rows("segments", state_->graph().segments, [&](const city::road::RoadSegment& item) {
       const auto* found = city::road::FindDerivedSegment(derived, item.id);
       double left_m = 0.0;

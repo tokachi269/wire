@@ -2,19 +2,22 @@
 """Builds houses for the web page with the neighbouring repository roof_generator.
 
 Reads one request per line from stdin and answers with lines of JSON: one for every lot
-as soon as it stands, then one with ``done``. The outlines of all lots go ahead of them. docs/houses/architecture.md says who asks
+as soon as it stands, then one with ``done``. The outlines of all lots go ahead of them. A line with
+nothing but ``seen`` tells where the camera has gone meanwhile. docs/houses/architecture.md says who asks
 for what; the shapes of the lots are written to ``--out`` in the form of ``mesh.py``.
 """
 import argparse
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import replace
 import hashlib
 import json
+import math
 import multiprocessing
 import os
 from pathlib import Path
 import pickle
+import queue
 import sys
 import threading
 import traceback
@@ -30,6 +33,9 @@ import mesh
 ROOF_ABOVE_ENTRY = 3.
 # No car gets down a road narrower than this.
 CAR_ROAD = 2.4
+# What is this near counts as seen, and what is not seen as this many times as far off.
+BESIDE = 15.
+UNSEEN = 4.
 
 
 def code_version():
@@ -45,7 +51,9 @@ def code_version():
 def settled(value):
     """Plain data without the rounding errors that a lot picks up on its way there and back."""
     if isinstance(value, float):
-        return round(value, 5)+0.
+        near = round(value, 5)
+        # JSON written by the page has no point in a whole number.
+        return int(near) if near.is_integer() else near
     if isinstance(value, dict):
         return {str(k): settled(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -90,6 +98,19 @@ def service_of(house):
         'walls': flat(house.storeys[-1]), 'top': round(house.attachments[0].point[2]+ROOF_ABOVE_ENTRY, 3)}
 
 
+def far_from(seen):
+    """How long a lot may wait, by its place and where the camera is."""
+    if not seen:
+        return lambda point: 0.
+    (x, y), (east, north), edge = seen['at'], seen['toward'], math.cos(seen['wide'])
+
+    def wait_of(point):
+        dx, dy = point[0]-x, point[1]-y
+        away = math.hypot(dx, dy)
+        return away if away < BESIDE or dx*east+dy*north >= away*edge else away*UNSEEN
+    return wait_of
+
+
 def build_lot(out, name, args):
     from street.parts import Parts
     from street.town import _house
@@ -102,28 +123,46 @@ def build_lot(out, name, args):
 
 class Lots:
     """Runs what a town is made of; a lot that was built before is not built again."""
-    def __init__(self, pool, out, version, tell):
-        self.pool, self.out, self.version, self.tell = pool, out, version, tell
+    def __init__(self, pool, out, version, tell, ahead=8):
+        self.pool, self.out, self.version, self.tell, self.ahead = pool, out, version, tell, ahead
         self.built = {}
+        self.seen = None
 
     def each(self, work, *columns):
         rows = list(zip(*columns))
         if work.__name__ != '_house':
             return self.divide(work, rows)
         rows = [on_its_road(args) for args in rows]
-        self.tell({'sites': [{'lot': args[1].key, 'ring': ring_of(args[1])} for args in rows]})
-        results, waiting = [None]*len(rows), {}
-        for i, args in enumerate(rows):
-            name = name_of(self.version, args)
+        rings = [ring_of(args[1]) for args in rows]
+        self.tell({'sites': [{'lot': args[1].key, 'ring': ring} for args, ring in zip(rows, rings)]})
+        results, left, running = [None]*len(rows), [], {}
+
+        def turns(seen):
+            wait_of = far_from(seen)
+            return lambda i: wait_of(rings[i][0])
+        seen = self.seen
+        for i in sorted(range(len(rows)), key=turns(seen)):
+            name = name_of(self.version, rows[i])
             found = self.known(name)
             if found:
-                results[i] = self.report(args, *found)
+                results[i] = self.report(rows[i], *found)
             else:
-                waiting[self.pool.submit(build_lot, self.out, name, args)] = i, name
-        for job in as_completed(waiting):
-            i, name = waiting[job]
-            results[i] = self.report(rows[i], name, *job.result())
-            self.remember(rows[i], name, *job.result())
+                left.append((i, name))
+        left.reverse()
+        # What the pool has been given waits its turn there, wherever the camera goes.
+        while left or running:
+            while left and len(running) < self.ahead:
+                if self.seen is not seen:
+                    seen = self.seen
+                    turn = turns(seen)
+                    left.sort(key=lambda lot: turn(lot[0]), reverse=True)
+                i, name = left.pop()
+                running[self.pool.submit(build_lot, self.out, name, rows[i])] = i, name
+            done = wait(running, return_when=FIRST_COMPLETED).done
+            for job in [job for job in running if job in done]:
+                i, name = running.pop(job)
+                results[i] = self.report(rows[i], name, *job.result())
+                self.remember(rows[i], name, *job.result())
         return results
 
     def divide(self, work, rows):
@@ -182,6 +221,25 @@ def answer(lots, request):
     return {'done': True, 'lots': list(lots.shown.values()), 'openings': town.openings, 'plan': town.plan, 'refused': town.refused}
 
 
+def own_stdin():
+    """Windows lets no worker start that shares the input while a thread waits for a line of it."""
+    lines = os.fdopen(os.dup(sys.stdin.fileno()), encoding='utf-8')
+    nothing = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, sys.stdin.fileno())
+    os.close(nothing)
+    return lines
+
+
+def listen(lines, asked, lots):
+    """The camera moves on while a request is being answered."""
+    for line in lines:
+        said = json.loads(line)
+        lots.seen = said.pop('seen', None)
+        if said:
+            asked.put(said)
+    asked.put(None)
+
+
 def end_with_parent():
     """A worker whose parent was killed would wait for work for ever."""
     parent = multiprocessing.parent_process()
@@ -206,12 +264,15 @@ def main():
     forget_old(options.out)
     version = code_version()
     with ProcessPoolExecutor(options.jobs, initializer=end_with_parent) as pool:
-        lots = Lots(pool, options.out, version, tell)
-        for line in sys.stdin:
+        # Each worker finds the next lot at hand; more would be built where the camera no longer is.
+        lots = Lots(pool, options.out, version, tell, options.jobs+2)
+        asked = queue.SimpleQueue()
+        threading.Thread(target=listen, args=(own_stdin(), asked, lots), daemon=True).start()
+        while (request := asked.get()) is not None:
             if code_version() != version:
                 return tell({'stale': True})
             try:
-                tell(answer(lots, json.loads(line)))
+                tell(answer(lots, request))
             except Exception as error:
                 traceback.print_exc()
                 tell({'failed': f'{type(error).__name__}: {error}'})

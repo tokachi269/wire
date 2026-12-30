@@ -26,7 +26,7 @@ import {
   modelAssetCache
 } from "./modelAssets";
 import { materializeWirePattern } from "./wirePatternAssets";
-import type { HouseLot } from "../houses";
+import type { HouseLot, HouseView } from "../houses";
 import { Houses } from "./houses";
 import { ServiceLines } from "./serviceLines";
 import { tanToEdge, toDrawn, toSeen } from "./panini";
@@ -90,6 +90,7 @@ const HORIZON_M = 1900;
 
 const BACKBONE_NODE_SNAP_PX = 24;
 const POLE_HOLD_PX = 12;
+const STEEP = 0.3;
 const MIDAIR_NODE = 1;
 const DRAFT_DOT_PX: [number, number] = [14, 18];
 
@@ -1332,6 +1333,17 @@ export class WireScene {
       return { point: bestSegment.point, snap: bestSegment.snap };
     }
     return null;
+  }
+
+  /** Steeply from above there is no way it looks, and all around counts. */
+  viewFromAbove(): HouseView {
+    const { x, y } = this.camera.getWorldDirection(new THREE.Vector3());
+    const level = Math.hypot(x, y);
+    return {
+      at: [this.camera.position.x, this.camera.position.y],
+      toward: level < STEEP ? [1, 0] : [x / level, y / level],
+      wide: level < STEEP ? Math.PI : Math.min(Math.PI, Math.atan(tanToEdge(this.camera)) + 0.1)
+    };
   }
 
   private projectToCanvas(point: THREE.Vector3, bounds: DOMRect): THREE.Vector2 | null {

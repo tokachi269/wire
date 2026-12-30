@@ -1,6 +1,6 @@
 import {
   askHouses, blockOf, createHousesState, lotFront, lotLevels, lotsUnder, roadOutlines,
-  type District, type HouseAnswer, type HouseLot, type HouseMaker, type HousesDocument, type HousesState, type LotRing
+  type District, type HouseAnswer, type HouseLot, type HouseMaker, type HousesDocument, type HousesState, type HouseView, type LotRing
 } from "../houses";
 import { roadGuideEdges, roadGuideHalfWidth, type RoadMeshData, type RoadToolState } from "../road";
 import { DRIVEWAY } from "../road_templates";
@@ -16,6 +16,10 @@ export class HouseActions {
   private again = false;
   // What the houses that stand were asked for.
   private answered = "";
+  // Every lot there is, with those that a road took since they were asked for.
+  private lots = new Map<string, HouseLot>();
+  private under: ReadonlySet<string> = new Set();
+  private view: () => HouseView | null = () => null;
   // Answers to roads that were loaded away are dropped.
   private world = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -36,11 +40,16 @@ export class HouseActions {
       this.seenRoads = roads;
       this.seenGround = ground.tiles;
       if (!houses.built) return;
-      const standing = this.clearOfRoads(houses.lots);
-      if (standing.length < houses.lots.length) this.set({ lots: standing });
+      this.keepClear();
+      if (houses.lots.some(({ key }) => this.under.has(key))) this.show();
       if (this.timer !== null) clearTimeout(this.timer);
       this.timer = setTimeout(() => void this.follow(), HOUSES_WAIT_MS);
     });
+  }
+
+  /** Houses that this sees are built first. */
+  watchFrom(view: () => HouseView | null): void {
+    this.view = view;
   }
 
   build(): Promise<void> {
@@ -51,6 +60,7 @@ export class HouseActions {
   clear(): void {
     this.world += 1;
     this.answered = "";
+    this.lots = new Map();
     this.set({ built: false, lots: [], covered: new Set(), working: null, refused: [], error: "" });
     this.lower([]);
   }
@@ -65,6 +75,7 @@ export class HouseActions {
   restore(saved: HousesDocument | undefined): void {
     this.world += 1;
     this.answered = "";
+    this.lots = new Map();
     this.set({ ...createHousesState(), ...saved });
     if (saved?.built) void this.follow();
   }
@@ -101,8 +112,11 @@ export class HouseActions {
       { lot: string; mesh?: string | null; ring: LotRing; service?: HouseLot["service"] }): HouseLot =>
       ({ key: lot, mesh, ring, groundM: levelAt(lotFront(ring)), service });
     const world = this.world;
-    let shown = new Map(this.state().lots.map((lot) => [lot.key, lot]));
-    const show = () => this.set({ lots: this.clearOfRoads(inBlocks([...shown.values()])) });
+    const take = (lots: HouseLot[]) => {
+      this.lots = new Map(inBlocks(lots).map((lot) => [lot.key, lot]));
+      this.keepClear();
+      this.show();
+    };
     let standing = 0;
     let of = 0;
     let shownAt = -Infinity;
@@ -111,22 +125,23 @@ export class HouseActions {
       if (this.world !== world) return;
       if ("sites" in answer) {
         of = answer.sites.length;
-        shown = new Map(answer.sites.map((site) => {
-          const before = shown.get(site.lot);
-          const stands = before !== undefined && sameRing(before.ring, site.ring);
-          return [site.lot, lotOf(stands ? { ...site, mesh: before.mesh, service: before.service } : site)];
-        }));
         this.set({ working: { built: 0, of } });
-        show();
+        take(answer.sites.map((site) => {
+          const before = this.lots.get(site.lot);
+          const stands = before !== undefined && sameRing(before.ring, site.ring);
+          return lotOf(stands ? { ...site, mesh: before.mesh, service: before.service } : site);
+        }));
         return;
       }
       if ("lot" in answer) {
         standing += 1;
-        shown.set(answer.lot, lotOf(answer));
+        const place = this.lots.get(answer.lot);
+        if (place === undefined || !sameRing(place.ring, answer.ring)) take([...this.lots.values(), lotOf(answer)]);
+        else this.lots.set(answer.lot, { ...place, mesh: answer.mesh, service: answer.service ?? null });
         if (performance.now() - shownAt < SHOW_EVERY_MS) return;
         shownAt = performance.now();
         this.set({ working: { built: standing, of: Math.max(of, standing) } });
-        show();
+        this.show();
         return;
       }
       ended = true;
@@ -135,17 +150,16 @@ export class HouseActions {
         // Roads that were edited in the meantime have yet to be answered.
         const still = this.ctx.bridge.blockLines() === roads;
         this.lower(answer.openings);
-        shown = new Map(answer.lots.map((lot) => [lot.lot, lotOf(lot)]));
-        show();
+        take(answer.lots.map(lotOf));
         this.answered = still ? asked(this.ctx.bridge.blockLines()) : "";
       } else {
-        show();
+        this.show();
         this.set({ error: "missing" in answer ? `家を作るroof_generatorが${answer.missing}にありません` : answer.failed });
       }
     };
     this.set({ working: { built: 0, of: 0 }, error: "" });
     try {
-      await this.ask({ roads, seed, district, areas, plan }, hear);
+      await this.ask({ roads, seed, district, areas, plan, view: this.view }, hear);
       if (!ended) hear({ failed: "家を作るプログラムが途中で止まりました" });
     } catch (error) {
       hear({ failed: error instanceof Error ? error.message : String(error) });
@@ -153,9 +167,12 @@ export class HouseActions {
     if (this.world === world) this.set({ working: null });
   }
 
-  private clearOfRoads(lots: readonly HouseLot[]): readonly HouseLot[] {
-    const under = lotsUnder(lots, roadOutlines(this.ctx.bridge.blockLines()));
-    return under.size === 0 ? lots : lots.filter(({ key }) => !under.has(key));
+  private keepClear(): void {
+    this.under = lotsUnder([...this.lots.values()], roadOutlines(this.ctx.bridge.blockLines()));
+  }
+
+  private show(): void {
+    this.set({ lots: [...this.lots.values()].filter(({ key }) => !this.under.has(key)) });
   }
 
   private cover({ lots, covered }: HousesState, road: RoadToolState): void {

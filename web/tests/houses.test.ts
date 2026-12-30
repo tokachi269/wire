@@ -15,8 +15,8 @@ import { SampleActions, sampleIn } from "../src/actions/sample_actions";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
 import {
-  depthIn, lotLevels, lotsUnder, townAreas,
-  type District, type HouseAnswer, type HouseOpening, type HouseRequest, type LotRing, type TownArea
+  askHouses, depthIn, lotLevels, lotsUnder, townAreas,
+  type District, type HouseAnswer, type HouseOpening, type HouseRequest, type HouseView, type LotRing, type TownArea
 } from "../src/houses";
 import { joinFaces, readHouseFile } from "../src/render/houseMesh";
 import { HOUSE_KINDS, houseKind } from "../src/render/houseSurface";
@@ -596,6 +596,25 @@ describe("the height of a lot", () => {
     expect(level(points, at)).toBeCloseTo(height, 6);
   });
 
+  it("is that of the nearest edge, however far that is", () => {
+    let state = 7;
+    const chance = () => (state = (state * 16807) % 2147483647) / 2147483647;
+    const edges = Array.from({ length: 60 }, (_, height) => {
+      const [x, y, turn, long] = [chance() * 900, chance() * 900, chance() * 7, 5 + chance() * 200];
+      return { points: [[x, y, height], [x + Math.cos(turn) * long, y + Math.sin(turn) * long, height]] as Array<[number, number, number]> };
+    });
+    const levelAt = lotLevels(JSON.stringify({ edges }), 0);
+    for (let index = 0; index < 200; index += 1) {
+      const [x, y] = [chance() * 1500 - 300, chance() * 1500 - 300];
+      const away = edges.map(({ points: [[ax, ay], [bx, by]] }) => {
+        const [dx, dy] = [bx - ax, by - ay];
+        const part = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)));
+        return Math.hypot(ax + dx * part - x, ay + dy * part - y);
+      });
+      expect(levelAt([x, y]) + 0.11).toBeCloseTo(away.indexOf(Math.min(...away)), 6);
+    }
+  });
+
   it("is that of the plain where there is no edge", () => {
     expect(lotLevels('{"edges":[]}', 0.05)([0, 0])).toBe(0);
   });
@@ -762,6 +781,40 @@ describe("the shapes of houses", () => {
   });
 });
 
+describe("the request for houses", () => {
+  it("tells where the camera is, and again only once it has gone elsewhere", async () => {
+    vi.useFakeTimers();
+    const posted: Array<[string, Record<string, unknown>]> = [];
+    let end!: () => void;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      posted.push([url, JSON.parse(init.body as string)]);
+      return new Response(url.endsWith("/seen") ? null : new ReadableStream({ start: (out) => void (end = () => out.close()) }));
+    });
+    try {
+      let view: HouseView | null = { at: [0, 0], toward: [1, 0], wide: 0.6 };
+      const asking = askHouses({ roads: "{}", seed: 1, district: "suburb", areas: [], plan: null, view: () => view }, () => undefined);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(posted).toEqual([["/__wire_houses", { roads: {}, seed: 1, district: "suburb", areas: [], plan: null, seen: view }]]);
+      for (const next of [{ ...view, at: [2, 0] }, { ...view, at: [9, 0] }, { ...view, at: [9, 0], toward: [0, 1] }] as HouseView[]) {
+        view = next;
+        await vi.advanceTimersByTimeAsync(1000);
+      }
+      expect(posted.slice(1)).toEqual([
+        ["/__wire_houses/seen", { at: [9, 0], toward: [1, 0], wide: 0.6 }],
+        ["/__wire_houses/seen", { at: [9, 0], toward: [0, 1], wide: 0.6 }]
+      ]);
+      end();
+      await asking;
+      view = { ...view, at: [99, 0] };
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(posted).toHaveLength(3);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("houses in a saved workspace", () => {
   it("come back from their plan and are gone after a reset", async () => {
     const wasmBinary = await readFile(path.resolve("src/wasm-generated/wire_web_core.wasm"));
@@ -823,14 +876,16 @@ describe("the development server's way to the generator", () => {
   const GENERATOR = `
     const lines = require("node:readline").createInterface({ input: process.stdin });
     let count = 0;
+    let looked = null;
     lines.on("line", (line) => {
-      const { say } = JSON.parse(line);
+      const { say, seen } = JSON.parse(line);
+      if (seen !== undefined) { looked = seen; return; }
       count += 1;
       if (say === "stop") { console.error("it broke"); process.exit(1); }
       if (say === "stale" && count > 1) { console.log(JSON.stringify({ stale: true })); process.exit(0); }
       console.log(JSON.stringify({ sites: [] }));
       console.log(JSON.stringify({ lot: "a/0", process: process.pid }));
-      setTimeout(() => console.log(JSON.stringify({ done: true, say, count })), 30);
+      setTimeout(() => console.log(JSON.stringify({ done: true, say, count, looked })), say === "slow" ? 600 : 30);
     });
   `;
 
@@ -866,6 +921,17 @@ describe("the development server's way to the generator", () => {
     expect([first, second].map((answer) => answer.map((line) => Object.keys(line)[0]))).toEqual([["sites", "lot", "done"], ["sites", "lot", "done"]]);
     expect(new Set([first[2].count, second[2].count])).toEqual(new Set([1, 2]));
     expect(first[1].process).toBe(second[1].process);
+  });
+
+  it("tells a generator at work where the camera has gone", async () => {
+    const tell = (seen: unknown) => fetch(`${at}/seen`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(seen)
+    });
+    expect((await tell({ at: [0, 0] })).status).toBe(204);
+    await ask("one");
+    const slow = ask("slow");
+    await tell({ at: [1, 2] });
+    expect((await slow)[2]).toMatchObject({ say: "slow", looked: { at: [1, 2] } });
   });
 
   it("starts the generator anew when its code has changed", async () => {

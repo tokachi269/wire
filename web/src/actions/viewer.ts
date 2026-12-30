@@ -24,7 +24,7 @@ import { SelectionActions } from "./selection_actions";
 import type { GroundOperation, GroundToolState } from "../ground";
 import type { RoadSnapInfo } from "../road";
 import type { RoadSectionAdjustments, RoadSideKey } from "../road_templates";
-import type { District } from "../houses";
+import type { District, HouseView } from "../houses";
 import { GroundActions } from "./ground_actions";
 import { HouseActions } from "./house_actions";
 import { SampleActions, type Sample } from "./sample_actions";
@@ -393,6 +393,10 @@ export class ViewerActions {
   setHousesBuilt(built: boolean): void {
     if (built) void this.houses.build();
     else this.houses.clear();
+  }
+
+  buildHousesFrom(view: () => HouseView | null): void {
+    this.houses.watchFrom(view);
   }
 
   setDistrict(district: District): void {

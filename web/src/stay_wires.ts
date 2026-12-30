@@ -60,8 +60,12 @@ function pointAt({ points, along }: { points: WorldPoint[]; along: number[] }, a
 
 /** As one row, in the order in which the Core reads it. */
 export function obstacleNumbers(obstacles: readonly Obstacle[]): number[] {
-  return obstacles.flatMap(({ outline, overM, hollow }) =>
-    [overM, hollow ? 1 : 0, outline.length, ...outline.flatMap(([x, y]) => [x, y])]);
+  const numbers: number[] = [];
+  for (const { outline, overM, hollow } of obstacles) {
+    numbers.push(overM, hollow ? 1 : 0, outline.length);
+    for (const [x, y] of outline) numbers.push(x, y);
+  }
+  return numbers;
 }
 
 export function readStays(numbers: Float64Array): StayWire[] {

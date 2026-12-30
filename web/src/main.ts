@@ -98,6 +98,8 @@ async function main(): Promise<void> {
     serviceModels
   );
 
+  actions.buildHousesFrom(() => scene.viewFromAbove());
+
   mountTarget.replaceChildren();
   mount(App, {
     target: mountTarget,

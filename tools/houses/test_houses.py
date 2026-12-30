@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -182,6 +183,7 @@ class Lots(unittest.TestCase):
         cases = [('asked again', [('a/0', 9., None), ('a/1', 9., None)], []),
                  ('with the plan it was given', [('a/0', 9., plan), ('a/1', 9., plan)], []),
                  ('rounding', [('a/0', 9.+1e-12, plan)], []),
+                 ('a whole number without its point', [('a/0', 9, {'storeys': 2.})], []),
                  ('another width', [('a/0', 9.1, plan), ('a/1', 9., plan)], ['a/0']),
                  ('another plan', [('a/1', 9., {'storeys': 3})], ['a/1'])]
         for name, asked, built in cases:
@@ -189,6 +191,33 @@ class Lots(unittest.TestCase):
                 self.told.clear()
                 self.assertEqual(self.ask(lots, *asked), built)
                 self.assertEqual(len(self.told), 1+len(asked))
+
+    def test_builds_first_what_the_camera_sees_and_what_is_near(self):
+        def built(lots):
+            self.pool.built.clear()
+            rows = [(District(), SimpleNamespace(key=key, at=at), None, 'builder')
+                    for key, at in (('far', (90., 0.)), ('behind', (-40., 0.)), ('ahead', (60., 5.)), ('beside', (0., -8.)))]
+            lots.each(_house, *zip(*rows))
+            return self.pool.built[:]
+        plan = sys.modules['street.plan']
+        with patch.object(plan, 'place_of', lambda lot: SimpleNamespace(points=[(*lot.at, 0.)]*3, front=0, roads={0: 4.})):
+            self.assertEqual(built(self.lots()), ['far', 'behind', 'ahead', 'beside'])
+            lots = self.lots('2')
+            lots.seen = {'at': [0., 0.], 'toward': [1., 0.], 'wide': .6}
+            self.assertEqual(built(lots), ['beside', 'ahead', 'far', 'behind'])
+            self.assertEqual([told['lot'] for told in self.told if 'lot' in told][-4:], ['beside', 'ahead', 'far', 'behind'])
+            # The camera turns round once two lots are on their way.
+            lots = self.lots('3')
+            lots.ahead = 1
+            lots.seen = {'at': [0., 0.], 'toward': [1., 0.], 'wide': .6}
+            submit = self.pool.submit
+
+            def turning(work, *given):
+                if len(self.pool.built) == 1:
+                    lots.seen = {'at': [0., 0.], 'toward': [-1., 0.], 'wide': .6}
+                return submit(work, *given)
+            with patch.object(self.pool, 'submit', turning):
+                self.assertEqual(built(lots), ['beside', 'ahead', 'behind', 'far'])
 
     def test_leaves_no_car_where_none_gets_to(self):
         lots = [SimpleNamespace(key=f'a/{road}', road=road) for road in (1.8, 2.7, 4.)]
@@ -242,6 +271,35 @@ time.sleep(60)
         if not ended:
             _winapi.TerminateProcess(worker, 1)
         self.assertTrue(ended)
+
+    def test_starts_workers_while_it_waits_for_the_next_line(self):
+        parent = subprocess.Popen([sys.executable, '-B', '-c', f'''
+import os, queue, sys, threading, types
+sys.path.insert(0, {str(Path(serve.__file__).parent)!r})
+from concurrent.futures import ProcessPoolExecutor
+import serve
+lots, asked = types.SimpleNamespace(seen=None), queue.SimpleQueue()
+threading.Thread(target=serve.listen, args=(serve.own_stdin(), asked, lots), daemon=True).start()
+print(asked.get(), flush=True)
+with ProcessPoolExecutor(1) as pool:
+    print(pool.submit(abs, -3).result(), flush=True)
+    print(asked.get(), lots.seen, flush=True)
+'''], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(parent.kill)
+        said = []
+
+        def talk():
+            with parent:
+                parent.stdin.write('{"a": 1}\n')
+                parent.stdin.flush()
+                said.extend(parent.stdout.readline().strip() for _ in range(2))
+                parent.stdin.write('{"seen": {"at": [1, 2]}}\n')
+                parent.stdin.close()
+                said.append(parent.stdout.readline().strip())
+        talking = threading.Thread(target=talk, daemon=True)
+        talking.start()
+        talking.join(20)
+        self.assertEqual(said, ["{'a': 1}", '3', "None {'at': [1, 2]}"])
 
     def test_forgets_the_oldest_files_first(self):
         import os

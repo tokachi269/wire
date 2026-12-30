@@ -61,10 +61,21 @@ export function housesPlugin(
     });
   };
 
-  const build = async (request: IncomingMessage, response: ServerResponse) => {
+  const bodyOf = async (request: IncomingMessage): Promise<unknown> => {
     const parts: Buffer[] = [];
     for await (const part of request) parts.push(part as Buffer);
-    const body = JSON.stringify(JSON.parse(Buffer.concat(parts).toString("utf8")));
+    return JSON.parse(Buffer.concat(parts).toString("utf8"));
+  };
+
+  const look = async (request: IncomingMessage, response: ServerResponse) => {
+    const seen = await bodyOf(request);
+    maker?.child.stdin!.write(`${JSON.stringify({ seen })}\n`);
+    response.statusCode = 204;
+    response.end();
+  };
+
+  const build = async (request: IncomingMessage, response: ServerResponse) => {
+    const body = JSON.stringify(await bodyOf(request));
     response.setHeader("content-type", "application/x-ndjson");
     response.setHeader("cache-control", "no-store");
     const before = turn;
@@ -93,7 +104,7 @@ export function housesPlugin(
           response.setHeader("cache-control", "max-age=31536000, immutable");
           createReadStream(path.join(out, file)).pipe(response);
         } else if (request.method === "POST" && request.headers["content-type"] === "application/json") {
-          build(request, response).catch((error: unknown) => {
+          (request.url === "/seen" ? look : build)(request, response).catch((error: unknown) => {
             response.statusCode = 400;
             response.end(String(error));
           });

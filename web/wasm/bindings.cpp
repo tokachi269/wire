@@ -2994,6 +2994,8 @@ public:
         for (const auto& opening : segment->side_overrides)
           if (opening.drawn && opening.side == step.edge->side) edge.kept_clear.emplace_back(opening.from_m, opening.to_m);
       }
+      const auto* here = connection_after(step);
+      edge.roads_join_after = here != nullptr && here->approaches.size() > 2;
       edges.push_back(std::move(edge));
     }
     // docs/roadside/architecture.md says where the numbers come from.
@@ -3014,7 +3016,9 @@ public:
     if (open_after) whole.after = from(whole.posts.back(), looking(row.back(), true));
 
     val parts = val::array();
-    for (const auto& part : city::roadside::part_where_crossed(std::move(whole), lines)) {
+    const auto holders = holders_of(wire);
+    for (auto& part : city::roadside::part_where_crossed(std::move(whole), lines)) {
+      city::roadside::share_posts(part, lines, holders, kPoleJoin, rules.closest_m);
       val item = val::object();
       item.set("points", road_point_array(part.posts));
       item.set("before", part.before ? road_point_array(std::vector{*part.before}) : val::null());
@@ -4238,7 +4242,7 @@ private:
   // docs/roadside/architecture.md says where the numbers come from.
   static constexpr city::roadside::SignRules kSignRules{{0.03025, 0.2, 0.25, 3.0}, 0.5};
   static constexpr city::roadside::PostRules kPoleRules{{0.19, 0.2, 0.25, 3.0}, 0.6, 0.5};
-  static constexpr city::roadside::JoinRules kPoleJoin{30.0, 4.0};
+  static constexpr city::roadside::JoinRules kPoleJoin{30.0, 12.0};
 
   struct Walked {
     const city::road::RoadEdge* edge = nullptr;
@@ -4305,20 +4309,29 @@ private:
     });
   }
 
+  static bool leaves_by(const Walked& step, const city::road::ResolvedApproach& approach) {
+    return approach.key.segment_id == step.edge->segment_id &&
+           approach.key.endpoint_role == (step.forward ? city::road::EndpointRole::kEnd : city::road::EndpointRole::kStart);
+  }
+
+  // Where the step walks off its road.
+  const city::road::ResolvedConnection* connection_after(const Walked& step) const {
+    const auto& connections = state_->derived().connections;
+    const auto found = std::ranges::find_if(connections, [&](const auto& item) {
+      return std::ranges::any_of(item.approaches, [&](const auto& approach) { return leaves_by(step, approach); });
+    });
+    return found == connections.end() ? nullptr : &*found;
+  }
+
   // Goes on from the last road of the row for as long as it is one road.
   // `meets` says whether others are there where it stops.
   void walk_on(std::vector<Walked>& row, const std::vector<city::roadside::Line>& lines, bool& meets) const {
     constexpr double kStraight = 0.94; // the cosine of 20 degrees
     while (true) {
       const Walked last = row.back();
-      const auto role = last.forward ? city::road::EndpointRole::kEnd : city::road::EndpointRole::kStart;
-      const auto here = [&](const city::road::ResolvedApproach& approach) {
-        return approach.key.segment_id == last.edge->segment_id && approach.key.endpoint_role == role;
-      };
-      const auto connection = std::ranges::find_if(state_->derived().connections, [&](const auto& item) {
-        return std::ranges::any_of(item.approaches, here);
-      });
-      meets = connection != state_->derived().connections.end() && connection->approaches.size() > 1;
+      const auto here = [&](const auto& approach) { return leaves_by(last, approach); };
+      const auto* connection = connection_after(last);
+      meets = connection != nullptr && connection->approaches.size() > 1;
       if (!meets) return;
       const auto own = std::ranges::find_if(connection->approaches, here);
       const city::road::ResolvedApproach* next = nullptr;

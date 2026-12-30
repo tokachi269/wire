@@ -41,13 +41,19 @@ export class PoleRowActions {
   /** One line along every road on the ground that has none yet. */
   async layAlongAll(): Promise<void> {
     const { bridge, store } = this.ctx;
-    const { edges } = JSON.parse(bridge.blockLines()) as { edges: Array<{ segment: number; points: WorldPoint[] }> };
+    const { edges, segments } = JSON.parse(bridge.blockLines()) as {
+      edges: Array<{ segment: number; points: WorldPoint[] }>;
+      segments: Array<{ id: number; width: number }>;
+    };
+    const widths = new Map(segments.map(({ id, width }) => [id, width]));
     const sides = new Map<number, WorldPoint[]>();
     for (const { segment, points } of edges) {
       if (points.length > 0) sides.set(segment, [...(sides.get(segment) ?? []), points[Math.floor(points.length / 2)]]);
     }
     let done = 0;
-    for (const [segment, middles] of sides) {
+    // The wide roads carry the main lines, and the rest branch off them.
+    const widestFirst = [...sides].sort(([a], [b]) => widths.get(b)! - widths.get(a)!);
+    for (const [segment, middles] of widestFirst) {
       store.update((current) => ({ ...current, laying: { what: "poles", done, of: sides.size } }));
       await framePassed();
       done += 1;

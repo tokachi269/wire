@@ -9,6 +9,7 @@ namespace {
 
 // Below this a row runs beside a wire rather than across it.
 constexpr double kAcross = 0.3;
+constexpr double kSamePlaceM = 0.05;
 
 struct Room {
   const RowEdge* edge = nullptr;
@@ -78,6 +79,28 @@ Point place_at(const std::vector<Room>& rooms, double walked_m) {
   return room.at(walked_m - room.begins_m);
 }
 
+// Where the row passes other roads, so that a post stands ready to hold their lines.
+std::vector<double> corners_of(const std::vector<RowEdge>& edges, const std::vector<Room>& rooms) {
+  std::vector<double> corners{};
+  for (std::size_t index = 0; index + 1 < rooms.size(); ++index) {
+    const Room& room = rooms[index];
+    const Room& next = rooms[index + 1];
+    if (room.edge == next.edge) continue;
+    const auto from = static_cast<std::size_t>(room.edge - edges.data());
+    const auto to = static_cast<std::size_t>(next.edge - edges.data());
+    if (!std::any_of(edges.begin() + static_cast<std::ptrdiff_t>(from), edges.begin() + static_cast<std::ptrdiff_t>(to),
+                     [](const RowEdge& edge) { return edge.roads_join_after; }))
+      continue;
+    const auto off_corner = [](const Room& at, double here_m, bool ending) {
+      const EdgeLine& line = at.edge->edge.line;
+      return std::abs((at.edge->forward == ending ? line.along_m.back() : line.along_m.front()) - here_m);
+    };
+    const bool near_side = off_corner(room, room.to_m, true) <= off_corner(next, next.from_m, false);
+    corners.push_back(near_side ? room.begins_m + room.length_m() : next.begins_m);
+  }
+  return corners;
+}
+
 // -1 to 1, the same for the same place.
 double chance(const Point& at) {
   const double value = std::sin(at.x * 12.9898 + at.y * 78.233) * 43758.5453;
@@ -110,15 +133,24 @@ std::vector<Point> plan_row(const std::vector<RowEdge>& edges, const RowRules& r
   const double length_m = rooms.back().begins_m + rooms.back().length_m();
   if (length_m < rules.closest_m) return {place_at(rooms, allowed(rooms, length_m * 0.5))};
 
-  const auto count = static_cast<std::size_t>(std::max(1.0, std::round(length_m / rules.spacing_m)));
-  const double step_m = length_m / static_cast<double>(count);
+  std::vector<double> held{0.0};
+  for (const double corner_m : corners_of(edges, rooms))
+    if (corner_m - held.back() >= rules.closest_m && length_m - corner_m >= rules.closest_m) held.push_back(corner_m);
+  held.push_back(length_m);
+
   std::vector<double> walked{0.0};
-  for (std::size_t index = 1; index < count; ++index) {
-    const double even_m = step_m * static_cast<double>(index);
-    const double at_m = allowed(rooms, even_m + chance(place_at(rooms, even_m)) * rules.uneven_m);
-    if (at_m - walked.back() >= rules.closest_m && length_m - at_m >= rules.closest_m) walked.push_back(at_m);
+  for (std::size_t stretch = 1; stretch < held.size(); ++stretch) {
+    const double from_m = held[stretch - 1];
+    const double to_m = held[stretch];
+    const auto count = static_cast<std::size_t>(std::max(1.0, std::round((to_m - from_m) / rules.spacing_m)));
+    const double step_m = (to_m - from_m) / static_cast<double>(count);
+    for (std::size_t index = 1; index < count; ++index) {
+      const double even_m = from_m + step_m * static_cast<double>(index);
+      const double at_m = allowed(rooms, even_m + chance(place_at(rooms, even_m)) * rules.uneven_m);
+      if (at_m - walked.back() >= rules.closest_m && to_m - at_m >= rules.closest_m) walked.push_back(at_m);
+    }
+    walked.push_back(to_m);
   }
-  walked.push_back(length_m);
 
   for (std::size_t index = 1; index < walked.size();) {
     const double from_m = walked[index - 1];
@@ -171,6 +203,8 @@ std::optional<Join> join_ahead(const Point& from, const Point& toward, const std
                                const std::vector<Post>& holders, const JoinRules& rules) {
   const double length_m = apart(from, toward);
   if (length_m <= 0.0) return std::nullopt;
+  for (const Post& holder : holders)
+    if (apart(holder.at, toward) < kSamePlaceM) return Join{holder.at, holder.object, 0};
   const double dx = (toward.x - from.x) / length_m;
   const double dy = (toward.y - from.y) / length_m;
   // The other part of a row may stand farther off than anything else worth joining.
@@ -194,11 +228,26 @@ std::optional<Join> join_ahead(const Point& from, const Point& toward, const std
     const double here_m = apart(about, holder.at);
     if (here_m > off_m) continue;
     const double ahead_m = (holder.at.x - from.x) * dx + (holder.at.y - from.y) * dy;
-    if (ahead_m <= 0.5 * apart(from, holder.at)) continue;
+    // Beside a crossing either corner will do.
+    if (ahead_m <= (found.has_value() ? 0.0 : 0.5) * apart(from, holder.at)) continue;
     off_m = here_m;
     found = Join{holder.at, holder.object, found.has_value() ? found->line : 0};
   }
   return found;
+}
+
+void share_posts(RowPart& part, const std::vector<Line>& lines, const std::vector<Post>& holders,
+                 const JoinRules& rules, double closest_m) {
+  const auto share = [&](std::optional<Point>& toward, bool ending) {
+    if (!toward.has_value() || part.posts.size() < 2) return;
+    const Point end = ending ? part.posts.back() : part.posts.front();
+    const auto join = join_ahead(end, *toward, lines, holders, rules);
+    if (!join.has_value() || !join->object.has_value() || apart(end, join->at) >= closest_m) return;
+    toward = join->at;
+    part.posts.erase(ending ? std::prev(part.posts.end()) : part.posts.begin());
+  };
+  share(part.before, false);
+  share(part.after, true);
 }
 
 } // namespace city::roadside

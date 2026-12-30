@@ -302,6 +302,8 @@ struct RowEdge {
   bool forward = true;
   // Along the road, where nothing may stand.
   std::vector<std::pair<double, double>> kept_clear{};
+  // Whether other roads join where the row walks off this edge.
+  bool roads_join_after = false;
 };
 
 struct RowRules {
@@ -335,7 +337,8 @@ struct RowPart {
 
 struct JoinRules {
   double reach_m = 0.0;
-  // Something this near the crossing holds the branch.
+  // Something this near the crossing holds the branch: a post carries every
+  // line on, and a branch from between two does not.
   double held_m = 0.0;
 };
 
@@ -350,6 +353,10 @@ struct Join {
                                              const std::vector<Line>& lines,
                                              const std::vector<Post>& holders,
                                              const JoinRules& rules);
+
+// Lets an end of a part go where a post it would join already stands beside it.
+void share_posts(RowPart& part, const std::vector<Line>& lines, const std::vector<Post>& holders,
+                 const JoinRules& rules, double closest_m);
 
 // The signs that stand of their own accord.
 [[nodiscard]] std::vector<StopSign> derive_stop_signs(const RoadsideState& state,

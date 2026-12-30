@@ -90,10 +90,15 @@ vec3 housed(vec3 tone, vec2 at, vec3 p, float grime, float film) {
 // Rust starts from the lower edge of a sheet and from the nails, never in the middle of it.
 vec3 rusted(vec3 tone, vec2 at, float grime, float nails) {
   float old = clamp(1.4 * grime - 0.25, 0.0, 1.0);
+  float pixel = max(fwidth(at.x), 0.4 * fwidth(vLaid.z));
   if (old <= 0.0 || vLaid.z > 2.5) return tone;
   float fall = vMade.y > 254.5 ? 9.0 : vMade.y * 0.01;
-  float bite = layeredNoise(at * 21.0) * smoothstep(0.3, 0.7, valueNoise(at * 1.7)) * (0.26 * old + 0.02);
-  float rust = 1.0 - smoothstep(-0.03, 0.012, vLaid.z - bite);
+  float reach = 0.012 + 0.2 * old * smoothstep(0.35, 0.75, layeredNoise(vec2(at.x * 1.3, 0.0)));
+  float dense = 1.0 - smoothstep(0.0, reach, vLaid.z);
+  dense *= dense;
+  float pits = smoothstep(0.3, 0.7, layeredNoise(vec2(at.x * 95.0, vLaid.z * 38.0)));
+  // Pits smaller than a pixel would flicker.
+  float rust = mix(smoothstep(-0.04, 0.16, dense - pits), dense, smoothstep(0.003, 0.009, pixel));
   if (nails > 0.0) {
     float row = at.x / nails;
     float own = hash21(vec2(floor(row), 5.0));
@@ -102,10 +107,9 @@ vec3 rusted(vec3 tone, vec2 at, float grime, float nails) {
     float trail = (1.0 - smoothstep(0.0, half_, abs(fract(row) - 0.5))) * (1.0 - smoothstep(0.0, far, fall));
     rust = max(rust, trail * mix(0.3, 0.95, smoothstep(0.25, 0.6, layeredNoise(vec2(at.x * 60.0, fall * 6.0)))));
   }
-  float stain = 1.0 - smoothstep(-0.05, 0.05, vLaid.z - 2.4 * bite);
-  tone *= mix(vec3(1.0), vec3(0.296, 0.162, 0.078), 0.4 * old * stain);
+  tone *= mix(vec3(1.0), vec3(0.376, 0.262, 0.174), 0.45 * old * dense);
   houseDirt = max(houseDirt, rust);
-  return mix(tone, mix(vec3(0.117, 0.047, 0.022), vec3(0.033, 0.018, 0.012), layeredNoise(at * 45.0)), 0.92 * rust);
+  return mix(tone, mix(vec3(0.087, 0.042, 0.025), vec3(0.028, 0.018, 0.012), layeredNoise(at * 45.0)), 0.9 * rust);
 }
 vec3 roofed(vec3 tone, vec2 at, float grime) {
   float strong = max(tone.r, max(tone.g, tone.b));
@@ -202,8 +206,8 @@ export const HOUSE_SURFACE = /* glsl */ `
     houseRelief = 0.010 * (1.0 - lap);
     houseRough = 0.9;
   } else if (kind == HOUSE_TIN || kind == HOUSE_RIBS || kind == HOUSE_SEAM) {
-    float every = kind == HOUSE_RIBS ? 0.06 : 0.333;
-    float line = kind == HOUSE_TIN ? 0.0 : jointLine(at.x, every, kind == HOUSE_RIBS ? 0.008 : 0.006);
+    // The seams of a roof have their shape.
+    float line = kind == HOUSE_RIBS ? jointLine(at.x, 0.06, 0.008) : 0.0;
     if (kind == HOUSE_SEAM) { tone = roofed(tone, at, 0.7 * grime); roof = true; }
     else tone = housed(tone, at, p, grime, 0.0);
     tone = rusted(tone, at, kind == HOUSE_SEAM ? grime - 0.1 : grime, kind == HOUSE_RIBS ? 0.12 : 0.0);

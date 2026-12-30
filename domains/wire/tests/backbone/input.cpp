@@ -1419,7 +1419,9 @@ bool C600_backbone_pole_id_pick_resolves_to_saved_node_without_selected_policy()
       return false;
     }
   }
-  return saved_pole != nullptr && saved_pole->bundle_modes.empty();
+  // Drawing the branch may have moved the saved nodes.
+  const auto* kept = state.view().backbone_node_for_pole(b);
+  return kept != nullptr && kept->bundle_modes.empty();
 }
 
 bool C604_backbone_large_avoid_detour_clears_radius() {

@@ -26,7 +26,7 @@
 |---|---|---|---|---|---|---|---|
 | Left/Right Panel / Workspace Width | web layout store | toggle / slider | UI | 操作中に反映 | 直して移植 | desktopのunified/window modeは持たず、左右panelの表示と幅だけを管理する | P1 |
 | Camera FOV | renderer camera action | slider | camera | 操作中に反映 | そのまま | renderer所有でcore非依存 | P1 |
-| Ground Grid | renderer store | toggle | UI | 操作中に反映 | そのまま | world幾何を変えずGridHelperの表示だけ切り替える | P1 |
+| Ground Grid | renderer store | toggle | UI | 操作中に反映 | そのまま | world幾何を変えず、地面に沿う格子の表示だけ切り替える | P1 |
 | Reset Workspace | workspaceキャッシュaction | button | Core + UI | commit | 直して移植 | factory CoreStateと既定UIへ戻し、同じ内容でキャッシュを置換する | P1 |
 | Walk Speed / Mouse Sensitivity / Start-Stop Walk | なし | slider / button | desktop入力 | - | 捨てる | 専用のモードは置かない。[カメラ](#カメラ)のキー操作で道の上も歩ける | P2 |
 | Clear Selection | selection action | button | UI | 即時 | そのまま | storeの選択だけを消す | P1 |
@@ -63,8 +63,8 @@
 | UI項目 | 呼ぶAPI / action | control | 更新クラス | drag policy | 判定 | 理由 | 優先度 |
 |---|---|---|---|---|---|---|---|
 | Enable DrawPath Pick | draw store | toggle | UI | 操作中に反映 | 直して移植 | W3ではDraw Path toolの有効状態として扱う | P1 |
-| Show Backbone Overlay | renderer store | toggle | `kRedraw`相当 | 操作中に反映 | そのまま | store内の派生出力表示切替だけ | P1 |
-| Draw branch pick | scene raycast / `ResolveBranchPick` | scene pick | UI | 操作中に反映 | 直して移植 | sceneが公開hit kind/idを渡し、coreがbranch接続点を解決する。JSで近傍topologyを推測しない | P1 |
+| Show Backbone Overlay | renderer store | toggle | `kRedraw`相当 | 操作中に反映 | そのまま | store内の派生出力表示切替だけ。見え方は[draw_interaction.md](../editor/draw_interaction.md#ポインター移動) | P1 |
+| Draw branch pick | 画面上の距離 / `ResolveBranchPick` | scene pick | UI | 操作中に反映 | 直して移植 | sceneが公開hit kind/idを渡し、coreがbranch接続点を解決する。JSで近傍topologyを推測しない | P1 |
 | Draw Plane Z | draw store | number | UI | 操作中に反映 | 直して移植 | 地面からの高さとして使う。地面がない場所では高さ0からの高さとする | P1 |
 | Ground: Raise / Lower / Level / Smooth | `HeightField::Raise` / `Level` / `Smooth` | viewportの筆 | terrain | 操作中に反映 | 追加 | 1回のdragをUndoの1件とする。Levelは描き始めの高さへならす | P1 |
 | Ground: Fit roads to ground | `RoadState::FitToGround` | button | road | commit | 追加 | 全道路の高さを今の地面から取り直す。人が決めた高さは保つ | P1 |
@@ -72,7 +72,7 @@
 | Wire: Poles along a road | `plan_row` / `GenerateBackboneBundleVariation` | viewportの道の縁 | `kRegenerate` | commit | 追加 | 選んだ側に柱を並べ、交差点で会った線へつなぐ。立つ場所を先に示す。1回の選択をUndoの1件とする | P1 |
 | Path Interval | `GenerateFromBackboneSpec` | number | `kRegenerate` | release commit | そのまま | generation入力 | P1 |
 | Clicked Points Only | `GenerateFromBackboneSpec` | toggle | `kRegenerate` | release commit | そのまま | `interval_m`の有無へ変換する | P1 |
-| Show Preview | renderer store | toggle | `kRedraw`相当 | 操作中に反映 | そのまま | JSは点列を表示するだけでwire幾何を補完しない | P1 |
+| Show Preview | renderer store | toggle | `kRedraw`相当 | 操作中に反映 | そのまま | JSは点列と両端の柱の高さを示すだけで、wire幾何を補完しない | P1 |
 | Keep Path After Generate | draw store | toggle | UI | 操作中に反映 | そのまま | action成功後の入力点列保持だけ | P1 |
 | Path PoleType | generation action入力 | select | `kRegenerate` | release commit | そのまま | 明示テンプレートidを渡す | P1 |
 | Bundle placement / Count / Height / Offset / Spread | `BackboneSpec::bundles` | ordered records | `kRegenerate` | release commit | 直して移植 | Height/Offsetはpole-local絶対値。全category共通。同じBundleTemplateを複数配置でき、行右上の小さい`＋`は配置recordを直後へ複製する。JSでSpan topologyを作らない | P1 |
@@ -195,6 +195,21 @@ P1だが意図的に除外した項目。
 - Related entity links: W1の最小inspection境界にlinkを含めていない。ID関係をJSで再構成しない。
 - Unified UI toggle: webは単一workspaceを唯一の構成とし、旧window modeを持たない。
 - direct object edit: desktop側も無効であり、Draw Pathと明示template/update actionだけを入口にする。
+
+## 描画のまとめ方
+
+街が大きくなっても、1回の編集と1枚の描画が遅くならないように、物の種類ごとにまとめ方を決める。
+
+| 物 | まとめ方 | 編集したとき |
+|---|---|---|
+| 電線 | 地面の32 m四方ごとに1つの形。1本ずつ描くと描画命令が街で一番多くなり、街全体で1つにすると編集のたびに全部を写す | 変わった升目だけを作り直す |
+| 柱と機材 | モデルごとに1つの描画命令 | 変わったモデルの位置の一覧だけを送る |
+| 道路、地面 | Coreが返す区画ごと | Coreが作り直した区画だけを入れ替える |
+| 電線の経路の線と丸 | 種類ごとに1つ | 変わった1本だけを送る |
+
+Coreが作り直さなかった物は同じobjectのまま届く。描画側はobjectが同じなら中身を比べずに使い続けるので、編集のたびに一覧を作り直して渡さない。
+
+起動では、描画に使うシェーダーの翻訳を並べて頼み、最初の1枚に要る分と道路の画像がそろってから描き始める。路面の汚れのシェーダーだけは翻訳に数倍かかるので待たず、用意ができてから重ねる。
 
 ## Workspace persistence
 

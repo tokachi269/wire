@@ -151,3 +151,7 @@ npm run dev
 `npm run dev`は起動時にCore/road/WASM bindingのsource fingerprintを確認する。生成済みWASMが同じsourceに対応していれば、そのまま起動する。古い場合だけ、一度自動でbuildする。起動中もCore/road/WASM bindingの変更を監視し、source fingerprintが変わった場合はWASMを自動でbuildしてブラウザを完全に再読み込みする。
 
 Git commit、文書、テスト、Web UIだけの変更では、WASMを再buildしない。
+
+`localhost`はIPv4とIPv6の2つのアドレスを指し、片方だけで待つと、ブラウザが接続のたびに0.2秒ほど待つことがある。開発サーバーは両方で待つ。
+
+PowerShellの窓で文字を選択すると、窓が出力を止め、開発サーバーも応答しなくなることがある。その窓でEscを押すと続きが動く。

@@ -48,6 +48,11 @@ struct policy {
   double corner_cut_m = 2.0;
   double corner_cut_road_width_m = 6.0;
   double corner_cut_angle_rad = 120.0 * std::numbers::pi / 180.0;
+  // Lines folded at a sharper turn would run far past the road, and at a
+  // blunter one hardly meet.
+  double least_fold_angle_rad = 60.0 * std::numbers::pi / 180.0;
+  double most_fold_angle_rad = 155.0 * std::numbers::pi / 180.0;
+  double before_fold_m = 0.3;
   // Of a walkway's width, what the straight edge behind it may leave at a corner.
   double walkway_kept = 0.9;
   // Hokuriku Regional Bureau design manual, table 2.3
@@ -242,6 +247,7 @@ Result<parting> find_parting(const DerivedSegment &right,
 
 struct junction_corner_resolution {
   ResolvedJunctionCorner corner{};
+  bool folds = false;
   double first_setback_m = 0.0;
   double second_setback_m = 0.0;
 };
@@ -459,6 +465,13 @@ Result<junction_corner_resolution> resolve_degree_two_corner(
       endpoint_reaches(graph, *first_segment, first.key);
   const endpoint_side_reaches second_reaches =
       endpoint_reaches(graph, *second_segment, second.key);
+  // A lane between houses follows the edges of their sites, which are straight.
+  const bool folds = angle >= rules.least_fold_angle_rad &&
+                     angle <= rules.most_fold_angle_rad &&
+                     takes_corner_cut(graph, *first_segment, first.key) &&
+                     takes_corner_cut(graph, *second_segment, second.key);
+  if (folds)
+    resolved.corner.radius_m = 0.0;
   const double turn_angle = std::numbers::pi - angle;
   const double turn_half_tangent = std::tan(turn_angle * 0.5);
   const double full_section_reach =
@@ -482,8 +495,19 @@ Result<junction_corner_resolution> resolve_degree_two_corner(
 
   const double full_section_setback =
       (resolved.corner.radius_m + full_section_reach) * turn_half_tangent;
-  resolved.first_setback_m = full_section_setback;
-  resolved.second_setback_m = full_section_setback;
+  // Between roads of unlike width the lines meet farther along the narrow one.
+  const auto setback_on = [&](const DerivedSegment &road, const endpoint_side_reaches &own,
+                              const endpoint_side_reaches &other) {
+    if (!folds)
+      return full_section_setback;
+    const double along = std::cos(turn_angle);
+    const double own_m = along > 0.0 ? std::min(own.left_m, own.right_m) : std::max(own.left_m, own.right_m);
+    const double meet_m = (std::max(other.left_m, other.right_m) - own_m * along) / std::sin(turn_angle);
+    return std::min(std::max(full_section_setback, meet_m) + rules.before_fold_m, road.length_m);
+  };
+  resolved.folds = folds;
+  resolved.first_setback_m = setback_on(*first_derived, first_reaches, second_reaches);
+  resolved.second_setback_m = setback_on(*second_derived, second_reaches, first_reaches);
   return Out::Ok(resolved);
 }
 
@@ -1189,6 +1213,7 @@ resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &topo,
       return Out::Fail(resolved.failure_category, resolved.error);
     }
     connection.corner_radius_m = resolved.value.corner.radius_m;
+    connection.folds = resolved.value.folds;
     junction_corners.push_back(std::move(resolved.value));
   } else if (connection.kind == NodeConnectionKind::kJunction) {
     junction_corners.reserve(ordered.size());
@@ -1441,7 +1466,7 @@ Result<bool> resolve_connection_geometry(const SavedRoadGraph &graph,
     Result<ConnectionGeometry> geometry =
         internal::generate_connection_geometry(
             connection.node_id, first->gate, second->gate, *first_section,
-            *second_section, connection.corner_control_m);
+            *second_section, connection.corner_control_m, connection.folds);
     if (!geometry.ok)
       return Result<bool>::Fail(geometry.failure_category, geometry.error);
     connection.connection_geometry = std::move(geometry.value);

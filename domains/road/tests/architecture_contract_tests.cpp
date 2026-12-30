@@ -3731,6 +3731,74 @@ bool streets_fill_an_area_of_any_convex_shape(std::string& failure) {
   return true;
 }
 
+bool a_lane_turns_a_corner_without_a_curve(std::string& failure) {
+  const auto turn = [](const RoadLayoutTemplate& first, const RoadLayoutTemplate& second, double turn_deg) {
+    RoadState state{};
+    const auto a = road_fixture::AddLayout(state, first);
+    const auto b = road_fixture::AddLayout(state, second);
+    AddSegmentRequest into{};
+    into.alignment = MakePath({MakeLine({-40.0, 0.0}, {0.0, 0.0})});
+    into.layout_template = a;
+    into.corner_radius_m = 3.0;
+    const auto added = state.AddSegment(into);
+    const double heading = turn_deg * std::numbers::pi / 180.0;
+    AddSegmentConnectedToRequest out{};
+    out.start_node = state.graph().segments.find(added.value)->node_b;
+    out.alignment = MakePath({MakeLine({0.0, 0.0}, {40.0 * std::cos(heading), 40.0 * std::sin(heading)})});
+    out.layout_template = b;
+    out.corner_radius_m = 3.0;
+    const auto joined = state.AddSegmentConnectedTo(out);
+    return std::pair{std::move(state), joined.ok ? std::string{} : joined.error};
+  };
+  // Points between the ends of a line where it changes direction.
+  const auto folds = [](const std::vector<Vec3d>& points) {
+    int count = 0;
+    for (std::size_t at = 1; at + 1 < points.size(); ++at) {
+      const Vec2d in{points[at].x - points[at - 1].x, points[at].y - points[at - 1].y};
+      const Vec2d out{points[at + 1].x - points[at].x, points[at + 1].y - points[at].y};
+      count += std::abs(std::atan2(in.x * out.y - in.y * out.x, in.x * out.x + in.y * out.y)) > 1e-6;
+    }
+    return count;
+  };
+  const RoadLayoutTemplate lane = road_fixture::LocalStreetLayout(0, 3.0);
+  const RoadLayoutTemplate street = road_fixture::LocalStreetLayout(0);
+  for (const double turn_deg : {-120.0, -90.0, -45.0, 30.0, 60.0, 90.0, 115.0}) {
+    for (const auto& [name, second] : {std::pair{"itself", lane}, std::pair{"a wider one", street}}) {
+      const std::string where = "a lane into " + std::string(name) + " by " + std::to_string(turn_deg) + ": ";
+      const auto [state, refused] = turn(lane, second, turn_deg);
+      ROAD_CONTRACT_EXPECT(refused.empty(), where + refused);
+      const auto& lines = state.derived().connections;
+      const auto corner = std::ranges::find(lines, NodeConnectionKind::kCorner, &ResolvedConnection::kind);
+      ROAD_CONTRACT_EXPECT(corner != lines.end(), where + "no corner");
+      for (const auto& line : corner->connection_geometry.boundary_curves)
+        ROAD_CONTRACT_EXPECT(folds(line.points) == 1, where + std::to_string(folds(line.points)) + " folds in a line");
+      for (const Mesh& mesh : state.derived().connection_meshes) {
+        for (std::size_t at = 0; at < mesh.indices.size(); at += 3) {
+          const Vec3d& a = mesh.vertices[mesh.indices[at]];
+          const Vec3d& b = mesh.vertices[mesh.indices[at + 1]];
+          const Vec3d& c = mesh.vertices[mesh.indices[at + 2]];
+          ROAD_CONTRACT_EXPECT((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > -1e-3, where + "a face is turned over");
+        }
+      }
+      ROAD_CONTRACT_EXPECT(tears(state.derived(), {0.0, 0.0}, 12.0).empty(), where + "the surface is torn");
+      ROAD_CONTRACT_EXPECT(generation::generate_road(state.graph()).value == state.derived(), where + "partial generation differs");
+    }
+  }
+  const std::vector<std::tuple<std::string, RoadLayoutTemplate, double>> curved{
+      {"a road with two lanes", road_fixture::BidirectionalLayout(0), 90.0},
+      {"a lane nearly straight on", lane, 15.0},
+      {"a lane turned back", lane, 135.0}};
+  for (const auto& [name, layout, turn_deg] : curved) {
+    const auto [state, refused] = turn(layout, layout, turn_deg);
+    ROAD_CONTRACT_EXPECT(refused.empty(), name + ": " + refused);
+    for (const auto& connection : state.derived().connections) {
+      for (const auto& line : connection.connection_geometry.boundary_curves)
+        ROAD_CONTRACT_EXPECT(folds(line.points) > 1, name + " turns without a curve");
+    }
+  }
+  return true;
+}
+
 bool streets_turn_inside_the_blocks_they_part(std::string& failure) {
   constexpr double kMostBlindM = 35.0;
   constexpr double kSquareRad = 0.35;
@@ -6028,6 +6096,7 @@ int main(int argc, char** argv) {
       {"an_area_outlives_its_roads", an_area_outlives_its_roads},
       {"vehicles_stand_along_an_area", vehicles_stand_along_an_area},
       {"a_lane_opens_onto_a_street_through_square_corners", a_lane_opens_onto_a_street_through_square_corners},
+      {"a_lane_turns_a_corner_without_a_curve", a_lane_turns_a_corner_without_a_curve},
       {"a_road_may_bend_where_others_cross_it", a_road_may_bend_where_others_cross_it},
       {"any_simple_shape_can_be_filled", any_simple_shape_can_be_filled},
       {"a_turning_lane_comes_out_of_the_median", a_turning_lane_comes_out_of_the_median},

@@ -11,7 +11,7 @@ generate_connection_geometry(RoadNodeId node_id, const ConnectionGate &first,
                              const ConnectionGate &second,
                              const SectionEvaluation &first_section,
                              const SectionEvaluation &second_section,
-                             double corner_control_m);
+                             double corner_control_m, bool folds);
 
 [[nodiscard]] Result<JunctionGeometry>
 generate_junction_geometry(RoadNodeId node_id,

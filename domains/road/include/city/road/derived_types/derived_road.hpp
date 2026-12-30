@@ -521,6 +521,8 @@ struct ResolvedConnection {
   // approach pair and never collapsed into a connection-wide value.
   double corner_radius_m = 0.0;
   double corner_control_m = 0.0;
+  // The lines of a degree-two corner run straight until they meet.
+  bool folds = false;
   std::optional<JunctionPlane> plane{};
   // Where two roads run on through a node: the grade they share, leaving along
   // the first ordered approach.

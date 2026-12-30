@@ -223,10 +223,30 @@ sweep_boundary(const std::vector<curve_frame> &frames, Vec3d start,
   return points;
 }
 
+// Both tangents point away from the turn. Nothing where the lines meet beyond a
+// gate, which happens on a road too short for the turn.
+std::optional<std::vector<Vec3d>> fold_boundary(const ConnectionGate &first,
+                                                const ConnectionGate &second,
+                                                Vec3d start, Vec3d end) {
+  const Vec2d from = normalize(flat(first.tangent));
+  const Vec2d to = normalize(flat(second.tangent));
+  const double sine = cross(from, to);
+  if (std::abs(sine) <= 1e-9)
+    return std::nullopt;
+  const Vec2d between = subtract(flat(end), flat(start));
+  const double first_m = -cross(between, to) / sine;
+  const double second_m = -cross(between, from) / sine;
+  if (first_m <= distance_epsilon || second_m <= distance_epsilon)
+    return std::nullopt;
+  const Vec2d at = subtract(flat(start), scale(from, first_m));
+  const double share = first_m / (first_m + second_m);
+  return std::vector<Vec3d>{start, {at.x, at.y, start.z + (end.z - start.z) * share}, end};
+}
+
 Result<ConnectionGeometry> connection_geometry_from_gates(
     RoadNodeId node_id, const ConnectionGate &first,
     const ConnectionGate &second, const SectionEvaluation &first_section,
-    const SectionEvaluation &second_section, double corner_control_m) {
+    const SectionEvaluation &second_section, double corner_control_m, bool folds) {
   ConnectionGeometry geometry{};
   geometry.node_id = node_id;
   geometry.approaches = {first.approach, second.approach};
@@ -534,12 +554,28 @@ Result<ConnectionGeometry> connection_geometry_from_gates(
         "road connection semantic section mapping is incomplete");
   }
 
+  const auto paint_ends = [&](const matched_rail &rail) {
+    return std::pair{gate_point_at(first, rail.source->marking_lateral_m, rail.source->height_m),
+                     gate_point_at(second, rail.target->marking_lateral_m, rail.target->height_m)};
+  };
+  const bool all_meet = folds && std::ranges::all_of(rails, [&](const matched_rail &rail) {
+    if (rail.source == nullptr || rail.target == nullptr)
+      return false;
+    const auto [paint_start, paint_end] = paint_ends(rail);
+    return fold_boundary(first, second, rail.source_point, rail.target_point).has_value() &&
+           fold_boundary(first, second, paint_start, paint_end).has_value();
+  });
+  const auto turn = [&](Vec3d start, Vec3d end) {
+    return all_meet ? *fold_boundary(first, second, start, end)
+                    : sweep_boundary(frames, start, end);
+  };
   for (const matched_rail &rail : rails) {
     if (rail.source == nullptr || rail.target == nullptr) {
       return Result<ConnectionGeometry>::Fail(
           CommitFailureCategory::kInternalError,
           "road connection semantic boundary is missing");
     }
+    const auto [paint_start, paint_end] = paint_ends(rail);
     geometry.boundary_curves.push_back(ResolvedBoundaryCurve{
         rail.source->boundary_id,
         rail.target->boundary_id,
@@ -550,13 +586,8 @@ Result<ConnectionGeometry> connection_geometry_from_gates(
              (rail.source->carriageway_side != 0.0 &&
               rail.target->carriageway_side != 0.0)) &&
             rail.source->marking.enabled && rail.target->marking.enabled,
-        sweep_boundary(frames, rail.source_point, rail.target_point),
-        sweep_boundary(
-            frames,
-            gate_point_at(first, rail.source->marking_lateral_m,
-                          rail.source->height_m),
-            gate_point_at(second, rail.target->marking_lateral_m,
-                          rail.target->height_m)),
+        turn(rail.source_point, rail.target_point),
+        turn(paint_start, paint_end),
         first.approach,
         second.approach,
     });
@@ -991,9 +1022,9 @@ generate_connection_geometry(RoadNodeId node_id, const ConnectionGate &first,
                              const ConnectionGate &second,
                              const SectionEvaluation &first_section,
                              const SectionEvaluation &second_section,
-                             double corner_control_m) {
+                             double corner_control_m, bool folds) {
   return connection_geometry_from_gates(node_id, first, second, first_section,
-                                        second_section, corner_control_m);
+                                        second_section, corner_control_m, folds);
 }
 
 Result<JunctionGeometry>

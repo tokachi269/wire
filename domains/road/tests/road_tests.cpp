@@ -9261,6 +9261,16 @@ bool a_gutter_ends_whole_at_a_lane_without_one(std::string& failure) {
       const auto& outer = strips[last].right;
       const double width_m = distance_to_line(inner.front(), outer);
       ROAD_TEST_EXPECT(width_m > 0.3, "the corner has no gutter");
+      double turned = 0.0;
+      double before = 0.0;
+      for (std::size_t point = 1; point < inner.size(); ++point) {
+        const double heading = std::atan2(inner[point].y - inner[point - 1].y, inner[point].x - inner[point - 1].x);
+        if (point > 1) turned += std::remainder(heading - before, 2.0 * std::numbers::pi);
+        before = heading;
+      }
+      const double whole = bare_left ? std::numbers::pi - std::atan2(40.0, 10.0) : std::atan2(40.0, 10.0);
+      ROAD_TEST_EXPECT(std::abs(turned) > 0.4 * whole && std::abs(turned) < 0.5 * whole + 1e-3,
+                       "the gutter turns " + std::to_string(turned) + " towards the lane that has none");
       for (const Vec3d& point : inner)
         ROAD_TEST_EXPECT(near(distance_to_line(point, outer), width_m), "the gutter narrows round the corner to " +
                                                                             std::to_string(distance_to_line(point, outer)));

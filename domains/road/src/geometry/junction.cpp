@@ -1000,6 +1000,10 @@ struct side {
   bool follows_section_order = false;
   // Only on a side that ends its neighbour's edge: the road below that end.
   std::vector<Vec3d> below{};
+  // Only where that end lies before the mouth, on the cut of the corner.
+  std::optional<Vec3d> mouth{};
+
+  const Vec3d &road_edge() const { return mouth.has_value() ? *mouth : chain.front(); }
 };
 
 double lateral_projection(const ConnectionGate &gate, const side &value) {
@@ -1034,6 +1038,30 @@ void end_edge_of(const side &from, const side &opposite, const ConnectionGate &g
   for (std::size_t face = 0; face + 1 < to.chain.size(); ++face) {
     const Vec3d edge = subtract3(to.chain[face + 1], to.chain[face]);
     to.face_normals.push_back(cross3(along, to.follows_section_order ? edge : scale3(edge, -1.0)));
+  }
+}
+
+// Leaves of the rails round a cut corner what lies before they turn off the cut.
+void stop_on_cut(const corner_cut &cut, std::vector<corner_rail> &rails, side &bare, bool at_start) {
+  const auto turn = static_cast<std::ptrdiff_t>((rails.front().points.size() - 2) / 2);
+  const Vec2d on = scale(normalize(subtract(cut.end, cut.start)), at_start ? -1.0 : 1.0);
+  bare.chain.clear();
+  for (corner_rail &rail : rails) {
+    if (at_start) {
+      rail.points.erase(rail.points.begin(), rail.points.begin() + turn);
+      rail.start_tangent = {-on.x, -on.y, 0.0};
+    } else {
+      rail.points.erase(rail.points.end() - turn, rail.points.end());
+      rail.end_tangent = {on.x, on.y, 0.0};
+    }
+    bare.chain.push_back(at_start ? rail.points.front() : rail.points.back());
+  }
+  bare.tangent = {on.x, on.y, 0.0};
+  const double width_m = bare.profile.back().x;
+  for (std::size_t index = 0; index < bare.below.size(); ++index) {
+    const double t = width_m <= 0.0 ? 0.0 : bare.profile[index].x / width_m;
+    const Vec3d &at = bare.chain[index];
+    bare.below[index] = {at.x, at.y, bare.chain.front().z + (bare.mouth->z - bare.chain.front().z) * t};
   }
 }
 
@@ -1156,15 +1184,19 @@ generate_junction_geometry(RoadNodeId node_id,
     const double room_m =
         magnitude(subtract(flat(opposite.chain.front()), flat(bare.chain.front())));
     const side &edged = first_is_bare ? b : a;
-    if (edged.profile.back().x < 0.5 * room_m)
-      end_edge_of(edged, opposite, gates[(first_is_bare ? index : (index + 1) % sides.size()) / 2], bare);
+    if (edged.profile.back().x >= 0.5 * room_m)
+      continue;
+    // With nothing to run on into, it has no reason to turn off the cut.
+    if (resolve_corner_cut(a.chain.back(), b.chain.back(), a.tangent, b.tangent, corner->cut_m))
+      bare.mouth = bare.chain.front();
+    end_edge_of(edged, opposite, gates[(first_is_bare ? index : (index + 1) % sides.size()) / 2], bare);
   }
 
   std::vector<Vec3d> asphalt_perimeter{};
   for (std::size_t index = 0; index < sides.size(); ++index) {
-    const side &a = sides[index];
-    const side &b = sides[(index + 1) % sides.size()];
-    asphalt_perimeter.push_back(a.chain.front());
+    side &a = sides[index];
+    side &b = sides[(index + 1) % sides.size()];
+    asphalt_perimeter.push_back(a.road_edge());
     if (a.approach == b.approach) {
       // The road is crowned, so a straight edge between its sides would leave
       // a gap under everything that stands higher.
@@ -1172,9 +1204,9 @@ generate_junction_geometry(RoadNodeId node_id,
       std::vector<Vec3d> crown = crown_at(gate, *sections[index / 2]);
       if (gate.approach.endpoint_role == EndpointRole::kEnd)
         std::reverse(crown.begin(), crown.end());
-      const Vec2d across = subtract(flat(b.chain.front()), flat(a.chain.front()));
+      const Vec2d across = subtract(flat(b.road_edge()), flat(a.road_edge()));
       std::erase_if(crown, [&](const Vec3d &point) {
-        const double on = dot(subtract(flat(point), flat(a.chain.front())), across);
+        const double on = dot(subtract(flat(point), flat(a.road_edge())), across);
         return on <= distance_epsilon || on >= dot(across, across) - distance_epsilon;
       });
       asphalt_perimeter.insert(asphalt_perimeter.end(), crown.begin(),
@@ -1252,6 +1284,10 @@ generate_junction_geometry(RoadNodeId node_id,
             "road junction boundary curve is degenerate");
       }
     }
+    if (a.mouth.has_value())
+      stop_on_cut(*cut, swept, a, true);
+    if (b.mouth.has_value())
+      stop_on_cut(*cut, swept, b, false);
     // Where nothing runs straight and nothing turns, every rail stands still.
     const auto repeats = [&swept](std::size_t point) {
       return std::ranges::all_of(swept, [point](const corner_rail &rail) {
@@ -1267,12 +1303,20 @@ generate_junction_geometry(RoadNodeId node_id,
       for (corner_rail &rail : swept)
         rail.points.erase(rail.points.begin() + gone);
     }
-    for (std::size_t point = 1; point + 1 < swept.front().points.size();
-         ++point) {
-      const Vec3d &next = swept.front().points[point];
+    std::vector<Vec3d> road_edge = swept.front().points;
+    if (a.mouth.has_value()) {
+      road_edge.insert(road_edge.begin(), a.below.rbegin(), std::prev(a.below.rend()));
+      road_edge.insert(road_edge.begin(), *a.mouth);
+    }
+    if (b.mouth.has_value()) {
+      road_edge.insert(road_edge.end(), std::next(b.below.begin()), b.below.end());
+      road_edge.push_back(*b.mouth);
+    }
+    for (std::size_t point = 1; point + 1 < road_edge.size(); ++point) {
+      const Vec3d &next = road_edge[point];
       if (magnitude(subtract(flat(next), flat(asphalt_perimeter.back()))) >
               distance_epsilon &&
-          magnitude(subtract(flat(next), flat(b.chain.front()))) > distance_epsilon)
+          magnitude(subtract(flat(next), flat(b.road_edge()))) > distance_epsilon)
         asphalt_perimeter.push_back(next);
     }
     std::vector<Vec3d> painted =
@@ -1291,7 +1335,7 @@ generate_junction_geometry(RoadNodeId node_id,
                                   ? a.carriageway_boundary_role
                                   : BoundaryRole::kOuterEdge,
                               a.carriageway_is_painted && b.carriageway_is_painted,
-                              swept.front().points,
+                              road_edge,
                               painted,
                               a.approach,
                               b.approach});

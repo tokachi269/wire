@@ -10,6 +10,19 @@ export function setViewScale(camera: THREE.PerspectiveCamera, heightPx: number):
     2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / Math.max(1, heightPx);
 }
 
+/** Casts a shadow as wide as the shadow map can hold, as one thinner breaks up. */
+export function thinWireShadow(texelM: number): THREE.MeshDepthMaterial {
+  const material = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute float wireRadiusM;")
+      .replace("#include <begin_vertex>", `#include <begin_vertex>
+        transformed += normalize(normal) * max(0.0, ${(0.5 * texelM).toFixed(5)} - wireRadiusM);`);
+  };
+  material.customProgramCacheKey = () => `thin-wire-shadow ${texelM}`;
+  return material;
+}
+
 /** Keeps a wire one pixel wide far away and makes it fainter instead, so that it does not break up. */
 export function thinWire<T extends THREE.MeshStandardMaterial>(material: T): T {
   material.transparent = true;

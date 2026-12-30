@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import { THIN_LAYER, thinWire } from "./thinWire";
+import { SHADOW_TEXEL_M } from "./shadowMap";
+import { THIN_LAYER, thinWire, thinWireShadow } from "./thinWire";
 
 const CELL_M = 32;
 
@@ -29,6 +30,8 @@ export class WireCells {
   readonly material = thinWire(new THREE.MeshStandardMaterial({
     vertexColors: true, metalness: 0.12, roughness: 0.58
   }));
+
+  private readonly shadow = thinWireShadow(SHADOW_TEXEL_M);
 
   put(key: string, wire: HeldWire): void {
     const at = wire.geometry.getAttribute("position");
@@ -66,6 +69,8 @@ export class WireCells {
       cell.mesh = new THREE.Mesh(joined([...cell.wires.values()]), this.material);
       cell.mesh.layers.set(THIN_LAYER);
       cell.mesh.receiveShadow = true;
+      cell.mesh.castShadow = true;
+      cell.mesh.customDepthMaterial = this.shadow;
       this.group.add(cell.mesh);
     }
     this.stale.clear();
@@ -77,6 +82,7 @@ export class WireCells {
     this.cellOf.clear();
     this.group.clear();
     this.material.dispose();
+    this.shadow.dispose();
   }
 }
 

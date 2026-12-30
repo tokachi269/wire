@@ -2,8 +2,10 @@ import * as THREE from "three";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { GTAOPass } from "three/examples/jsm/postprocessing/GTAOPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { FullScreenQuad, Pass } from "three/examples/jsm/postprocessing/Pass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { clearSky, CLOUDY_DAY, dustPerKm, type Light, type Weather } from "../daylight";
+import { SHADOW_HALF_M, SHADOW_MAP_PX, SHADOW_TEXEL_M } from "./shadowMap";
 import { THIN_LAYER } from "./thinWire";
 import { NOISE_GLSL, NOISE_LAYERS } from "./weathering";
 
@@ -33,8 +35,6 @@ THREE.ShaderChunk.fog_fragment = /* glsl */ `
   gl_FragColor.rgb = mix(fogColor, gl_FragColor.rgb, throughAir);
 #endif`;
 const SKY_CUBE_PX = 1024;
-const SHADOW_HALF_M = 48;
-const SHADOW_MAP_PX = 2048;
 const SUN_FROM_M = 65;
 
 const skyVertex = /* glsl */ `
@@ -131,6 +131,50 @@ function clearSkyTexture(seen: (direction: [number, number, number]) => Light, s
   return texture;
 }
 
+/** Draws thin things once the corners are dark, or the dark behind a wire would lie over it. */
+class ThinPass extends Pass {
+  private readonly depth = new THREE.ShaderMaterial({
+    uniforms: { uDepth: { value: null } },
+    vertexShader: "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }",
+    fragmentShader: `uniform highp sampler2D uDepth; varying vec2 vUv;
+      void main() { gl_FragDepth = texture2D(uDepth, vUv).r; gl_FragColor = vec4(0.0); }`,
+    colorWrite: false,
+    depthFunc: THREE.AlwaysDepth
+  });
+  private readonly quad = new FullScreenQuad(this.depth);
+
+  constructor(
+    private readonly scene: THREE.Scene,
+    private readonly camera: THREE.Camera,
+    private readonly corners: THREE.ShaderMaterial
+  ) {
+    super();
+    this.needsSwap = false;
+  }
+
+  render(renderer: THREE.WebGLRenderer, _written: THREE.WebGLRenderTarget, drawn: THREE.WebGLRenderTarget): void {
+    const { scene, camera } = this;
+    const { background } = scene;
+    const { autoClear } = renderer;
+    const { mask } = camera.layers;
+    this.depth.uniforms.uDepth.value = this.corners.uniforms.tDepth.value;
+    renderer.autoClear = false;
+    renderer.setRenderTarget(drawn);
+    this.quad.render(renderer);
+    scene.background = null;
+    camera.layers.set(THIN_LAYER);
+    renderer.render(scene, camera);
+    camera.layers.mask = mask;
+    scene.background = background;
+    renderer.autoClear = autoClear;
+  }
+
+  dispose(): void {
+    this.depth.dispose();
+    this.quad.dispose();
+  }
+}
+
 /** The light of one day: a sky, its light on things, and the dark it leaves in corners. */
 export class Daylight {
   private readonly sun = new THREE.DirectionalLight();
@@ -152,6 +196,8 @@ export class Daylight {
     renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.toneMappingExposure = 0.92;
     renderer.shadowMap.enabled = true;
+    // Once a frame, not once for every pass that draws the scene.
+    renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.type = THREE.PCFShadowMap;
 
     scene.background = this.skyTarget.texture;
@@ -160,7 +206,7 @@ export class Daylight {
 
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(SHADOW_MAP_PX, SHADOW_MAP_PX);
-    this.sun.shadow.normalBias = 0.05;
+    this.sun.shadow.normalBias = 0.09;
     this.sun.shadow.bias = -0.0004;
     const reach = this.sun.shadow.camera;
     reach.near = 1;
@@ -168,6 +214,14 @@ export class Daylight {
     reach.left = reach.bottom = -SHADOW_HALF_M;
     reach.right = reach.top = SHADOW_HALF_M;
     scene.add(this.sun, this.sun.target);
+    // A shadow is cast by what the camera sees, and this camera sees thin things only in their own pass.
+    const { shadow } = this.sun;
+    const place = shadow.updateMatrices.bind(shadow);
+    shadow.updateMatrices = (light) => {
+      place(light);
+      camera.layers.enable(THIN_LAYER);
+    };
+    scene.onAfterRender = () => camera.layers.disable(THIN_LAYER);
 
     this.composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, {
       type: THREE.HalfFloatType, samples: 4
@@ -175,15 +229,10 @@ export class Daylight {
     this.corners = new GTAOPass(scene, camera, 1, 1);
     this.corners.updateGtaoMaterial({ radius: 1.1, distanceExponent: 1.4, thickness: 1.2, scale: 1.25, samples: 16 });
     this.corners.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });
-    const darkenCorners = this.corners.render.bind(this.corners);
-    this.corners.render = (...pass) => {
-      camera.layers.disable(THIN_LAYER);
-      darkenCorners(...pass);
-      camera.layers.enable(THIN_LAYER);
-    };
-    camera.layers.enable(THIN_LAYER);
+    this.sun.layers.enable(THIN_LAYER);
     this.composer.addPass(new RenderPass(scene, camera));
     this.composer.addPass(this.corners);
+    this.composer.addPass(new ThinPass(scene, camera, this.corners.gtaoMaterial));
     this.composer.addPass(new OutputPass());
   }
 
@@ -269,13 +318,14 @@ export class Daylight {
 
   render(lookingAt: THREE.Vector3): void {
     // Whole texels only, or the edges of shadows crawl while the view moves.
-    const step = (2 * SHADOW_HALF_M) / SHADOW_MAP_PX * 16;
+    const step = SHADOW_TEXEL_M * 16;
     this.sun.target.position.set(
       Math.round(lookingAt.x / step) * step,
       Math.round(lookingAt.y / step) * step,
       Math.round(lookingAt.z / step) * step
     );
     this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunFrom, SUN_FROM_M);
+    this.renderer.shadowMap.needsUpdate = true;
     this.composer.render();
   }
 

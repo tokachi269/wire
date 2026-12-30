@@ -272,6 +272,68 @@ Result<SideOverrideId> RoadState::AddSideOverride(AddSideOverrideRequest request
   return Out::Ok(id);
 }
 
+Result<std::size_t> RoadState::SetGeneratedSideOverrides(const std::vector<AddSideOverrideRequest>& wanted) {
+  using Out = Result<std::size_t>;
+  constexpr double kSameM = 1e-4;
+  operations::OperationPlan plan{};
+  plan.next_id_after = next_id_;
+  std::set<SideOverrideId> kept{};
+  std::size_t left_out = 0;
+  for (const AddSideOverrideRequest& request : wanted) {
+    const DerivedSegment* segment = FindDerivedSegment(derived_, request.segment_id);
+    if (segment == nullptr || !is_finite(request.middle_m) || request.middle_m < 0.0 ||
+        request.middle_m > segment->length_m) {
+      ++left_out;
+      continue;
+    }
+    const auto near = graph_.side_overrides.referring(request.segment_id);
+    const auto middle_of = [&](const SideOverride& item) {
+      return internal::distance_value(item.middle, segment->length_m);
+    };
+    const auto by_hand = std::ranges::any_of(near, [&](const SideOverride* item) {
+      return !item->generated && item->side == request.side &&
+             std::abs(middle_of(*item) - request.middle_m) < (item->length_m + request.length_m) * 0.5;
+    });
+    if (by_hand) {
+      ++left_out;
+      continue;
+    }
+    const auto same = std::ranges::find_if(near, [&](const SideOverride* item) {
+      return item->generated && item->side == request.side && !kept.contains(item->id) &&
+             std::abs(middle_of(*item) - request.middle_m) < kSameM &&
+             std::abs(item->length_m - request.length_m) < kSameM && item->edge_step_m == request.edge_step_m &&
+             item->ramp_m == request.ramp_m;
+    });
+    if (same != near.end()) {
+      kept.insert((*same)->id);
+      continue;
+    }
+    plan.add_side_overrides.push_back(
+        SideOverride{plan.next_id_after++, request.segment_id, request.side,
+                     internal::from_nearer_end(request.middle_m, segment->length_m), request.length_m,
+                     request.edge_step_m, request.ramp_m, true});
+  }
+  for (const SideOverride& item : graph_.side_overrides)
+    if (item.generated && !kept.contains(item.id)) plan.remove_side_overrides.push_back(item.id);
+  if (plan.add_side_overrides.empty() && plan.remove_side_overrides.empty()) return Out::Ok(left_out);
+
+  RoadState trial = *this;
+  if (const Result<bool> done = trial.Execute(plan); !done.ok) return Out::Fail(done.failure_category, done.error);
+  operations::OperationPlan undrawn{};
+  undrawn.next_id_after = trial.next_id_;
+  for (const SideOverride& added : plan.add_side_overrides) {
+    const auto& openings = FindDerivedSegment(trial.derived_, added.segment_id)->side_overrides;
+    if (std::ranges::none_of(openings, [&](const DerivedSideOverride& item) { return item.id == added.id && item.drawn; }))
+      undrawn.remove_side_overrides.push_back(added.id);
+  }
+  if (!undrawn.remove_side_overrides.empty()) {
+    left_out += undrawn.remove_side_overrides.size();
+    if (const Result<bool> done = trial.Execute(undrawn); !done.ok) return Out::Fail(done.failure_category, done.error);
+  }
+  *this = std::move(trial);
+  return Out::Ok(left_out);
+}
+
 Result<bool> RoadState::RemoveSideOverride(RemoveSideOverrideRequest request) {
   if (!graph_.side_overrides.contains(request.id))
     return Result<bool>::Fail(CommitFailureCategory::kInvalidInput, "side override does not exist");

@@ -69,6 +69,8 @@ public:
   [[nodiscard]] Result<bool> FitToGround(FitToGroundRequest request);
   [[nodiscard]] Result<SideOverrideId> AddSideOverride(AddSideOverrideRequest request);
   [[nodiscard]] Result<bool> RemoveSideOverride(RemoveSideOverrideRequest request);
+  // How many of them no edge could take.
+  [[nodiscard]] Result<std::size_t> SetGeneratedSideOverrides(const std::vector<AddSideOverrideRequest>& wanted);
   [[nodiscard]] Result<RoadAreaId> AddRoadArea(AddRoadAreaRequest request);
   [[nodiscard]] Result<bool> EditRoadArea(EditRoadAreaRequest request);
   [[nodiscard]] Result<bool> RemoveRoadArea(RemoveRoadAreaRequest request);

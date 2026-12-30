@@ -162,6 +162,8 @@ struct SideOverride {
   double edge_step_m = 0.0;
   // Over which either end of the opening comes back up, outside length_m.
   double ramp_m = 0.0;
+  // Kept by SetGeneratedSideOverrides and replaced with the rest of its set.
+  bool generated = false;
 
   bool operator==(const SideOverride&) const = default;
 };

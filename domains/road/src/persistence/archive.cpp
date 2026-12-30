@@ -873,6 +873,7 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     writer.Double(prefix + ".length_m", item.length_m);
     writer.Double(prefix + ".edge_step_m", item.edge_step_m);
     writer.Double(prefix + ".ramp_m", item.ramp_m);
+    if (item.generated) writer.UInt(prefix + ".generated", 1);
   }
 
   const auto areas = pointers_to(graph.areas);
@@ -1537,6 +1538,10 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
     const Result<double> length = reader.RequireDouble(prefix + ".length_m");
     const Result<double> step = reader.RequireDouble(prefix + ".edge_step_m");
     const Result<double> ramp = reader.RequireDouble(prefix + ".ramp_m");
+    const Result<std::uint64_t> generated = reader.Has(prefix + ".generated")
+                                                ? reader.RequireU64(prefix + ".generated")
+                                                : Result<std::uint64_t>::Ok(0);
+    if (!generated.ok) return Result<LoadedRoad>::Fail(generated.failure_category, generated.error);
     for (const Result<double>& read : {middle, length, step, ramp}) {
       if (!read.ok) return Result<LoadedRoad>::Fail(read.failure_category, read.error);
     }
@@ -1546,7 +1551,8 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
     if (!kind.ok) return Result<LoadedRoad>::Fail(kind.failure_category, kind.error);
     if (!loaded.graph.side_overrides.insert(SideOverride{id.value, segment.value, side.value,
                                                          {kind.value, middle.value}, length.value,
-                                                         step.value, ramp.value}))
+                                                         step.value, ramp.value,
+                                                         generated.value != 0}))
       return repeated("side_override");
   }
 

@@ -2483,6 +2483,60 @@ bool the_lower_of_two_openings_shows(std::string& failure) {
   return true;
 }
 
+bool generated_openings_are_replaced_as_a_set(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::GutteredLayout(0));
+  const auto road = state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {100.0, 0.0})}), layout});
+  ROAD_CONTRACT_EXPECT(road.ok, road.error);
+  const auto at = [&](double middle_m, RoadSide side = RoadSide::kLeft) {
+    return AddSideOverrideRequest{road.value, side, middle_m, 4.0, 0.05, 0.6};
+  };
+  const auto by_hand = state.AddSideOverride(at(50.0));
+  ROAD_CONTRACT_EXPECT(by_hand.ok, by_hand.error);
+  // Where the generated ones lie, by ID.
+  const auto generated = [](const RoadState& now) {
+    std::map<SideOverrideId, double> found{};
+    for (const SideOverride& item : now.graph().side_overrides)
+      if (item.generated) found.emplace(item.id, item.middle.value);
+    return found;
+  };
+  const auto set = [&](const std::vector<AddSideOverrideRequest>& wanted, std::size_t left_out) {
+    const auto result = state.SetGeneratedSideOverrides(wanted);
+    ROAD_CONTRACT_EXPECT(result.ok, result.error);
+    ROAD_CONTRACT_EXPECT(result.value == left_out, "left out " + std::to_string(result.value));
+    ROAD_CONTRACT_EXPECT(state.graph().side_overrides.contains(by_hand.value), "an opening made by hand went");
+    const auto whole = generation::generate_road(state.graph());
+    ROAD_CONTRACT_EXPECT(whole.ok && whole.value == state.derived(), "partial generation differs from the whole");
+    const auto saved = state.Save();
+    const auto loaded = RoadState::Load(saved.value);
+    ROAD_CONTRACT_EXPECT(loaded.ok && loaded.value.graph().side_overrides == state.graph().side_overrides,
+                         "what made an opening is lost with a save");
+    return true;
+  };
+  if (!set({at(10.0), at(30.0)}, 0)) return false;
+  const auto first = generated(state);
+  ROAD_CONTRACT_EXPECT(first.size() == 2, "not every opening was made");
+
+  // One stays, one goes, one comes; one lies on the one made by hand, one has
+  // no road and one no room.
+  AddSideOverrideRequest lost = at(20.0);
+  lost.segment_id = road.value + 1000;
+  AddSideOverrideRequest cramped = at(0.3);
+  cramped.length_m = 0.4;
+  if (!set({at(30.0), at(48.0), at(50.0, RoadSide::kRight), lost, cramped}, 3)) return false;
+  const auto second = generated(state);
+  ROAD_CONTRACT_EXPECT(second.size() == 2 && second.contains(first.rbegin()->first) &&
+                           !second.contains(first.begin()->first),
+                       "an unchanged opening was made anew or an old one stayed");
+
+  const auto before = state.derived();
+  if (!set({at(30.0), at(50.0, RoadSide::kRight)}, 0)) return false;
+  ROAD_CONTRACT_EXPECT(generated(state) == second && state.derived() == before, "the same set changed something");
+  if (!set({}, 0)) return false;
+  ROAD_CONTRACT_EXPECT(state.graph().side_overrides.size() == 1, "generated openings stayed");
+  return true;
+}
+
 // Follows openings through every edit in the table of operation_semantics.md.
 bool a_side_override_stays_with_its_road(std::string& failure) {
   RoadState state{};
@@ -5777,6 +5831,7 @@ int main(int argc, char** argv) {
       {"a_side_override_lowers_the_edge_it_names", a_side_override_lowers_the_edge_it_names},
       {"blocks_are_counted_anew_where_an_edge_slopes", blocks_are_counted_anew_where_an_edge_slopes},
       {"the_lower_of_two_openings_shows", the_lower_of_two_openings_shows},
+      {"generated_openings_are_replaced_as_a_set", generated_openings_are_replaced_as_a_set},
       {"a_side_override_stays_with_its_road", a_side_override_stays_with_its_road},
       {"an_island_is_closed_all_round", an_island_is_closed_all_round},
       {"a_road_passes_the_streets_that_give_way", a_road_passes_the_streets_that_give_way},

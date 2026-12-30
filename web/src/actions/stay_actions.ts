@@ -1,4 +1,4 @@
-import { obstacleNumbers, readStays, stayObstacles } from "../stay_wires";
+import { groundNumbers, readStays, stayObstacles, streetEdges } from "../stay_wires";
 import type { ViewerActionContext } from "./context";
 
 /** Keeps the stays of the poles up to date. They are drawn only, and never saved. */
@@ -30,7 +30,8 @@ export class StayActions {
     const { store, bridge } = this.ctx;
     const { houses, poles, stays } = this.ctx.readSnapshot();
     if (poles.length === 0 && stays.length === 0) return;
-    const obstacles = stayObstacles(bridge.blockLines(), houses.lots, houses.openings);
-    store.update((current) => ({ ...current, stays: readStays(bridge.stayWires(obstacleNumbers(obstacles))) }));
+    const roads = bridge.blockLines();
+    const ground = groundNumbers(streetEdges(roads), stayObstacles(roads, houses.lots, houses.openings));
+    store.update((current) => ({ ...current, stays: readStays(bridge.stayWires(ground)) }));
   }
 }

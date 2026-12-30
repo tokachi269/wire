@@ -12,17 +12,22 @@ interface Obstacle {
   outline: ReadonlyArray<readonly [number, number, ...number[]]>;
   overM: number;
   hollow?: boolean;
+  street?: boolean;
 }
+
+type Edge = { segment: number; side: "left" | "right"; points: WorldPoint[]; along: number[] };
 
 const OVER_ROAD_M = 4.5;
 const OVER_CAR_M = 2.3;
 const OVER_FENCE_M = 2;
 const CAR_M = 5.5;
+// A stay at the edge of the street would stand in front of the opening too.
+const BEFORE_OPENING_M = 1;
 const STAY_NUMBERS = 7;
 
 export function stayObstacles(roads: string, lots: readonly HouseLot[], openings: readonly HouseOpening[]): Obstacle[] {
   return [
-    ...roadAreas(roads).map((outline) => ({ outline, overM: Math.min(...outline.map(([, , z]) => z)) + OVER_ROAD_M })),
+    ...roadAreas(roads).map((outline) => ({ outline, overM: Math.min(...outline.map(([, , z]) => z)) + OVER_ROAD_M, street: true })),
     ...driveways(roads, openings),
     ...lots.flatMap(({ ring, groundM, service }) => [
       { outline: ring, overM: groundM + OVER_FENCE_M, hollow: true },
@@ -31,22 +36,23 @@ export function stayObstacles(roads: string, lots: readonly HouseLot[], openings
   ];
 }
 
+export function streetEdges(roads: string): Edge[] {
+  return (JSON.parse(roads) as { edges: Edge[] }).edges;
+}
+
 /** Where the cars of the houses stand, as far as the roads know. */
 function driveways(roads: string, openings: readonly HouseOpening[]): Obstacle[] {
   if (openings.length === 0) return [];
-  const { edges } = JSON.parse(roads) as {
-    edges: Array<{ segment: number; side: "left" | "right"; points: WorldPoint[]; along: number[] }>;
-  };
-  const edgeOf = new Map(edges.map((edge) => [`${edge.segment}/${edge.side}`, edge]));
+  const edgeOf = new Map(streetEdges(roads).map((edge) => [`${edge.segment}/${edge.side}`, edge]));
   return openings.flatMap(([segment, side, fromM, toM]) => {
     const edge = edgeOf.get(`${segment}/${side}`);
     if (edge === undefined) return [];
     const [a, b] = [pointAt(edge, fromM), pointAt(edge, toM)];
     const long = Math.hypot(b[0] - a[0], b[1] - a[1]);
     if (long < 1e-6) return [];
-    const out = (side === "left" ? 1 : -1) * CAR_M / long;
-    const [x, y] = [-(b[1] - a[1]) * out, (b[0] - a[0]) * out];
-    return [{ outline: [a, b, [b[0] + x, b[1] + y], [a[0] + x, a[1] + y]] as Obstacle["outline"], overM: a[2] + OVER_CAR_M }];
+    const out = (side === "left" ? 1 : -1) / long;
+    const moved = ([x, y]: WorldPoint, byM: number): [number, number] => [x - (b[1] - a[1]) * out * byM, y + (b[0] - a[0]) * out * byM];
+    return [{ outline: [moved(a, -BEFORE_OPENING_M), moved(b, -BEFORE_OPENING_M), moved(b, CAR_M), moved(a, CAR_M)] as Obstacle["outline"], overM: a[2] + OVER_CAR_M }];
   });
 }
 
@@ -59,10 +65,14 @@ function pointAt({ points, along }: { points: WorldPoint[]; along: number[] }, a
 }
 
 /** As one row, in the order in which the Core reads it. */
-export function obstacleNumbers(obstacles: readonly Obstacle[]): number[] {
-  const numbers: number[] = [];
-  for (const { outline, overM, hollow } of obstacles) {
-    numbers.push(overM, hollow ? 1 : 0, outline.length);
+export function groundNumbers(edges: ReadonlyArray<{ points: readonly WorldPoint[] }>, obstacles: readonly Obstacle[]): number[] {
+  const numbers: number[] = [edges.length];
+  for (const { points } of edges) {
+    numbers.push(points.length);
+    for (const point of points) numbers.push(...point);
+  }
+  for (const { outline, overM, hollow, street } of obstacles) {
+    numbers.push(street ? 1 : 0, overM, hollow ? 1 : 0, outline.length);
     for (const [x, y] of outline) numbers.push(x, y);
   }
   return numbers;

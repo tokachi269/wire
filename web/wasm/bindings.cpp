@@ -1310,8 +1310,17 @@ public:
     std::size_t at = 0;
     const auto next = [&] { return at < numbers.size() ? numbers[at++] : throw std::invalid_argument("stay wires: too few numbers"); };
     std::vector<city::wire::StayObstacle> obstacles{};
+    std::vector<std::vector<Vec3d>> street_edges(static_cast<std::size_t>(next()));
+    for (std::vector<Vec3d>& line : street_edges) {
+      for (double left = next(); left > 0.0; left -= 1.0) {
+        const double x = next();
+        const double y = next();
+        line.push_back({x, y, next()});
+      }
+    }
     while (at < numbers.size()) {
       city::wire::StayObstacle& obstacle = obstacles.emplace_back();
+      obstacle.street = next() != 0.0;
       obstacle.over_m = next();
       obstacle.hollow = next() != 0.0;
       for (double left = next(); left > 0.0; left -= 1.0) {
@@ -1320,7 +1329,7 @@ public:
       }
     }
     std::vector<double> stays{};
-    for (const city::wire::StayWire& stay : city::wire::plan_stay_wires(CoreView(*state_), obstacles))
+    for (const city::wire::StayWire& stay : city::wire::plan_stay_wires(CoreView(*state_), obstacles, street_edges))
       stays.insert(stays.end(), {static_cast<double>(stay.pole_id), stay.top.x, stay.top.y, stay.top.z, stay.foot.x, stay.foot.y, stay.foot.z});
     return val(emscripten::typed_memory_view(stays.size(), stays.data())).call<val>("slice");
   }

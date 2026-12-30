@@ -117,10 +117,37 @@ bool C952_a_stay_keeps_off_what_is_there() {
   return true;
 }
 
+bool C954_a_stay_stands_on_the_street_of_its_pole() {
+  const CoreState state = turning(0.0);
+  // The poles stand 0.4 m inside the lower edge of a street that goes on past both ends.
+  const std::vector<Vec3d> near_edge{{-20.0, -0.4, 0.0}, {0.0, -0.4, 0.0}, {90.0, -0.4, 1.8}};
+  const std::vector<Vec3d> far_edge{{-20.0, 4.0, 0.0}, {90.0, 4.0, 0.0}};
+  StayObstacle street = box(-20.0, -0.4, 90.0, 4.0, 4.5);
+  street.street = true;
+  StayObstacle lots = box(-20.0, -20.0, 90.0, -0.4, 2.0, true);
+  const std::vector<StayWire> stays = plan_stay_wires(state.view(), {street, lots}, {near_edge, far_edge});
+  WIRE_TEST_EXPECT_PRESENCE(stays.size() == 2, "a street with room holds " + std::to_string(stays.size()) + " ends");
+  for (const StayWire& stay : stays) {
+    WIRE_TEST_EXPECT_ORACLE(std::abs(stay.foot.y) < 0.05, "a stay leaves the edge of its street");
+    WIRE_TEST_EXPECT_ORACLE((stay.foot.x < 0.0) == (stay.top.x < 30.0) && std::abs(stay.foot.x - stay.top.x) > 2.0, "a stay does not pull against the line");
+  }
+  WIRE_TEST_EXPECT_ORACLE(stay_at(stays, 60.0, 0.0)->foot.z > 0.03, "a stay does not follow the slope of its street");
+  // Where the street ends or turns off, there is no ground of the street to stand on.
+  WIRE_TEST_EXPECT_ORACLE(plan_stay_wires(state.view(), {street}, {{{-0.5, -0.4, 0.0}, {60.5, -0.4, 0.0}}}).empty(),
+                          "a stay stands beyond the end of its street");
+  StayObstacle opening = box(-6.0, -6.0, -0.5, 0.6, 2.3);
+  const std::vector<StayWire> beside = plan_stay_wires(state.view(), {street, opening}, {near_edge, far_edge});
+  WIRE_TEST_EXPECT_ORACLE(stay_at(beside, 0.0, 0.0) == nullptr, "a stay stands before an opening");
+  return true;
+}
+
 void register_stay_wire_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C951_StayWires_AgainstThePull",
                          "A pole at an end or a corner is held against the pull of its lines, and nothing saved changes",
                          "Invariant", false, C951_a_pole_pulled_to_one_side_gets_a_stay);
+  test_registry::AddTest(tests, "C954_StayWires_OnTheStreet",
+                         "A stay follows the edge of the street that its pole stands on",
+                         "Boundary", false, C954_a_stay_stands_on_the_street_of_its_pole);
   test_registry::AddTest(tests, "C952_StayWires_KeepOff",
                          "A stay stands on no road, house or fence, and passes over them high enough", "Boundary", false,
                          C952_a_stay_keeps_off_what_is_there);

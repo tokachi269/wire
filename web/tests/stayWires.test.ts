@@ -117,8 +117,8 @@ describe("where a stay may not stand", () => {
   it("is where a car stands behind an opening, on the side of the lots", () => {
     const [, , left, right] = stayObstacles(roads, [], [[1, "left", 4, 7], [1, "right", 4, 7]]);
     const reach = (outline: typeof left.outline) => outline.map(([x, y]) => [x, y].map((at) => Math.round(at * 100) / 100));
-    expect(reach(left.outline)).toEqual([[4, 2], [7, 2], [7, 7.5], [4, 7.5]]);
-    expect(reach(right.outline)).toEqual([[4, -2], [7, -2], [7, -7.5], [4, -7.5]]);
+    expect(reach(left.outline)).toEqual([[4, 1], [7, 1], [7, 7.5], [4, 7.5]]);
+    expect(reach(right.outline)).toEqual([[4, -1], [7, -1], [7, -7.5], [4, -7.5]]);
   });
 
   it("is on the line round a lot, but not inside it", () => {

@@ -608,7 +608,10 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         vLocal = position;
         ${marks ? "vMark = mark;" : ""}
         ${house ? "vPaint = paint; vMade = made * 255.0; vLaid = vec3(laid.xy * 32.767, laid.z * 327.67);" : ""}
-        vSurfaceUv = ${hasUv ? "uv0" : "vec2(0.0)"};`);
+        vSurfaceUv = ${hasUv ? "uv0" : "vec2(0.0)"};`)
+      // Seen from behind, a sheet would be offset into its own shadow and show stripes.
+      .replace("#include <shadowmap_vertex>", `${house ? "if (dot(transformedNormal, mvPosition.xyz) > 0.0) transformedNormal = -transformedNormal;" : ""}
+        #include <shadowmap_vertex>`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>
         varying vec3 vSurfaceAt;

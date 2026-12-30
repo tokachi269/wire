@@ -163,6 +163,7 @@ export interface WireStateHandle {
   clearPendingSupportNodes(): OperationResult;
   lastGenerationTiming(): GenerationTiming;
   serviceLines(numbers: number[], rules: typeof SERVICE_RULES): ServiceAnswer;
+  stayWires(obstacles: number[]): Float64Array;
   ports(): PackedList;
   portsOfPole(poleId: string): PackedList;
   unownedPorts(): PackedList;

@@ -29,6 +29,7 @@
 #include "city/wire/core_view.hpp"
 #include "city/wire/model_descriptor.hpp"
 #include "city/wire/service_lines.hpp"
+#include "city/wire/stay_wires.hpp"
 #include "city/road/road.hpp"
 #include "city/road/run_shape.hpp"
 #include "city/road/street_plan.hpp"
@@ -1301,6 +1302,27 @@ public:
     for (const auto& [name, values] : {std::pair{"choices", &choices}, {"lines", &lines}, {"points", &points}, {"parts", &parts}})
       result.set(name, val(emscripten::typed_memory_view(values->size(), values->data())).call<val>("slice"));
     return result;
+  }
+
+  // In and out as rows of numbers, in the order of stay_wires.ts of the page.
+  [[nodiscard]] val stay_wires(const val& row) {
+    const std::vector<double> numbers = emscripten::convertJSArrayToNumberVector<double>(row);
+    std::size_t at = 0;
+    const auto next = [&] { return at < numbers.size() ? numbers[at++] : throw std::invalid_argument("stay wires: too few numbers"); };
+    std::vector<city::wire::StayObstacle> obstacles{};
+    while (at < numbers.size()) {
+      city::wire::StayObstacle& obstacle = obstacles.emplace_back();
+      obstacle.over_m = next();
+      obstacle.hollow = next() != 0.0;
+      for (double left = next(); left > 0.0; left -= 1.0) {
+        const double x = next();
+        obstacle.outline.push_back({x, next(), 0.0});
+      }
+    }
+    std::vector<double> stays{};
+    for (const city::wire::StayWire& stay : city::wire::plan_stay_wires(CoreView(*state_), obstacles))
+      stays.insert(stays.end(), {static_cast<double>(stay.pole_id), stay.top.x, stay.top.y, stay.top.z, stay.foot.x, stay.foot.y, stay.foot.z});
+    return val(emscripten::typed_memory_view(stays.size(), stays.data())).call<val>("slice");
   }
 
   [[nodiscard]] val ports() {
@@ -4714,6 +4736,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("visualScene", &WireState::visual_scene)
       .function("visualSceneUpdate", &WireState::visual_scene_update)
       .function("serviceLines", &WireState::service_lines)
+      .function("stayWires", &WireState::stay_wires)
       .function("ports", &WireState::ports)
       .function("portsOfPole", &WireState::ports_of_pole)
       .function("unownedPorts", &WireState::unowned_ports)

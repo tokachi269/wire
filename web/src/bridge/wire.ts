@@ -571,6 +571,10 @@ export class WireBridge {
     return this.state.serviceLines(numbers, rules);
   }
 
+  stayWires(obstacles: number[]): Float64Array {
+    return this.state.stayWires(obstacles);
+  }
+
   unownedPorts(): PortInfo[] {
     return decodePorts(this.state.unownedPorts());
   }

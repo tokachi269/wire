@@ -41,11 +41,13 @@ export interface HousesState extends HousesDocument {
   /** Houses that stand of those a running request will bring; of none until the lots are known. */
   working: { built: number; of: number } | null;
   refused: readonly string[];
+  /** Where the cars get in and out. */
+  openings: readonly HouseOpening[];
   error: string;
 }
 
 export function createHousesState(): HousesState {
-  return { built: false, district: "suburb", areas: [], seed: 1, plan: null, lots: [], covered: new Set(), working: null, refused: [], error: "" };
+  return { built: false, district: "suburb", areas: [], seed: 1, plan: null, lots: [], covered: new Set(), working: null, refused: [], openings: [], error: "" };
 }
 
 /** Everything of a block is named after the block. */
@@ -115,6 +117,48 @@ const CELL_M = 32;
 export function roadOutlines(roads: string): Line[] {
   const { edges } = JSON.parse(roads) as { edges: Array<{ points: Array<[number, number, number]> }> };
   return edges.map(({ points }) => points);
+}
+
+/** Outlines that cover every road and junction of blockLines(), and here and there a little more. */
+export function roadAreas(roads: string): Line[] {
+  type End = [segment: number, end: "start" | "end", side: string];
+  type Point = [number, number, number];
+  const { segments, edges, corners } = JSON.parse(roads) as {
+    segments: Array<{ id: number; nodes: [number, number] }>;
+    edges: Array<{ segment: number; side: string; points: Point[] }>;
+    corners: Array<{ from: End; points: Point[] }>;
+  };
+  const sides = new Map(edges.map(({ segment, side, points }) => [`${segment}/${side}`, points]));
+  const nodes = new Map(segments.map(({ id, nodes: ends }) => [id, ends]));
+  const meeting = new Map<number, Point[]>();
+  for (const { from: [segment, end], points } of corners) {
+    const node = nodes.get(segment)?.[end === "start" ? 0 : 1];
+    if (node !== undefined) meeting.set(node, [...(meeting.get(node) ?? []), ...points]);
+  }
+  return [
+    ...segments.flatMap(({ id }) => {
+      const [left, right] = [sides.get(`${id}/left`), sides.get(`${id}/right`)];
+      return left === undefined || right === undefined ? [] : [[...left, ...right.slice().reverse()]];
+    }),
+    ...[...meeting.values()].map(hull).filter((ring) => ring.length > 2)
+  ];
+}
+
+function hull<Point extends readonly [number, number, ...number[]]>(points: Point[]): Point[] {
+  const sorted = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const half = (along: Point[]): Point[] => {
+    const ring: Point[] = [];
+    for (const at of along) {
+      for (;;) {
+        const [a, b] = ring.slice(-2);
+        if (b === undefined || (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]) > 0) break;
+        ring.pop();
+      }
+      ring.push(at);
+    }
+    return ring.slice(0, -1);
+  };
+  return [...half(sorted), ...half(sorted.reverse())];
 }
 
 /** The lots that any of the lines runs into, further than along their edges. */

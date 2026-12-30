@@ -1,5 +1,4 @@
 import * as THREE from "three";
-import type { ServicePart } from "../service_lines";
 import serviceFittingsUrl from "../assets/service_fittings.glb?url";
 import { loadGltfScene } from "./modelAssets";
 
@@ -45,15 +44,18 @@ export function placeOf(pose: Float64Array): THREE.Matrix4 {
   return new THREE.Matrix4().makeBasis(along, side, up).setPosition(pose[0], pose[1], pose[2]);
 }
 
+/** One thing at its place. The pose is where it is, the way it faces, and its upper side. */
+export interface PlacedPart { key: string; kind: string; pose: Float64Array }
+
 /** The small things that hold the lines to the houses, drawn only where they can be seen. */
 export class ServiceParts {
   readonly group = new THREE.Group();
   readonly material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.1 });
-  private cells = new Map<string, { parts: ServicePart[]; mesh: THREE.Mesh | null }>();
+  private cells = new Map<string, { parts: PlacedPart[]; mesh: THREE.Mesh | null }>();
 
-  constructor(private readonly models: ServiceModels) {}
+  constructor(private readonly models: ServiceModels, private readonly seenM = PARTS_SEEN_M) {}
 
-  sync(parts: readonly ServicePart[]): void {
+  sync(parts: readonly PlacedPart[]): void {
     this.clear();
     if (this.models.size === 0) return;
     for (const part of parts) {
@@ -66,14 +68,14 @@ export class ServiceParts {
 
   /** Puts up what is near, and takes down what is not. */
   update({ x, y }: THREE.Vector3): void {
-    const reach = Math.ceil(PARTS_SEEN_M / CELL_M);
+    const reach = Math.ceil(this.seenM / CELL_M);
     const [middleX, middleY] = [Math.floor(x / CELL_M), Math.floor(y / CELL_M)];
     const near = new Set<string>();
     for (let cellX = middleX - reach; cellX <= middleX + reach; cellX += 1) {
       for (let cellY = middleY - reach; cellY <= middleY + reach; cellY += 1) {
         const away = Math.hypot(Math.max(cellX * CELL_M - x, x - (cellX + 1) * CELL_M, 0),
           Math.max(cellY * CELL_M - y, y - (cellY + 1) * CELL_M, 0));
-        if (away < PARTS_SEEN_M) near.add(`${cellX}:${cellY}`);
+        if (away < this.seenM) near.add(`${cellX}:${cellY}`);
       }
     }
     for (const mesh of [...this.group.children] as THREE.Mesh[]) {
@@ -107,7 +109,7 @@ export class ServiceParts {
     this.group.remove(mesh);
   }
 
-  private joined(parts: readonly ServicePart[]): THREE.BufferGeometry {
+  private joined(parts: readonly PlacedPart[]): THREE.BufferGeometry {
     const drawn = parts.flatMap(({ key, kind, pose }) => {
       const makes = this.models.get(kind);
       return makes === undefined ? [] : [{ shape: makes[numberOf(key) % makes.length], place: placeOf(pose) }];

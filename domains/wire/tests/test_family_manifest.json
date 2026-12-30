@@ -76,6 +76,13 @@
       "notes": "Reads the finished lines and changes nothing."
     },
     {
+      "name": "stay_wires",
+      "status": "keep",
+      "owner": "Derived lines from the poles to what they serve",
+      "sources": ["domains/wire/tests/stay_wires.cpp"],
+      "notes": "Reads the finished lines and changes nothing."
+    },
+    {
       "name": "template_policy",
       "status": "migrated",
       "owner": "Wire template validation and mutation-safe generated output policy",

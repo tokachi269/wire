@@ -131,7 +131,7 @@ export class HouseActions {
       }
       ended = true;
       if ("done" in answer) {
-        this.set({ plan: answer.plan, refused: answer.refused, error: "" });
+        this.set({ plan: answer.plan, refused: answer.refused, openings: answer.openings, error: "" });
         // Roads that were edited in the meantime have yet to be answered.
         const still = this.ctx.bridge.blockLines() === roads;
         this.lower(answer.openings);

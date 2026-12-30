@@ -36,6 +36,7 @@ add_library(
   src/geometry/connection_bend.cpp
   src/geometry/curve_support.cpp
   src/geometry/service_lines.cpp
+  src/geometry/stay_wires.cpp
   src/support/instrumentation.cpp
   src/state/span_runtime.cpp
   src/state/persistence.cpp
@@ -114,6 +115,7 @@ if(BUILD_TESTING)
     tests/editing.cpp
     tests/geometry.cpp
     tests/service_lines.cpp
+    tests/stay_wires.cpp
     tests/bundle_visuals.cpp
     tests/regeneration.cpp
     tests/template_policy.cpp

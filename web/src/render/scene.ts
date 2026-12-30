@@ -29,6 +29,7 @@ import { materializeWirePattern } from "./wirePatternAssets";
 import type { HouseLot } from "../houses";
 import { Houses } from "./houses";
 import { ServiceLines } from "./serviceLines";
+import { readStayBead, StayWires } from "./stayWires";
 import type { ServiceModels } from "./serviceParts";
 import { Litter } from "./litter";
 import { WEATHERS, type WeatherName } from "../daylight";
@@ -526,6 +527,8 @@ export class WireScene {
   private readonly litter = new Litter();
   private readonly houses = new Houses();
   private readonly services: ServiceLines;
+  private readonly stays: StayWires;
+  private drawnStays: ViewerSnapshot["stays"] | null = null;
   private drawnServices: ViewerSnapshot["services"] | null = null;
   private readonly daylight: Daylight;
   private weather: WeatherName = "cloudy";
@@ -603,6 +606,8 @@ export class WireScene {
     serviceModels: ServiceModels = new Map()
   ) {
     this.services = new ServiceLines(serviceModels);
+    const bead = modelAssetCache.loadedModel("strain_bead");
+    this.stays = new StayWires(bead === null ? null : readStayBead(bead.source));
     this.backbone.add(this.backboneLines.object, this.backboneMarks.object);
     this.scene.add(this.backbone);
     this.scene.add(this.content);
@@ -612,7 +617,7 @@ export class WireScene {
     this.scene.add(this.road);
     this.road.add(this.roadWear);
     this.stock = this.makeStock();
-    this.scene.add(this.litter.group, this.houses.group, this.services.group);
+    this.scene.add(this.litter.group, this.houses.group, this.services.group, this.stays.group);
     this.scene.add(this.roadPreview);
     this.scene.add(this.roadEditHandles);
     this.snapPreview.add(this.snapPreviewRing);
@@ -907,6 +912,7 @@ export class WireScene {
     this.litter.dispose();
     this.houses.dispose();
     this.services.dispose();
+    this.stays.dispose();
     this.daylight.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -1346,6 +1352,7 @@ export class WireScene {
     this.litter.update(this.camera.position);
     this.houses.update(this.camera.position);
     this.services.update(this.camera.position);
+    this.stays.update(this.camera.position);
     this.daylight.render(this.cameraTarget);
     this.frame = requestAnimationFrame(this.animate);
   };
@@ -1423,6 +1430,10 @@ export class WireScene {
     if (this.drawnServices !== snapshot.services) {
       this.drawnServices = snapshot.services;
       this.services.sync(snapshot.services);
+    }
+    if (this.drawnStays !== snapshot.stays) {
+      this.drawnStays = snapshot.stays;
+      this.stays.sync(snapshot.stays);
     }
     if (groundChanged || this.roadPiers !== snapshot.road.scene.piers) {
       this.roadPiers = snapshot.road.scene.piers;

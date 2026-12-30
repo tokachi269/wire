@@ -3535,6 +3535,7 @@ public:
       double lane_width = 0.0;
       double median_width = 0.0;
       int sidewalk_count = 0;
+      int carriageway_count = 0;
       int lane_count = static_cast<int>(section.lane_bands.size());
       val strips = val::array();
       for (const auto& strip : section.strips) {
@@ -3557,6 +3558,7 @@ public:
         }
         if (strip.function == city::road::StripFunction::kCarriageway) {
           lane_width += strip.width_m;
+          ++carriageway_count;
           if (section.lane_bands.empty()) ++lane_count;
         }
         if (strip.function == city::road::StripFunction::kMedian)
@@ -3564,7 +3566,7 @@ public:
       }
       item.set("strips", strips);
       item.set("sidewalkWidthM", sidewalk_count == 0 ? 0.0 : sidewalk_width / sidewalk_count);
-      item.set("laneWidthM", lane_count == 0 ? 0.0 : lane_width / lane_count);
+      item.set("laneWidthM", carriageway_count == 0 ? 0.0 : lane_width / carriageway_count);
       item.set("medianWidthM", median_width);
       item.set("laneCount", lane_count);
       val lanes = val::array();

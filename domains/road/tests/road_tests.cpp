@@ -3745,6 +3745,62 @@ bool broken_lines_of_a_road_keep_one_rhythm(std::string& failure) {
   return true;
 }
 
+bool a_stop_line_without_a_centre_line_is_as_long_as_a_car_is_wide(std::string& failure) {
+  using city::road::LaneBand;
+  using city::road::LaneTravelDirection;
+  struct Case {
+    double width_m = 0.0;
+    bool both_ways = true;
+    bool keep_left = true;
+    // Both lanes on one strip.
+    bool shared = false;
+  };
+  for (const Case& item : {Case{2.4}, Case{3.3}, Case{3.3, true, false}, Case{5.0}, Case{5.0, true, false}, Case{3.3, false},
+                           Case{1.6, true, true, true}, Case{2.4, true, true, true}, Case{3.3, true, true, true},
+                           Case{3.3, true, false, true}, Case{5.0, true, false, true}, Case{3.3, false, true, true}}) {
+    const std::string where = std::to_string(item.width_m) + (item.both_ways ? " both ways" : " one way") +
+                              (item.keep_left ? ", keep left" : ", keep right") + (item.shared ? ", one strip: " : ": ");
+    auto section = road_fixture::LocalStreetLayout(0, item.width_m);
+    const double half_m = 0.5 * item.width_m;
+    if (item.shared) {
+      const auto strip = section.strips.front().id;
+      section.strips.pop_back();
+      section.strips.front().width_m = item.width_m;
+      section.boundaries.erase(section.boundaries.begin() + 1);
+      section.lane_bands = {LaneBand{1000, strip, 0.0, half_m, LaneTravelDirection::kAgainstSegment},
+                            LaneBand{1010, strip, half_m, item.width_m, LaneTravelDirection::kAlongSegment}};
+    }
+    if (!item.keep_left) std::swap(section.lane_bands[0].direction, section.lane_bands[1].direction);
+    if (!item.both_ways) section.lane_bands[0].direction = section.lane_bands[1].direction = LaneTravelDirection::kAgainstSegment;
+    RoadState state{};
+    const auto layout = road_fixture::AddLayout(state, section);
+    const auto base = state.AddSegment(city::road::AddSegmentRequest{
+        MakePath({MakeLine({-60.0, 0.0}, {60.0, 0.0})}), layout});
+    ROAD_TEST_EXPECT(base.ok, where + base.error);
+    // Drawn away from the junction, so what stops comes against the segment.
+    const auto branch = state.AddSegmentConnectedToSegment(city::road::AddSegmentConnectedToSegmentRequest{
+        MakePath({MakeLine({0.0, 0.0}, {0.0, 60.0})}), layout, base.value, 60.0});
+    ROAD_TEST_EXPECT(branch.ok, where + branch.error);
+    double edge_m = 0.0;
+    for (const auto& boundary : city::road::FindDerivedSegment(state.derived(), branch.value)->sections.front().boundaries) {
+      if (boundary.carriageway_side != 0.0) edge_m = std::max(edge_m, std::abs(boundary.lateral_m));
+    }
+    std::size_t stops = 0;
+    for (const auto& marking : state.derived().markings) {
+      if (marking.role != MarkingRole::kStopLine) continue;
+      ++stops;
+      const auto [low, high] = std::minmax(marking.points.front().x, marking.points.back().x);
+      const double wanted_m = item.both_ways ? std::min(2.0 * edge_m, std::max(edge_m, 1.8)) : 2.0 * edge_m;
+      ROAD_TEST_EXPECT(std::abs(high - low - wanted_m) < 1e-6, where + "the stop line is " + std::to_string(high - low) + " m long, not " +
+                                                       std::to_string(wanted_m));
+      // Southbound traffic has its left in the east.
+      ROAD_TEST_EXPECT(std::abs((item.keep_left ? high : -low) - edge_m) < 1e-6, where + "the stop line starts away from the edge");
+    }
+    ROAD_TEST_EXPECT(stops == 1, where + std::to_string(stops) + " stop lines");
+  }
+  return true;
+}
+
 bool traffic_on_either_side_stops_on_its_own_half(std::string& failure) {
   using city::road::LaneTravelDirection;
   const std::pair<const char*, city::road::RoadLayoutTemplate> sections[] = {
@@ -9442,6 +9498,8 @@ int main(int argc, char** argv) {
       {"every_line_state_is_painted", every_line_state_is_painted},
       {"broken_lines_run_on_past_side_streets", broken_lines_run_on_past_side_streets},
       {"broken_lines_of_a_road_keep_one_rhythm", broken_lines_of_a_road_keep_one_rhythm},
+      {"a_stop_line_without_a_centre_line_is_as_long_as_a_car_is_wide",
+       a_stop_line_without_a_centre_line_is_as_long_as_a_car_is_wide},
       {"traffic_on_either_side_stops_on_its_own_half",
        traffic_on_either_side_stops_on_its_own_half},
       {"lines_saved_without_sizes_open_as_drawn",

@@ -284,6 +284,8 @@ struct lateral_extent {
   double right_m = 0.0;
 };
 
+constexpr double kCarWidthM = 1.8;
+
 lateral_extent carriageway_extent(const SectionEvaluation &section) {
   lateral_extent extent{std::numeric_limits<double>::infinity(),
                         -std::numeric_limits<double>::infinity()};
@@ -308,16 +310,20 @@ RoadSide stopping_side(const RoadLayoutTemplate &layout,
   std::size_t to_left = 0;
   bool seen = false;
   for (const RoadLayoutStrip &strip : layout.strips) {
-    const auto lane = std::ranges::find(layout.lane_bands, strip.id,
-                                        &LaneBand::surface_strip_id);
-    if (lane == layout.lane_bands.end())
-      continue;
-    if (lane->direction == entering) {
-      seen = true;
-      to_left = 0;
-    } else {
-      ++to_left;
-      to_right += seen ? 0 : 1;
+    std::vector<const LaneBand *> lanes{};
+    for (const LaneBand &lane : layout.lane_bands) {
+      if (lane.surface_strip_id == strip.id)
+        lanes.push_back(&lane);
+    }
+    std::ranges::sort(lanes, {}, &LaneBand::lateral_start_m);
+    for (const LaneBand *lane : lanes) {
+      if (lane->direction == entering) {
+        seen = true;
+        to_left = 0;
+      } else {
+        ++to_left;
+        to_right += seen ? 0 : 1;
+      }
     }
   }
   if (!seen || to_right == to_left)
@@ -326,8 +332,7 @@ RoadSide stopping_side(const RoadLayoutTemplate &layout,
   return to_right < to_left ? RoadSide::kRight : RoadSide::kLeft;
 }
 
-// Where a stop line goes: the lanes that enter the junction, or the whole
-// carriageway when nothing on the road separates the two directions.
+// docs/road/operation_semantics.md has the table.
 lateral_extent stopping_extent(const RoadLayoutTemplate &layout,
                                const SectionEvaluation &section,
                                EndpointRole endpoint_role) {
@@ -338,11 +343,22 @@ lateral_extent stopping_extent(const RoadLayoutTemplate &layout,
                (boundary.marking.enabled &&
                 boundary.marking.role == MarkingRole::kCenterLine);
       });
-  if (!separated)
-    return carriageway_extent(section);
   const LaneTravelDirection entering =
       endpoint_role == EndpointRole::kEnd ? LaneTravelDirection::kAlongSegment
                                           : LaneTravelDirection::kAgainstSegment;
+  if (!separated) {
+    lateral_extent extent = carriageway_extent(section);
+    const auto enters = [entering](const LaneBand &lane) { return lane.direction == entering; };
+    if (std::ranges::all_of(layout.lane_bands, enters) || std::ranges::none_of(layout.lane_bands, enters))
+      return extent;
+    const double width_m = extent.right_m - extent.left_m;
+    const double length_m = std::min(width_m, std::max(0.5 * width_m, kCarWidthM));
+    if (stopping_side(layout, endpoint_role) == RoadSide::kLeft)
+      extent.left_m = extent.right_m - length_m;
+    else
+      extent.right_m = extent.left_m + length_m;
+    return extent;
+  }
   lateral_extent extent{std::numeric_limits<double>::infinity(),
                         -std::numeric_limits<double>::infinity()};
   for (const LaneBand &lane : layout.lane_bands) {

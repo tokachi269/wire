@@ -395,6 +395,19 @@ function lanes(
   return { label, roadClass, junctionCornerRadiusM, strips, lanes: bands, boundaries: dividers };
 }
 
+/** Traffic both ways over one strip, which is too narrow to be divided. */
+function sharedLane(label: string, laneStripId: number, widthM: number, junctionCornerRadiusM: number): RoadCarriageway {
+  const road = lanes(label, "local", [], [laneStripId], [], widthM, junctionCornerRadiusM);
+  const [along] = road.lanes;
+  return {
+    ...road,
+    lanes: [
+      { ...along, id: 1000, lateralEndM: widthM / 2, direction: 1 },
+      { ...along, lateralStartM: widthM / 2 }
+    ]
+  };
+}
+
 const dividers = (...ids: number[]): RoadSectionBoundaryInput[] =>
   ids.map((id) => ({ id, role: "lane_divider", profile: paintedLine }));
 
@@ -447,9 +460,9 @@ function oneWay(carriageway: RoadCarriageway, besideTrafficM: number, farM: numb
 }
 
 const carriageways: Record<RoadCarriagewayKey, RoadCarriageway> = {
-  path: lanes("JP path 1.8 m", "local", [], [45], [], 1.8, 1),
-  alley: lanes("JP alley 2.7 m", "local", [], [43], [], 2.7, 2),
-  "narrow-street": lanes("JP narrow street 3.6 m", "local", [], [44], [], 3.6, 2),
+  path: sharedLane("JP path 1.8 m", 45, 1.8, 1),
+  alley: sharedLane("JP alley 2.7 m", 43, 2.7, 2),
+  "narrow-street": sharedLane("JP narrow street 3.6 m", 44, 3.6, 2),
   "broad-street": lanes("JP street 5 m", "local", [23], [37], dividers(200), 2.5, 3),
   "estate-street": lanes("JP street 6 m", "local", [24], [38], dividers(200), 3.0, 3),
   "local-street": lanes(
@@ -598,10 +611,11 @@ export function composeRoadSection(
   return {
     roadClass: adjusted?.roadClass ?? carriageway.roadClass,
     strips,
-    laneBands: carriageway.lanes.map((lane) => ({
-      ...lane,
-      lateralEndM: strips.find((strip) => strip.id === lane.stripId)!.widthM
-    })),
+    laneBands: carriageway.lanes.map((lane) => {
+      const widthIn = (all: readonly RoadSectionStripInput[]) => all.find((strip) => strip.id === lane.stripId)!.widthM;
+      const scale = widthIn(strips) / widthIn(carriageway.strips);
+      return { ...lane, lateralStartM: lane.lateralStartM * scale, lateralEndM: lane.lateralEndM * scale };
+    }),
     boundaries: boundaries.map((boundary) => ({
       ...boundary,
       marking: open.has(boundary.id) ? undefined : lines.get(boundary.id)

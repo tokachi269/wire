@@ -4,7 +4,7 @@ export const HOUSE_KINDS = [
   "siding panel", "facing brick", "facing square", "boards", "tin", "ribs", "seam", "deck", "slate", "tile", "metal",
   "concrete", "block", "asphalt", "soil earth", "soil gravel", "tiles", "panel", "door", "car", "car glass", "tyre",
   "iron", "mirror", "headlamp", "paintline", "lamp", "glass dark", "glass clear", "glass frosted", "screen", "lace",
-  "sheet", "plastic", "ceramic", "tarp"
+  "sheet", "plastic", "ceramic", "tarp", "stucco", "slabs", "kawara", "stone"
 ] as const;
 
 /** What has no colour of its own in the generator, or a paint it does not name. */
@@ -115,6 +115,16 @@ export const HOUSE_SURFACE = /* glsl */ `
     tone = paint * mix(0.90, 1.06, cloud) * mix(0.82, 1.08, grain);
     houseRelief = 0.0045 * fineNoise(at * 120.0) + 0.003 * fineNoise(at * 45.0);
     houseRough = 0.93;
+  } else if (kind == HOUSE_STUCCO) {
+    // Thrown on in lumps and pressed a little: dust stays between them.
+    float lumps = smoothstep(0.36, 0.62, fineNoise(at * 62.0));
+    tone = mix(paint * mix(0.92, 1.05, cloud), paint * 0.45, (1.0 - lumps) * (0.3 + 0.35 * grime));
+    houseRelief = 0.005 * lumps + 0.0015 * grain;
+    houseRough = 0.93;
+  } else if (kind == HOUSE_STONE) {
+    tone = paint * mix(0.80, 1.12, fineNoise(at * 24.0)) * mix(0.9, 1.06, grain);
+    houseRelief = 0.003 * fineNoise(at * 60.0);
+    houseRough = 0.88;
   } else if (kind >= HOUSE_SIDING_PLAIN && kind <= HOUSE_SIDING_PANEL) {
     vec2 piece = vec2(3.03, 0.455);
     vec2 spread = vec2(0.98, 1.02);
@@ -186,6 +196,11 @@ export const HOUSE_SURFACE = /* glsl */ `
     }
     houseRelief += seen * (kind == HOUSE_TILE ? 0.014 : 0.006) * (1.0 - up);
     houseRough = kind == HOUSE_SLATE ? 0.8 : 0.65;
+  } else if (kind == HOUSE_SLABS || kind == HOUSE_KAWARA) {
+    // Each piece has its shape, so only its skin is drawn.
+    roof = true;
+    tone = roofed(paint * mix(0.82, 1.15, valueNoise(at * 4.0)) * mix(0.9, 1.08, grain), at, grime);
+    houseRough = kind == HOUSE_SLABS ? 0.8 : 0.6;
   } else if (kind == HOUSE_METAL) {
     houseRough = 0.38 + 0.25 * grime;
     houseMetal = 0.35 - 0.25 * grime;

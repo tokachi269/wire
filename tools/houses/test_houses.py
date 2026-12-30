@@ -67,6 +67,20 @@ class Pack(unittest.TestCase):
         _, groups = self.packed((('iron', '#111111'), wall(.004, .05)))
         self.assertFalse(any(g['indices'] for g in groups.values()))
 
+    def test_draws_a_roof_of_pieces_as_one_face_from_afar(self):
+        slope = [(100., 50., 3.), (104., 50., 3.), (104., 52., 4.), (100., 52., 4.)]
+        piece = [(100., 50., 3.02), (100.5, 50., 3.02), (100.5, 50.4, 3.22), (100., 50.4, 3.22)]
+        upright = wall(1.)
+        for pieces, pattern in (('kawara', 'tile'), ('slabs', 'slate')):
+            with self.subTest(pieces):
+                head, groups = self.packed((mesh.BELOW, slope), ((pieces, '#805040', .5), piece), (mesh.BELOW, upright))
+                kinds = {name: {head['kinds'][k] for k in g['surfaces'][::4]} for name, g in groups.items()}
+                self.assertEqual(kinds, {'wide': {pattern, 'paint'}, 'clear': set(), 'narrow': {pieces, 'paint'}})
+                self.assertEqual({name: len(g['indices']) for name, g in groups.items()}, {'wide': 12, 'clear': 0, 'narrow': 12})
+                self.assertLess(min(groups['wide']['points'][2::4])*head['scale'], 3.)
+        _, groups = self.packed((('kawara', '#805040', .5), piece))
+        self.assertEqual(len(groups['wide']['indices']), 6)
+
     def test_keeps_place_colour_and_dirt(self):
         head, groups = self.packed((('siding', 'tile', '#102030', .5), wall(3.)), props=[('ball', 1., 2., .12, 1., 0.)])
         points = groups['wide']['points']
@@ -98,7 +112,7 @@ class Pack(unittest.TestCase):
 
     def test_fills_an_outline_that_turns_inwards(self):
         ring = [(100., 50., 0.), (104., 50., 0.), (104., 54., 0.), (102., 54., 0.), (102., 52., 0.), (100., 52., 0.)]
-        cut = mesh.triangles(ring, (0., 0., 1.))
+        cut = mesh.ears(ring, (0., 0., 1.))
         area = sum(abs((ring[b][0]-ring[a][0])*(ring[c][1]-ring[a][1])-(ring[b][1]-ring[a][1])*(ring[c][0]-ring[a][0]))/2 for a, b, c in cut)
         self.assertEqual(len(cut), 4)
         self.assertAlmostEqual(area, 12.)

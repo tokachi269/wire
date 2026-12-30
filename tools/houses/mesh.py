@@ -5,10 +5,12 @@
 light through, and narrow ones, which are only worth loading nearby and have a file of
 their own.
 """
-from array import array
+from itertools import chain
 import json
 import math
 import struct
+
+import numpy as np
 
 NARROW = .06
 # Rims and ends of wires, too small to see from where a person stands.
@@ -18,86 +20,151 @@ CLEAR = {'glass', 'screen', 'lace', 'sheet'}
 ROUND = {'car', 'car glass', 'headlamp'}
 # What a car's body goes on in.
 BODY = ROUND | {'rubber', 'plastic'}
+# As far as wheels and mirrors stand out from it.
+BESIDE = .5
 UNWASHED = 255
+# What lies on a roof piece by piece, and the same as a pattern on one face.
+COURSES = {'kawara': 'tile', 'slabs': 'slate'}
+# The generator's dark face below the pieces.
+BELOW = ('paint', '#2b2927')
+LOWER = .01
+# What faces up at least this much is part of the slope.
+STANDS = .3
 
 
 def pack(parts, props, outline):
     origin = [sum(p[k] for p in outline)/len(outline) for k in (0, 1)]
-    reach = max((abs(p[k]-o) for points, _ in parts.faces.values() for p in points for k, o in enumerate((*origin, 0.))), default=1.)
-    scale = max(.001, reach/32000)
-    groups, kinds = {name: Group(origin, scale) for name in ('wide', 'narrow', 'clear')}, {}
-    inward = inside_out(parts)
-    for key, (points, faces) in parts.faces.items():
+    sheets = (*parts.faces.items(), *seen_from_afar(parts).items())
+    kinds, inward = {}, inside_out(parts)
+    points, corners, counts, about, water, start = [], [], [], [], [], 0
+    for key, (own, faces) in sheets:
         if key in inward:
             faces = [f[::-1] if i in inward[key] else f for i, f in enumerate(faces)]
         name = ' '.join([key[0], *(k for k in key[1:] if isinstance(k, str) and k and not k.startswith('#'))])
-        kind = kinds.setdefault(name, len(kinds))
         color = next((k for k in key[1:] if isinstance(k, str) and k.startswith('#')), None)
         rgb = [int(color[i:i+2], 16) for i in (1, 3, 5)] if color else [255, 255, 255]
         grime = next((k for k in key[1:] if isinstance(k, float)), 0.)
-        paint = *rgb, round(255*min(grime, 1.))
-        see_through = key[0] in CLEAR and key != ('glass', 'dark')
-        if key[0] in ROUND:
-            points, faces = joined(points, faces)
-        flat = [normal_of([points[i] for i in f]) for f in faces]
-        around = {}
-        for f, n in zip(faces, flat):
-            for i in f:
-                around.setdefault(i, []).append(n)
-        water, made = parts.water.get(key, {}), {}
-        for number, (f, n) in enumerate(zip(faces, flat)):
-            size = math.sqrt(sum(x*x for x in n))
-            if size < 1e-9:
-                continue
-            corners = [points[i] for i in f]
-            longest = max(math.dist(a, b) for a, b in zip(corners, corners[1:]+corners[:1]))
-            if longest < SPECK[1] and size/2/longest < SPECK[0]:
-                continue
-            # A round body is made of strips, and would come apart without them.
-            slim = size/2/longest < NARROW and key[0] not in ROUND
-            group = groups['clear' if see_through else 'narrow' if slim else 'wide']
-            unit = tuple(x/size for x in n)
-            source, top = water.get(number, (0., False)), max(p[2] for p in corners)
-            washed = source is not None and top-min(p[2] for p in corners) > .02 and abs(unit[2]) < .95
-            index = []
-            for i, p in zip(f, corners):
-                fall = max(0, min(round(100*(source[0]+top-p[2])), UNWASHED-1)) if washed else UNWASHED
-                normal = rounded(unit, around[i])
-                at = id(group), i, normal, fall
-                if at not in made:
-                    made[at] = group.add(p, normal, paint, kind, fall)
-                index.append(made[at])
-            for a, b, c in triangles(corners, unit):
-                group.indices.extend((index[a], index[b], index[c]))
+        own = np.fromiter(chain.from_iterable(own), float, 3*len(own)).reshape(-1, 3)
+        index = np.fromiter(chain.from_iterable(faces), np.int64)
+        if key[0] in ROUND and len(own):
+            # Faces that meet share their corners.
+            _, first, same = np.unique(np.rint(own*1e4), axis=0, return_index=True, return_inverse=True)
+            index = first[same.reshape(-1)][index]
+        count = np.fromiter(map(len, faces), np.int64, len(faces))
+        source = np.zeros(len(faces))
+        for number, shed in parts.water.get(key, {}).items():
+            source[number] = np.nan if shed is None else shed[0]
+        points.append(own)
+        corners.append(index+start)
+        counts.append(count)
+        water.append(source)
+        about.append((len(faces), (*rgb, round(255*min(grime, 1.))), kinds.setdefault(name, len(kinds)),
+                      key[0] in CLEAR and key != ('glass', 'dark'), key[0] in ROUND, key[0] in COURSES, key == BELOW))
+        start += len(own)
+    if not start:
+        points, corners, counts, water, about = [np.zeros((0, 3))], [np.zeros(0, np.int64)], [np.zeros(0, np.int64)], [np.zeros(0)], [(0, (0,)*4, 0, *(False,)*4)]
+    points, corners, counts, water = (np.concatenate(each) for each in (points, corners, counts, water))
+    reach = float(np.abs(points-(*origin, 0.)).max(initial=0.)) or 1.
+    scale = max(.001, reach/32000)
+    number = [a[0] for a in about]
+    paint, kind, clear, whole, course, below = (np.repeat(np.array([a[k] for a in about]), number, axis=0) for k in range(1, 7))
+    groups = surfaces(Faces(points, corners, counts), water, clear, whole, course, below)
 
     def file(names, **more):
+        data = [vertices(points, *groups[name], paint, kind, (*origin, 0.), scale) for name in names]
         head = {'origin': origin, 'scale': scale, 'kinds': list(kinds), **more,
-                'groups': {name: [len(groups[name].colors)//4, len(groups[name].indices)] for name in names}}
+                'groups': {name: [len(each[0]), len(each[-1])] for name, each in zip(names, data)}}
         text = json.dumps(head).encode()
         text += b' '*(-len(text) % 4)
-        return b''.join((struct.pack('<I', len(text)), text, *(part.tobytes() for name in names for part in groups[name].data())))
+        return b''.join((struct.pack('<I', len(text)), text, *(part.tobytes() for each in data for part in each)))
     return file(('wide', 'clear'), props=props), file(('narrow',))
 
 
-class Group:
-    def __init__(self, origin, scale):
-        self.origin, self.scale = (*origin, 0.), scale
-        self.points, self.normals, self.colors, self.surfaces, self.indices = array('h'), array('b'), array('B'), array('B'), array('I')
+class Faces:
+    """Outlines one after the other. ``normal`` is as long as twice the area."""
+    def __init__(self, points, corners, counts):
+        self.points, self.corners, self.counts = points, corners, counts
+        self.starts = np.cumsum(counts)-counts
+        self.of = np.repeat(np.arange(len(counts)), counts)
+        self.next = np.arange(len(corners))+1
+        self.next[self.starts+counts-1] = self.starts
+        at = points[corners]
+        a, b = at, at[self.next]
+        self.along = b-a
+        area = np.stack(((a[:, 1]-b[:, 1])*(a[:, 2]+b[:, 2]), (a[:, 2]-b[:, 2])*(a[:, 0]+b[:, 0]), (a[:, 0]-b[:, 0])*(a[:, 1]+b[:, 1])), 1)
+        self.normal = self.over(np.add, area)
+        self.size = np.sqrt((self.normal**2).sum(1))
+        self.longest = self.over(np.maximum, np.sqrt((self.along**2).sum(1)))
+        self.top, self.low = self.over(np.maximum, at[:, 2]), self.over(np.minimum, at[:, 2])
+        self.unit = self.normal/np.maximum(self.size, 1e-12)[:, None]
 
-    def add(self, p, normal, paint, kind, fall):
-        self.points.extend((*(round((x-o)/self.scale) for x, o in zip(p, self.origin)), 0))
-        self.normals.extend((*(round(127*x) for x in normal), 0))
-        self.colors.extend(paint)
-        self.surfaces.extend((kind, fall, 0, 0))
-        return len(self.colors)//4-1
+    def over(self, what, values):
+        return what.reduceat(values, self.starts) if len(self.starts) else np.zeros((0, *values.shape[1:]))
 
-    def data(self):
-        return self.points, self.normals, self.colors, self.surfaces, self.indices
+
+def surfaces(faces, water, clear, whole, course, below):
+    """For each group its corners as (point, normal, fall of the water, face), and its triangles."""
+    seen = faces.size > 1e-9
+    thin = faces.size/2/np.maximum(faces.longest, 1e-12)
+    seen &= (faces.longest >= SPECK[1]) | (thin >= SPECK[0])
+    # A round body is made of strips, and would come apart without them.
+    slim = (thin < NARROW) & ~whole
+    if (course & seen).any() and (below & (faces.normal[:, 2] > STANDS*faces.size)).any():
+        slim |= course | below & (faces.normal[:, 2] > STANDS*faces.size)
+    washed = ~np.isnan(water) & (faces.top-faces.low > .02) & (np.abs(faces.unit[:, 2]) < .95)
+    height = faces.points[faces.corners, 2]
+    fall = np.clip(np.rint(100*(np.nan_to_num(water)[faces.of]+faces.top[faces.of]-height)), 0, UNWASHED-1)
+    fall = np.where(washed[faces.of], fall, UNWASHED).astype(np.int64)
+    normal = np.rint(127*rounded(faces)).astype(np.int64)
+    cut = triangles(faces, np.flatnonzero(seen))
+    owner = faces.of[cut[:, 0]]
+    found = {}
+    for name, mine in (('wide', ~clear & ~slim), ('narrow', ~clear & slim), ('clear', clear)):
+        flat = cut[mine[owner]].reshape(-1)
+        # Of corners that are the same in everything one is enough.
+        same = faces.corners[flat] << 32 | (normal[flat, 0]+128) << 24 | (normal[flat, 1]+128) << 16 | (normal[flat, 2]+128) << 8 | fall[flat]
+        _, first, index = np.unique(same, return_index=True, return_inverse=True)
+        kept = flat[first]
+        found[name] = faces.corners[kept], normal[kept], fall[kept], faces.of[kept], index.reshape(-1)
+    return found
+
+
+def vertices(points, corner, normal, fall, face, index, paint, kind, origin, scale):
+    count = len(corner)
+    place, turned, about = np.zeros((count, 4), '<i2'), np.zeros((count, 4), 'i1'), np.zeros((count, 4), 'u1')
+    place[:, :3] = np.rint((points[corner]-origin)/scale)
+    turned[:, :3] = normal
+    about[:, 0], about[:, 1] = kind[face], fall
+    return place, turned, paint[face].reshape(count, 4).astype('u1'), about, index.astype('<u4')
+
+
+def seen_from_afar(parts):
+    """One face for the many pieces on a slope, a little below them: {key: (points, faces)}."""
+    over = next((key for key in parts.faces if key[0] in COURSES), None)
+    points, faces = parts.faces.get(BELOW, ([], []))
+    found = [], []
+    for f in faces if over else ():
+        corners = [points[i] for i in f]
+        n = normal_of(corners)
+        size = math.sqrt(sum(x*x for x in n))
+        if size < 1e-9 or n[2] < STANDS*size:
+            continue
+        found[1].append(tuple(range(len(found[0]), len(found[0])+len(f))))
+        found[0].extend(tuple(x-LOWER*c/size for x, c in zip(p, n)) for p in corners)
+    return {(COURSES[over[0]], *over[1:]): found} if found[1] else {}
 
 
 def inside_out(parts):
     """Faces of car bodies that look inwards: seen from outside, what is behind them would show."""
-    found = [(key, i, [parts.faces[key][0][k] for k in f]) for key in parts.faces if key[0] in BODY for i, f in enumerate(parts.faces[key][1])]
+    cars = [p for key, (points, _) in parts.faces.items() if key[0] == 'car' for p in points]
+    if not cars:
+        return {}
+    x0, y0, x1, y1 = (pick(p[k] for p in cars) for pick in (min, max) for k in (0, 1))
+    found = []
+    for key, (points, faces) in parts.faces.items():
+        if key[0] in BODY:
+            near = [x0-BESIDE < p[0] < x1+BESIDE and y0-BESIDE < p[1] < y1+BESIDE for p in points]
+            found += [(key, i, [points[k] for k in f]) for i, f in enumerate(faces) if near[f[0]]]
     owner = list(range(len(found)))
 
     def root(i):
@@ -124,18 +191,6 @@ def inside_out(parts):
     return result
 
 
-def joined(points, faces):
-    """Faces that meet share their corners."""
-    seen, kept, index = {}, [], []
-    for p in points:
-        at = tuple(round(x*1e4) for x in p)
-        if at not in seen:
-            seen[at] = len(kept)
-            kept.append(p)
-        index.append(seen[at])
-    return kept, [tuple(index[i] for i in f) for f in faces]
-
-
 def normal_of(corners):
     """As long as twice the area."""
     x = y = z = 0.
@@ -146,19 +201,49 @@ def normal_of(corners):
     return x, y, z
 
 
-def rounded(unit, around):
-    if len(around) == 1:
-        return unit
-    total = [0., 0., 0.]
-    for n in around:
-        size = math.sqrt(sum(x*x for x in n))
-        if size > 1e-9 and sum(a*b for a, b in zip(n, unit)) > SMOOTH*size:
-            total = [a+b for a, b in zip(total, n)]
-    size = math.sqrt(sum(x*x for x in total))
-    return tuple(x/size for x in total) if size > 1e-9 else unit
+def rounded(faces):
+    """The normal at every corner, between those of the faces that meet there in a flat angle."""
+    order = np.argsort(faces.corners, kind='stable')
+    _, first, many = np.unique(faces.corners[order], return_index=True, return_counts=True)
+    result = faces.unit[faces.of]
+    shared = np.repeat(many, many)
+    here = np.flatnonzero(shared > 1)
+    if not len(here):
+        return result
+    # Every corner with every other one at its point.
+    times = shared[here]
+    begin = np.repeat(np.repeat(first, many)[here], times)
+    other = order[begin+np.arange(len(begin))-np.repeat(np.cumsum(times)-times, times)]
+    corner = np.repeat(order[here], times)
+    near = faces.of[other]
+    flat = (faces.normal[near]*result[corner]).sum(1) > SMOOTH*faces.size[near]
+    flat &= faces.size[near] > 1e-9
+    total = np.stack([np.bincount(corner[flat], faces.normal[near[flat], k], len(result)) for k in range(3)], 1)
+    size = np.sqrt((total**2).sum(1))
+    met = size > 1e-9
+    result[met] = total[met]/size[met, None]
+    return result
 
 
-def triangles(corners, normal):
+def triangles(faces, wanted):
+    """Corners of the triangles that fill the faces."""
+    before = np.empty_like(faces.next)
+    before[faces.next] = np.arange(len(before))
+    turn = np.cross(faces.along[before], faces.along)
+    inwards = (turn*faces.unit[faces.of]).sum(1) <= 0
+    hollow = np.bincount(faces.of[inwards], minlength=len(faces.counts)) > 0
+    found = [np.zeros((0, 3), np.int64)]
+    for count in np.unique(faces.counts[wanted]):
+        start = faces.starts[wanted[(faces.counts[wanted] == count) & (~hollow[wanted] | (count == 3))]]
+        found += [np.stack((start, start+k, start+k+1), 1) for k in range(1, count-1)]
+    for face in wanted[hollow[wanted] & (faces.counts[wanted] > 3)]:
+        start = faces.starts[face]
+        ring = [tuple(p) for p in faces.points[faces.corners[start:start+faces.counts[face]]].tolist()]
+        found.append(np.array(ears(ring, faces.unit[face]))+start)
+    return np.concatenate(found)
+
+
+def ears(corners, normal):
     """Ears cut from a flat outline, which may turn inwards."""
     count = len(corners)
     if count == 3:

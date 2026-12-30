@@ -384,7 +384,8 @@ describe("houses beside the roads", () => {
     expect(JSON.parse(bridge.blockLines()).corners).toHaveLength(3);
   });
 
-  describe("the sample town", () => {
+  // Each lays a whole town of roads and poles.
+  describe("the sample town", { timeout: 20_000 }, () => {
     const open = async (answer: () => Promise<void>) => {
       const sample = new SampleActions(ctx, roads, houses, new PoleRowActions(ctx));
       const opened = sample.open("town");

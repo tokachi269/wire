@@ -56,8 +56,8 @@ export class HouseActions {
   }
 
   setDistrict(district: District): Promise<void> {
-    if (district === this.state().district) return Promise.resolve();
-    this.set({ district, plan: null });
+    if (district === this.state().district && this.state().areas.length === 0) return Promise.resolve();
+    this.set({ district, areas: [], plan: null });
     return this.follow();
   }
 
@@ -91,12 +91,11 @@ export class HouseActions {
   }
 
   private async request(): Promise<void> {
-    const { built, district, seed, plan } = this.state();
+    const { built, district, areas, seed, plan } = this.state();
     if (!built) return;
     const roads = this.ctx.bridge.blockLines();
-    if (`${district}/${seed}/${roads}` === this.answered) {
-      return;
-    }
+    const asked = (lines: string) => JSON.stringify([district, areas, seed, lines]);
+    if (asked(roads) === this.answered) return;
     const levelAt = lotLevels(roads, DRIVEWAY.edgeStepM);
     const lotOf = ({ lot, mesh = null, ring }: { lot: string; mesh?: string | null; ring: LotRing }): HouseLot =>
       ({ key: lot, mesh, ring, groundM: levelAt(lotFront(ring)) });
@@ -136,7 +135,7 @@ export class HouseActions {
         this.lower(answer.openings);
         shown = new Map(answer.lots.map((lot) => [lot.lot, lotOf(lot)]));
         show();
-        this.answered = still ? `${district}/${seed}/${this.ctx.bridge.blockLines()}` : "";
+        this.answered = still ? asked(this.ctx.bridge.blockLines()) : "";
       } else {
         show();
         this.set({ error: "missing" in answer ? `家を作るroof_generatorが${answer.missing}にありません` : answer.failed });
@@ -144,7 +143,7 @@ export class HouseActions {
     };
     this.set({ working: { built: 0, of: 0 }, error: "" });
     try {
-      await this.ask({ roads, seed, district, plan }, hear);
+      await this.ask({ roads, seed, district, areas, plan }, hear);
       if (!ended) hear({ failed: "家を作るプログラムが途中で止まりました" });
     } catch (error) {
       hear({ failed: error instanceof Error ? error.message : String(error) });

@@ -28,7 +28,7 @@ import type {
 } from "../model";
 import type { CornerCut, JunctionPriority, RoadLowPlaceData, RoadMeshData, RoadSegmentInput, RoadWearData } from "../road";
 import type { RoadPierData } from "../road_piers";
-import type { RefusedStreet, StreetPlanInput } from "../street_kinds";
+import type { PlannedQuarter, RefusedStreet, StreetPlanInput } from "../street_kinds";
 import type { HouseOpening } from "../houses";
 import type { RoadAreaData } from "../road_areas";
 import type { RoadCarrier, RoadStructureInput } from "../road_structures";
@@ -471,7 +471,7 @@ export interface RoadStateHandle {
   setArea(area: RoadAreaData): OperationResult & { areaId?: number };
   removeArea(areaId: number): OperationResult;
   previewArea(area: RoadAreaData): OperationResult & { meshes: RoadMeshData[] };
-  layStreets(input: StreetPlanInput): OperationResult & { laid?: number; refused?: RefusedStreet[] };
+  layStreets(input: StreetPlanInput): OperationResult & { laid?: number; refused?: RefusedStreet[]; quarters?: PlannedQuarter[] };
   undoSegment(): OperationResult;
   clear(): OperationResult;
   saveState(): string;

@@ -3599,6 +3599,14 @@ bool a_turning_lane_comes_out_of_the_median(std::string& failure) {
 }
 
 // The same operations a hand uses, so nothing may tell the two apart after.
+// A rectangle from its first corner, along `heading`.
+std::vector<Vec2d> area_of(Vec2d corner, double heading, double length_m, double depth_m) {
+  const Vec2d along{std::cos(heading) * length_m, std::sin(heading) * length_m};
+  const Vec2d up{-std::sin(heading) * depth_m, std::cos(heading) * depth_m};
+  return {corner, {corner.x + along.x, corner.y + along.y}, {corner.x + along.x + up.x, corner.y + along.y + up.y},
+          {corner.x + up.x, corner.y + up.y}};
+}
+
 bool planned_streets_are_drawn_as_by_hand(std::string& failure) {
   std::vector<std::string> drawings{};
   for (const std::uint64_t seed : {1u, 2u, 3u, 4u}) {
@@ -3610,20 +3618,17 @@ bool planned_streets_are_drawn_as_by_hand(std::string& failure) {
       const auto narrow = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
       const auto broad = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0, 6.0));
       StreetPlanRequest request{};
-      request.corner = {30.0, -20.0};
-      request.along = {std::cos(heading), std::sin(heading)};
-      request.length_m = 420.0;
-      request.depth_m = 260.0;
+      request.outline = area_of({30.0, -20.0}, heading, 420.0, 260.0);
       request.ranks = {{400.0, 300.0, {{wide, 6.0, 1.0}}},
                        {200.0, 130.0, {{middle, 5.0, 1.0}}},
                        {90.0, 36.0, {{narrow, 3.0, 2.0}, {broad, 3.0, 1.0}}}};
       request.seed = seed;
       const auto plan = PlanStreets(request);
       ROAD_CONTRACT_EXPECT(plan.ok, where + plan.error);
-      ROAD_CONTRACT_EXPECT(plan.value.size() > 12, where + "only " + std::to_string(plan.value.size()) + " streets");
-      const LaidStreets laid = LayStreets(state, plan.value);
-      ROAD_CONTRACT_EXPECT(laid.refused.empty() && laid.laid == plan.value.size(),
-                           where + std::to_string(laid.refused.size()) + " of " + std::to_string(plan.value.size()) +
+      ROAD_CONTRACT_EXPECT(plan.value.streets.size() > 12, where + "only " + std::to_string(plan.value.streets.size()) + " streets");
+      const LaidStreets laid = LayStreets(state, plan.value.streets);
+      ROAD_CONTRACT_EXPECT(laid.refused.empty() && laid.laid == plan.value.streets.size(),
+                           where + std::to_string(laid.refused.size()) + " of " + std::to_string(plan.value.streets.size()) +
                                " refused: " + laid.refused.front().why);
       std::map<RoadNodeId, int> met{};
       for (const RoadSegment& segment : state.graph().segments) {
@@ -3647,9 +3652,9 @@ bool planned_streets_are_drawn_as_by_hand(std::string& failure) {
       ROAD_CONTRACT_EXPECT(loaded.ok && loaded.value.derived() == state.derived(), where + "the streets were not saved");
       drawings.push_back(saved.value);
       const auto again = PlanStreets(request);
-      for (std::size_t index = 0; index < plan.value.size(); ++index)
-        ROAD_CONTRACT_EXPECT(again.value[index].start.x == plan.value[index].start.x &&
-                                 again.value[index].end.y == plan.value[index].end.y,
+      for (std::size_t index = 0; index < plan.value.streets.size(); ++index)
+        ROAD_CONTRACT_EXPECT(again.value.streets[index].start.x == plan.value.streets[index].start.x &&
+                                 again.value.streets[index].end.y == plan.value.streets[index].end.y,
                              where + "the plan changes from one time to the next");
       int moved = 0;
       int asked = 0;
@@ -3665,6 +3670,184 @@ bool planned_streets_are_drawn_as_by_hand(std::string& failure) {
   ROAD_CONTRACT_EXPECT(std::ranges::adjacent_find(drawings) == drawings.end(), "two seeds drew the same streets");
   StreetPlanRequest nothing{};
   ROAD_CONTRACT_EXPECT(!PlanStreets(nothing).ok, "streets were planned over no ground");
+  return true;
+}
+
+bool streets_fill_an_area_of_any_convex_shape(std::string& failure) {
+  const std::vector<std::vector<Vec2d>> outlines{
+      {{0.0, 0.0}, {260.0, -40.0}, {330.0, 90.0}, {210.0, 230.0}, {30.0, 190.0}},
+      {{0.0, 0.0}, {300.0, 0.0}, {140.0, 240.0}},
+      {{0.0, 0.0}, {180.0, -60.0}, {320.0, 10.0}, {340.0, 150.0}, {190.0, 240.0}, {20.0, 160.0}}};
+  for (std::size_t shape = 0; shape < outlines.size(); ++shape) {
+    for (std::uint64_t seed = 1; seed <= 6; ++seed) {
+      const std::string where = "shape " + std::to_string(shape) + ", seed " + std::to_string(seed) + ": ";
+      RoadState state{};
+      const auto middle = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+      const auto narrow = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+      StreetPlanRequest request{};
+      request.outline = outlines[shape];
+      request.beyond_m = 40.0;
+      request.ranks = {{190.0, 130.0, {{middle, 5.0, 1.0}}, 0.2, 0.12}};
+      request.quarters = {{1.0, {{80.0, 34.0, {{narrow, 3.0, 1.0}}, 0.12, 0.25,
+                                  {{StreetForm::kCurved, 2.0}, {StreetForm::kTurned, 1.0}, {StreetForm::kBlind, 1.0}}}}}};
+      request.seed = seed;
+      const auto plan = PlanStreets(request);
+      ROAD_CONTRACT_EXPECT(plan.ok, where + plan.error);
+      const LaidStreets laid = LayStreets(state, plan.value.streets);
+      const auto kept = [&](const auto& refused) {
+        return std::to_string(refused.size()) + " of " + std::to_string(plan.value.streets.size()) + " refused, near " +
+               std::to_string(refused.front().street.start.x) + ", " + std::to_string(refused.front().street.start.y) + ": " +
+               refused.front().why;
+      };
+      ROAD_CONTRACT_EXPECT(laid.refused.empty(), where + kept(laid.refused));
+      double most_m = 0.0;
+      for (const RoadNode& node : state.graph().nodes) {
+        double out_m = -1e9;
+        for (std::size_t at = 0; at < request.outline.size(); ++at) {
+          const Vec2d a = request.outline[at];
+          const Vec2d b = request.outline[(at + 1) % request.outline.size()];
+          out_m = std::max(out_m, -((b.x - a.x) * (node.position.y - a.y) - (b.y - a.y) * (node.position.x - a.x)) /
+                                      std::hypot(b.x - a.x, b.y - a.y));
+        }
+        most_m = std::max(most_m, out_m);
+      }
+      ROAD_CONTRACT_EXPECT(most_m > 20.0 && most_m < 40.5, where + "streets reach " + std::to_string(most_m) + " m out");
+      ROAD_CONTRACT_EXPECT(generation::generate_road(state.graph()).value == state.derived(),
+                           where + "partial generation differs from the whole");
+    }
+  }
+  StreetPlanRequest request{};
+  request.ranks = {{80.0, 34.0, {{1, 3.0, 1.0}}}};
+  const std::vector<std::pair<const char*, std::vector<Vec2d>>> wrong{
+      {"a line", {{0.0, 0.0}, {200.0, 0.0}}},
+      {"a clockwise area", {{0.0, 0.0}, {0.0, 200.0}, {200.0, 200.0}, {200.0, 0.0}}},
+      {"an area with a corner that turns in", {{0.0, 0.0}, {200.0, 0.0}, {200.0, 200.0}, {100.0, 60.0}, {0.0, 200.0}}},
+      {"a star", {{0.0, 100.0}, {190.0, 162.0}, {73.0, 0.0}, {73.0, 200.0}, {190.0, 38.0}}},
+      {"a sliver", {{0.0, 0.0}, {200.0, 0.0}, {200.0, 29.0}, {0.0, 29.0}}}};
+  for (const auto& [name, outline] : wrong) {
+    request.outline = outline;
+    ROAD_CONTRACT_EXPECT(!PlanStreets(request).ok, std::string("streets were planned over ") + name);
+  }
+  return true;
+}
+
+bool streets_turn_inside_the_blocks_they_part(std::string& failure) {
+  constexpr double kMostBlindM = 35.0;
+  constexpr double kSquareRad = 0.35;
+  const std::vector<std::pair<std::string, StreetForm>> forms{
+      {"straight", StreetForm::kStraight}, {"curved", StreetForm::kCurved}, {"crooked", StreetForm::kCrooked}, {"stepped", StreetForm::kStepped},
+      {"turned", StreetForm::kTurned},     {"looped", StreetForm::kLooped},   {"blind", StreetForm::kBlind}};
+  for (const auto& [name, form] : forms) {
+    int bends = 0;
+    int square = 0;
+    int blind = 0;
+    for (const std::uint64_t seed : {1u, 2u, 3u}) {
+      const double heading = seed == 2 ? 0.7 : 0.0;
+      const std::string where = name + ", seed " + std::to_string(seed) + ": ";
+      RoadState state{};
+      const auto middle = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+      const auto narrow = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+      const auto lane = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0, 3.0));
+      StreetPlanRequest request{};
+      request.outline = area_of({30.0, -20.0}, heading, 260.0, 180.0);
+      request.ranks = {{130.0, 90.0, {{middle, 5.0, 1.0}}}};
+      request.quarters = {{1.0, {{90.0, 36.0, {{narrow, 3.0, 1.0}}, 0.06, 0.1, {{form, 1.0, {{lane, 2.0, 1.0}}}}}}}};
+      request.seed = seed;
+      const auto plan = PlanStreets(request);
+      ROAD_CONTRACT_EXPECT(plan.ok, where + plan.error);
+      const LaidStreets laid = LayStreets(state, plan.value.streets);
+      ROAD_CONTRACT_EXPECT(laid.refused.empty(), where + std::to_string(laid.refused.size()) + " of " +
+                                                     std::to_string(plan.value.streets.size()) +
+                                                     " refused: " + laid.refused.front().why);
+      std::map<RoadNodeId, std::vector<Vec2d>> ways{};
+      for (const RoadSegment& segment : state.graph().segments) {
+        const Vec2d a = state.graph().nodes.find(segment.node_a)->position;
+        const Vec2d b = state.graph().nodes.find(segment.node_b)->position;
+        const double length_m = std::hypot(b.x - a.x, b.y - a.y);
+        ways[segment.node_a].push_back({(b.x - a.x) / length_m, (b.y - a.y) / length_m});
+        ways[segment.node_b].push_back({(a.x - b.x) / length_m, (a.y - b.y) / length_m});
+        if (form == StreetForm::kBlind && segment.layout_template == lane)
+          ROAD_CONTRACT_EXPECT(length_m <= kMostBlindM + 1e-6, where + "a blind street is too long");
+      }
+      const auto corner_of_the_area = [&](RoadNodeId node) {
+        const Vec2d at = state.graph().nodes.find(node)->position;
+        return std::ranges::any_of(request.outline, [&](Vec2d corner) { return std::hypot(corner.x - at.x, corner.y - at.y) < 1.0; });
+      };
+      for (const auto& [node, out] : ways) {
+        blind += out.size() == 1;
+        if (out.size() != 2 || corner_of_the_area(node)) continue;
+        ++bends;
+        const double turn = std::acos(std::clamp(-(out[0].x * out[1].x + out[0].y * out[1].y), -1.0, 1.0));
+        square += std::abs(turn - std::numbers::pi / 2.0) < kSquareRad;
+      }
+      ROAD_CONTRACT_EXPECT(generation::generate_road(state.graph()).value == state.derived(),
+                           where + "partial generation differs from the whole");
+    }
+    const std::string counted = name + ": " + std::to_string(bends) + " bends, " + std::to_string(square) +
+                                " of them square, and " + std::to_string(blind) + " blind ends";
+    const bool turns_square = form == StreetForm::kStepped || form == StreetForm::kTurned || form == StreetForm::kLooped;
+    ROAD_CONTRACT_EXPECT((bends > 0) == (turns_square || form == StreetForm::kCrooked), counted);
+    ROAD_CONTRACT_EXPECT(square == (turns_square ? bends : 0), counted);
+    ROAD_CONTRACT_EXPECT((blind > 0) == (form == StreetForm::kBlind), counted);
+  }
+  {
+    StreetPlanRequest request{};
+    request.outline = area_of({0.0, 0.0}, 0.0, 420.0, 300.0);
+    const StreetRank wide{140.0, 100.0, {{1, 5.0, 1.0}}};
+    const StreetRank old{80.0, 34.0, {{2, 2.0, 1.0}}, 0.12, 0.25};
+    const StreetRank recent{100.0, 40.0, {{3, 3.0, 1.0}}};
+    request.ranks = {wide};
+    request.quarters = {{1.0, {old}}, {2.0, {recent}}, {0.0, {old}}};
+    const auto plan = PlanStreets(request);
+    ROAD_CONTRACT_EXPECT(plan.ok, plan.error);
+    std::vector<int> dealt(request.quarters.size());
+    double area_m2 = 0.0;
+    for (const PlannedQuarter& quarter : plan.value.quarters) {
+      ++dealt[quarter.kind];
+      for (std::size_t index = 0; index < quarter.outline.size(); ++index) {
+        const Vec2d a = quarter.outline[index];
+        const Vec2d b = quarter.outline[(index + 1) % quarter.outline.size()];
+        area_m2 += (a.x * b.y - a.y * b.x) * 0.5;
+      }
+    }
+    ROAD_CONTRACT_EXPECT(plan.value.quarters.size() == 9 && dealt[0] >= 2 && dealt[1] > dealt[0] && dealt[2] == 0,
+                         "quarters are not dealt by their shares: " + std::to_string(dealt[0]) + ", " +
+                             std::to_string(dealt[1]) + ", " + std::to_string(dealt[2]));
+    ROAD_CONTRACT_EXPECT(std::abs(area_m2 - 420.0 * 300.0) < 1e-3, "quarters leave ground between them");
+    request.ranks = {{190.0, 130.0, {{1, 5.0, 1.0}}, 0.2, 0.12}};
+    request.quarters = {{1.0, {{105.0, 35.0, {{3, 3.0, 1.0}}, 0.0, 0.06}}}};
+    const std::vector<std::vector<Vec2d>> outlines{
+        area_of({0.0, 0.0}, 0.0, 330.0, 230.0),
+        {{-40.0, -135.0}, {120.0, -115.0}, {185.0, -10.0}, {130.0, 110.0}, {-60.0, 135.0}, {-175.0, -70.0}}};
+    for (std::uint64_t run = 0; run < 120; ++run) {
+      request.outline = outlines[run % 2];
+      request.seed = run / 2 + 1;
+      const auto regular = PlanStreets(request);
+      for (const PlannedQuarter& quarter : regular.value.quarters) {
+        double size_m2 = 0.0;
+        for (std::size_t index = 0; index < quarter.outline.size(); ++index) {
+          const Vec2d a = quarter.outline[index];
+          const Vec2d b = quarter.outline[(index + 1) % quarter.outline.size()];
+          size_m2 += (a.x * b.y - a.y * b.x) * 0.5;
+        }
+        // A corner of the area may hold no more than one block and a half.
+        if (size_m2 < 1.5 * 105.0 * 35.0) continue;
+        const bool parted = std::ranges::any_of(regular.value.streets, [&](const PlannedStreet& street) {
+          const Vec2d middle{(street.start.x + street.end.x) * 0.5, (street.start.y + street.end.y) * 0.5};
+          for (std::size_t index = 0; index < quarter.outline.size(); ++index) {
+            const Vec2d a = quarter.outline[index];
+            const Vec2d b = quarter.outline[(index + 1) % quarter.outline.size()];
+            if ((b.x - a.x) * (middle.y - a.y) - (b.y - a.y) * (middle.x - a.x) < 1.0) return false;
+          }
+          return true;
+        });
+        ROAD_CONTRACT_EXPECT(parted, "a quarter of outline " + std::to_string(run % 2) + " was left whole with seed " +
+                                         std::to_string(request.seed) + ": " + std::to_string(size_m2) + " m2");
+      }
+    }
+    request.quarters = {{0.0, {old}}};
+    ROAD_CONTRACT_EXPECT(!PlanStreets(request).ok, "streets were planned with no share for any quarter");
+  }
   return true;
 }
 
@@ -5838,6 +6021,8 @@ int main(int argc, char** argv) {
       {"the_choice_at_a_junction_decides_who_stops", the_choice_at_a_junction_decides_who_stops},
       {"a_divided_road_turns_a_corner", a_divided_road_turns_a_corner},
       {"planned_streets_are_drawn_as_by_hand", planned_streets_are_drawn_as_by_hand},
+      {"streets_turn_inside_the_blocks_they_part", streets_turn_inside_the_blocks_they_part},
+      {"streets_fill_an_area_of_any_convex_shape", streets_fill_an_area_of_any_convex_shape},
       {"an_area_joins_the_roads_that_open_into_it", an_area_joins_the_roads_that_open_into_it},
       {"an_area_refuses_what_it_cannot_hold", an_area_refuses_what_it_cannot_hold},
       {"an_area_outlives_its_roads", an_area_outlives_its_roads},

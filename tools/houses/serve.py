@@ -29,8 +29,12 @@ import mesh
 
 def code_version():
     """Changes with every edit of the code that decides what a lot looks like."""
-    files = sorted([*(MAKER/'python'/'street').rglob('*.py'), *(MAKER/'addon').rglob('*.py'), *HERE.glob('*.py')])
-    return hashlib.sha256(''.join(f'{p}{p.stat().st_mtime_ns}{p.stat().st_size}\n' for p in files).encode()).hexdigest()
+    files = sorted([*(MAKER/'python'/'street').rglob('*.py'), *(MAKER/'addon').rglob('*.py'), HERE/'serve.py', HERE/'mesh.py'])
+    code = hashlib.sha256()
+    for path in files:
+        text = path.read_bytes()
+        code.update(f'{path.name} {len(text)}\n'.encode()+text)
+    return code.hexdigest()
 
 
 def settled(value):
@@ -76,12 +80,12 @@ class Lots:
     """Runs what a town is made of; a lot that was built before is not built again."""
     def __init__(self, pool, out, version, tell):
         self.pool, self.out, self.version, self.tell = pool, out, version, tell
-        self.divisions, self.built = {}, {}
+        self.built = {}
 
     def each(self, work, *columns):
         rows = list(zip(*columns))
         if work.__name__ != '_house':
-            return self.pool.map(work, *columns)
+            return self.divide(work, rows)
         self.tell({'sites': [{'lot': args[1].key, 'ring': ring_of(args[1])} for args in rows]})
         results, waiting = [None]*len(rows), {}
         for i, args in enumerate(rows):
@@ -95,6 +99,22 @@ class Lots:
             i, name = waiting[job]
             results[i] = self.report(rows[i], name, *job.result())
             self.remember(rows[i], name, *job.result())
+        return results
+
+    def divide(self, work, rows):
+        """What a block was divided into without a plan takes long to find, and is the same every time."""
+        files = [self.out/f'{name_of(self.version, args)}.division' for args in rows]
+        results = [None]*len(rows)
+        waiting = {}
+        for i, (args, file) in enumerate(zip(rows, files)):
+            try:
+                results[i] = pickle.loads(file.read_bytes())
+            except (OSError, EOFError, pickle.UnpicklingError):
+                waiting[i] = self.pool.submit(work, *args)
+        for i, job in waiting.items():
+            results[i] = job.result()
+            if rows[i][-1] is None:
+                write(files[i], pickle.dumps(results[i]))
         return results
 
     def known(self, name):
@@ -129,10 +149,11 @@ def forget_old(out, most=1 << 30):
 
 
 def answer(lots, request):
-    from street.district import DISTRICTS, Zones
+    from street.district import zones
     from street.town import build
     lots.shown = {}
-    town = build(request['roads'], request['seed'], Zones(DISTRICTS[request['district']]), request.get('plan'), lots.each)
+    districts = zones({'like': request['district'], 'areas': request['areas']})
+    town = build(request['roads'], request['seed'], districts, request.get('plan'), lots.each)
     return {'done': True, 'lots': list(lots.shown.values()), 'openings': town.openings, 'plan': town.plan, 'refused': town.refused}
 
 

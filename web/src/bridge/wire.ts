@@ -39,7 +39,7 @@ import type {
 import type { CornerCut, JunctionPriority, RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
 import type { GroundEditInput, GroundTileData } from "../ground";
 import type { RoadStructureInput } from "../road_structures";
-import type { RefusedStreet, StreetPlanInput } from "../street_kinds";
+import type { PlannedQuarter, RefusedStreet, StreetPlanInput } from "../street_kinds";
 import type { HouseOpening } from "../houses";
 import type { RoadAreaData } from "../road_areas";
 import {
@@ -797,7 +797,7 @@ export class WireBridge {
     return this.roadState.previewArea(area);
   }
 
-  layStreets(input: StreetPlanInput): OperationResult & { laid?: number; refused?: RefusedStreet[] } {
+  layStreets(input: StreetPlanInput): OperationResult & { laid?: number; refused?: RefusedStreet[]; quarters?: PlannedQuarter[] } {
     return this.roadState.layStreets(input);
   }
 

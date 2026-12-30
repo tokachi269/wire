@@ -1,5 +1,4 @@
 import type { RoadLayoutTemplateData, RoadPoint, RoadSceneData } from "./road";
-import { streetArea } from "./street_kinds";
 
 export type AreaBayKind = "parallel" | "angled" | "sawtooth";
 
@@ -155,16 +154,13 @@ export function cornersAhead(end: LooseEnd, edgeWidthM: number): RoadPoint[] {
 
 /** From the two ends of the first side and a point as far in as the area goes. */
 export function cornersFrom(from: RoadPoint, to: RoadPoint, inside: RoadPoint): RoadPoint[] | null {
-  const area = streetArea(from, to, inside);
-  if (area === null) return null;
-  const along = { x: area.alongX, y: area.alongY };
-  const corner = { x: area.cornerX, y: area.cornerY };
-  return [
-    corner,
-    move(corner, along, area.lengthM),
-    move(corner, along, area.lengthM, area.depthM),
-    move(corner, along, 0, area.depthM)
-  ];
+  const lengthM = Math.hypot(to.x - from.x, to.y - from.y);
+  if (lengthM < 1) return null;
+  const along = { x: (to.x - from.x) / lengthM, y: (to.y - from.y) / lengthM };
+  const depthM = along.x * (inside.y - from.y) - along.y * (inside.x - from.x);
+  if (Math.abs(depthM) < 1) return null;
+  const first = depthM > 0 ? [from, to] : [to, from];
+  return [...first, move(first[1], along, 0, depthM), move(first[0], along, 0, depthM)];
 }
 
 export function newArea(corners: readonly RoadPoint[], edgeTemplateId: number, elevationM: number, end: LooseEnd | null): RoadAreaData {

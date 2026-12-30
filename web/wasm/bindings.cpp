@@ -5,6 +5,7 @@
 #include <deque>
 #include <cmath>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numbers>
@@ -14,6 +15,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <unordered_set>
 #include <unordered_map>
@@ -2706,7 +2708,12 @@ public:
     const auto& derived = state_->derived();
     std::vector<city::road::RoadCornerEdge> corners{derived.corner_edges.begin(), derived.corner_edges.end()};
     std::unordered_set<city::road::RoadNodeId> turned{};
-    for (const auto& corner : corners) turned.insert(corner.from.node_id);
+    std::set<std::tuple<city::road::RoadSegmentId, city::road::EndpointRole, city::road::RoadSide>> joined{};
+    for (const auto& corner : corners) {
+      turned.insert(corner.from.node_id);
+      joined.emplace(corner.from.segment_id, corner.from.endpoint_role, corner.from_side);
+      joined.emplace(corner.to.segment_id, corner.to.endpoint_role, corner.to_side);
+    }
     std::map<city::road::RoadNodeId, std::vector<city::road::ApproachKey>> meeting{};
     for (const auto& segment : state_->graph().segments) {
       meeting[segment.node_a].push_back({segment.node_a, segment.id, city::road::EndpointRole::kStart});
@@ -2719,18 +2726,28 @@ public:
       if (found == edges.end() || found->second->points.empty()) return std::nullopt;
       return key.endpoint_role == city::road::EndpointRole::kStart ? found->second->points.front() : found->second->points.back();
     };
+    // The edges of a sharp corner may meet or cross before it, and leave no edge between them.
     for (const auto& [node, ends] : meeting) {
-      if (ends.size() != 2 || turned.contains(node)) continue;
-      for (const bool swapped : {false, true}) {
-        const auto& to = ends[swapped ? 1 : 0];
-        const auto& from = ends[swapped ? 0 : 1];
-        const bool to_end = to.endpoint_role == city::road::EndpointRole::kEnd;
-        const bool from_end = from.endpoint_role == city::road::EndpointRole::kEnd;
-        const auto to_side = to_end ? city::road::RoadSide::kLeft : city::road::RoadSide::kRight;
-        const auto from_side = from_end ? city::road::RoadSide::kRight : city::road::RoadSide::kLeft;
+      if (ends.size() != 2 && !turned.contains(node)) continue;
+      for (const auto& from : ends) {
+        const auto from_side = from.endpoint_role == city::road::EndpointRole::kEnd ? city::road::RoadSide::kRight
+                                                                                    : city::road::RoadSide::kLeft;
         const auto a = tip(from, from_side);
-        const auto b = tip(to, to_side);
-        if (a.has_value() && b.has_value()) corners.push_back({from, from_side, to, to_side, {*a, *b}});
+        if (!a.has_value() || joined.contains({from.segment_id, from.endpoint_role, from_side})) continue;
+        std::optional<city::road::RoadCornerEdge> nearest{};
+        double nearest_m = std::numeric_limits<double>::infinity();
+        for (const auto& to : ends) {
+          if (&from == &to) continue;
+          const auto to_side = to.endpoint_role == city::road::EndpointRole::kEnd ? city::road::RoadSide::kLeft
+                                                                                  : city::road::RoadSide::kRight;
+          const auto b = tip(to, to_side);
+          if (!b.has_value() || joined.contains({to.segment_id, to.endpoint_role, to_side})) continue;
+          const double off_m = std::hypot(b->x - a->x, b->y - a->y);
+          if (off_m >= nearest_m) continue;
+          nearest_m = off_m;
+          nearest = city::road::RoadCornerEdge{from, from_side, to, to_side, {*a, *b}};
+        }
+        if (nearest.has_value()) corners.push_back(std::move(*nearest));
       }
     }
     return corners;
@@ -3825,26 +3842,48 @@ public:
     return road_result_value(result.ok, result.error, result.failure_category);
   }
 
+  static std::vector<city::road::StreetChoice> street_choices(const val& input) {
+    std::vector<city::road::StreetChoice> choices{};
+    for (unsigned at = 0; at < input["length"].as<unsigned>(); ++at)
+      choices.push_back({input[at]["roadLayoutTemplateId"].as<city::road::RoadLayoutTemplateId>(),
+                         input[at]["cornerRadiusM"].as<double>(), input[at]["weight"].as<double>()});
+    return choices;
+  }
+
+  static std::vector<city::road::StreetRank> street_ranks(const val& input) {
+    using city::road::StreetForm;
+    static const std::map<std::string, StreetForm> kForms{
+        {"straight", StreetForm::kStraight}, {"curved", StreetForm::kCurved}, {"crooked", StreetForm::kCrooked}, {"stepped", StreetForm::kStepped},
+        {"turned", StreetForm::kTurned},     {"looped", StreetForm::kLooped},   {"blind", StreetForm::kBlind}};
+    std::vector<city::road::StreetRank> ranks{};
+    for (unsigned at = 0; at < input["length"].as<unsigned>(); ++at) {
+      city::road::StreetRank rank{input[at]["longM"].as<double>(), input[at]["shortM"].as<double>(),
+                                  street_choices(input[at]["choices"]), input[at]["mostLeanRad"].as<double>(),
+                                  input[at]["mostOffCentre"].as<double>()};
+      const val forms = input[at]["forms"];
+      for (unsigned index = 0; index < forms["length"].as<unsigned>(); ++index)
+        rank.forms.push_back({kForms.at(forms[index]["form"].as<std::string>()), forms[index]["weight"].as<double>(),
+                              street_choices(forms[index]["choices"])});
+      ranks.push_back(std::move(rank));
+    }
+    return ranks;
+  }
+
   val lay_streets(const val& input) {
     city::road::StreetPlanRequest request{};
-    request.corner = {input["cornerX"].as<double>(), input["cornerY"].as<double>()};
-    request.along = {input["alongX"].as<double>(), input["alongY"].as<double>()};
-    request.length_m = input["lengthM"].as<double>();
-    request.depth_m = input["depthM"].as<double>();
+    const val outline = input["outline"];
+    for (unsigned at = 0; at < outline["length"].as<unsigned>(); ++at)
+      request.outline.push_back({outline[at][0].as<double>(), outline[at][1].as<double>()});
+    request.beyond_m = input["beyondM"].as<double>();
     request.seed = static_cast<std::uint64_t>(input["seed"].as<double>());
-    const val ranks = input["ranks"];
-    for (unsigned at = 0; at < ranks["length"].as<unsigned>(); ++at) {
-      city::road::StreetRank rank{ranks[at]["longM"].as<double>(), ranks[at]["shortM"].as<double>()};
-      const val choices = ranks[at]["choices"];
-      for (unsigned index = 0; index < choices["length"].as<unsigned>(); ++index)
-        rank.choices.push_back({choices[index]["roadLayoutTemplateId"].as<city::road::RoadLayoutTemplateId>(),
-                                choices[index]["cornerRadiusM"].as<double>(), choices[index]["weight"].as<double>()});
-      request.ranks.push_back(std::move(rank));
-    }
+    request.ranks = street_ranks(input["ranks"]);
+    const val quarters = input["quarters"];
+    for (unsigned at = 0; at < quarters["length"].as<unsigned>(); ++at)
+      request.quarters.push_back({quarters[at]["weight"].as<double>(), street_ranks(quarters[at]["ranks"])});
     const auto plan = city::road::PlanStreets(request);
     if (!plan.ok) return road_result_value(false, plan.error, plan.failure_category);
     Moment before{*state_, roadside_};
-    const auto laid = city::road::LayStreets(*state_, plan.value, [this] { follow_roads(); });
+    const auto laid = city::road::LayStreets(*state_, plan.value.streets, [this] { follow_roads(); });
     if (laid.laid > 0) remember(std::move(before));
     val output = road_result_value(laid.laid > 0, laid.refused.empty() ? std::string{} : laid.refused.front().why,
                                    city::road::CommitFailureCategory::kInvalidInput);
@@ -3860,6 +3899,21 @@ public:
       refused.call<void>("push", item);
     }
     output.set("refused", refused);
+    val parts = val::array();
+    for (const auto& quarter : plan.value.quarters) {
+      val outline = val::array();
+      for (const auto& corner : quarter.outline) {
+        val point = val::array();
+        point.call<void>("push", corner.x);
+        point.call<void>("push", corner.y);
+        outline.call<void>("push", point);
+      }
+      val item = val::object();
+      item.set("kind", static_cast<double>(quarter.kind));
+      item.set("outline", outline);
+      parts.call<void>("push", item);
+    }
+    output.set("quarters", parts);
     return output;
   }
 

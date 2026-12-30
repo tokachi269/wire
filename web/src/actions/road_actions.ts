@@ -25,7 +25,11 @@ import {
   type RoadSectionInput,
   type RoadSideKey
 } from "../road_templates";
-import { RESIDENTIAL_STREETS, streetArea, streetAreaOutline, type StreetArea } from "../street_kinds";
+import { townAreas } from "../houses";
+import {
+  RESIDENTIAL_STREETS, sectionsIn,
+  type StreetArea, type StreetChoiceInput, type StreetKind, type StreetPattern, type StreetSections
+} from "../street_kinds";
 import {
   AREA_EDGE_PRESET,
   areaAhead,
@@ -403,9 +407,9 @@ export class RoadActions {
 
   private addStreetCorner(road: RoadToolState, target: RoadPoint): DrawActionResult {
     const [from, to] = road.streetCorners;
-    const area = from !== undefined && to !== undefined ? streetArea(from, to, target) : null;
-    if (area !== null) {
-      this.layStreets(area, road.streetSeed);
+    const corners = from !== undefined && to !== undefined ? cornersFrom(from, to, target) : null;
+    if (corners !== null) {
+      this.layStreets({ outline: corners.map(({ x, y }) => [x, y]), beyondM: 0 }, road.streetSeed);
       return { kind: "operation-applied" };
     }
     return this.addCorner(road, target);
@@ -515,22 +519,33 @@ export class RoadActions {
     return outlineOf(edgeLine(here, target), z);
   }
 
-  layStreets(area: StreetArea, seed: number): void {
-    const ranks = [];
-    for (const { longM, shortM, presets } of RESIDENTIAL_STREETS) {
-      const choices = [];
-      for (const { key, weight } of presets) {
-        const preset = ROAD_TEMPLATE_PRESETS.find((item) => item.key === key)!;
-        const roadLayoutTemplateId = this.sectionOf(preset);
-        if (roadLayoutTemplateId === null) return;
-        choices.push({ roadLayoutTemplateId, cornerRadiusM: preset.junctionCornerRadiusM, weight });
-      }
-      ranks.push({ longM, shortM, choices });
+  layStreets(area: StreetArea, seed: number, pattern: StreetPattern = RESIDENTIAL_STREETS): void {
+    const sections = new Map<string, Omit<StreetChoiceInput, "weight">>();
+    for (const [key] of sectionsIn(pattern)) {
+      if (sections.has(key)) continue;
+      const preset = ROAD_TEMPLATE_PRESETS.find((item) => item.key === key)!;
+      const roadLayoutTemplateId = this.sectionOf(preset);
+      if (roadLayoutTemplateId === null) return;
+      sections.set(key, { roadLayoutTemplateId, cornerRadiusM: preset.junctionCornerRadiusM });
     }
-    const result = this.ctx.bridge.layStreets({ ...area, seed, ranks });
+    const choices = (wanted: StreetSections = []) => wanted.map(([key, weight]) => ({ ...sections.get(key)!, weight }));
+    const ranks = (kinds: readonly StreetKind[]) => kinds.map((kind) => ({
+      longM: kind.longM,
+      shortM: kind.shortM,
+      choices: choices(kind.sections),
+      mostLeanRad: kind.mostLeanRad ?? 0.06,
+      mostOffCentre: kind.mostOffCentre ?? 0.22,
+      forms: (kind.forms ?? []).map(([form, weight, own]) => ({ form, weight, choices: choices(own) }))
+    }));
+    const result = this.ctx.bridge.layStreets({
+      ...area, seed, ranks: ranks(pattern.streets),
+      quarters: pattern.quarters.map(({ weight, streets }) => ({ weight, ranks: ranks(streets) }))
+    });
     this.finish(result, "road streets");
+    const quarters = (result.quarters ?? []).map(({ kind, outline }) => ({ ...pattern.quarters[kind].town, outline }));
     this.ctx.store.update((snapshot) => ({
       ...snapshot,
+      houses: { ...snapshot.houses, areas: townAreas(snapshot.houses.areas, quarters) },
       roadside: { ...snapshot.roadside, stretch: null },
       road: {
         ...snapshot.road,
@@ -575,10 +590,9 @@ export class RoadActions {
       const [from, to] = current.streetCorners;
       const target = { x: point[0], y: point[1] };
       if (from === undefined) return;
-      const area = to === undefined ? null : streetArea(from, to, target);
-      const stretch = area !== null
-        ? streetAreaOutline(area, point[2])
-        : Float64Array.from([from.x, from.y, point[2], (to ?? target).x, (to ?? target).y, point[2]]);
+      const corners = to === undefined ? null : cornersFrom(from, to, target);
+      const along = corners === null ? [from, to ?? target] : [...corners, corners[0]];
+      const stretch = Float64Array.from(along.flatMap(({ x, y }) => [x, y, point[2]]));
       this.ctx.store.update((snapshot) => ({ ...snapshot, roadside: { ...snapshot.roadside, stretch } }));
       return;
     }

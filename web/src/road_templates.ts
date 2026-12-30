@@ -305,8 +305,12 @@ export function roadSectionLines(
 }
 
 export type RoadCarriagewayKey =
+  | "alley"
+  | "narrow-street"
   | "local-street"
   | "one-way-street"
+  | "broad-street"
+  | "estate-street"
   | "two-lane"
   | "three-lane"
   | "median-two-lane"
@@ -442,6 +446,10 @@ function oneWay(carriageway: RoadCarriageway, besideTrafficM: number, farM: numb
 }
 
 const carriageways: Record<RoadCarriagewayKey, RoadCarriageway> = {
+  alley: lanes("JP alley 2.7 m", "local", [], [43], [], 2.7, 2),
+  "narrow-street": lanes("JP narrow street 3.6 m", "local", [], [44], [], 3.6, 2),
+  "broad-street": lanes("JP street 5 m", "local", [23], [37], dividers(200), 2.5, 3),
+  "estate-street": lanes("JP street 6 m", "local", [24], [38], dividers(200), 3.0, 3),
   "local-street": lanes(
     "JP local street",
     "local",
@@ -566,7 +574,7 @@ export function composeRoadSection(
   const carriagewayWidthM = strips
     .filter((strip) => strip.function === "carriageway")
     .reduce((sum, strip) => sum + strip.widthM, 0);
-  const wide = carriagewayWidthM >= LEAST_WIDTH_WITH_LINES_M;
+  const wide = carriagewayWidthM >= LEAST_WIDTH_WITH_LINES_M && carriageway.roadClass !== "local";
   const shouldered = strips.some((strip) => strip.function === "shoulder");
   // A road that simply ends beside its lanes has no edge to paint until asked.
   const open = new Set(
@@ -709,6 +717,12 @@ export const ROAD_TEMPLATE_PRESETS: readonly RoadTemplatePreset[] = [
   preset("median-four-lane", "JP 4 lane / median", "median-four-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
   preset("shouldered-six-lane", "JP 6 lane / shoulder", "six-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
   preset("local-street", "JP local street", "local-street", "gutter", "gutter"),
+  preset("alley", "JP alley 2.7 m", "alley", "gutter", "none"),
+  preset("narrow-street", "JP narrow street 3.6 m", "narrow-street", "gutter", "gutter"),
+  preset("broad-street", "JP street 5 m", "broad-street", "gutter", "gutter"),
+  preset("estate-street", "JP street 6 m", "estate-street", "gutter", "gutter"),
+  preset("gutter-two-lane", "JP 2 lane / gutter", "two-lane", "gutter", "gutter"),
+  preset("one-walk-two-lane", "JP 2 lane / one sidewalk", "two-lane", "sidewalk", "gutter"),
   preset("one-way-street", "JP one-way street", "one-way-street", "gutter", "gutter"),
   preset("side-road", "JP one-way side road", "one-way-street", "sidewalk", "gutter"),
   preset("motorway-two-lane", "JP motorway 2 lane", "motorway-two-lane", "shoulder", "shoulder"),

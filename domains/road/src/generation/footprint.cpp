@@ -330,21 +330,34 @@ RoadFootprint footprint_of(const std::vector<Mesh> &meshes,
       return within_gate(gate, side.from) && within_gate(gate, side.to);
     });
   };
-  std::map<PlaceKey, std::pair<Vec3d, Vec3d>> leaving{};
-  std::map<PlaceKey, int> arriving{};
+  struct Leaving {
+    Vec3d from{};
+    Vec3d to{};
+    bool bare = false;
+  };
+  std::map<PlaceKey, Leaving> leaving{};
   for (const auto &[key, side] : sides) {
     if (side.uses != 1 || on_gate(side))
       continue;
     const Vec2d along =
         internal::normalize(subtract(flat(side.to), flat(side.from)));
-    const Vec2d outside{0.5 * (side.from.x + side.to.x) + 0.01 * along.y,
-                        0.5 * (side.from.y + side.to.y) - 0.01 * along.x};
-    if (std::any_of(footprint.pieces.begin(), footprint.pieces.end(),
-                    [outside](const auto &piece) { return holds(piece, outside); }))
+    const auto road_beside = [&](double off_m) {
+      const Vec2d outside{0.5 * (side.from.x + side.to.x) + off_m * along.y,
+                          0.5 * (side.from.y + side.to.y) - off_m * along.x};
+      return std::ranges::any_of(footprint.pieces,
+                                 [outside](const auto &piece) { return holds(piece, outside); });
+    };
+    if (road_beside(0.01))
       continue;
-    leaving.emplace(place_of(side.from), std::pair{side.from, side.to});
-    ++arriving[place_of(side.to)];
+    // Where a strip runs out in a thin tip, its inner side leaves from the tip too.
+    const Leaving found{side.from, side.to, !road_beside(0.001)};
+    const auto [kept, is_new] = leaving.emplace(place_of(side.from), found);
+    if (!is_new && found.bare && !kept->second.bare)
+      kept->second = found;
   }
+  std::map<PlaceKey, PlaceKey> arriving{};
+  for (const auto &[from, side] : leaving)
+    arriving.insert_or_assign(place_of(side.to), from);
   while (!leaving.empty()) {
     auto next = std::find_if(leaving.begin(), leaving.end(),
                              [&arriving](const auto &side) {
@@ -352,9 +365,9 @@ RoadFootprint footprint_of(const std::vector<Mesh> &meshes,
                              });
     if (next == leaving.end())
       next = leaving.begin();
-    std::vector<Vec3d> rim{next->second.first};
+    std::vector<Vec3d> rim{next->second.from};
     while (next != leaving.end()) {
-      rim.push_back(next->second.second);
+      rim.push_back(next->second.to);
       leaving.erase(next);
       next = leaving.find(place_of(rim.back()));
     }
@@ -386,34 +399,34 @@ ConnectionOutline derive_connection_outline(const SavedRoadGraph &graph,
   outline.footprint = footprint_of(meshes, gates, seams);
   RoadFootprint &footprint = outline.footprint;
   footprint.node_id = connection.node_id;
-  // The gate whose outer corner a rim starts or ends at.
-  const auto gate_at = [&](const Vec3d &point) -> const ApproachKey * {
+  // With the outside to the right, a road arriving at the node brings its
+  // right side and one leaving it begins with its right side.
+  const auto side_from = [](const ApproachKey &key) {
+    return key.endpoint_role == EndpointRole::kEnd ? RoadSide::kRight : RoadSide::kLeft;
+  };
+  const auto side_to = [](const ApproachKey &key) {
+    return key.endpoint_role == EndpointRole::kStart ? RoadSide::kRight : RoadSide::kLeft;
+  };
+  // The gate at whose outer corner on this side a rim starts or ends.
+  const auto gate_at = [&](const Vec3d &point, const auto &side_of) -> const ApproachKey * {
     for (const ResolvedApproach &approach : connection.approaches) {
       if (off_gate(approach.gate, point) >= kGateToleranceM)
         continue;
-      for (const SectionBoundarySample *outer :
-           {&approach.gate.boundaries.front(), &approach.gate.boundaries.back()}) {
-        const Vec2d corner =
-            flat(internal::gate_point_at(approach.gate, outer->lateral_m, 0.0));
-        if (internal::magnitude(subtract(corner, flat(point))) < kOuterCornerM)
-          return &approach.key;
-      }
+      const auto [right, left] = std::ranges::minmax(
+          approach.gate.boundaries, {}, &SectionBoundarySample::lateral_m);
+      const double lateral_m =
+          side_of(approach.key) == RoadSide::kLeft ? left.lateral_m : right.lateral_m;
+      const Vec2d corner = flat(internal::gate_point_at(approach.gate, lateral_m, 0.0));
+      if (internal::magnitude(subtract(corner, flat(point))) < kOuterCornerM)
+        return &approach.key;
     }
     return nullptr;
   };
   for (const std::vector<Vec3d> &rim : footprint.rims) {
-    const ApproachKey *from = gate_at(rim.front());
-    const ApproachKey *to = gate_at(rim.back());
-    // With the outside to the right, a road arriving at the node brings its
-    // right side and one leaving it begins with its right side.
-    if (from != nullptr && to != nullptr && !(*from == *to)) {
-      outline.edges.push_back(
-          {*from,
-           from->endpoint_role == EndpointRole::kEnd ? RoadSide::kRight : RoadSide::kLeft,
-           *to,
-           to->endpoint_role == EndpointRole::kStart ? RoadSide::kRight : RoadSide::kLeft,
-           rim});
-    }
+    const ApproachKey *from = gate_at(rim.front(), side_from);
+    const ApproachKey *to = gate_at(rim.back(), side_to);
+    if (from != nullptr && to != nullptr && !(*from == *to))
+      outline.edges.push_back({*from, side_from(*from), *to, side_to(*to), rim});
   }
   for (const ResolvedApproach &approach : connection.approaches) {
     const RoadStructure *structure = off_ground(

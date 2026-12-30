@@ -14,10 +14,18 @@ export const lotFront = ([[ax, ay], [bx, by]]: LotRing): [number, number] => [(a
 export const DISTRICTS = ["suburb", "estate", "inner", "villas"] as const;
 export type District = (typeof DISTRICTS)[number];
 
+/** A district, and what is different there. The names are those of the generator's `District`. */
+export type TownKind = { like: District } & Partial<Record<
+  "vacant" | "lot" | "front" | "coverage" | "cars" | "price" | "green" | "upkeep" | "open", number>>;
+
+/** A part of the town that is not like the rest. Where two overlap, the first counts. */
+export type TownArea = TownKind & { outline: Array<[number, number]> };
+
 /** What is saved. The plan is the generator's own and is only handed back to it. */
 export interface HousesDocument {
   built: boolean;
   district: District;
+  areas: readonly TownArea[];
   seed: number;
   plan: Record<string, unknown> | null;
 }
@@ -33,12 +41,28 @@ export interface HousesState extends HousesDocument {
 }
 
 export function createHousesState(): HousesState {
-  return { built: false, district: "suburb", seed: 1, plan: null, lots: [], covered: new Set(), working: null, refused: [], error: "" };
+  return { built: false, district: "suburb", areas: [], seed: 1, plan: null, lots: [], covered: new Set(), working: null, refused: [], error: "" };
 }
 
 /** Everything of a block is named after the block. */
 export function blockOf(lotKey: string): string {
   return lotKey.slice(0, lotKey.lastIndexOf("/"));
+}
+
+/** With `added` before those it does not cover. */
+export function townAreas(areas: readonly TownArea[], added: readonly TownArea[]): TownArea[] {
+  const middle = (ring: ReadonlyArray<readonly [number, number]>): [number, number] => [
+    ring.reduce((sum, [x]) => sum + x, 0) / ring.length,
+    ring.reduce((sum, [, y]) => sum + y, 0) / ring.length
+  ];
+  return [...added, ...areas.filter(({ outline }) => !added.some((area) => inside(area.outline, ...middle(outline))))];
+}
+
+function inside(ring: ReadonlyArray<readonly [number, number]>, x: number, y: number): boolean {
+  return ring.reduce((within, [ax, ay], index) => {
+    const [bx, by] = ring[(index + 1) % ring.length];
+    return (ay > y) !== (by > y) && x < ax + ((y - ay) * (bx - ax)) / (by - ay) ? !within : within;
+  }, false);
 }
 
 // The generator puts what cars stand on 13 cm over the origin of a lot.
@@ -155,6 +179,7 @@ export interface HouseRequest {
   roads: string;
   seed: number;
   district: District;
+  areas: readonly TownArea[];
   plan: Record<string, unknown> | null;
 }
 

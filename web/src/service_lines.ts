@@ -18,12 +18,22 @@ export interface HouseService {
   top: number;
 }
 
-export type ServiceLineKind = "power" | "lead" | "communication" | "wall";
+export type ServiceLineKind = "power" | "lead" | "communication" | "communication_lead" | "conduit";
+
+export type ServicePartKind = "line_hook" | "sleeve" | "tap_grip" | "line_clamp" | "cable_anchor" | "wall_eye" |
+  "cabinet" | "protector" | "conduit_cap" | "saddle";
 
 export interface ServiceLine {
   key: string;
   kind: ServiceLineKind;
   points: Float64Array;
+}
+
+export interface ServicePart {
+  key: string;
+  kind: ServicePartKind;
+  /** Where it is, the way it faces, and its upper side. */
+  pose: Float64Array;
 }
 
 export interface ServiceChoice {
@@ -33,6 +43,7 @@ export interface ServiceChoice {
 
 export interface ServicesState {
   lines: readonly ServiceLine[];
+  parts: readonly ServicePart[];
   /** Houses that no line reaches. */
   without: readonly string[];
 }
@@ -46,9 +57,14 @@ export interface ServiceAnswer {
   /** House, kind and number of points of each line. */
   lines: Float64Array;
   points: Float64Array;
+  /** House, kind, and three points of each part. */
+  parts: Float64Array;
 }
 
-const KINDS: ServiceLineKind[] = ["power", "lead", "communication"];
+const KINDS: ServiceLineKind[] = ["power", "lead", "communication", "communication_lead", "conduit"];
+const PART_KINDS: ServicePartKind[] = ["line_hook", "sleeve", "tap_grip", "line_clamp", "cable_anchor", "wall_eye",
+  "cabinet", "protector", "conduit_cap", "saddle"];
+const PART_NUMBERS = 11;
 const NO_POLE: ServiceChoice = { poleId: 0, entry: -1 };
 
 /** The houses in the order in which the lines are planned, as one row of numbers. */
@@ -57,7 +73,10 @@ export function serviceNumbers(lots: readonly HouseLot[], before: ReadonlyMap<st
   for (const { key, ring, groundM, service } of lots) {
     const { poleId, entry } = before.get(key) ?? NO_POLE;
     numbers.push(poleId, entry, groundM, service!.entries.length);
-    for (const { point: [x, y, z], heading, arc } of service!.entries) numbers.push(x, y, z + groundM, heading, arc);
+    for (const { point: [x, y, z], heading, arc, run } of service!.entries) {
+      numbers.push(x, y, z + groundM, heading, arc, run.length);
+      for (const [alongX, alongY, alongZ] of run) numbers.push(alongX, alongY, alongZ + groundM);
+    }
     numbers.push(service!.top + groundM);
     for (const outline of [service!.walls, ring]) {
       numbers.push(outline.length);
@@ -67,21 +86,19 @@ export function serviceNumbers(lots: readonly HouseLot[], before: ReadonlyMap<st
   return numbers;
 }
 
-export function readServices(lots: readonly HouseLot[], { choices, lines, points }: ServiceAnswer): {
-  chosen: Map<string, ServiceChoice>; lines: ServiceLine[]; without: string[];
+export function readServices(lots: readonly HouseLot[], { choices, lines, points, parts }: ServiceAnswer): {
+  chosen: Map<string, ServiceChoice>; lines: ServiceLine[]; parts: ServicePart[]; without: string[];
 } {
   const chosen = new Map<string, ServiceChoice>();
   const found: ServiceLine[] = [];
   const without: string[] = [];
-  lots.forEach(({ key, groundM, service }, index) => {
+  lots.forEach(({ key }, index) => {
     const [poleId, entry] = [choices[index * 2], choices[index * 2 + 1]];
     if (entry < 0) {
       without.push(key);
       return;
     }
     chosen.set(key, { poleId, entry });
-    const { run } = service!.entries[entry];
-    if (run.length > 1) found.push({ key, kind: "wall", points: Float64Array.from(run.flatMap(([x, y, z]) => [x, y, z + groundM])) });
   });
   let at = 0;
   for (let index = 0; index < lines.length; index += 3) {
@@ -89,7 +106,13 @@ export function readServices(lots: readonly HouseLot[], { choices, lines, points
     found.push({ key: lots[lot].key, kind: KINDS[kind], points: points.slice(at, at + count * 3) });
     at += count * 3;
   }
-  return { chosen, lines: found, without };
+  const held: ServicePart[] = [];
+  for (let index = 0; index < parts.length; index += PART_NUMBERS) {
+    held.push({
+      key: lots[parts[index]].key, kind: PART_KINDS[parts[index + 1]], pose: parts.slice(index + 2, index + PART_NUMBERS)
+    });
+  }
+  return { chosen, lines: found, parts: held, without };
 }
 
 const nameOf = ({ key, kind }: ServiceLine, of: Map<string, number>): string => {

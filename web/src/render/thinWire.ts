@@ -39,7 +39,9 @@ export function thinWire<T extends THREE.MeshStandardMaterial>(material: T): T {
         vWireCover = min(1.0, wireRadiusM / max(halfPixel, 1e-6));`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\nvarying float vWireCover;")
-      .replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor.a *= vWireCover;");
+      .replace("#include <color_fragment>", `#include <color_fragment>
+        if (!gl_FrontFacing && vWireCover < 1.0) discard;
+        diffuseColor.a *= vWireCover;`);
   };
   material.customProgramCacheKey = () => "thin-wire";
   return material;

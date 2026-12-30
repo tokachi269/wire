@@ -17,6 +17,8 @@ struct ServiceEntry {
   Vec3d point{};
   double heading_rad = 0.0;
   double arc_rad = 0.0;
+  /** From the point along the wall to where the line goes inside. Empty where nothing is known of the wall. */
+  std::vector<Vec3d> run{};
 };
 
 /** What a service line runs to. Outlines go counter-clockwise; their z is not read. */
@@ -47,9 +49,28 @@ struct ServiceRules {
 
 enum class ServiceLineKind : std::uint8_t {
   kPower = 0,
-  /** From the line to where the power line is held. */
+  /** One core between the end of a power line and what it feeds from or into. */
   kPowerLead = 1,
   kCommunication = 2,
+  kCommunicationLead = 3,
+  /** The pipe on the wall. */
+  kConduit = 4,
+};
+
+enum class ServicePartKind : std::uint8_t {
+  /** Holds the end of a power line on a wall or a pole. */
+  kLineHook = 0,
+  /** Covers a joint between two cores. */
+  kSleeve = 1,
+  /** Pulls a power line off the span it branches from. */
+  kTapGrip = 2,
+  kLineClamp = 3,
+  kCableAnchor = 4,
+  kWallEye = 5,
+  kCabinet = 6,
+  kProtector = 7,
+  kConduitCap = 8,
+  kSaddle = 9,
 };
 
 struct ServiceLine {
@@ -58,9 +79,19 @@ struct ServiceLine {
   std::vector<Vec3d> points{};
 };
 
+struct ServicePart {
+  std::string key{};
+  ServicePartKind kind = ServicePartKind::kLineHook;
+  Vec3d at{};
+  /** Unit vectors. `up` is only roughly square to `along`. */
+  Vec3d along{};
+  Vec3d up{};
+};
+
 struct ServicePlan {
   ServiceChoices choices{};
   std::vector<ServiceLine> lines{};
+  std::vector<ServicePart> parts{};
   std::vector<std::string> without{};
 };
 

@@ -32,7 +32,8 @@ ServiceTarget house(const std::string& key, double x, double y) {
     return std::vector<Vec3d>{{x - half, y - half, 0.0}, {x + half, y - half, 0.0}, {x + half, y + half, 0.0},
                               {x - half, y + half, 0.0}};
   };
-  return {key, {{{x, y - 5.08, 5.65}, -std::numbers::pi / 2.0, std::numbers::pi}}, square(5.0), 8.65, square(6.0), 0.0};
+  const std::vector<Vec3d> run{{x, y - 5.08, 5.65}, {x, y - 5.015, 5.65}, {x + 3.0, y - 5.015, 5.65}, {x + 3.0, y - 5.015, 1.8}};
+  return {key, {{run.front(), -std::numbers::pi / 2.0, std::numbers::pi, run}}, square(5.0), 8.65, square(6.0), 0.0};
 }
 
 std::vector<const ServiceLine*> lines_of(const ServicePlan& plan, const std::string& key, ServiceLineKind kind) {
@@ -58,7 +59,7 @@ bool C942_a_house_by_a_pole_is_served_from_it() {
   const auto power = lines_of(plan, "a", ServiceLineKind::kPower);
   const auto lead = lines_of(plan, "a", ServiceLineKind::kPowerLead);
   const auto phone = lines_of(plan, "a", ServiceLineKind::kCommunication);
-  WIRE_TEST_EXPECT_PRESENCE(power.size() == 1 && lead.size() == 1 && !phone.empty() && plan.without.empty(),
+  WIRE_TEST_EXPECT_PRESENCE(power.size() == 1 && lead.size() == 6 && !phone.empty() && plan.without.empty(),
                             "the house did not get its lines");
   const Pole& middle = pole_near(state, 30.0);
   WIRE_TEST_EXPECT_ORACLE(plan.choices.at("a").pole_id == middle.id, "another pole than the nearest serves the house");
@@ -90,7 +91,7 @@ bool C946_a_house_between_poles_is_served_from_the_span() {
     const auto power = lines_of(plan, "a", ServiceLineKind::kPower);
     const auto lead = lines_of(plan, "a", ServiceLineKind::kPowerLead);
     const auto phone = lines_of(plan, "a", ServiceLineKind::kCommunication);
-    WIRE_TEST_EXPECT_PRESENCE(power.size() == 1 && lead.size() == 1 && !phone.empty(), where + "a line is missing");
+    WIRE_TEST_EXPECT_PRESENCE(power.size() == 1 && lead.size() == 6 && !phone.empty(), where + "a line is missing");
     const auto& points = power.front()->points;
     const Pole& nearest = pole_near(state, x);
     WIRE_TEST_EXPECT_ORACLE(plan.choices.at("a").pole_id == nearest.id, where + "the line belongs to the farther pole");
@@ -165,6 +166,71 @@ bool C944_a_service_line_stays_with_its_pole() {
   return true;
 }
 
+/** How far a point is from the nearest of some lines. */
+double off_lines(const Vec3d& at, const std::vector<const std::vector<Vec3d>*>& lines) {
+  double least_m = 1e9;
+  for (const auto* points : lines)
+    for (std::size_t i = 1; i < points->size(); ++i) {
+      const Vec3d way = (*points)[i] - (*points)[i - 1];
+      const double t = std::clamp(Dot(at - (*points)[i - 1], way) / std::max(1e-12, Dot(way, way)), 0.0, 1.0);
+      least_m = std::min(least_m, Length(at - (*points)[i - 1] - ScaleVec(way, t)));
+    }
+  return least_m;
+}
+
+bool C949_nothing_of_a_service_line_hangs_in_the_air() {
+  const CoreState state = street();
+  std::vector<const std::vector<Vec3d>*> spans{};
+  for (const Span& span : state.view().spans().items()) spans.push_back(&state.find_curve_cache(span.id)->detail.sample_points);
+  for (const double x : {15.0, 29.0, 46.0}) {
+    for (const auto& [legs, far_m] : {std::pair{4, 3.0}, {4, 9.0}, {2, 3.0}, {0, 3.0}}) {
+      const bool walled = legs == 4 && far_m < 4.0;
+      for (int i = 0; i < 8; ++i) {
+        const std::string key = "lot/" + std::to_string(i);
+        ServiceTarget target = house(key, x, 14.0);
+        // With two, the run goes into the house right where the line arrives.
+        for (const std::size_t end : {2U, 3U}) target.entries.front().run[end].x = x + far_m;
+        target.entries.front().run.resize(static_cast<std::size_t>(legs));
+        const ServicePlan plan = plan_service_lines(state.view(), {target}, kRules, {});
+        const std::string where = key + " at " + std::to_string(x) + (walled ? ": " : " with no wall: ");
+        std::vector<const std::vector<Vec3d>*> held = spans;
+        for (const ServiceLine& line : plan.lines)
+          if (line.kind == ServiceLineKind::kPower || line.kind == ServiceLineKind::kCommunication) held.push_back(&line.points);
+        const auto part_at = [&](const Vec3d& at, double within_m) {
+          return std::ranges::any_of(plan.parts, [&](const ServicePart& part) { return Length(part.at - at) < within_m; });
+        };
+        for (const ServiceLine& line : plan.lines) {
+          WIRE_TEST_EXPECT_ORACLE(line.points.size() > 1, where + "a line has no length");
+          WIRE_TEST_EXPECT_ORACLE(line.kind != ServiceLineKind::kConduit || flat(line.points.front(), line.points.back()) < 3.3,
+                                  where + "a pipe crosses the windows of a whole wall");
+          for (const Vec3d& end : {line.points.front(), line.points.back()}) {
+            const bool inside = line.kind == ServiceLineKind::kConduit && &end != &line.points.front();
+            WIRE_TEST_EXPECT_ORACLE(inside || off_lines(end, held) < 0.03 || part_at(end, 0.13) ||
+                                        line.kind == ServiceLineKind::kConduit,
+                                    where + "a line of kind " + std::to_string(static_cast<int>(line.kind)) + " ends in the air");
+          }
+          for (const Vec3d& at : line.points)
+            WIRE_TEST_EXPECT_ORACLE(at.y < 9.0 + 1e-9, where + "a line of kind " +
+                                    std::to_string(static_cast<int>(line.kind)) + " goes into the wall");
+        }
+        for (const ServicePart& part : plan.parts) {
+          WIRE_TEST_EXPECT_ORACLE(std::abs(Length(part.along) - 1.0) < 1e-6 && std::abs(Dot(part.along, part.up)) < 0.99,
+                                  where + "a part of kind " + std::to_string(static_cast<int>(part.kind)) + " faces nowhere");
+          WIRE_TEST_EXPECT_ORACLE(part.at.y < 9.0 + 1e-9, where + "a part is inside the wall");
+        }
+        const auto count = [&](ServicePartKind kind) {
+          return std::ranges::count(plan.parts, kind, &ServicePart::kind);
+        };
+        WIRE_TEST_EXPECT_PRESENCE(count(ServicePartKind::kLineHook) + count(ServicePartKind::kTapGrip) == 2 &&
+                                      count(ServicePartKind::kSleeve) == 6 && count(ServicePartKind::kCabinet) == 1 &&
+                                      (count(ServicePartKind::kSaddle) > 3) == walled,
+                                  where + "a part is missing");
+      }
+    }
+  }
+  return true;
+}
+
 bool C947_a_service_line_hangs_loose() {
   const CoreState state = street();
   std::vector<double> shares{};
@@ -201,6 +267,9 @@ void register_service_line_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C944_ServiceLines_StayWithTheirPole",
                          "A line moves to another pole only where that gains enough", "Invariant", false,
                          C944_a_service_line_stays_with_its_pole);
+  test_registry::AddTest(tests, "C949_ServiceLines_NothingInTheAir",
+                         "Both ends of every piece of a line to a house are held, and nothing goes into the wall", "Invariant",
+                         false, C949_nothing_of_a_service_line_hangs_in_the_air);
   test_registry::AddTest(tests, "C947_ServiceLines_HangLoose",
                          "Lines to houses hang by 1.5 to 4 percent of their length, not all alike", "Boundary", false,
                          C947_a_service_line_hangs_loose);

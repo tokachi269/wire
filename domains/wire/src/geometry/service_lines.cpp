@@ -19,7 +19,6 @@ namespace {
 constexpr double kBelowLineM = 0.35;
 constexpr double kOffShaftM = 0.05;
 constexpr double kLeadRunM = 0.45;
-constexpr double kLeadSlackM = 0.12;
 /** Pulled by hand, so by a share of the length and never quite alike. */
 constexpr double kLeastSag = 0.018;
 constexpr double kMostSag = 0.034;
@@ -38,6 +37,26 @@ constexpr double kTapAsideM = 0.4;
 /** Taps to try on each side of the one nearest a house. */
 constexpr std::ptrdiff_t kTapsBeside = 2;
 constexpr double kPhoneAsideM = 1.0;
+
+constexpr int kCores = 3;
+constexpr int kLoopPieces = 12;
+constexpr double kAsideM = 0.2;
+/** Where the grips of tools/blender/service_fittings.py let go of the line. */
+constexpr double kGripM = 0.42;
+constexpr double kAnchorM = 0.19;
+constexpr double kHookReachM = 0.065;
+constexpr double kFirstJointM = 0.3;
+constexpr double kJointEveryM = 0.17;
+constexpr double kPipeAsideM = 0.34;
+constexpr double kPipeOffM = 0.015;
+constexpr double kWallLegM = 0.15;
+// Farther along the wall there are windows, so there the pipe goes through it instead.
+constexpr double kMostPipeM = 3.2;
+constexpr double kPipeElbowM = 0.16;
+constexpr double kPipeDownM = 1.9;
+constexpr double kBoxesWideM = 0.6;
+constexpr double kSaddleFirstM = 0.25;
+constexpr double kSaddleEveryM = 1.1;
 
 struct Outgoing {
   std::vector<const std::vector<Vec3d>*> forward{};
@@ -104,7 +123,7 @@ double to_outline(const Vec3d& a, const Vec3d& b, const std::vector<Vec3d>& ring
 
 std::vector<Vec3d> hanging(const Vec3d& from, const Vec3d& to, double sag_m) {
   std::vector<Vec3d> points{};
-  points.reserve(kPieces + 1);
+  points.reserve(static_cast<std::size_t>(kPieces) + 1);
   for (int i = 0; i <= kPieces; ++i) {
     const double t = static_cast<double>(i) / kPieces;
     points.push_back({std::lerp(from.x, to.x, t), std::lerp(from.y, to.y, t),
@@ -213,6 +232,8 @@ std::uint32_t drawn_from(const std::string& key) {
   return value ^ (value >> 15);
 }
 
+double share_of(std::uint32_t draw, int shift) { return static_cast<double>((draw >> shift) % 100) / 99.0; }
+
 /** A circle round everything of a target, to pass over most of them without a look at their outlines. */
 struct Reach {
   Vec3d middle{};
@@ -239,6 +260,194 @@ struct Option {
   /** None where the line is held on the pole. */
   const Tap* tap = nullptr;
 };
+
+/** The wall beside where a line arrives: `sideways` leads on along it, `out` away from it. */
+struct Wall {
+  Vec3d corner{};
+  Vec3d sideways{};
+  Vec3d out{};
+  double room_m = 0.0;
+
+  Vec3d at(double sideways_m, double out_m, double z) const {
+    const Vec3d place = corner + ScaleVec(sideways, sideways_m) + ScaleVec(out, out_m);
+    return {place.x, place.y, z};
+  }
+};
+
+Wall wall_of(const ServiceEntry& into) {
+  const Vec3d heading{std::cos(into.heading_rad), std::sin(into.heading_rad), 0.0};
+  for (std::size_t i = 1; i < into.run.size(); ++i) {
+    const Vec3d& a = into.run[i - 1];
+    const Vec3d& b = into.run[i];
+    const double length_m = flat_distance(a, b);
+    if (length_m < kWallLegM) continue;
+    const Vec3d sideways{(b.x - a.x) / length_m, (b.y - a.y) / length_m, 0.0};
+    const Vec3d left{-sideways.y, sideways.x, 0.0};
+    return {a, sideways, Dot(left, heading) < 0.0 ? ScaleVec(left, -1.0) : left, length_m};
+  }
+  return {into.point - ScaleVec(heading, kHookReachM), {-heading.y, heading.x, 0.0}, heading, kBoxesWideM};
+}
+
+constexpr Vec3d kUp{0.0, 0.0, 1.0};
+
+Vec3d unit(const Vec3d& way) { return ScaleVec(way, 1.0 / std::max(Length(way), kGeometryToleranceM)); }
+
+/** An end of a loose piece, and the way the piece leaves it. */
+struct Tied {
+  Vec3d at{};
+  Vec3d leaves{};
+};
+
+/** Stiff enough to go on the way it is tied before it bends and drops. */
+std::vector<Vec3d> bent(const Tied& a, const Tied& b, double drop_m) {
+  const double reach_m = 0.4 * Length(b.at - a.at) + 0.5 * drop_m;
+  const Vec3d c = a.at + ScaleVec(a.leaves, reach_m);
+  const Vec3d d = b.at + ScaleVec(b.leaves, reach_m);
+  std::vector<Vec3d> points{};
+  points.reserve(static_cast<std::size_t>(kLoopPieces) + 1);
+  for (int i = 0; i <= kLoopPieces; ++i) {
+    const double t = static_cast<double>(i) / kLoopPieces;
+    const double s = 1.0 - t;
+    Vec3d at = ScaleVec(a.at, s * s * s) + ScaleVec(c, 3.0 * s * s * t) + ScaleVec(d, 3.0 * s * t * t) + ScaleVec(b.at, t * t * t);
+    at.z -= 16.0 * drop_m * s * s * t * t;
+    points.push_back(at);
+  }
+  return points;
+}
+
+/** The power line, how it leaves the span or the pole, and how it goes into the house. The same for the telephone. */
+void dress(ServicePlan& plan, const ServiceTarget& target, const Option& best, std::uint32_t draw) {
+  const auto share_at = [draw](int shift) { return share_of(draw, shift); };
+  const auto line = [&](ServiceLineKind kind, std::vector<Vec3d> points) -> const std::vector<Vec3d>& {
+    plan.lines.push_back({target.key, kind, std::move(points)});
+    return plan.lines.back().points;
+  };
+  const auto part = [&](ServicePartKind kind, const Vec3d& at, const Vec3d& along, const Vec3d& up = kUp) {
+    plan.parts.push_back({target.key, kind, at, unit(along), up});
+  };
+  const ServiceEntry& into = target.entries[best.entry];
+  const Wall wall = wall_of(into);
+  const double shrink = std::min(1.0, wall.room_m / kBoxesWideM);
+  const double z = into.point.z;
+
+  // Nothing is measured where these are tied up, so no two hang alike.
+  const auto cores = [&](const auto& from, const auto& to, double least_m, double most_m, int shift) {
+    for (int i = 0; i < kCores; ++i)
+      line(ServiceLineKind::kPowerLead, bent(from(i), to(i), std::lerp(least_m, most_m, share_at(shift + 5 * i))));
+  };
+  // Whatever comes straight at the wall is turned along it.
+  const auto by_wall = [&](const Vec3d& way) {
+    return unit(way + ScaleVec(wall.out, std::max(0.0, -Dot(way, wall.out))) + ScaleVec(wall.sideways, 0.25) - ScaleVec(kUp, 0.35));
+  };
+
+  const std::vector<Vec3d> power = line(ServiceLineKind::kPower, spanning(best.start, into.point, share_at(3)));
+  struct Meeting {
+    Vec3d at{};
+    Vec3d along{};
+  };
+  const auto nearest = [](const Outgoing& out, double run_m, const Vec3d& to) {
+    std::optional<Meeting> found{};
+    each_run(out, [&](const std::vector<Vec3d>& points, bool backward) {
+      const Vec3d at = along(points, backward, run_m);
+      if (!found.has_value() || flat_distance(at, to) < flat_distance(found->at, to))
+        found = Meeting{at, unit(along(points, backward, run_m + kAsideM) - along(points, backward, std::max(0.0, run_m - kAsideM)))};
+    });
+    return found;
+  };
+  if (best.tap != nullptr) {
+    const Vec3d aside = unit(best.tap->aside - best.tap->at);
+    part(ServicePartKind::kTapGrip, best.tap->at, power[1] - power[0]);
+    const auto joint = [&](int i) { return best.tap->at + ScaleVec(aside, kFirstJointM + kJointEveryM * i); };
+    const Vec3d back = unit(power[0] - power[1]);
+    cores([&](int i) { return Tied{along(power, false, kGripM + 0.04 * i), back}; }, [&](int i) { return Tied{joint(i), aside}; }, 0.05, 0.16, 6);
+    for (int i = 0; i < kCores; ++i) part(ServicePartKind::kSleeve, joint(i), aside);
+  } else {
+    part(ServicePartKind::kLineHook, best.start, {best.start.x - best.source->axis.x, best.start.y - best.source->axis.y, 0.0});
+    if (const auto tap = nearest(best.source->power, kLeadRunM, best.start)) {
+      const auto joint = [&](int i) { return tap->at + ScaleVec(tap->along, kJointEveryM * i); };
+      const Vec3d leaves = ScaleVec(tap->along, Dot(tap->along, best.start - tap->at) < 0.0 ? -1.0 : 1.0);
+      cores([&](int i) { return Tied{joint(i), leaves}; }, [&](int) { return Tied{best.start, unit(power[0] - power[1])}; }, 0.04, 0.14, 6);
+      for (int i = 0; i < kCores; ++i) part(ServicePartKind::kSleeve, joint(i), tap->along);
+    }
+  }
+
+  const Vec3d onto{into.point.x - wall.corner.x, into.point.y - wall.corner.y, 0.0};
+  const double begins_m = Dot(onto, wall.sideways);
+  const double off_wall_m = Dot(onto, wall.out);
+  part(ServicePartKind::kLineHook, into.point, onto);
+  const double pipe_m = std::max(0.0, begins_m) + kPipeAsideM * shrink;
+  std::vector<Vec3d> pipe{};
+  for (std::size_t i = 1; i < into.run.size(); ++i)
+    if (!pipe.empty() || flat_distance(into.run[i - 1], into.run[i]) >= kWallLegM) pipe.push_back(into.run[i]);
+  const bool piped = !pipe.empty() && wall.room_m > pipe_m;
+  const Vec3d mouth = wall.at(pipe_m, piped ? kPipeOffM : off_wall_m * 0.5, z);
+  const Vec3d arrives = by_wall(power.back() - power[power.size() - 2]);
+  const Vec3d into_pipe = ScaleVec(wall.sideways, -1.0);
+  cores([&](int) { return Tied{into.point, arrives}; }, [&](int) { return Tied{mouth, into_pipe}; }, 0.06, 0.2, 9);
+  for (int i = 0; i < kCores; ++i) {
+    const std::vector<Vec3d>& loop = plan.lines[plan.lines.size() - static_cast<std::size_t>(kCores - i)].points;
+    const std::size_t middle = loop.size() / 2;
+    part(ServicePartKind::kSleeve, loop[middle], loop[middle + 1] - loop[middle - 1]);
+  }
+  part(ServicePartKind::kConduitCap, mouth, wall.sideways);
+  if (piped) {
+    double along_m = -pipe_m;
+    for (std::size_t i = 0; i < pipe.size(); ++i) along_m += flat_distance(i == 0 ? wall.corner : pipe[i - 1], pipe[i]);
+    if (along_m > kMostPipeM) {
+      const double turn_m = std::min(pipe_m + kPipeElbowM, wall.room_m);
+      const double down_m = std::max(0.0, std::lerp(-kPipeDownM, kPipeDownM, share_at(11)));
+      pipe = {wall.at(turn_m, kPipeOffM, z), wall.at(turn_m, kPipeOffM, z - down_m), wall.at(turn_m, 0.0, z - down_m)};
+      if (down_m < kWallLegM) pipe.erase(pipe.begin() + 1);
+    }
+    pipe.insert(pipe.begin(), mouth);
+    double left_m = kSaddleFirstM;
+    Vec3d out = wall.out;
+    for (std::size_t i = 1; i < pipe.size(); ++i) {
+      const Vec3d way = pipe[i] - pipe[i - 1];
+      const double length_m = Length(way);
+      if (length_m < kWallLegM) continue;
+      const Vec3d ahead = unit(way);
+      // Round a corner the wall turns with the pipe.
+      const double turned = ahead.x * wall.sideways.x + ahead.y * wall.sideways.y;
+      const double leans = ahead.x * wall.sideways.y - ahead.y * wall.sideways.x;
+      if (std::abs(ahead.z) < 0.9)
+        out = {turned * wall.out.x + leans * wall.out.y, turned * wall.out.y - leans * wall.out.x, 0.0};
+      for (; left_m < length_m; left_m += kSaddleEveryM)
+        part(ServicePartKind::kSaddle, pipe[i - 1] + ScaleVec(ahead, left_m), ahead, out);
+      left_m -= length_m;
+    }
+    line(ServiceLineKind::kConduit, std::move(pipe));
+  }
+
+  const int phones = draw % 5 < 2 ? 2 : 1;
+  for (int phone = 0; phone < phones; ++phone) {
+    const double share = share_at(8 + 8 * phone);
+    const Vec3d eye = wall.at(begins_m + 0.05 * shrink * phone, off_wall_m, z - kPhoneBelowM - 0.09 * phone);
+    // Neighbours would leave the line at one point if they all took the same distance.
+    const double run_m = best.tap == nullptr ? std::lerp(kPhoneFromM, kPhoneToM, share)
+                                              : best.tap->run_m + std::lerp(-kPhoneAsideM, kPhoneAsideM, share);
+    const auto from = nearest(best.source->phone, run_m, best.tap == nullptr ? eye : best.start);
+    if (!from.has_value()) continue;
+    const std::vector<Vec3d> drop = line(ServiceLineKind::kCommunication, spanning(from->at, eye, share_at(12 + 7 * phone)));
+    const double hand = share < 0.5 ? -1.0 : 1.0;
+    part(ServicePartKind::kLineClamp, from->at, from->along);
+    part(ServicePartKind::kCableAnchor, from->at, drop[1] - drop[0]);
+    line(ServiceLineKind::kCommunicationLead,
+         bent({along(drop, false, kAnchorM), unit(drop[0] - drop[1])},
+              {from->at + ScaleVec(from->along, hand * std::lerp(0.22, 0.6, share_at(5 + phone))), ScaleVec(from->along, -hand)},
+              std::lerp(0.06, 0.18, share_at(10 + 4 * phone))));
+
+    part(ServicePartKind::kWallEye, eye, wall.out);
+    part(ServicePartKind::kCableAnchor, eye, drop[drop.size() - 2] - drop.back());
+    const bool first = phone == 0;
+    const double box_m = std::max(0.0, begins_m) + (first ? 0.2 : 0.42) * shrink;
+    const double box_z = z - (first ? 0.69 : 0.61) - 0.08 * share_at(17);
+    part(first ? ServicePartKind::kCabinet : ServicePartKind::kProtector, wall.at(box_m, 0.0, box_z), wall.out);
+    line(ServiceLineKind::kCommunicationLead,
+         bent({along(drop, true, kAnchorM), by_wall(drop.back() - drop[drop.size() - 2])}, {wall.at(box_m, 0.03, box_z), ScaleVec(kUp, -1.0)},
+              std::lerp(0.03, 0.1, share_at(4 + phone))));
+  }
+}
 
 } // namespace
 
@@ -283,8 +492,7 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
     const ServiceTarget& target = targets[index];
     if (target.entries.empty()) continue;
     const std::uint32_t draw = drawn_from(target.key);
-    const auto share_at = [draw](int shift) { return static_cast<double>((draw >> shift) % 100) / 99.0; };
-    const double power_slack = share_at(3);
+    const double power_slack = share_of(draw, 3);
     const auto kept = before.find(target.key);
     // The least any line from a pole could cost, so that far ones are not looked at.
     std::vector<std::pair<double, const Source*>> poles{};
@@ -400,32 +608,7 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
     }
 
     plan.choices.emplace(target.key, ServiceChoice{best->source->pole->id, best->entry});
-    const Vec3d& end = target.entries[best->entry].point;
-    plan.lines.push_back({target.key, ServiceLineKind::kPower, spanning(best->start, end, power_slack)});
-    const auto nearest = [&](const Outgoing& out, double run_m, const Vec3d& to) {
-      std::optional<Vec3d> found{};
-      each_run(out, [&](const std::vector<Vec3d>& points, bool backward) {
-        const Vec3d at = along(points, backward, run_m);
-        if (!found.has_value() || flat_distance(at, to) < flat_distance(*found, to)) found = at;
-      });
-      return found;
-    };
-    if (best->tap != nullptr) {
-      const auto& down = plan.lines.back().points;
-      plan.lines.push_back({target.key, ServiceLineKind::kPowerLead, hanging(best->tap->aside, down[1], kLeadSlackM)});
-    } else if (const auto tap = nearest(best->source->power, kLeadRunM, best->start); tap.has_value())
-      plan.lines.push_back({target.key, ServiceLineKind::kPowerLead, hanging(*tap, best->start, kLeadSlackM)});
-    // Neighbours would leave the line at one point if they all took the same distance.
-    const Vec3d low{end.x, end.y, end.z - kPhoneBelowM};
-    const int phones = draw % 5 < 2 ? 2 : 1;
-    for (int phone = 0; phone < phones; ++phone) {
-      const double share = share_at(8 + 8 * phone);
-      const double run_m = best->tap == nullptr ? std::lerp(kPhoneFromM, kPhoneToM, share)
-                                                : best->tap->run_m + std::lerp(-kPhoneAsideM, kPhoneAsideM, share);
-      if (const auto from = nearest(best->source->phone, run_m, best->tap == nullptr ? low : best->start); from.has_value())
-        plan.lines.push_back({target.key, ServiceLineKind::kCommunication,
-                              spanning(*from, {low.x, low.y, low.z - 0.04 * phone}, share_at(12 + 7 * phone))});
-    }
+    dress(plan, target, *best, draw);
   }
   return plan;
 }

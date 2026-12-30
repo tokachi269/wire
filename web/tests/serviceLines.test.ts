@@ -1,3 +1,4 @@
+import * as THREE from "three";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { get } from "svelte/store";
@@ -6,6 +7,7 @@ import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
 import type { HouseLot } from "../src/houses";
 import { ServiceLines } from "../src/render/serviceLines";
+import { THIN_LAYER } from "../src/render/thinWire";
 import { SERVICE_RULES } from "../src/service_lines";
 import { ViewerStore } from "../src/store/viewer";
 
@@ -21,6 +23,9 @@ function house(key: string, x: number, y: number, groundM = 0): HouseLot {
     }
   };
 }
+
+const thin = new THREE.Layers();
+thin.set(THIN_LAYER);
 
 describe("lines from the poles to the houses", () => {
   let bridge: WireBridge;
@@ -56,12 +61,12 @@ describe("lines from the poles to the houses", () => {
 
   it("come with whichever of poles and houses is there last", () => {
     stand(house("a/0", 15, 14));
-    expect(now().services).toMatchObject({ lines: [], without: ["a/0"] });
+    expect(now().services).toMatchObject({ lines: [], parts: [], without: ["a/0"] });
     lay([0, 0], [30, 0]);
     expect(now().services.without).toEqual([]);
-    expect(kinds("a/0")).toEqual(expect.arrayContaining(["power", "lead", "communication", "wall"]));
+    expect(kinds("a/0")).toEqual(expect.arrayContaining(["power", "lead", "communication", "communication_lead", "conduit"]));
     stand();
-    expect(now().services).toEqual({ lines: [], without: [] });
+    expect(now().services).toEqual({ lines: [], parts: [], without: [] });
     stand(house("a/1", 15, 14));
     expect(kinds("a/1")).toContain("power");
   });
@@ -85,7 +90,7 @@ describe("lines from the poles to the houses", () => {
     stand(house("a/0", 15, 14, 1));
     const power = now().services.lines.find(({ kind }) => kind === "power")!;
     expect(power.points[power.points.length - 1]).toBeCloseTo(6.65, 6);
-    expect(now().services.lines.find(({ kind }) => kind === "wall")!.points[2]).toBeCloseTo(6.65, 6);
+    expect(now().services.lines.find(({ kind }) => kind === "conduit")!.points[2]).toBeCloseTo(6.65, 6);
   });
 
   it("are the same ones where nothing moved", () => {
@@ -100,15 +105,30 @@ describe("lines from the poles to the houses", () => {
   it("are drawn as they are, and taken away again", () => {
     lay([0, 0], [30, 0]);
     stand(house("a/0", 15, 14));
-    const drawing = new ServiceLines();
+    const box = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+    box.setAttribute("color", new THREE.BufferAttribute(new Float32Array(box.getAttribute("position").count * 3), 3));
+    const drawing = new ServiceLines(new Map([["line_hook", [box]]]));
     const meshes = () => {
       let count = 0;
       drawing.group.traverse((item) => { count += Number("isMesh" in item); });
       return count;
     };
-    drawing.sync(now().services.lines);
-    expect(meshes()).toBeGreaterThan(1);
-    drawing.sync([]);
+    const parts = () => {
+      let held: THREE.Mesh | undefined;
+      drawing.group.traverse((item) => { if (item instanceof THREE.Mesh && item.castShadow && !item.layers.test(thin)) held = item; });
+      return held;
+    };
+    drawing.sync(now().services);
+    drawing.update(new THREE.Vector3(15, 5, 2));
+    expect(meshes()).toBeGreaterThan(2);
+    const hook = now().services.parts.filter(({ kind }) => kind === "line_hook").at(-1)!;
+    const box3 = new THREE.Box3().setFromObject(parts()!);
+    expect(box3.distanceToPoint(new THREE.Vector3(...hook.pose))).toBeLessThan(1e-5);
+    drawing.update(new THREE.Vector3(500, 5, 2));
+    expect(parts()).toBeUndefined();
+    drawing.update(new THREE.Vector3(15, 5, 2));
+    expect(parts()).toBeDefined();
+    drawing.sync({ lines: [], parts: [] });
     expect(meshes()).toBe(0);
     drawing.dispose();
   });

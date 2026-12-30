@@ -28,7 +28,9 @@ export class WireCells {
   private readonly cellOf = new Map<string, string>();
   private readonly stale = new Set<string>();
   readonly material = thinWire(new THREE.MeshStandardMaterial({
-    vertexColors: true, metalness: 0.12, roughness: 0.58
+    vertexColors: true, metalness: 0.12, roughness: 0.58,
+    // A cable that ends in the open shows the inside of its tube.
+    side: THREE.DoubleSide, shadowSide: THREE.BackSide, forceSinglePass: true
   }));
 
   private readonly shadow = thinWireShadow(SHADOW_TEXEL_M);
@@ -74,6 +76,14 @@ export class WireCells {
       this.group.add(cell.mesh);
     }
     this.stale.clear();
+  }
+
+  showWithin({ x, y }: THREE.Vector3, distanceM: number): void {
+    for (const { mesh } of this.cells.values()) {
+      if (mesh === null) continue;
+      const { center, radius } = mesh.geometry.boundingSphere!;
+      mesh.visible = Math.hypot(center.x - x, center.y - y) - radius < distanceM;
+    }
   }
 
   dispose(): void {

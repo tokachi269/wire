@@ -457,16 +457,45 @@ VisualCurvePart make_helix_part(const VisualCurvePart& support, const SpanVisual
   return helix;
 }
 
+// The same line, with points close enough at its ends to bend there.
+std::vector<Vec3d> finer_ends(const std::vector<Vec3d>& line, double end_m) {
+  constexpr double kStepM = 0.12;
+  const double total = PolylineLength(line);
+  std::vector<double> stops{};
+  double distance = 0.0;
+  for (std::size_t index = 0; index < line.size(); ++index) {
+    if (index > 0) distance += Length(line[index] - line[index - 1]);
+    stops.push_back(distance);
+  }
+  for (double from_end = kStepM; from_end < end_m + kStepM; from_end += kStepM)
+    stops.insert(stops.end(), {from_end, total - from_end});
+  std::ranges::sort(stops);
+  std::vector<Vec3d> finer{line.front()};
+  double last = 0.0;
+  for (const double stop : stops) {
+    if (stop - last < kStepM * 0.25 || total - stop < kStepM * 0.25) continue;
+    finer.push_back(sample_at_distance(line, stop).point);
+    last = stop;
+  }
+  finer.push_back(line.back());
+  return finer;
+}
+
 // The rings hold the messenger at their top and the cable at their bottom.
 VisualCurvePart hang_in_rings(const VisualCurvePart& support, const SpanVisualAssemblyTemplate& settings,
                               VisualCurvePart* cable) {
   const double radius = std::max(kLeastRingRadiusM, cable->wire_radius_m + support.wire_radius_m + kRingClearanceM);
   const double drop = 2.0 * radius - support.wire_radius_m - cable->wire_radius_m;
   const double total = PolylineLength(cable->samples);
+  // Too stiff to come down from the messenger any faster.
+  constexpr double kComesDownM = 1.6;
+  SpanVisualAssemblyTemplate between = settings;
+  between.endpoint_trim_m = std::max(settings.endpoint_trim_m, std::min(kComesDownM, total * 0.25));
+  cable->samples = finer_ends(cable->samples, between.endpoint_trim_m);
   double distance = 0.0;
   for (std::size_t index = 0; index < cable->samples.size(); ++index) {
     const path_sample above = sample_normalized(support.samples, total <= kLengthToleranceM ? 0.0 : distance / total);
-    const double envelope = endpoint_envelope(distance, total, settings.endpoint_trim_m);
+    const double envelope = endpoint_envelope(distance, total, between.endpoint_trim_m);
     if (index + 1 < cable->samples.size())
       distance += Length(cable->samples[index + 1] - cable->samples[index]);
     Vec3d lateral{};
@@ -478,7 +507,7 @@ VisualCurvePart hang_in_rings(const VisualCurvePart& support, const SpanVisualAs
   cable->boundary_a = cable->samples.front();
   cable->boundary_b = cable->samples.back();
   cable->bounds = bounds_for(cable->samples);
-  VisualCurvePart rings = make_helix_part(support, settings, radius);
+  VisualCurvePart rings = make_helix_part(support, between, radius);
   rings.supplemental_kind = VisualSupplementalKind::kHanger;
   return rings;
 }
@@ -569,6 +598,16 @@ double template_connection_slack(const CoreState& state, BundleTemplateId templa
   return state.view().cable_templates().at(found->second.cable_template_id).connection_slack_m;
 }
 
+// How a crossing hangs: 0 at the joins and 1 in the middle. Its slope and its bend
+// are both nothing at the joins, since a bend that begins at once looks like a kink.
+static double hang_shape(double t) {
+  const double u = 4.0 * t * (1.0 - t);
+  return u * u * u;
+}
+// Of that shape over a length of one.
+constexpr double kHangSlope = 3.44;
+constexpr double kHangCurvature = 24.0;
+
 // Each side pulls along the other only as far as they face the same way, so a
 // square corner leaves a plain arc.
 static CrossingSlack draw_crossing_slack(const CoreState& state, const VisualCurvePart& crossing, std::uint64_t cable,
@@ -582,14 +621,16 @@ static CrossingSlack draw_crossing_slack(const CoreState& state, const VisualCur
   slack.drop_m = facing * (least_m + length * settings.connection_slack_variation_scale *
                                                (0.5 + 0.5 * DrawAt(settings, middle, cable)));
   // A cable is too stiff to turn tighter, so a short crossing has no room to hang.
-  constexpr double kTightestBendM = 0.5;
-  slack.drop_m = std::min(slack.drop_m, length * length / (2.0 * std::numbers::pi * std::numbers::pi * kTightestBendM));
+  constexpr double kTightestBendM = 0.6;
+  constexpr double kBendPerThickness = 15.0;
+  const double bend_m = kTightestBendM + kBendPerThickness * 2.0 * crossing.wire_radius_m;
+  slack.drop_m = std::min(slack.drop_m, length * length / (kHangCurvature * bend_m));
   slack.lean = DrawAt(settings, middle, support::hash_combine(cable, 1));
   constexpr double kMostAside = 0.8;
   const double aside = kMostAside * std::abs(DrawAt(settings, middle, support::hash_combine(cable, 2)));
   slack.fall = ScaleVec(WorldUp(), -slack.drop_m) +
                ScaleVec(state_internal::OutwardFromPoleAt(state, crossing.source_node_id, middle), slack.drop_m * aside);
-  slack.turn_rad = 4.0 * std::atan(std::numbers::pi * slack.drop_m / length);
+  slack.turn_rad = 4.0 * std::atan(kHangSlope * slack.drop_m / length);
   return slack;
 }
 
@@ -599,16 +640,14 @@ CrossingSlack crossing_slack(const CoreState& state, const VisualCurvePart& cros
   return draw_crossing_slack(state, crossing, cable_key(state, crossing.source_bundle_id, crossing.lane_index), least_m);
 }
 
-// The offset and its slope both vanish at the two joins, so the spans either
-// side keep their position and their direction.
 void hang_crossing(const CrossingSlack& slack, std::vector<Vec3d>* samples) {
   if (slack.drop_m <= 0.0 || samples->size() < 3) return;
   constexpr double kMostLean = 0.6;
   const double last = static_cast<double>(samples->size() - 1);
   for (std::size_t index = 1; index + 1 < samples->size(); ++index) {
     const double t = static_cast<double>(index) / last;
-    const double shape = std::sin(std::numbers::pi * (t + kMostLean * slack.lean * t * (1.0 - t)));
-    (*samples)[index] = (*samples)[index] + ScaleVec(slack.fall, shape * shape);
+    const double shape = hang_shape(t + kMostLean * slack.lean * t * (1.0 - t));
+    (*samples)[index] = (*samples)[index] + ScaleVec(slack.fall, shape);
   }
 }
 

@@ -1261,6 +1261,10 @@ public:
       for (double left = next(); left > 0.0; left -= 1.0) {
         city::wire::ServiceEntry& into = target.entries.emplace_back();
         for (double* value : {&into.point.x, &into.point.y, &into.point.z, &into.heading_rad, &into.arc_rad}) *value = next();
+        for (double points = next(); points > 0.0; points -= 1.0) {
+          city::wire::Vec3d& along = into.run.emplace_back();
+          for (double* value : {&along.x, &along.y, &along.z}) *value = next();
+        }
       }
       target.obstacle_top_m = next();
       for (auto* outline : {&target.obstacle, &target.ground}) {
@@ -1287,8 +1291,14 @@ public:
       lines.insert(lines.end(), {std::stod(line.key), static_cast<double>(line.kind), static_cast<double>(line.points.size())});
       for (const city::wire::Vec3d& point : line.points) points.insert(points.end(), {point.x, point.y, point.z});
     }
+    std::vector<double> parts{};
+    for (const city::wire::ServicePart& part : plan.parts) {
+      parts.insert(parts.end(), {std::stod(part.key), static_cast<double>(part.kind)});
+      for (const city::wire::Vec3d& value : {part.at, part.along, part.up})
+        parts.insert(parts.end(), {value.x, value.y, value.z});
+    }
     val result = val::object();
-    for (const auto& [name, values] : {std::pair{"choices", &choices}, {"lines", &lines}, {"points", &points}})
+    for (const auto& [name, values] : {std::pair{"choices", &choices}, {"lines", &lines}, {"points", &points}, {"parts", &parts}})
       result.set(name, val(emscripten::typed_memory_view(values->size(), values->data())).call<val>("slice"));
     return result;
   }

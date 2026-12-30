@@ -785,6 +785,48 @@ bool C931_cables_round_a_corner_in_a_plain_arc_clear_of_the_pole() {
   return true;
 }
 
+bool C950_a_cable_leaves_its_messenger_without_a_kink() {
+  using namespace city::wire;
+  const auto turn_deg = [](const Vec3d& before, const Vec3d& after) {
+    const double cosine = Dot(before, after) / (Length(before) * Length(after));
+    return std::acos(std::clamp(cosine, -1.0, 1.0)) * 180.0 / std::numbers::pi;
+  };
+  for (const double bend_deg : {0.0, 20.0}) {
+    CoreState state;
+    const double bend = bend_deg * std::numbers::pi / 180.0;
+    const auto drawn = state.GenerateBackboneBundleVariation(
+        request_with(state, {}, {{-30, 0, 0}, {0, 0, 0}, {30 * std::cos(bend), 30 * std::sin(bend), 0}}),
+        variation_input(0x11223344));
+    WIRE_TEST_EXPECT(drawn.ok, drawn.error);
+    const auto& parts = state.view().visual_curve_parts().parts;
+    int joins = 0;
+    for (const VisualCurvePart& part : parts) {
+      if (part.kind != VisualCurvePartKind::kNodePatch || part.samples.size() < 4) continue;
+      for (const bool from_front : {true, false}) {
+        std::vector<Vec3d> points = part.samples;
+        if (!from_front) std::ranges::reverse(points);
+        for (const VisualCurvePart& body : parts) {
+          if (body.kind != VisualCurvePartKind::kEdgeBody || body.samples.size() < 2) continue;
+          const bool at_front = Length(body.samples.front() - points.front()) < 1e-4;
+          if (!at_front && Length(body.samples.back() - points.front()) >= 1e-4) continue;
+          ++joins;
+          const Vec3d arrives = at_front ? body.samples[0] - body.samples[1]
+                                         : body.samples.back() - body.samples[body.samples.size() - 2];
+          double turned = 0.0;
+          double run_m = 0.0;
+          for (std::size_t i = 0; i + 1 < points.size() && run_m < 0.15; ++i) {
+            turned = std::max(turned, turn_deg(arrives, points[i + 1] - points[i]));
+            run_m += Length(points[i + 1] - points[i]);
+          }
+          WIRE_TEST_EXPECT_ORACLE(turned < 12.0, "a cable turns " + std::to_string(turned) + " degrees right where it leaves its messenger");
+        }
+      }
+    }
+    WIRE_TEST_EXPECT_PRESENCE(joins > 4, "no cable crosses the pole");
+  }
+  return true;
+}
+
 bool C932_running_a_route_on_reads_no_more_as_the_world_grows() {
   using namespace city::wire;
   CoreState state;

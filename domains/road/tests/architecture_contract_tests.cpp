@@ -4685,6 +4685,45 @@ bool wear_stays_where_it_is(std::string& failure) {
   return true;
 }
 
+// A patch that stopped a hand's breadth short of the gutter would leave a strip
+// that nobody lays.
+bool dug_places_reach_the_edge_they_name(std::string& failure) {
+  RoadState state{};
+  const RoadLayoutTemplate section = road_fixture::BidirectionalLayout(0);
+  const auto layout = road_fixture::AddLayout(state, section);
+  ROAD_CONTRACT_EXPECT(state.AddSegment(AddSegmentRequest{MakePath({MakeLine({0.0, 0.0}, {900.0, 0.0})}), layout}).ok,
+                       "the road was not laid");
+  double paved_low = std::numeric_limits<double>::infinity();
+  double paved_high = -paved_low;
+  for (const WearMesh& mesh : state.derived().wear_meshes)
+    for (const WearMark& mark : mesh.marks)
+      if (mark.kind == WearKind::kDugAcross)
+        for (std::uint32_t at = 0; at < mark.vertex_count; ++at) {
+          paved_low = std::min(paved_low, mesh.vertices[mark.first_vertex + at].y);
+          paved_high = std::max(paved_high, mesh.vertices[mark.first_vertex + at].y);
+        }
+  ROAD_CONTRACT_EXPECT(paved_low < paved_high, "no length was paved from side to side");
+  std::set<WearKind> seen{};
+  for (const WearMesh& mesh : state.derived().wear_meshes) {
+    for (const WearMark& mark : mesh.marks) {
+      const bool to_right = mark.kind == WearKind::kDugToRight || mark.kind == WearKind::kDugAcross;
+      const bool to_left = mark.kind == WearKind::kDugToLeft || mark.kind == WearKind::kDugAcross;
+      if (!to_right && !to_left && mark.kind != WearKind::kDug) continue;
+      seen.insert(mark.kind);
+      double low = std::numeric_limits<double>::infinity();
+      double high = -low;
+      for (std::uint32_t at = 0; at < mark.vertex_count; ++at) {
+        low = std::min(low, mesh.vertices[mark.first_vertex + at].y);
+        high = std::max(high, mesh.vertices[mark.first_vertex + at].y);
+      }
+      ROAD_CONTRACT_EXPECT((std::abs(low - paved_low) < 0.001) == to_right, "the right edge is not as named");
+      ROAD_CONTRACT_EXPECT((std::abs(high - paved_high) < 0.001) == to_left, "the left edge is not as named");
+    }
+  }
+  ROAD_CONTRACT_EXPECT(seen.size() == 4, "too few kinds of dug places to tell");
+  return true;
+}
+
 bool a_raised_road_is_not_dug_up(std::string& failure) {
   RoadState state{};
   const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
@@ -4698,7 +4737,11 @@ bool a_raised_road_is_not_dug_up(std::string& failure) {
     }
     return found;
   };
-  ROAD_CONTRACT_EXPECT(kinds().contains(WearKind::kDug) && kinds().contains(WearKind::kDriven),
+  const auto is_dug = [](WearKind kind) {
+    return kind == WearKind::kDug || kind == WearKind::kDugToRight || kind == WearKind::kDugToLeft ||
+           kind == WearKind::kDugAcross;
+  };
+  ROAD_CONTRACT_EXPECT(std::ranges::any_of(kinds(), is_dug) && kinds().contains(WearKind::kDriven),
                        "a road on the ground shows no wear");
   for (const RoadStructure& kind : {bridge(), tunnel()}) {
     const auto structure = state.AddRoadStructure({kind});
@@ -4706,7 +4749,7 @@ bool a_raised_road_is_not_dug_up(std::string& failure) {
     ROAD_CONTRACT_EXPECT(state.SetSegmentStructure({{road.value}, structure.value}).ok, "the road was not carried");
     const std::set<WearKind> now = kinds();
     ROAD_CONTRACT_EXPECT(now.contains(WearKind::kDriven), "nobody drives on a carried road");
-    ROAD_CONTRACT_EXPECT(!now.contains(WearKind::kDug) && !now.contains(WearKind::kManhole),
+    ROAD_CONTRACT_EXPECT(std::ranges::none_of(now, is_dug) && !now.contains(WearKind::kManhole),
                          "a carried road was dug up");
   }
   return true;
@@ -6119,6 +6162,7 @@ int main(int argc, char** argv) {
       {"row_tables_answer_as_a_map_does", row_tables_answer_as_a_map_does},
       {"wear_stays_where_it_is", wear_stays_where_it_is},
       {"gutter_dirt_lies_in_the_gutter", gutter_dirt_lies_in_the_gutter},
+      {"dug_places_reach_the_edge_they_name", dug_places_reach_the_edge_they_name},
       {"a_raised_road_is_not_dug_up", a_raised_road_is_not_dug_up},
       {"an_edit_reaches_as_far_in_a_town_of_any_size", an_edit_reaches_as_far_in_a_town_of_any_size},
       {"checking_a_change_answers_as_checking_everything", checking_a_change_answers_as_checking_everything},

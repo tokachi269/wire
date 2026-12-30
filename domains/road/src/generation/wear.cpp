@@ -199,13 +199,14 @@ public:
   // Held within the asphalt; to the edge where little would be left beside it.
   void lay_dug(double share, double strength, double from_m, double to_m,
                double right_m, double left_m) {
-    lay(WearKind::kDug, share, strength, from_m, to_m,
-        [right_m](const Row &row) {
-          return right_m - row.right_m < kLeastKeptBesideM ? row.right_m : right_m;
-        },
-        [left_m](const Row &row) {
-          return row.left_m - left_m < kLeastKeptBesideM ? row.left_m : left_m;
-        });
+    const Row &half_way = row_at(0.5 * (from_m + to_m));
+    const bool to_right = right_m - half_way.right_m < kLeastKeptBesideM;
+    const bool to_left = half_way.left_m - left_m < kLeastKeptBesideM;
+    lay(to_right ? (to_left ? WearKind::kDugAcross : WearKind::kDugToRight)
+                 : (to_left ? WearKind::kDugToLeft : WearKind::kDug),
+        share, strength, from_m, to_m,
+        [=](const Row &row) { return to_right ? row.right_m : std::max(row.right_m, right_m); },
+        [=](const Row &row) { return to_left ? row.left_m : std::min(row.left_m, left_m); });
   }
 
   [[nodiscard]] Vec3d middle_at(double distance_m) const {
@@ -276,18 +277,38 @@ private:
   WearMesh &mesh_;
 };
 
-// Whole lengths paved anew from side to side, after works or where the road had failed.
+// Whole lengths paved anew from side to side, after works or where the road had
+// failed. One side often goes on further than the other.
 void lay_relaid(WearBuilder &road) {
   constexpr double cell_m = 42.0;
   constexpr double shortest_m = 5.0;
   constexpr double longest_m = 34.0;
+  constexpr double stepped = 0.6;
+  // The cut is ragged, so the two must lie over each other.
+  constexpr double joined_m = 0.2;
   for (const Slot &slot : road.slots(cell_m, Topic::kRelaid)) {
     const auto roll = [&slot](std::uint64_t which) {
       return chance(slot.column, slot.row, Topic::kRelaid, which);
     };
     const double half_m = 0.5 * std::lerp(shortest_m, longest_m, roll(3) * roll(3));
-    road.lay(WearKind::kDug, 0.05 + 0.95 * roll(4), roll(5),
-             slot.distance_m - half_m, slot.distance_m + half_m,
+    const double share = 0.05 + 0.95 * roll(4);
+    const double from_m = slot.distance_m - half_m;
+    const double to_m = slot.distance_m + half_m;
+    for (const std::uint64_t end : {0U, 10U}) {
+      if (roll(6 + end) > stepped)
+        continue;
+      const double further_m = std::lerp(0.8, 4.5, roll(7 + end));
+      const double begins_m = end == 0 ? from_m - further_m : to_m - joined_m;
+      const Row &row = road.row_at(end == 0 ? from_m : to_m);
+      const double part_m = std::lerp(0.35, 0.65, roll(8 + end)) * (row.left_m - row.right_m);
+      const bool right = roll(9 + end) < 0.5;
+      road.lay(right ? WearKind::kDugToRight : WearKind::kDugToLeft, share,
+               std::clamp(roll(5) + 0.5 * (roll(10 + end) - 0.5), 0.0, 1.0),
+               begins_m, begins_m + further_m + joined_m,
+               [=](const Row &at) { return right ? at.right_m : at.left_m - part_m; },
+               [=](const Row &at) { return right ? at.right_m + part_m : at.left_m; });
+    }
+    road.lay(WearKind::kDugAcross, share, roll(5), from_m, to_m,
              [](const Row &row) { return row.right_m; },
              [](const Row &row) { return row.left_m; });
   }

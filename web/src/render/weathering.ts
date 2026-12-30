@@ -148,6 +148,20 @@ vec3 laidStones(vec3 tone, vec2 at, float old) {
   tone = mix(tone, vec3(0.40, 0.375, 0.33), 0.55 * old * smoothstep(0.76, 0.90, fineNoise(at * 210.0)));
   return tone * (1.0 - 0.35 * smoothstep(0.76, 0.92, fineNoise(at * 180.0 + 40.0)));
 }
+// How far inside the cut round a dug place. The mark reaches CUT_ROOM_M beyond it, but not over an edge of the road.
+const float CUT_ROOM_M = 0.07;
+float cutInside(vec2 along, vec2 size, bool toRight, bool toLeft, float number) {
+  // Nobody cuts quite square across a road.
+  vec2 lean = (vec2(hash21(vec2(number, 2.0)), hash21(vec2(number, 3.0))) - 0.5) * 0.16;
+  float begin = along.x - CUT_ROOM_M - (lean.x > 0.0 ? lean.x * along.y : -lean.x * (size.y - along.y));
+  float end = size.x - along.x - CUT_ROOM_M - (lean.y > 0.0 ? lean.y * along.y : -lean.y * (size.y - along.y));
+  float across = min(toRight ? 9.0 : along.y - CUT_ROOM_M, toLeft ? 9.0 : size.y - along.y - CUT_ROOM_M);
+  float ends = min(begin, end);
+  // The corners go first.
+  const float ROUND_M = 0.10;
+  float near = max(ROUND_M - abs(ends - across), 0.0);
+  return min(ends, across) - near * near / (4.0 * ROUND_M);
+}
 // Where two cells of a broken surface meet.
 float crackLine(vec2 p, float halfWidth) {
   float width = max(length(fwidth(p)), 1e-5);
@@ -349,19 +363,40 @@ const SURFACES = {
     vec3 tone = asphaltTone(old);
     float cover = 0.0;
     vec2 inside = min(along, size - along);
-    if (kind == KIND_DUG) {
+    if (kind == KIND_DUG || kind >= KIND_DUG_TO_RIGHT) {
       if (share > old * mix(1.1, 0.7, uUpkeep)) discard;
-      float seamWidth = max(length(fwidth(along)), 1e-4);
-      float in_m = min(inside.x, inside.y);
+      float pixel = max(length(fwidth(along)), 1e-4);
+      float number = floor(share * 997.0);
+      bool toRight = kind == KIND_DUG_TO_RIGHT || kind == KIND_DUG_ACROSS;
+      bool toLeft = kind == KIND_DUG_TO_LEFT || kind == KIND_DUG_ACROSS;
+      float in_m = cutInside(along, size, toRight, toLeft, number);
+      // A saw keeps to its line; a spade does not, and the edge crumbles for years after either.
+      float loose = mix(0.35, 1.0, smoothstep(0.35, 0.75, hash21(vec2(number, 1.0))));
+      in_m += loose * (0.24 * (layeredNoise(at * 1.4 + number) - 0.5) + 0.12 * (layeredNoise(at * 6.0) - 0.5))
+        + 0.010 * (fineNoise(at * 60.0) - 0.5);
+      float laid = smoothstep(-0.5 * pixel, 0.5 * pixel, in_m);
       float own = old * (1.0 - 0.65 * strength * strength);
+      float fresh = 1.0 - own;
       tone = laidStones(asphaltTone(own) * mix(1.0, stoneAt(at + 5.0), mix(0.7, 1.1, own)), at, own);
+      // The roller and the rake leave lengthwise bands, and more binder lies along the edge.
+      tone *= 1.0 + 0.55 * (layeredNoise(along * vec2(0.22, 1.5) + number) - 0.5) + 0.35 * (layeredNoise(at * 0.9 + number) - 0.5);
+      tone *= 1.0 - 0.30 * fresh * exp(-max(in_m, 0.0) * 11.0) * smoothstep(0.35, 0.65, layeredNoise(at * 2.2 + 30.0));
       tone *= 1.0 - 0.45 * old * crackLine(at * 0.6 + share * 40.0, 0.0016) * step(0.5, 1.0 - strength);
-      float ragged = 0.002 + 0.005 * layeredNoise(at * 7.0);
-      float seam = (1.0 - smoothstep(ragged - 0.5 * seamWidth, ragged + 0.5 * seamWidth, in_m)) * min(1.0, 2.0 * ragged / seamWidth);
-      // Some seams were sealed with a band of tar.
-      float sealed = step(0.95, hash21(vec2(floor(share * 997.0), 4.0))) * (1.0 - smoothstep(0.045, 0.055 + seamWidth, in_m + 0.02 * layeredNoise(at * 9.0)));
-      tone = mix(tone, vec3(0.035, 0.034, 0.033), max(0.50 * seam, 0.70 * sealed));
-      cover = 1.0;
+      // Binder bled a little over the old surface.
+      float bled = 0.55 * fresh * exp(min(in_m, 0.0) * 38.0) * smoothstep(0.42, 0.62, layeredNoise(at * 3.1 + 70.0));
+      tone = mix(vec3(0.050, 0.048, 0.045), tone, laid);
+      cover = max(laid, bled);
+      // The joint opens in some lengths, is full of grit in others, and has lost pieces here and there.
+      float open = smoothstep(0.40, 0.58, layeredNoise(at * 1.7 + 60.0));
+      float half_m = 0.0012 + 0.0045 * open + 0.016 * smoothstep(0.62, 0.72, layeredNoise(at * 8.0 + number));
+      float joint = (1.0 - smoothstep(half_m - 0.5 * pixel, half_m + 0.5 * pixel, abs(in_m))) * min(1.0, 2.0 * half_m / pixel);
+      vec3 filling = mix(vec3(0.120, 0.106, 0.084), vec3(0.028, 0.026, 0.024), open);
+      // Some joints were sealed with a band of tar.
+      float sealed = step(0.95, hash21(vec2(number, 4.0))) * (1.0 - smoothstep(0.040, 0.050 + pixel, abs(in_m) + 0.03 * layeredNoise(at * 9.0)));
+      joint *= mix(0.45, 0.85, open);
+      tone = mix(tone, filling, joint);
+      tone = mix(tone, vec3(0.035, 0.034, 0.033), 0.70 * sealed);
+      cover = max(cover, max(joint, 0.85 * sealed));
     } else if (kind == KIND_DRIVEN) {
       float side = abs(along.y - 0.5 * size.y);
       float wheel = 1.0 - smoothstep(0.13, 0.36, abs(side - 0.74));
@@ -532,7 +567,8 @@ const SURFACES = {
 } as const;
 
 // In the order of the road's WearKind.
-const WEAR_KINDS = ["DUG", "DRIVEN", "RIGHT_EDGE", "LEFT_EDGE", "RIGHT_GUTTER", "LEFT_GUTTER", "RIGHT_VERGE", "LEFT_VERGE", "DRAIN", "MANHOLE", "LID"]
+const WEAR_KINDS = ["DUG", "DRIVEN", "RIGHT_EDGE", "LEFT_EDGE", "RIGHT_GUTTER", "LEFT_GUTTER", "RIGHT_VERGE", "LEFT_VERGE", "DRAIN", "MANHOLE", "LID",
+  "DUG_TO_RIGHT", "DUG_TO_LEFT", "DUG_ACROSS"]
   .map((name, index) => `#define KIND_${name} ${index}.0`).join("\n");
 // Average of the asphalt picture, so that the colour is decided here and the
 // picture only gives the stones.

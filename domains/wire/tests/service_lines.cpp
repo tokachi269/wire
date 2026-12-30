@@ -165,6 +165,29 @@ bool C944_a_service_line_stays_with_its_pole() {
   return true;
 }
 
+bool C947_a_service_line_hangs_loose() {
+  const CoreState state = street();
+  std::vector<double> shares{};
+  for (int i = 0; i < 12; ++i) {
+    const std::string key = "lot/" + std::to_string(i);
+    const ServicePlan plan = plan_service_lines(state.view(), {house(key, 18.0 + i, 17.0)}, kRules, {});
+    for (const ServiceLineKind kind : {ServiceLineKind::kPower, ServiceLineKind::kCommunication}) {
+      const auto lines = lines_of(plan, key, kind);
+      WIRE_TEST_EXPECT_PRESENCE(!lines.empty(), key + " did not get its lines");
+      for (const ServiceLine* line : lines) {
+        const auto& points = line->points;
+        const double sag_m = (points.front().z + points.back().z) * 0.5 - points[points.size() / 2].z;
+        const double share = sag_m / flat(points.front(), points.back());
+        WIRE_TEST_EXPECT_ORACLE(share > 0.015 - 1e-9 && share < 0.04, key + " hangs by " + std::to_string(share) + " of its length");
+        shares.push_back(share);
+      }
+    }
+  }
+  const auto [least, most] = std::ranges::minmax(shares);
+  WIRE_TEST_EXPECT_ORACLE(most > least * 1.3, "all lines are pulled alike");
+  return true;
+}
+
 void register_service_line_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C942_ServiceLines_FromTheNearestPole",
                          "A house gets power from the pole and the telephone from the line beside it, and nothing saved changes",
@@ -178,6 +201,9 @@ void register_service_line_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C944_ServiceLines_StayWithTheirPole",
                          "A line moves to another pole only where that gains enough", "Invariant", false,
                          C944_a_service_line_stays_with_its_pole);
+  test_registry::AddTest(tests, "C947_ServiceLines_HangLoose",
+                         "Lines to houses hang by 1.5 to 4 percent of their length, not all alike", "Boundary", false,
+                         C947_a_service_line_hangs_loose);
 }
 
 WIRE_REGISTER_TEST_SUITE(register_service_line_tests);

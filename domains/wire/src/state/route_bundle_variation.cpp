@@ -81,20 +81,35 @@ std::vector<Range> open_heights(const std::vector<Seat>& taken, double out_m, co
   return open;
 }
 
-// Cables bunch against the pole and use up the heights there before any reaches
-// further out, and never further than the pole's own bands put a support arm.
-// Past that the stack grows taller rather than the arm longer: first over all
-// the heights allowed, then above them.
+// Shares that lie far from each other for lines that follow one another. Drawn
+// freely, some routes would have them all at one place.
+double spread_share(std::uint64_t route_seed, std::size_t rule_ordinal, int instance_ordinal) {
+  constexpr double kLinesApart = 0.6180339887498949;
+  constexpr double kKindsApart = 0.37;
+  const double share = draw_share(route_seed, 5) + kKindsApart * static_cast<double>(rule_ordinal) +
+                       kLinesApart * static_cast<double>(instance_ordinal);
+  return share - std::floor(share);
+}
+
+// Every owner hangs its cable at a distance of its own. Seated one above the
+// other they would look like a single line from the road below. Where the heights
+// there are taken the next distance is tried, and once all are the stack grows
+// taller rather than the arm longer: first over all the heights allowed, then
+// above them.
 Seat take_seat(std::vector<Seat>* taken, std::uint64_t seed, Range heights, const Range& allowed, const Range& reach,
-               double clear_m) {
+               double reach_share, double clear_m) {
   const bool height_free = heights.high - heights.low > kLengthToleranceM;
-  double out_m = reach.low;
+  const double width_m = reach.high - reach.low;
+  const double first_m = width_m * reach_share;
+  const int places = clear_m > kLengthToleranceM ? static_cast<int>(width_m / clear_m) + 1 : 1;
+  double out_m = reach.low + first_m;
   std::vector<Range> open = open_heights(*taken, out_m, heights, clear_m);
-  while (open.empty()) {
-    if (out_m + clear_m <= reach.high + kLengthToleranceM) {
-      out_m += clear_m;
+  for (int tried = 1; open.empty(); ++tried) {
+    if (tried < places) {
+      out_m = reach.low + std::fmod(first_m + tried * clear_m, width_m);
     } else if (height_free) {
-      out_m = reach.low;
+      tried = 0;
+      out_m = reach.low + first_m;
       heights = heights.low > allowed.low || heights.high < allowed.high
                     ? allowed
                     : Range{allowed.low, heights.high + clear_m};
@@ -402,7 +417,7 @@ CoreState::ResolveRouteBundleVariation(const RouteBundleVariationInput& input) c
       const Range allowed{rule.height_min_m, rule.height_max_m};
       const Seat seat = take_seat(&seats, base_seed,
                                   own_part(support::hash_combine(input.route_seed, rule_ordinal), allowed), allowed,
-                                  reach, clear_m);
+                                  reach, spread_share(input.route_seed, rule_ordinal, instance_ordinal), clear_m);
       const double height_m = seat.height_m;
       const double lateral_m = static_cast<double>(side_sign) * seat.out_m;
 

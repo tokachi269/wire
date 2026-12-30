@@ -68,8 +68,9 @@ struct BandDressing {
   return band;
 }
 
-// Where a cable asked to sit at lateral_m ends up on this pole. Everything of a
-// kind is held one way there: out on arms of one length, or against the shaft.
+// Where a cable asked to sit at lateral_m ends up on this pole. The arms of a kind
+// are all longer there by the same length, and what lies close in may be held
+// against the shaft instead.
 // The furthest from the pole axis a bracket on the shaft holds a cable.
 inline constexpr double kShaftReachM = 0.18;
 [[nodiscard]] double SeatedLateralM(const VariationSettings& settings, const Vec3d& position,

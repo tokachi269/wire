@@ -11,17 +11,17 @@ export const DEFAULT_BUNDLE_RULES: ReadonlyArray<RandomBundleRule> = [
   {
     bundleTemplateId: 102, minInstances: 1, maxInstances: 2,
     conductorCount: 1,
-    heightMin: 8.10, heightMax: 9.40, lateralAbsMin: 0.12, lateralAbsMax: 0.52
+    heightMin: 8.10, heightMax: 9.40, lateralAbsMin: 0.12, lateralAbsMax: 0.75
   },
   {
-    bundleTemplateId: 104, minInstances: 1, maxInstances: 5,
+    bundleTemplateId: 104, minInstances: 2, maxInstances: 6,
     conductorCount: 1,
-    heightMin: 5.40, heightMax: 6.90, lateralAbsMin: 0.12, lateralAbsMax: 0.50
+    heightMin: 5.40, heightMax: 6.90, lateralAbsMin: 0.12, lateralAbsMax: 0.85
   },
   {
-    bundleTemplateId: 105, minInstances: 1, maxInstances: 2,
+    bundleTemplateId: 105, minInstances: 1, maxInstances: 3,
     conductorCount: 1,
-    heightMin: 5.60, heightMax: 7.10, lateralAbsMin: 0.12, lateralAbsMax: 0.50
+    heightMin: 5.60, heightMax: 7.10, lateralAbsMin: 0.12, lateralAbsMax: 0.85
   }
 ];
 

@@ -1023,6 +1023,32 @@ bool C857_route_bundle_variation_obeys_side_envelopes() {
   return true;
 }
 
+bool C948_lines_lie_apart_as_seen_from_the_road() {
+  using namespace city::wire;
+  const CoreState state;
+  const VariationSettings& settings = state.view().variation_settings();
+  int apart = 0;
+  int seen = 0;
+  for (std::uint64_t seed = 1; seed <= 40; ++seed) {
+    RouteBundleVariationInput input = variation_input(seed);
+    input.rules = {{kDefaultCommunicationBundleTemplateId, 4, 4, 1, 5.4, 6.9, 0.12, 0.85}};
+    const auto resolved = state.ResolveRouteBundleVariation(input);
+    WIRE_TEST_EXPECT(resolved.ok, resolved.error);
+    const Vec3d place{static_cast<double>(seed) * 31.0, 7.0, 0.0};
+    std::vector<double> out{};
+    for (const auto& spec : resolved.value) {
+      out.push_back(-SeatedLateralM(settings, place, ConnectionCategory::kCommunication, spec.lateral_m));
+      WIRE_TEST_EXPECT_ORACLE(out.back() > 0.0 && out.back() < 1.3, "a line sits off its arm");
+    }
+    std::ranges::sort(out);
+    ++seen;
+    if (out.back() - out.front() > 0.25) ++apart;
+  }
+  WIRE_TEST_EXPECT_ORACLE(apart * 10 > seen * 8, "the lines of a route hang one above the other, " +
+                                                     std::to_string(apart) + " of " + std::to_string(seen) + " apart");
+  return true;
+}
+
 bool C858_route_bundle_variation_creates_only_requested_authoritative_topology() {
   using namespace city::wire;
   CoreState state;
@@ -1968,7 +1994,8 @@ bool C938_a_trunk_hangs_in_rings_below_its_messenger() {
     const double middle_m = 0.5 * (cable.samples.front().x + cable.samples.back().x);
     const double below_m = height_at(messenger, middle_m) - height_at(cable, middle_m);
     WIRE_TEST_EXPECT_ORACLE(std::abs(below_m - (2.0 * radius_m - cable.wire_radius_m - messenger.wire_radius_m)) < 1e-3,
-                            "a trunk lies at the bottom of its rings");
+                            "a trunk lies at the bottom of its rings, not " + std::to_string(below_m) + " for " +
+                                std::to_string(2.0 * radius_m - cable.wire_radius_m - messenger.wire_radius_m));
     WIRE_TEST_EXPECT_ORACLE(below_m > cable.wire_radius_m + messenger.wire_radius_m, "a trunk runs through its messenger");
   }
   return true;

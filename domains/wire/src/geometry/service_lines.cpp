@@ -20,7 +20,9 @@ constexpr double kBelowLineM = 0.35;
 constexpr double kOffShaftM = 0.05;
 constexpr double kLeadRunM = 0.45;
 constexpr double kLeadSlackM = 0.12;
-constexpr double kSagPerM2 = 0.0009;
+/** Pulled by hand, so by a share of the length and never quite alike. */
+constexpr double kLeastSag = 0.018;
+constexpr double kMostSag = 0.034;
 constexpr double kInsideArcRad = 8.0 * std::numbers::pi / 180.0;
 constexpr double kClearOfOwnM = 0.04;
 constexpr double kForeignCost = 4.0;
@@ -111,9 +113,8 @@ std::vector<Vec3d> hanging(const Vec3d& from, const Vec3d& to, double sag_m) {
   return points;
 }
 
-std::vector<Vec3d> spanning(const Vec3d& from, const Vec3d& to) {
-  const double length_m = flat_distance(from, to);
-  return hanging(from, to, kSagPerM2 * length_m * length_m);
+std::vector<Vec3d> spanning(const Vec3d& from, const Vec3d& to, double slack) {
+  return hanging(from, to, std::lerp(kLeastSag, kMostSag, slack) * flat_distance(from, to));
 }
 
 /** The point this far along a line from the end at the pole. */
@@ -281,6 +282,9 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
   for (std::size_t index = 0; index < targets.size(); ++index) {
     const ServiceTarget& target = targets[index];
     if (target.entries.empty()) continue;
+    const std::uint32_t draw = drawn_from(target.key);
+    const auto share_at = [draw](int shift) { return static_cast<double>((draw >> shift) % 100) / 99.0; };
+    const double power_slack = share_at(3);
     const auto kept = before.find(target.key);
     // The least any line from a pole could cost, so that far ones are not looked at.
     std::vector<std::pair<double, const Source*>> poles{};
@@ -343,7 +347,7 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
         if (option.least_cost >= best_cost) break;
         const Vec3d& end = target.entries[option.entry].point;
         if (to_outline(option.start, end, target.obstacle) < kClearOfOwnM) continue;
-        const std::vector<Vec3d> points = spanning(option.start, end);
+        const std::vector<Vec3d> points = spanning(option.start, end, power_slack);
         close.clear();
         ++looks;
         const double clear_m = rules.clear_of_others_m;
@@ -397,7 +401,7 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
 
     plan.choices.emplace(target.key, ServiceChoice{best->source->pole->id, best->entry});
     const Vec3d& end = target.entries[best->entry].point;
-    plan.lines.push_back({target.key, ServiceLineKind::kPower, spanning(best->start, end)});
+    plan.lines.push_back({target.key, ServiceLineKind::kPower, spanning(best->start, end, power_slack)});
     const auto nearest = [&](const Outgoing& out, double run_m, const Vec3d& to) {
       std::optional<Vec3d> found{};
       each_run(out, [&](const std::vector<Vec3d>& points, bool backward) {
@@ -412,16 +416,15 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
     } else if (const auto tap = nearest(best->source->power, kLeadRunM, best->start); tap.has_value())
       plan.lines.push_back({target.key, ServiceLineKind::kPowerLead, hanging(*tap, best->start, kLeadSlackM)});
     // Neighbours would leave the line at one point if they all took the same distance.
-    const std::uint32_t draw = drawn_from(target.key);
     const Vec3d low{end.x, end.y, end.z - kPhoneBelowM};
     const int phones = draw % 5 < 2 ? 2 : 1;
     for (int phone = 0; phone < phones; ++phone) {
-      const double share = static_cast<double>((draw >> (8 + 8 * phone)) % 100) / 99.0;
+      const double share = share_at(8 + 8 * phone);
       const double run_m = best->tap == nullptr ? std::lerp(kPhoneFromM, kPhoneToM, share)
                                                 : best->tap->run_m + std::lerp(-kPhoneAsideM, kPhoneAsideM, share);
       if (const auto from = nearest(best->source->phone, run_m, best->tap == nullptr ? low : best->start); from.has_value())
         plan.lines.push_back({target.key, ServiceLineKind::kCommunication,
-                              spanning(*from, {low.x, low.y, low.z - 0.04 * phone})});
+                              spanning(*from, {low.x, low.y, low.z - 0.04 * phone}, share_at(12 + 7 * phone))});
     }
   }
   return plan;

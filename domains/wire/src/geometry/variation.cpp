@@ -216,12 +216,13 @@ double SeatedLateralM(const VariationSettings& settings, const Vec3d& position,
   // Where there was room on the shaft the crew strapped the line there and put
   // up no arm at all.
   constexpr double kStrappedShare = 0.4;
+  constexpr double kStrappedWithinM = 0.42;
   if (!settings.enabled || category == ConnectionCategory::kHighVoltage ||
       std::abs(lateral_m) <= kShaftReachM) return lateral_m;
   const std::uint64_t arm = category == ConnectionCategory::kLowVoltage ? 1 : 2;
   const double draw = 0.5 + 0.5 * DrawAt(settings, position, hash_combine(0x61726Dull, arm));
-  if (draw < kStrappedShare) return std::copysign(kShaftReachM, lateral_m);
-  const double out = kArmLengthM * (draw - kStrappedShare) / (1.0 - kStrappedShare);
+  if (draw < kStrappedShare && std::abs(lateral_m) < kStrappedWithinM) return std::copysign(kShaftReachM, lateral_m);
+  const double out = kArmLengthM * std::max(0.0, draw - kStrappedShare) / (1.0 - kStrappedShare);
   return lateral_m + std::copysign(out, lateral_m);
 }
 

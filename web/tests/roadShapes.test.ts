@@ -105,8 +105,18 @@ describe("road shapes", () => {
       const values = vertices.filter((_, index) => index % 3 === axis);
       return [Math.min(...values), Math.max(...values)];
     });
+    // What closes the end of a gutter stands upright and stays as it is.
+    const closesEnd = ({ vertices, indices }: RoadMeshData) => {
+      let seenFromAboveM2 = 0;
+      for (let at = 0; at < indices.length; at += 3) {
+        const [a, b, c] = [0, 1, 2].map((corner) => vertices.slice(indices[at + corner] * 3, indices[at + corner] * 3 + 2));
+        seenFromAboveM2 += Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2;
+      }
+      return seenFromAboveM2 < 1e-5;
+    };
+    expect(swept.filter(closesEnd).length).toBeLessThan(swept.length / 4);
     laid.forEach((mesh, index) => {
-      expect(mesh.indices.length, `mesh ${index}`).toBeGreaterThan(swept[index].indices.length);
+      if (!closesEnd(swept[index])) expect(mesh.indices.length, `mesh ${index}`).toBeGreaterThan(swept[index].indices.length);
       bounds(mesh).forEach((value, side) => expect(Math.abs(value - bounds(swept[index])[side])).toBeLessThan(0.02));
     });
     bridge.dispose();
@@ -149,7 +159,19 @@ describe("junction mouths", () => {
       const open = [...edges.values()].filter(({ faces, at: [a, b] }) =>
         faces === 1 && Math.abs(a[0] - b[0]) < 1e-3 && Math.abs(a[0]) > 3 && Math.abs(a[0]) < 14.5 &&
         Math.abs(a[1] + b[1]) / 2 < halfM && Math.abs(a[1] - b[1]) > 0.01);
-      expect(open.map(({ at }) => at)).toEqual([]);
+      // An edge may meet several shorter ones that lie on it.
+      const single = [...edges.values()].filter(({ faces }) => faces === 1);
+      const lies = (point: number[], [a, b]: number[][]) => {
+        const along = b.map((value, axis) => value - a[axis]);
+        const t = along.reduce((sum, value, axis) => sum + value * (point[axis] - a[axis]), 0) /
+          along.reduce((sum, value) => sum + value * value, 0);
+        return t >= 0 && t <= 1 && Math.hypot(...point.map((value, axis) => value - a[axis] - along[axis] * t)) < 1e-4;
+      };
+      const gaps = open.filter((edge) => [0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95].some((t) => {
+        const point = edge.at[0].map((value, axis) => value + (edge.at[1][axis] - value) * t);
+        return !single.some((other) => other !== edge && lies(point, other.at));
+      }));
+      expect(gaps.map(({ at }) => at)).toEqual([]);
       bridge.dispose();
     });
 });

@@ -249,11 +249,12 @@ runs_of(const Mesh &mesh, const std::vector<ResolvedSurfaceStrip> &strips,
     return runs;
   for (std::size_t first = 0; first < strips.size();) {
     std::size_t end = first + 1;
-    while (end < strips.size() && strips[end].style == strips[first].style &&
+    while (end < strips.size() && strips[end].closes_end == strips[first].closes_end &&
+           strips[end].style == strips[first].style &&
            strips[end].winding == strips[first].winding &&
            strips[end - 1].right == strips[end].left)
       ++end;
-    if (strips[first].style == mesh.style) {
+    if (strips[first].style == mesh.style && !strips[first].closes_end) {
       std::vector<const std::vector<Vec3d> *> rails{};
       for (std::size_t index = first; index < end; ++index)
         rails.push_back(&strips[index].left);
@@ -770,6 +771,7 @@ Result<junction_output> emit_junction(const JunctionGeometry &input) {
   }
   const std::vector<std::vector<double>> distances =
       strip_distances(input.surface_strips);
+  std::vector<Mesh> ends{};
   for (std::size_t index = 0; index < input.surface_strips.size(); ++index) {
     const ResolvedSurfaceStrip &strip = input.surface_strips[index];
     if (strip.left.size() < 2 || strip.left.size() != strip.right.size()) {
@@ -777,7 +779,18 @@ Result<junction_output> emit_junction(const JunctionGeometry &input) {
           CommitFailureCategory::kInternalError, "junction resolved surface strip is invalid");
     }
     // By itself, as an authored kerb takes the place of a whole mesh.
-    auto found = strip.closes_end ? output.surface_meshes.end() : std::find_if(
+    if (strip.closes_end) {
+      ends.push_back(Mesh{});
+      ends.back().style = strip.style;
+      ends.back().uv_mapping = uv_mapping_for_style(strip.style);
+      if (strip.winding == SurfaceWinding::kLeftToRight)
+        append_strip(ends.back(), strip.left, strip.right, distances[index]);
+      else
+        append_strip(ends.back(), strip.right, strip.left, distances[index]);
+      finalize_mesh(ends.back(), ends.back().uv_mapping);
+      continue;
+    }
+    auto found = std::find_if(
         output.surface_meshes.begin(), output.surface_meshes.end(),
         [&strip](const Mesh &mesh) {
           return mesh.style == strip.style &&
@@ -798,6 +811,7 @@ Result<junction_output> emit_junction(const JunctionGeometry &input) {
     finalize_mesh(mesh, mesh.uv_mapping);
     mesh.runs = runs_of(mesh, input.surface_strips, distances);
   }
+  std::ranges::move(ends, std::back_inserter(output.surface_meshes));
   return Result<junction_output>::Ok(std::move(output));
 }
 

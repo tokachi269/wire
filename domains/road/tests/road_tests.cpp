@@ -9296,6 +9296,19 @@ bool a_gutter_ends_whole_at_a_lane_without_one(std::string& failure) {
       ROAD_TEST_EXPECT(towards_lane > 0.0, "the end of a gutter shows its back");
     }
     ROAD_TEST_EXPECT(closed == 1, "expected one end of a gutter, not " + std::to_string(closed));
+    const auto whole = city::road::generation::emit_junction(junctions.front()->junction_geometry);
+    ROAD_TEST_EXPECT(whole.ok, whole.error);
+    std::size_t with_runs = 0;
+    for (const auto& mesh : whole.value.surface_meshes) {
+      with_runs += mesh.runs.empty() ? 0 : 1;
+      for (const auto& run : mesh.runs)
+        ROAD_TEST_EXPECT(run.points_per_row > 2 && run.along_m.size() >= 2 &&
+                             std::ranges::none_of(strips, [&](const auto& strip) {
+                               return strip.closes_end && run.points_per_row * 2 == run.points.size() &&
+                                      (run.points[0] == strip.left.front() || run.points[0] == strip.right.front());
+                             }), "the end of a gutter is laid as if it ran on");
+    }
+    ROAD_TEST_EXPECT(with_runs == 1, "the gutters of a junction are laid " + std::to_string(with_runs) + " times");
     ends += closed;
   }
   ROAD_TEST_EXPECT(ends == 2, "one side of the lane was not tried");

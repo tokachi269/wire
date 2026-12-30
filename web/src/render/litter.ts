@@ -168,12 +168,11 @@ export function litterIn(chunk: Chunk, conditions: StreetConditions): Item[] {
           pick(LEAVES, 70 + layer), 0.3 + layer * 0.25, roll(80 + layer) * Math.PI * 2, 0.002 + layer * 0.009);
       }
       const rooted = THREE.MathUtils.smoothstep(noise(at.x * 0.45, at.y * 0.45, 21), 0.42, 0.78);
-      const grows = conditions.green * (chunk.verge
-        ? (0.10 + 0.9 * unswept) * rooted
-        : unswept * 0.45 * rooted * (off < 0.05 ? 1 : 0));
-      if (roll(90) < grows) {
+      // Nothing roots in concrete, only in the joint between the kerb and the land.
+      if (chunk.verge && column === 0 && roll(90) < conditions.green * (0.10 + 0.9 * unswept) * rooted) {
+        at.lerpVectors(a, b, Math.min(1, (row + roll(2)) * CELL_M / length));
         const tall = roll(91) ** 2;
-        put(roll(92) < 0.7 ? "grass" : "weed", (roll(92) < 0.7 ? 1 : 0.6) * ((chunk.verge ? 0.07 : 0.035) + (chunk.verge ? 0.17 : 0.07) * tall * (0.4 + 0.6 * rooted)),
+        put(roll(92) < 0.7 ? "grass" : "weed", (roll(92) < 0.7 ? 1 : 0.6) * (0.07 + 0.17 * tall * (0.4 + 0.6 * rooted)),
           pick(roll(92) < 0.7 ? GREENS : WEEDS, 93), 0.25, roll(94) * Math.PI * 2);
       }
       if (chunk.verge) continue;

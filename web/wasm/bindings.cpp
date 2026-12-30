@@ -2948,7 +2948,8 @@ public:
 
   // Lowers the edges where houses want them, instead of where they did before.
   val set_house_openings(const val& openings, const val& input) {
-    std::vector<city::road::AddSideOverrideRequest> wanted{};
+    const double ramp_m = input["rampM"].as<double>();
+    std::map<std::pair<city::road::RoadSegmentId, city::road::RoadSide>, std::vector<std::pair<double, double>>> lowered{};
     for (unsigned at = 0; at < openings["length"].as<unsigned>(); ++at) {
       const val item = openings[at];
       const double from_m = item[2].as<double>();
@@ -2957,9 +2958,17 @@ public:
       const auto side = item[1].as<std::string>() == "left" ? city::road::RoadSide::kLeft : city::road::RoadSide::kRight;
       if (item[4].isString() && item[4].as<std::string>() == "people" && has_walkway(segment_id, side, (from_m + to_m) * 0.5))
         continue;
-      wanted.push_back({segment_id, side,
-                        (from_m + to_m) * 0.5, to_m - from_m, input["edgeStepM"].as<double>(),
-                        input["rampM"].as<double>()});
+      lowered[{segment_id, side}].emplace_back(from_m, to_m);
+    }
+    std::vector<city::road::AddSideOverrideRequest> wanted{};
+    for (auto& [edge, spans] : lowered) {
+      std::ranges::sort(spans);
+      for (std::size_t at = 0; at < spans.size();) {
+        auto [from_m, to_m] = spans[at];
+        // The ramps between two that are closer would overlap.
+        while (++at < spans.size() && spans[at].first < to_m + 2.0 * ramp_m) to_m = std::max(to_m, spans[at].second);
+        wanted.push_back({edge.first, edge.second, (from_m + to_m) * 0.5, to_m - from_m, input["edgeStepM"].as<double>(), ramp_m});
+      }
     }
     // The houses follow the edits of the roads, and are no edit of their own.
     const auto set = state_->SetGeneratedSideOverrides(wanted);

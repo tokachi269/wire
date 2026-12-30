@@ -149,6 +149,26 @@ describe("houses beside the roads", () => {
       }
     });
 
+    it("lowers a door and a drive with no room for two ramps between them as one", () => {
+      road([0, 0], [60, 0]);
+      section = bridge.roadAddRoadLayoutTemplate(
+        ROAD_TEMPLATE_PRESETS.find(({ key }) => key === "urban-two-lane")!.section
+      ).roadLayoutTemplateId!;
+      road([0, 40], [60, 40]);
+      const [street, paved] = [...new Set(edges().map((item) => item.segment))];
+      const door = 2 * DRIVEWAY.rampM;
+      for (const [segment, gap, longM] of [
+        [street, 0.01, 4.51], [street, door - 0.1, 4.4 + door], [street, door + 0.5, 3], [paved, 0.01, 3]
+      ] as const) {
+        expect(bridge.setHouseOpenings(
+          [[segment, "left", 23 + gap, 26 + gap, "car"], [segment, "left", 21.5, 23, "people"]], DRIVEWAY
+        )).toMatchObject({ ok: true, leftOut: 0 });
+        const [x, y] = edges().find((item) => item.segment === segment && item.side === "left")!.points[0];
+        const line = bridge.edgeOpening(x + 25, y, 1)!;
+        expect(Math.abs(line[line.length - 3] - line[0]), `${segment === paved ? "pavement" : "street"}, ${gap} m`).toBeCloseTo(longM, 1);
+      }
+    });
+
     it("leaves what a person made", () => {
       road([0, 0], [60, 0]);
       const segment = edges()[0].segment;

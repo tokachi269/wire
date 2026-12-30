@@ -19,6 +19,7 @@ type Edge = { segment: number; side: "left" | "right"; points: WorldPoint[]; alo
 
 const OVER_ROAD_M = 4.5;
 const OVER_CAR_M = 2.3;
+const OVER_PEOPLE_M = 2.1;
 const OVER_FENCE_M = 2;
 const CAR_M = 5.5;
 // A stay at the edge of the street would stand in front of the opening too.
@@ -28,7 +29,7 @@ const STAY_NUMBERS = 7;
 export function stayObstacles(roads: string, lots: readonly HouseLot[], openings: readonly HouseOpening[]): Obstacle[] {
   return [
     ...roadAreas(roads).map((outline) => ({ outline, overM: Math.min(...outline.map(([, , z]) => z)) + OVER_ROAD_M, street: true })),
-    ...driveways(roads, openings),
+    ...entrances(roads, openings),
     ...lots.flatMap(({ ring, groundM, service }) => [
       { outline: ring, overM: groundM + OVER_FENCE_M, hollow: true },
       ...(service == null ? [] : [{ outline: service.walls, overM: groundM + service.top }])
@@ -40,11 +41,11 @@ export function streetEdges(roads: string): Edge[] {
   return (JSON.parse(roads) as { edges: Edge[] }).edges;
 }
 
-/** Where the cars of the houses stand, as far as the roads know. */
-function driveways(roads: string, openings: readonly HouseOpening[]): Obstacle[] {
+/** Where the cars of the houses stand and people come out, as far as the roads know. */
+function entrances(roads: string, openings: readonly HouseOpening[]): Obstacle[] {
   if (openings.length === 0) return [];
   const edgeOf = new Map(streetEdges(roads).map((edge) => [`${edge.segment}/${edge.side}`, edge]));
-  return openings.flatMap(([segment, side, fromM, toM]) => {
+  return openings.flatMap(([segment, side, fromM, toM, use]) => {
     const edge = edgeOf.get(`${segment}/${side}`);
     if (edge === undefined) return [];
     const [a, b] = [pointAt(edge, fromM), pointAt(edge, toM)];
@@ -52,7 +53,8 @@ function driveways(roads: string, openings: readonly HouseOpening[]): Obstacle[]
     if (long < 1e-6) return [];
     const out = (side === "left" ? 1 : -1) / long;
     const moved = ([x, y]: WorldPoint, byM: number): [number, number] => [x - (b[1] - a[1]) * out * byM, y + (b[0] - a[0]) * out * byM];
-    return [{ outline: [moved(a, -BEFORE_OPENING_M), moved(b, -BEFORE_OPENING_M), moved(b, CAR_M), moved(a, CAR_M)] as Obstacle["outline"], overM: a[2] + OVER_CAR_M }];
+    const [deepM, overM] = use === "people" ? [BEFORE_OPENING_M, OVER_PEOPLE_M] : [CAR_M, OVER_CAR_M];
+    return [{ outline: [moved(a, -BEFORE_OPENING_M), moved(b, -BEFORE_OPENING_M), moved(b, deepM), moved(a, deepM)] as Obstacle["outline"], overM: a[2] + overM }];
   });
 }
 

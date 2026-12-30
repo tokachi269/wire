@@ -1,5 +1,6 @@
 import { mount } from "svelte";
 import App from "./App.svelte";
+import { sampleIn } from "./actions/sample_actions";
 import { ViewerActions } from "./actions/viewer";
 import { WireBridge } from "./bridge/wire";
 import { startConsoleLogging } from "./consoleLog";
@@ -62,11 +63,12 @@ async function main(): Promise<void> {
   }
   const roadShapesResult = bridge.setRoadShapes(roadShapes);
   if (!roadShapesResult.ok) console.warn("[road] shapes refused:", roadShapesResult.error);
-  const workspaceStorage = new IndexedDbWorkspaceStorage();
+  const sample = sampleIn(window.location.search);
   const actions = new ViewerActions(
     bridge,
     store,
-    new WorkspaceCache(workspaceStorage)
+    // A sample neither reads nor overwrites what the person has made.
+    sample === null ? new WorkspaceCache(new IndexedDbWorkspaceStorage()) : null
   );
   actions.initialize();
   await actions.restoreWorkspace();
@@ -100,6 +102,7 @@ async function main(): Promise<void> {
       mountScene: (host: HTMLElement) => scene.mount(host)
     }
   });
+  if (sample !== null) void actions.openSample(sample);
 
   window.addEventListener("beforeunload", () => {
     stopConsoleLogging();

@@ -353,6 +353,7 @@
       <button class="secondary" type="button" onclick={() => actions.resetWorkspace()}>
         Reset
       </button>
+      <a class="sample-link" href="?sample=town" target="_blank" rel="noopener">サンプルの街</a>
     </div>
   </header>
 

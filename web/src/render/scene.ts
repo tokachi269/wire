@@ -26,6 +26,8 @@ import {
   modelAssetCache
 } from "./modelAssets";
 import { materializeWirePattern } from "./wirePatternAssets";
+import type { HouseLot } from "../houses";
+import { Houses } from "./houses";
 import { Litter } from "./litter";
 import { Daylight } from "./sky";
 import { setViewScale } from "./thinWire";
@@ -530,6 +532,7 @@ export class WireScene {
     color: 0xa9aeab, roughness: 0.5, metalness: 0.3, transparent: true, depthWrite: false
   }), "wire_mesh");
   private drawnFences: FenceData[] | null = null;
+  private drawnHouses: readonly HouseLot[] = [];
   private readonly signs = new THREE.Group();
   private drawnSigns: SignData[] = [];
   private fenceDrawn = new Map<FenceData, THREE.Mesh[]>();
@@ -548,6 +551,7 @@ export class WireScene {
   private bareGrid: THREE.LineSegments | null = null;
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
   private readonly litter = new Litter();
+  private readonly houses = new Houses();
   private readonly daylight: Daylight;
   private disposed = false;
   private readonly unsubscribe: () => void;
@@ -630,7 +634,7 @@ export class WireScene {
     this.scene.add(this.road);
     this.road.add(this.roadWear);
     this.stock = this.makeStock();
-    this.scene.add(this.litter.group);
+    this.scene.add(this.litter.group, this.houses.group);
     this.scene.add(this.roadPreview);
     this.scene.add(this.roadEditHandles);
     this.snapPreview.add(this.snapPreviewRing);
@@ -889,6 +893,7 @@ export class WireScene {
       for (const { material } of this.modelMeshSources(asset)) [material].flat().forEach((one) => fitted.add(one));
     }
     for (const material of fitted) stock.add(new THREE.InstancedMesh(shape, material, 1));
+    for (const material of [this.houses.solid, this.houses.clear]) stock.add(new THREE.Mesh(shape, material));
     const coloured = shape.clone().setAttribute("color", new THREE.BufferAttribute(new Float32Array(16), 4));
     stock.add(new THREE.Mesh(coloured, this.wireCells.material));
     return stock;
@@ -922,6 +927,7 @@ export class WireScene {
     this.bareGround.geometry.dispose();
     this.disposeGroup(this.groundRing);
     this.litter.dispose();
+    this.houses.dispose();
     this.daylight.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -1359,6 +1365,7 @@ export class WireScene {
     this.rig.update(seconds);
     this.keepDepthFine();
     this.litter.update(this.camera.position);
+    this.houses.update(this.camera.position);
     this.daylight.render(this.cameraTarget);
     this.frame = requestAnimationFrame(this.animate);
   };
@@ -1420,6 +1427,11 @@ export class WireScene {
 
     if (this.roadContentSourcesChanged(snapshot)) {
       this.syncRoadContent(snapshot);
+    }
+
+    if (this.drawnHouses !== snapshot.houses.lots) {
+      this.drawnHouses = snapshot.houses.lots;
+      this.houses.sync(snapshot.houses.lots);
     }
     if (groundChanged || this.roadPiers !== snapshot.road.scene.piers) {
       this.roadPiers = snapshot.road.scene.piers;

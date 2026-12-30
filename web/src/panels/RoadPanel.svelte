@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ViewerActions } from "../actions/viewer";
-  import { drawIssueText } from "../labels";
+  import { DISTRICTS, type District } from "../houses";
+  import { DISTRICT_LABELS, drawIssueText } from "../labels";
   import { roadSectionName } from "../road";
   import {
     ROAD_CLASSES,
@@ -182,6 +183,22 @@
     onchange={(event) => actions.setRoadSetting("manualAreaWidthM", Number(event.currentTarget.value))} /></label>
   <label><span>Area length</span><input type="number" min="0.2" step="0.2" value={snapshot.road.manualAreaLengthM}
     onchange={(event) => actions.setRoadSetting("manualAreaLengthM", Number(event.currentTarget.value))} /></label>
+
+  <div class="draw-panel-head">
+    <p class="panel-label">HOUSES</p>
+    <strong class="point-count">{snapshot.houses.working === null
+      ? `${snapshot.houses.lots.length}区画`
+      : `作っています ${snapshot.houses.working}区画`}</strong>
+  </div>
+  <label class="check"><input type="checkbox" checked={snapshot.houses.built}
+    onchange={(event) => actions.setHousesBuilt(event.currentTarget.checked)} />道路に囲まれた街区に家を建てる</label>
+  <label><span>街の型</span><select value={snapshot.houses.district}
+    onchange={(event) => actions.setDistrict(event.currentTarget.value as District)}>
+    {#each DISTRICTS as district}<option value={district}>{DISTRICT_LABELS[district]}</option>{/each}
+  </select></label>
+  {#if snapshot.houses.error}
+    <p class="road-preview-issue">{snapshot.houses.error}</p>
+  {/if}
 
   <div class="road-summary">
     <span>segments <strong>{snapshot.road.scene.segmentCount}</strong></span>

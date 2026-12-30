@@ -24,7 +24,10 @@ import { SelectionActions } from "./selection_actions";
 import type { GroundOperation, GroundToolState } from "../ground";
 import type { RoadSnapInfo } from "../road";
 import type { RoadSectionAdjustments, RoadSideKey } from "../road_templates";
+import type { District } from "../houses";
 import { GroundActions } from "./ground_actions";
+import { HouseActions } from "./house_actions";
+import { SampleActions, type Sample } from "./sample_actions";
 import type { RoadCarrier } from "../road_structures";
 import { RoadActions } from "./road_actions";
 import { SettingsActions } from "./settings_actions";
@@ -42,6 +45,8 @@ export class ViewerActions {
   private readonly settings: SettingsActions;
   private readonly templates: TemplateActions;
   private readonly workspace: WorkspaceActions;
+  private readonly houses: HouseActions;
+  private readonly samples: SampleActions;
 
   constructor(
     bridge: WireBridge,
@@ -99,7 +104,9 @@ export class ViewerActions {
     );
     this.settings = new SettingsActions(this.ctx);
     this.templates = new TemplateActions(this.ctx);
-    this.workspace = new WorkspaceActions(this.ctx);
+    this.houses = new HouseActions(this.ctx);
+    this.workspace = new WorkspaceActions(this.ctx, this.houses);
+    this.samples = new SampleActions(this.ctx, this.road, this.houses, this.poleRows);
   }
 
   initialize(): boolean {
@@ -371,7 +378,21 @@ export class ViewerActions {
     return this.workspace.flushWorkspaceCache();
   }
 
+  openSample(sample: Sample): Promise<void> {
+    return this.samples.open(sample);
+  }
+
+  setHousesBuilt(built: boolean): void {
+    if (built) void this.houses.build();
+    else this.houses.clear();
+  }
+
+  setDistrict(district: District): void {
+    void this.houses.setDistrict(district);
+  }
+
   dispose(): void {
+    this.houses.dispose();
     this.workspace.dispose();
   }
 

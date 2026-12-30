@@ -38,7 +38,7 @@ interface Chunk {
   items?: Item[];
 }
 
-function hash(x: number, y: number, topic: number): number {
+export function hash(x: number, y: number, topic: number): number {
   let mixed = Math.imul(x, 0x9e3779b1) ^ Math.imul(y, 0x85ebca77) ^ Math.imul(topic, 0xc2b2ae3d);
   mixed = Math.imul(mixed ^ (mixed >>> 15), 0x2c1b3c6d);
   mixed = Math.imul(mixed ^ (mixed >>> 12), 0x297a2d39);
@@ -220,7 +220,7 @@ function leafShape(curl: number): THREE.BufferGeometry {
 }
 
 /** Blades from one root, as tall as 1, darker where they crowd at the foot. */
-function tuft(blades: number, blade: (index: number) => { lean: number; tall: number; half: number; droop: number }): THREE.BufferGeometry {
+export function tuft(blades: number, blade: (index: number) => { lean: number; tall: number; half: number; droop: number }): THREE.BufferGeometry {
   const points: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];

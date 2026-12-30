@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""python tools/houses/test_houses.py, without the house generator."""
+from array import array
+from concurrent.futures import Future
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mesh
+import serve
+
+
+def parts(*faces):
+    """``faces``: material key, corners."""
+    found = {}
+    for key, corners in faces:
+        points, rings = found.setdefault(key, ([], []))
+        rings.append(tuple(range(len(points), len(points)+len(corners))))
+        points.extend(corners)
+    return SimpleNamespace(faces=found, water={})
+
+
+def read(data):
+    long, = struct.unpack_from('<I', data)
+    head, at, groups = json.loads(data[4:4+long]), 4+long, {}
+    for name, (count, indices) in head['groups'].items():
+        made = {}
+        for kind, code, each, items in (('points', 'h', 2, count*4), ('normals', 'b', 1, count*4), ('paint', 'B', 1, count*4),
+                                        ('surfaces', 'B', 1, count*4), ('indices', 'I', 4, indices)):
+            made[kind] = array(code, data[at:at+items*each])
+            at += items*each
+        groups[name] = made
+    return head, groups, at
+
+
+def wall(wide, high=2., x=100.):
+    return [(x, 50., 0.), (x+wide, 50., 0.), (x+wide, 50., high), (x, 50., high)]
+
+
+OUTLINE = [(95., 45.), (110., 45.), (110., 55.), (95., 55.)]
+
+
+class Pack(unittest.TestCase):
+    def packed(self, *faces, props=()):
+        whole, near = (read(data) for data in mesh.pack(parts(*faces), list(props), OUTLINE))
+        return whole[0], {**whole[1], **near[1]}
+
+    def test_parts_faces_by_width_and_light(self):
+        cases = [(('mortar', '#ffffff'), 1., 'wide'), (('iron', '#111111'), .03, 'narrow'), (('glass', 'clear'), 1., 'clear'),
+                 (('glass', 'dark'), 1., 'wide'), (('car', '#223344'), .045, 'wide')]
+        for key, width, name in cases:
+            with self.subTest(key=key, width=width):
+                _, groups = self.packed((key, wall(width)))
+                self.assertEqual({k: len(g['indices']) for k, g in groups.items() if g['indices']}, {name: 6})
+
+    def test_leaves_out_what_cannot_be_seen(self):
+        _, groups = self.packed((('iron', '#111111'), wall(.004, .05)))
+        self.assertFalse(any(g['indices'] for g in groups.values()))
+
+    def test_keeps_place_colour_and_dirt(self):
+        head, groups = self.packed((('siding', 'tile', '#102030', .5), wall(3.)), props=[('ball', 1., 2., .12, 1., 0.)])
+        points = groups['wide']['points']
+        at = {tuple(round(head['origin'][k]*(k < 2)+points[i+k]*head['scale'], 3) if k < 2 else round(points[i+2]*head['scale'], 3)
+                    for k in range(3)) for i in range(0, len(points), 4)}
+        self.assertEqual(at, set(wall(3.)))
+        self.assertEqual(list(groups['wide']['paint'][:4]), [16, 32, 48, 128])
+        self.assertEqual(head['kinds'], ['siding tile'])
+        self.assertEqual(head['props'], [['ball', 1., 2., .12, 1., 0.]])
+
+    def test_turns_a_car_that_looks_inwards(self):
+        x, y, z = (100., 104.), (50., 52.), (0., 1.5)
+        sides = [[(x[0], y[0], q), (x[1], y[0], q), (x[1], y[1], q), (x[0], y[1], q)][::1 if q else -1] for q in z]
+        sides += [[(a[0], a[1], z[0]), (b[0], b[1], z[0]), (b[0], b[1], z[1]), (a[0], a[1], z[1])]
+                  for a, b in zip(sides[1], sides[1][1:]+sides[1][:1])]
+        keys = [('rubber', '#111111'), *[('car', '#223344')]*4, ('car glass', '')]
+        for name, turn in (('outwards', 1), ('inwards', -1)):
+            with self.subTest(name):
+                away = [(key, [(px+20., py, pz) for px, py, pz in face]) for key, face in ((('rubber', '#111111'), sides[0][::-1]),)]
+                made = parts(*[(key, face[::turn]) for key, face in zip(keys, sides)], *away)
+                inward = {(key, i) for key, faces in mesh.inside_out(made).items() for i in faces}
+                self.assertEqual(len(inward), 6 if turn < 0 else 0)
+                self.assertNotIn((('rubber', '#111111'), 1), inward)
+
+    def test_ends_where_the_head_says(self):
+        for data in mesh.pack(parts((('mortar', ''), wall(1.)), (('iron', ''), wall(.02))), [], OUTLINE):
+            self.assertEqual(read(data)[2], len(data))
+            self.assertEqual((4+struct.unpack_from('<I', data)[0]) % 4, 0)
+
+    def test_fills_an_outline_that_turns_inwards(self):
+        ring = [(100., 50., 0.), (104., 50., 0.), (104., 54., 0.), (102., 54., 0.), (102., 52., 0.), (100., 52., 0.)]
+        cut = mesh.triangles(ring, (0., 0., 1.))
+        area = sum(abs((ring[b][0]-ring[a][0])*(ring[c][1]-ring[a][1])-(ring[b][1]-ring[a][1])*(ring[c][0]-ring[a][0]))/2 for a, b, c in cut)
+        self.assertEqual(len(cut), 4)
+        self.assertAlmostEqual(area, 12.)
+
+
+class Now:
+    """A pool that does its work at once and keeps count."""
+    def __init__(self):
+        self.built = []
+
+    def map(self, work, *columns):
+        return map(work, *columns)
+
+    def submit(self, _work, out, name, args):
+        self.built.append(args[1].key)
+        (out/f'{name}.mesh').write_bytes(b'')
+        built = SimpleNamespace(place=SimpleNamespace(points=[(0., 0.), (4., 0.), (4., 9.)], front=0), plan={'storeys': 2})
+        done = Future()
+        done.set_result((built, ''))
+        return done
+
+
+def _house():
+    raise AssertionError('a lot is built by build_lot')
+
+
+class Lots(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.out, self.pool, self.told = Path(self.folder.name), Now(), []
+
+    def lots(self, version='1'):
+        lots = serve.Lots(self.pool, self.out, version, self.told.append)
+        lots.shown = {}
+        return lots
+
+    def ask(self, lots, *asked):
+        self.pool.built.clear()
+        rows = [('suburb', SimpleNamespace(key=key, width=width), plan, 'builder') for key, width, plan in asked]
+        lots.each(_house, *zip(*rows))
+        return self.pool.built[:]
+
+    def test_builds_a_lot_once(self):
+        lots = self.lots()
+        self.assertEqual(self.ask(lots, ('a/0', 9., None), ('a/1', 9., None)), ['a/0', 'a/1'])
+        self.assertEqual(self.told[0]['front'], [2., 0.])
+        plan = {'storeys': 2}
+        cases = [('asked again', [('a/0', 9., None), ('a/1', 9., None)], []),
+                 ('with the plan it was given', [('a/0', 9., plan), ('a/1', 9., plan)], []),
+                 ('rounding', [('a/0', 9.+1e-12, plan)], []),
+                 ('another width', [('a/0', 9.1, plan), ('a/1', 9., plan)], ['a/0']),
+                 ('another plan', [('a/1', 9., {'storeys': 3})], ['a/1'])]
+        for name, asked, built in cases:
+            with self.subTest(name):
+                self.told.clear()
+                self.assertEqual(self.ask(lots, *asked), built)
+                self.assertEqual(len(self.told), len(asked))
+
+    def test_outlives_the_process_but_not_the_code_or_the_file(self):
+        self.ask(self.lots(), ('a/0', 9., None))
+        self.assertEqual(self.ask(self.lots(), ('a/0', 9., None)), [])
+        self.assertEqual(self.ask(self.lots('2'), ('a/0', 9., None)), ['a/0'])
+        for path in self.out.glob('*.mesh'):
+            path.unlink()
+        self.assertEqual(self.ask(self.lots(), ('a/0', 9., None)), ['a/0'])
+
+    def test_forgets_the_oldest_files_first(self):
+        import os
+        for age, name in enumerate(('new', 'old', 'oldest')):
+            (self.out/name).write_bytes(b'x'*10)
+            os.utime(self.out/name, (1000-age, 1000-age))
+        serve.forget_old(self.out, 20)
+        self.assertEqual({p.name for p in self.out.iterdir()}, {'new', 'old'})
+
+
+if __name__ == '__main__':
+    unittest.main()

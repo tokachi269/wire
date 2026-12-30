@@ -19,6 +19,7 @@ import type {
   WireIntervalRequest
 } from "../model";
 import { CommitFailureCategory, type CommitFailure, type OperationResult } from "../model";
+import { createHousesState, type HousesState } from "../houses";
 import { createGroundToolState, type GroundToolState } from "../ground";
 import { createRoadsideState, type RoadsideState } from "../roadside";
 import { createRoadToolState, type RoadToolState } from "../road";
@@ -142,6 +143,7 @@ export interface ViewerSnapshot {
   road: RoadToolState;
   ground: GroundToolState;
   roadside: RoadsideState;
+  houses: HousesState;
 }
 
 export function createViewerSnapshot(): ViewerSnapshot {
@@ -242,7 +244,8 @@ export function createViewerSnapshot(): ViewerSnapshot {
     lastInteractionFrames: null,
     road: createRoadToolState(),
     ground: createGroundToolState(),
-    roadside: createRoadsideState()
+    roadside: createRoadsideState(),
+    houses: createHousesState()
   };
 }
 

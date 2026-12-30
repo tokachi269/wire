@@ -2,6 +2,7 @@ import type {
   SelectionKind,
   ViewerSnapshot
 } from "./viewer";
+import type { HousesDocument } from "../houses";
 import type { BundlePlacement } from "../model";
 
 export const WORKSPACE_CACHE_KEY = "wire.workspace.v1";
@@ -81,6 +82,7 @@ export interface WorkspaceDocument {
   coreState: Uint8Array;
   roadState?: string;
   terrainState?: string;
+  houses?: HousesDocument;
   viewer: WorkspacePreferences;
 }
 
@@ -90,11 +92,13 @@ export function createWorkspaceDocument(
   roadState?: string,
   terrainState?: string
 ): WorkspaceDocument {
+  const { built, district, seed, plan } = snapshot.houses;
   return {
     version: WORKSPACE_VERSION,
     coreState,
     ...(roadState === undefined ? {} : { roadState }),
     ...(terrainState === undefined ? {} : { terrainState }),
+    ...(built || plan !== null ? { houses: { built, district, seed, plan } } : {}),
     viewer: captureWorkspacePreferences(snapshot)
   };
 }

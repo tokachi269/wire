@@ -1,4 +1,5 @@
 import type { ViewerActionContext } from "./context";
+import type { HouseActions } from "./house_actions";
 import {
   bundlePlacementDefault,
   placementUsesTransientZeroDefaults
@@ -28,7 +29,10 @@ export class WorkspaceActions {
     initialId: number;
   } | null = null;
 
-  constructor(private readonly ctx: ViewerActionContext) {}
+  constructor(
+    private readonly ctx: ViewerActionContext,
+    private readonly houses: Pick<HouseActions, "restore">
+  ) {}
 
   // A new workspace starts with no road section at all, so the product
   // catalogue is registered once, here. Reopening a saved workspace goes
@@ -142,6 +146,7 @@ export class WorkspaceActions {
         }));
         this.ctx.refreshScene();
         this.refreshGroundAndRoads();
+        this.houses.restore(roadError === "" ? cached.houses : undefined);
       } else {
         this.ctx.pausePersistence();
         this.ctx.store.setError(`Workspace restore failed: ${result.error}`);
@@ -223,6 +228,7 @@ export class WorkspaceActions {
     }));
     this.ctx.refreshScene();
     this.refreshGroundAndRoads();
+    this.houses.restore(roadError === "" ? document.houses : undefined);
     await this.flushWorkspaceCache();
   }
 
@@ -253,6 +259,7 @@ export class WorkspaceActions {
     this.initializeCatalogs();
     this.ctx.refreshScene();
     this.refreshGroundAndRoads();
+    this.houses.restore(undefined);
     this.ctx.resumePersistence();
     this.ctx.store.update((current) => ({
       ...current,

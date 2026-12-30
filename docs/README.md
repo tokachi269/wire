@@ -15,6 +15,7 @@
 | Roadの計画と進め方 | [road/street_design.md](road/street_design.md) | 段階の状態、次にやること、後回しの一覧 |
 | Terrain | [terrain/architecture.md](terrain/architecture.md) | 地面の高さの設計文書 |
 | Roadside | [roadside/architecture.md](roadside/architecture.md) | 道路の縁に立つ物の設計文書 |
+| 敷地と家 | [houses/architecture.md](houses/architecture.md) | 家を作る`roof_generator`をWebへつなぐ設計文書 |
 | Viewer | [viewer/operations.md](viewer/operations.md) | viewer操作契約とlayout |
 | 描画の共通契約 | [editor/draw_interaction.md](editor/draw_interaction.md) | RoadとWireが共有するイベント契約 |
 | エージェント手順 | [engineering/agent_harness.md](engineering/agent_harness.md) | 開発支援の共通手順 |

@@ -75,6 +75,12 @@ button:hover {
   gap: 0.65rem;
 }
 
+.sample-link {
+  color: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .mini-action {
   min-width: 42px;
   padding: 0.28rem 0.45rem;

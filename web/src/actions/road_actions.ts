@@ -515,7 +515,7 @@ export class RoadActions {
     return outlineOf(edgeLine(here, target), z);
   }
 
-  private layStreets(area: StreetArea, seed: number): void {
+  layStreets(area: StreetArea, seed: number): void {
     const ranks = [];
     for (const { longM, shortM, presets } of RESIDENTIAL_STREETS) {
       const choices = [];

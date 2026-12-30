@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { SUBURB, type StreetConditions } from "../street_conditions";
+import { HOUSE_PARS, HOUSE_RELIEF, HOUSE_SURFACE } from "./houseSurface";
 
 // Direct3D unrolls a loop whose length it knows, and then takes seconds to
 // translate each shader when a page first opens. This one it cannot know.
@@ -200,6 +201,7 @@ float poleRelief(vec2 at, vec2 off, float bare) {
 
 /** Runs once the normal is known, for surfaces whose unevenness catches the light. */
 const RELIEFS: Partial<Record<keyof typeof SURFACES, string>> = {
+  house: HOUSE_RELIEF,
   pole: /* glsl */ `
     float bare = bareSand();
     vec3 from = vSurfaceAt - vOrigin;
@@ -224,6 +226,7 @@ const GLAZE = /* glsl */ `
 `;
 
 const SURFACES = {
+  house: HOUSE_SURFACE,
   asphalt: /* glsl */ `
     vec2 at = vSurfaceAt.xy;
     float old = roadAge(at);
@@ -533,6 +536,7 @@ export type Surface = keyof typeof SURFACES;
 /** Gives a flat colour the unevenness of the real thing, placed by where it stands in the world. */
 export function weathered<T extends THREE.MeshStandardMaterial>(material: T, surface: Surface): T {
   const marks = surface === "wear";
+  const house = surface === "house";
   const hasUv = marks || surface === "block" || surface === "precast" || surface === "wire_mesh";
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, conditions);
@@ -544,7 +548,8 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         varying vec3 vOrigin;
         varying vec3 vLocal;
         ${hasUv ? "attribute vec2 uv0;" : ""}
-        ${marks ? "attribute vec4 mark; varying vec4 vMark;" : ""}`)
+        ${marks ? "attribute vec4 mark; varying vec4 vMark;" : ""}
+        ${house ? "attribute vec4 paint; attribute vec4 made; varying vec4 vPaint; varying vec3 vMade;" : ""}`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
         mat4 surfaceFrame = modelMatrix;
         #ifdef USE_INSTANCING
@@ -555,6 +560,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         vOrigin = surfaceFrame[3].xyz;
         vLocal = position;
         ${marks ? "vMark = mark;" : ""}
+        ${house ? "vPaint = paint; vMade = made.xyz;" : ""}
         vSurfaceUv = ${hasUv ? "uv0" : "vec2(0.0)"};`);
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>
@@ -574,7 +580,8 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         uniform sampler2D uAsphalt;
         ${SURFACE_GLSL}`)
       .replace("#include <map_pars_fragment>", `#include <map_pars_fragment>
-        ${surface === "pole" ? POLE_GLSL : ""}`)
+        ${surface === "pole" ? POLE_GLSL : ""}
+        ${house ? HOUSE_PARS : ""}`)
       .replace("#include <color_fragment>", `#include <color_fragment>
         { ${SURFACES[surface]} }`);
     const relief = RELIEFS[surface];

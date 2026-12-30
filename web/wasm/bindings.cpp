@@ -2,12 +2,15 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
+#include <iomanip>
 #include <map>
 #include <memory>
 #include <numbers>
 #include <optional>
 #include <ranges>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -2694,6 +2697,104 @@ public:
     return road_result_value(added.ok, added.error, added.failure_category);
   }
 
+  // The roads as the houses beside them are told of them, in JSON. The other
+  // side's TOWN.md says what is in it.
+  std::string block_lines() const {
+    const auto& derived = state_->derived();
+    std::ostringstream out{};
+    out << "{\"version\":1";
+    const auto rows = [&out](const char* name, const auto& items, const auto& row) {
+      out << ",\"" << name << "\":[";
+      const char* between = "";
+      for (const auto& item : items) {
+        out << between;
+        row(item);
+        between = ",";
+      }
+      out << ']';
+    };
+    // To the millimetre, so that nothing is built anew for a rounding error.
+    const auto number = [&out](double value) { out << std::llround(value * 1000.0) / 1000.0; };
+    const auto list = [&](const auto& items, const auto& write) {
+      out << '[';
+      const char* between = "";
+      for (const auto& item : items) {
+        out << between;
+        write(item);
+        between = ",";
+      }
+      out << ']';
+    };
+    const auto point = [&](const city::road::Vec3d& at) {
+      out << '[';
+      number(at.x);
+      out << ',';
+      number(at.y);
+      out << ',';
+      number(at.z);
+      out << ']';
+    };
+    const auto side_name = [](city::road::RoadSide side) {
+      return side == city::road::RoadSide::kLeft ? "\"left\"" : "\"right\"";
+    };
+    const auto approach = [&](const city::road::ApproachKey& key, city::road::RoadSide side) {
+      out << '[' << key.segment_id << (end_of(key) == city::roadside::End::kStart ? ",\"start\"," : ",\"end\",")
+          << side_name(side) << ']';
+    };
+    out << std::fixed << std::setprecision(3);
+    rows("segments", state_->graph().segments, [&](const city::road::RoadSegment& item) {
+      const auto* found = city::road::FindDerivedSegment(derived, item.id);
+      double left_m = 0.0;
+      double right_m = 0.0;
+      for (const auto& boundary : found->sections.front().boundaries) {
+        left_m = std::max(left_m, boundary.lateral_m);
+        right_m = std::min(right_m, boundary.lateral_m);
+      }
+      out << "{\"id\":" << item.id << ",\"nodes\":[" << item.node_a << ',' << item.node_b << "],\"width\":";
+      number(left_m - right_m);
+      out << ",\"on_ground\":" << (item.structure == 0 ? "true}" : "false}");
+    });
+    rows("edges", derived.edges, [&](const city::road::RoadEdge& item) {
+      out << "{\"segment\":" << item.segment_id << ",\"side\":" << side_name(item.side) << ",\"points\":";
+      list(item.points, point);
+      out << ",\"along\":";
+      list(item.segment_distances_m, number);
+      out << '}';
+    });
+    rows("corners", derived.corner_edges, [&](const city::road::RoadCornerEdge& item) {
+      out << "{\"from\":";
+      approach(item.from, item.from_side);
+      out << ",\"to\":";
+      approach(item.to, item.to_side);
+      out << ",\"points\":";
+      list(item.points, point);
+      out << '}';
+    });
+    out << '}';
+    return out.str();
+  }
+
+  // Lowers the edges where houses want them, instead of where they did before.
+  val set_house_openings(const val& openings, const val& input) {
+    std::vector<city::road::AddSideOverrideRequest> wanted{};
+    for (unsigned at = 0; at < openings["length"].as<unsigned>(); ++at) {
+      const val item = openings[at];
+      const double from_m = item[2].as<double>();
+      const double to_m = item[3].as<double>();
+      wanted.push_back({static_cast<city::road::RoadSegmentId>(item[0].as<double>()),
+                        item[1].as<std::string>() == "left" ? city::road::RoadSide::kLeft : city::road::RoadSide::kRight,
+                        (from_m + to_m) * 0.5, to_m - from_m, input["edgeStepM"].as<double>(),
+                        input["rampM"].as<double>()});
+    }
+    const bool undoable = undo_ != nullptr && state_->graph() == undo_->graph_after;
+    const auto set = state_->SetGeneratedSideOverrides(wanted);
+    // The houses follow the edit, so the edit can still be undone.
+    if (set.ok && undoable) undo_->graph_after = state_->graph();
+    val result = road_result_value(set.ok, set.error, set.failure_category);
+    if (set.ok) result.set("leftOut", static_cast<double>(set.value));
+    return result;
+  }
+
   // The line round what the choice would change.
   val junction_outline(double x, double y, bool one_corner) const {
     const auto found = junction_near(x, y);
@@ -4382,6 +4483,8 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("setCornerCut", &RoadStateBinding::set_corner_cut)
       .function("settlePoles", &RoadStateBinding::settle_poles)
       .function("poleRow", &RoadStateBinding::pole_row)
+      .function("blockLines", &RoadStateBinding::block_lines)
+      .function("setHouseOpenings", &RoadStateBinding::set_house_openings)
       .function("poleRowJoin", &RoadStateBinding::pole_row_join)
       .function("poleRowTails", &RoadStateBinding::pole_row_tails)
       .function("layStreets", &RoadStateBinding::lay_streets)

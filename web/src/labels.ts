@@ -1,3 +1,12 @@
+import type { District } from "./houses";
+
+export const DISTRICT_LABELS: Record<District, string> = {
+  suburb: "郊外の住宅地",
+  estate: "新しい分譲地",
+  inner: "古い下町",
+  villas: "お屋敷町"
+};
+
 export const CATEGORY_LABELS = [
   "High voltage",
   "Low voltage",

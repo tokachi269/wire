@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import packageJson from "./package.json" with { type: "json" };
+import { housesPlugin } from "./scripts/houses-plugin";
 import { computeWasmSourceHash } from "./scripts/wasm-source-hash.mjs";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
@@ -167,5 +168,5 @@ export default defineConfig({
   define: {
     __WIRE_BUILD_INFO__: JSON.stringify(buildInfo)
   },
-  plugins: [bothLoopbacksPlugin(), wireWasmDevSyncPlugin(), svelte()]
+  plugins: [bothLoopbacksPlugin(), wireWasmDevSyncPlugin(), housesPlugin(repoRoot), svelte()]
 });

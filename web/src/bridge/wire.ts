@@ -40,6 +40,7 @@ import type { CornerCut, JunctionPriority, RoadMeshData, RoadSceneData, RoadSegm
 import type { GroundEditInput, GroundTileData } from "../ground";
 import type { RoadStructureInput } from "../road_structures";
 import type { RefusedStreet, StreetPlanInput } from "../street_kinds";
+import type { HouseOpening } from "../houses";
 import type { RoadAreaData } from "../road_areas";
 import {
   signsFrom,
@@ -904,6 +905,16 @@ export class WireBridge {
 
   setFence(x: number, y: number, kind: FenceChoice): OperationResult {
     return this.roadState.setFence(x, y, kind);
+  }
+
+  /** The roads as JSON for what is built on the blocks between them. */
+  blockLines(): string {
+    return this.roadState.blockLines();
+  }
+
+  /** Lowers the edge where houses want it and nowhere else, besides what was lowered by hand. */
+  setHouseOpenings(openings: HouseOpening[], shape: RoadEdgeOpening): OperationResult & { leftOut?: number } {
+    return this.roadState.setHouseOpenings(openings, shape);
   }
 
   edgeOpening(x: number, y: number, lengthM: number): Float64Array | null {

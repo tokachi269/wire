@@ -29,6 +29,7 @@ import type {
 import type { CornerCut, JunctionPriority, RoadLowPlaceData, RoadMeshData, RoadSegmentInput, RoadWearData } from "../road";
 import type { RoadPierData } from "../road_piers";
 import type { RefusedStreet, StreetPlanInput } from "../street_kinds";
+import type { HouseOpening } from "../houses";
 import type { RoadAreaData } from "../road_areas";
 import type { RoadCarrier, RoadStructureInput } from "../road_structures";
 import type { RoadClass, RoadEdgeOpening, RoadRunShapeInput, RoadSectionInput, RoadSectionMarkingInput } from "../road_templates";
@@ -463,6 +464,8 @@ export interface RoadStateHandle {
   setCornerCut(x: number, y: number, cut: CornerCut): OperationResult;
   settlePoles(wire: WireStateHandle): boolean;
   poleRow(x: number, y: number, spacingM: number, wire: WireStateHandle): PoleRow;
+  blockLines(): string;
+  setHouseOpenings(openings: HouseOpening[], shape: RoadEdgeOpening): OperationResult & { leftOut?: number };
   poleRowJoin(from: ArrayLike<number>, toward: ArrayLike<number>, wire: WireStateHandle): PathPickInfo | null;
   poleRowTails(newNodeIds: string[], wire: WireStateHandle): PoleRowTail[];
   setArea(area: RoadAreaData): OperationResult & { areaId?: number };

@@ -1,4 +1,5 @@
 #include "city/wire/service_lines.hpp"
+#include "city/wire/coord_utils.hpp"
 #include "helpers.hpp"
 #include "registry.hpp"
 
@@ -48,12 +49,12 @@ const Pole& pole_near(const CoreState& state, double x) {
   return *std::ranges::min_element(poles, {}, [x](const Pole& pole) { return std::abs(pole.world_transform.position.x - x); });
 }
 
-bool C942_a_house_is_served_from_the_nearest_pole() {
+bool C942_a_house_by_a_pole_is_served_from_it() {
   const CoreState state = street();
   WIRE_TEST_EXPECT(state.view().poles().size() == 3, "the street could not be put up");
   std::string before{};
   WIRE_TEST_EXPECT(state.SerializeAuthoritative(&before).ok, "the street could not be saved");
-  const ServicePlan plan = plan_service_lines(state.view(), {house("a", 27.0, 14.0)}, kRules, {});
+  const ServicePlan plan = plan_service_lines(state.view(), {house("a", 29.0, 14.0)}, kRules, {});
   const auto power = lines_of(plan, "a", ServiceLineKind::kPower);
   const auto lead = lines_of(plan, "a", ServiceLineKind::kPowerLead);
   const auto phone = lines_of(plan, "a", ServiceLineKind::kCommunication);
@@ -76,6 +77,40 @@ bool C942_a_house_is_served_from_the_nearest_pole() {
   std::string after{};
   WIRE_TEST_EXPECT(state.SerializeAuthoritative(&after).ok, "the street could not be saved again");
   WIRE_TEST_EXPECT_ORACLE(after == before, "serving a house changed what is saved");
+  return true;
+}
+
+bool C946_a_house_between_poles_is_served_from_the_span() {
+  const CoreState state = street();
+  for (const double x : {9.0, 15.0, 21.0, 40.0, 46.0, 51.0}) {
+    const std::string where = "at " + std::to_string(x) + ": ";
+    const ServiceTarget target = house("a", x, 14.0);
+    const Vec3d end = target.entries.front().point;
+    const ServicePlan plan = plan_service_lines(state.view(), {target}, kRules, {});
+    const auto power = lines_of(plan, "a", ServiceLineKind::kPower);
+    const auto lead = lines_of(plan, "a", ServiceLineKind::kPowerLead);
+    const auto phone = lines_of(plan, "a", ServiceLineKind::kCommunication);
+    WIRE_TEST_EXPECT_PRESENCE(power.size() == 1 && lead.size() == 1 && !phone.empty(), where + "a line is missing");
+    const auto& points = power.front()->points;
+    const Pole& nearest = pole_near(state, x);
+    WIRE_TEST_EXPECT_ORACLE(plan.choices.at("a").pole_id == nearest.id, where + "the line belongs to the farther pole");
+    WIRE_TEST_EXPECT_ORACLE(std::abs(points.front().x - x) < 2.6, where + "the line leaves far from the house");
+    WIRE_TEST_EXPECT_ORACLE(flat(points.front(), end) + 1.0 < flat(nearest.world_transform.position, end),
+                            where + "the line is no shorter than one from the pole");
+    double off_line_m = 1e9;
+    for (const Span& span : state.view().spans().items()) {
+      if (state.view().ports().find(span.port_a_id)->category != ConnectionCategory::kLowVoltage) continue;
+      const auto& hung = state.find_curve_cache(span.id)->detail.sample_points;
+      for (std::size_t i = 1; i < hung.size(); ++i) {
+        const Vec3d way = hung[i] - hung[i - 1];
+        const double t = std::clamp(Dot(points.front() - hung[i - 1], way) / Dot(way, way), 0.0, 1.0);
+        off_line_m = std::min(off_line_m, Length(points.front() - hung[i - 1] - ScaleVec(way, t)));
+      }
+    }
+    WIRE_TEST_EXPECT_ORACLE(off_line_m < 1e-6, where + "the line begins in the air");
+    for (const ServiceLine* line : phone)
+      WIRE_TEST_EXPECT_ORACLE(flat(line->points.front(), points.front()) < 1.6, where + "the telephone leaves elsewhere");
+  }
   return true;
 }
 
@@ -133,7 +168,10 @@ bool C944_a_service_line_stays_with_its_pole() {
 void register_service_line_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C942_ServiceLines_FromTheNearestPole",
                          "A house gets power from the pole and the telephone from the line beside it, and nothing saved changes",
-                         "Invariant", false, C942_a_house_is_served_from_the_nearest_pole);
+                         "Invariant", false, C942_a_house_by_a_pole_is_served_from_it);
+  test_registry::AddTest(tests, "C946_ServiceLines_LeaveTheSpanBetweenPoles",
+                         "A house between two poles gets its lines from the span right before it", "Invariant", false,
+                         C946_a_house_between_poles_is_served_from_the_span);
   test_registry::AddTest(tests, "C943_ServiceLines_KeepClear",
                          "Lines are not too long or low, and go through no house", "Boundary", false,
                          C943_a_service_line_keeps_clear);

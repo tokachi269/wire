@@ -29,6 +29,7 @@ struct ServiceTarget {
   double ground_m = 0.0;
 };
 
+/** The pole a line leaves from, or the nearer one of the span it leaves. */
 struct ServiceChoice {
   ObjectId pole_id = kInvalidObjectId;
   std::size_t entry = 0;
@@ -46,7 +47,7 @@ struct ServiceRules {
 
 enum class ServiceLineKind : std::uint8_t {
   kPower = 0,
-  /** From the line down to where the power line is held on the pole. */
+  /** From the line to where the power line is held. */
   kPowerLead = 1,
   kCommunication = 2,
 };

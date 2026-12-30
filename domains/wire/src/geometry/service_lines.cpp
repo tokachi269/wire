@@ -28,6 +28,14 @@ constexpr double kPhoneBelowM = 0.22;
 constexpr double kPhoneFromM = 0.5;
 constexpr double kPhoneToM = 3.0;
 constexpr int kPieces = 16;
+/** About one lot, as a line passes few of them. */
+constexpr double kTargetCellM = 12.0;
+constexpr double kTapEveryM = 2.5;
+constexpr double kPoleWorthM = 1.5;
+constexpr double kTapAsideM = 0.4;
+/** Taps to try on each side of the one nearest a house. */
+constexpr std::ptrdiff_t kTapsBeside = 2;
+constexpr double kPhoneAsideM = 1.0;
 
 struct Outgoing {
   std::vector<const std::vector<Vec3d>*> forward{};
@@ -35,9 +43,17 @@ struct Outgoing {
   bool empty() const { return forward.empty() && backward.empty(); }
 };
 
+/** Where a power line may leave its span between two poles. */
+struct Tap {
+  Vec3d at{};
+  Vec3d aside{};
+  double run_m = 0.0;
+};
+
 struct Source {
   const Pole* pole = nullptr;
   Outgoing power{};
+  std::vector<std::vector<Tap>> taps{};
   Outgoing phone{};
   double lowest_m = std::numeric_limits<double>::infinity();
   /** Where power lines are held on the shaft, before the way off its middle. */
@@ -116,6 +132,12 @@ Vec3d along(const std::vector<Vec3d>& points, bool backward, double distance_m) 
   return at(size - 1);
 }
 
+double run_length(const std::vector<Vec3d>& points) {
+  double length_m = 0.0;
+  for (std::size_t i = 1; i < points.size(); ++i) length_m += flat_distance(points[i - 1], points[i]);
+  return length_m;
+}
+
 template <class Visit>
 void each_run(const Outgoing& out, const Visit& visit) {
   for (const auto* points : out.forward) visit(*points, false);
@@ -142,7 +164,15 @@ std::vector<Source> sources_of(const CoreView& view) {
       Source& source = found[pole_id];
       auto& group = power ? source.power : source.phone;
       (backward ? group.backward : group.forward).push_back(&points);
-      if (power) source.lowest_m = std::min(source.lowest_m, (backward ? points.back() : points.front()).z);
+      if (!power) continue;
+      source.lowest_m = std::min(source.lowest_m, (backward ? points.back() : points.front()).z);
+      // Each half of a span belongs to the pole at its end.
+      const bool shared = (backward ? a : b)->owner_pole_id != kInvalidObjectId;
+      const double to_m = shared ? 0.5 * run_length(points) : run_length(points) - kTapEveryM;
+      std::vector<Tap> taps{};
+      for (double run_m = kTapEveryM; run_m <= to_m; run_m += kTapEveryM)
+        taps.push_back({along(points, backward, run_m), along(points, backward, run_m - kTapAsideM), run_m});
+      if (!taps.empty()) source.taps.push_back(std::move(taps));
     }
   }
   std::vector<Source> sources{};
@@ -156,6 +186,16 @@ std::vector<Source> sources_of(const CoreView& view) {
     sources.push_back(std::move(source));
   }
   return sources;
+}
+
+/** The tap of a span nearest to a point, as spans run straight. */
+std::ptrdiff_t tap_beside(const std::vector<Tap>& taps, const Vec3d& to) {
+  const Vec3d& a = taps.front().at;
+  const Vec3d& b = taps.back().at;
+  const double size = (b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y);
+  if (size <= 0.0) return 0;
+  const double t = std::clamp(((to.x - a.x) * (b.x - a.x) + (to.y - a.y) * (b.y - a.y)) / size, 0.0, 1.0);
+  return std::lround(t * static_cast<double>(taps.size() - 1));
 }
 
 /** On the shaft, on the side of what the line goes to. */
@@ -195,6 +235,8 @@ struct Option {
   const Source* source = nullptr;
   std::size_t entry = 0;
   Vec3d start{};
+  /** None where the line is held on the pole. */
+  const Tap* tap = nullptr;
 };
 
 } // namespace
@@ -217,96 +259,138 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
   std::map<Cell, std::vector<std::size_t>> poles_in{};
   for (std::size_t i = 0; i < sources.size(); ++i)
     poles_in[cell_of(sources[i].pole->world_transform.position)].push_back(i);
-  // By every cell its outlines reach, so that whatever a line passes is found from the line.
+  // By every cell round its outlines, so that whatever a line passes is found from the line.
   std::map<Cell, std::vector<std::size_t>> targets_in{};
+  const auto each_cell = [](double from_x, double from_y, double to_x, double to_y, const auto& visit) {
+    const auto of = [](double value) { return std::llround(std::floor(value / kTargetCellM)); };
+    for (long long x = of(from_x); x <= of(to_x); ++x)
+      for (long long y = of(from_y); y <= of(to_y); ++y) visit(Cell{x, y});
+  };
   std::vector<Reach> reaches{};
-  // For which target each of the others was last looked at.
-  std::vector<std::size_t> seen(targets.size(), targets.size());
+  // For which line each target was last looked at.
+  std::vector<std::size_t> seen(targets.size(), 0);
+  std::size_t looks = 0;
   for (std::size_t i = 0; i < targets.size(); ++i) {
     reaches.push_back(reach_of(targets[i]));
-    std::vector<Cell> cells{};
-    for (const auto* ring : {&targets[i].obstacle, &targets[i].ground})
-      for (const Vec3d& at : *ring) cells.push_back(cell_of(at));
-    std::ranges::sort(cells);
-    const auto repeated = std::ranges::unique(cells);
-    cells.erase(repeated.begin(), repeated.end());
-    for (const Cell& cell : cells) targets_in[cell].push_back(i);
+    const auto& [middle, radius_m] = reaches.back();
+    if (radius_m < 0.0 || !std::isfinite(radius_m)) continue;
+    each_cell(middle.x - radius_m, middle.y - radius_m, middle.x + radius_m, middle.y + radius_m,
+              [&](const Cell& cell) { targets_in[cell].push_back(i); });
   }
 
   for (std::size_t index = 0; index < targets.size(); ++index) {
     const ServiceTarget& target = targets[index];
     if (target.entries.empty()) continue;
     const auto kept = before.find(target.key);
-    std::vector<Option> options{};
+    // The least any line from a pole could cost, so that far ones are not looked at.
+    std::vector<std::pair<double, const Source*>> poles{};
     around(poles_in, target.entries.front().point, [&](std::size_t at) {
       const Source& source = sources[at];
+      double least_m = std::numeric_limits<double>::infinity();
+      for (const ServiceEntry& into : target.entries) {
+        least_m = std::min(least_m, flat_distance(source.axis, into.point) - source.off_axis_m - kPoleWorthM);
+        for (const std::vector<Tap>& taps : source.taps)
+          least_m = std::min(least_m, to_segment(into.point, taps.front().at, taps.back().at));
+      }
+      const bool stays = kept != before.end() && kept->second.pole_id == source.pole->id;
+      if (least_m <= rules.longest_m) poles.emplace_back(least_m - (stays ? rules.stay_m : 0.0), &source);
+    });
+    std::ranges::sort(poles, [](const auto& a, const auto& b) {
+      return std::pair{a.first, a.second->pole->id} < std::pair{b.first, b.second->pole->id};
+    });
+    std::vector<std::size_t> close{};
+    std::vector<Option> options{};
+    std::optional<Option> best{};
+    double best_cost = std::numeric_limits<double>::infinity();
+    for (const auto& [least_cost, from_pole] : poles) {
+      if (least_cost >= best_cost) break;
+      const Source& source = *from_pole;
+      options.clear();
       for (std::size_t entry = 0; entry < target.entries.size(); ++entry) {
         const ServiceEntry& into = target.entries[entry];
-        if (flat_distance(source.axis, into.point) > rules.longest_m + source.off_axis_m) continue;
-        const Vec3d start = held_at(source, into.point);
-        const double length_m = flat_distance(start, into.point);
-        const double off_rad = std::abs(std::remainder(
-            std::atan2(start.y - into.point.y, start.x - into.point.x) - into.heading_rad, 2.0 * std::numbers::pi));
-        if (length_m > rules.longest_m || off_rad > into.arc_rad * 0.5 - kInsideArcRad) continue;
+        const double heading_x = std::cos(into.heading_rad);
+        const double heading_y = std::sin(into.heading_rad);
+        const double half_arc_rad = std::min(into.arc_rad * 0.5 - kInsideArcRad, std::numbers::pi);
+        if (half_arc_rad < 0.0) continue;
+        const double least_cos = std::cos(half_arc_rad);
         const bool stays = kept != before.end() && kept->second == ServiceChoice{source.pole->id, entry};
-        // One that falls almost straight down the wall is worse than one a few metres longer.
-        const double cost = std::max(length_m, 2.0 * (start.z - into.point.z) - length_m);
-        options.push_back({cost - (stays ? rules.stay_m : 0.0), length_m, &source, entry, start});
-      }
-    });
-    std::ranges::sort(options, [](const Option& a, const Option& b) {
-      return std::tuple{a.least_cost, a.source->pole->id, a.entry} < std::tuple{b.least_cost, b.source->pole->id, b.entry};
-    });
-    std::vector<std::size_t> near{};
-    around(targets_in, target.entries.front().point, [&](std::size_t at) {
-      if (at == index || seen[at] == index) return;
-      seen[at] = index;
-      near.push_back(at);
-    });
-
-    std::vector<std::size_t> close{};
-    const Option* best = nullptr;
-    double best_cost = std::numeric_limits<double>::infinity();
-    for (const Option& option : options) {
-      if (option.least_cost >= best_cost) break;
-      const Vec3d& end = target.entries[option.entry].point;
-      if (to_outline(option.start, end, target.obstacle) < kClearOfOwnM) continue;
-      const std::vector<Vec3d> points = spanning(option.start, end);
-      close.clear();
-      for (const std::size_t at : near)
-        if (to_segment(reaches[at].middle, option.start, end) < reaches[at].radius_m + rules.clear_of_others_m)
-          close.push_back(at);
-      const auto meets = [&](const ServiceTarget& other) {
-        if (to_outline(option.start, end, other.obstacle) >= rules.clear_of_others_m) return false;
-        for (std::size_t i = 1; i < points.size(); ++i)
-          if (std::min(points[i - 1].z, points[i].z) < other.obstacle_top_m + rules.clear_of_others_m &&
-              to_outline(points[i - 1], points[i], other.obstacle) < rules.clear_of_others_m)
-            return true;
-        return false;
-      };
-      if (std::ranges::any_of(close, [&](std::size_t at) { return meets(targets[at]); })) continue;
-      int foreign = 0;
-      bool too_low = false;
-      for (std::size_t i = 0; i < points.size() && !too_low; ++i) {
-        const Vec3d& at = points[i];
-        if (inside(target.ground, at.x, at.y)) continue;
-        if (std::ranges::any_of(close, [&](std::size_t other) { return inside(targets[other].ground, at.x, at.y); })) {
-          foreign += 1;
-          continue;
+        const double worth_m = stays ? rules.stay_m : 0.0;
+        const auto offer = [&](const Vec3d& start, const Tap* tap) {
+          const double length_m = flat_distance(start, into.point);
+          if (length_m > rules.longest_m || length_m - worth_m - kPoleWorthM >= best_cost) return;
+          if ((start.x - into.point.x) * heading_x + (start.y - into.point.y) * heading_y < least_cos * length_m) return;
+          // One that falls almost straight down the wall is worse than one a few metres longer.
+          const double cost = std::max(length_m, 2.0 * (start.z - into.point.z) - length_m);
+          options.push_back({cost - worth_m - (tap == nullptr ? kPoleWorthM : 0.0), length_m, &source,
+                             entry, start, tap});
+        };
+        offer(held_at(source, into.point), nullptr);
+        for (const std::vector<Tap>& taps : source.taps) {
+          if (to_segment(into.point, taps.front().at, taps.back().at) - worth_m >= best_cost) continue;
+          const std::ptrdiff_t nearest = tap_beside(taps, into.point);
+          const std::ptrdiff_t last = std::min(nearest + kTapsBeside, std::ssize(taps) - 1);
+          for (std::ptrdiff_t i = std::max<std::ptrdiff_t>(nearest - kTapsBeside, 0); i <= last; ++i) offer(taps[i].at, &taps[i]);
         }
-        const double ground_m = std::lerp(option.source->pole->world_transform.position.z, target.ground_m,
-                                          static_cast<double>(i) / static_cast<double>(points.size() - 1));
-        // The pole's own foot is beside the road, and the line leaves the shaft at one height.
-        too_low = at.z < ground_m + rules.over_road_m;
       }
-      if (too_low) continue;
-      const double cost = option.least_cost + kForeignCost * option.length_m * foreign / static_cast<double>(points.size());
-      if (cost < best_cost) {
-        best = &option;
-        best_cost = cost;
+      std::ranges::sort(options, [](const Option& a, const Option& b) {
+        const auto rank = [](const Option& one) {
+          return std::tuple{one.least_cost, one.entry, one.tap == nullptr ? 0.0 : one.tap->run_m,
+                            one.start.x, one.start.y};
+        };
+        return rank(a) < rank(b);
+      });
+      for (const Option& option : options) {
+        if (option.least_cost >= best_cost) break;
+        const Vec3d& end = target.entries[option.entry].point;
+        if (to_outline(option.start, end, target.obstacle) < kClearOfOwnM) continue;
+        const std::vector<Vec3d> points = spanning(option.start, end);
+        close.clear();
+        ++looks;
+        const double clear_m = rules.clear_of_others_m;
+        each_cell(std::min(option.start.x, end.x) - clear_m, std::min(option.start.y, end.y) - clear_m,
+                  std::max(option.start.x, end.x) + clear_m, std::max(option.start.y, end.y) + clear_m, [&](const Cell& cell) {
+                    const auto found = targets_in.find(cell);
+                    if (found == targets_in.end()) return;
+                    for (const std::size_t at : found->second) {
+                      if (at == index || seen[at] == looks) continue;
+                      seen[at] = looks;
+                      if (to_segment(reaches[at].middle, option.start, end) < reaches[at].radius_m + clear_m) close.push_back(at);
+                    }
+                  });
+        const auto meets = [&](const ServiceTarget& other) {
+          if (to_outline(option.start, end, other.obstacle) >= rules.clear_of_others_m) return false;
+          for (std::size_t i = 1; i < points.size(); ++i)
+            if (std::min(points[i - 1].z, points[i].z) < other.obstacle_top_m + rules.clear_of_others_m &&
+                to_outline(points[i - 1], points[i], other.obstacle) < rules.clear_of_others_m)
+              return true;
+          return false;
+        };
+        if (std::ranges::any_of(close, [&](std::size_t at) { return meets(targets[at]); })) continue;
+        const double foreign_cost = kForeignCost * option.length_m / static_cast<double>(points.size());
+        double cost = option.least_cost;
+        bool too_low = false;
+        for (std::size_t i = 0; i < points.size() && !too_low && cost < best_cost; ++i) {
+          const Vec3d& at = points[i];
+          if (inside(target.ground, at.x, at.y)) continue;
+          if (std::ranges::any_of(close, [&](std::size_t other) {
+                return flat_distance(reaches[other].middle, at) <= reaches[other].radius_m &&
+                       inside(targets[other].ground, at.x, at.y);
+              })) {
+            cost += foreign_cost;
+            continue;
+          }
+          const double ground_m = std::lerp(option.source->pole->world_transform.position.z, target.ground_m,
+                                            static_cast<double>(i) / static_cast<double>(points.size() - 1));
+          // The pole's own foot is beside the road, and the line leaves the shaft at one height.
+          too_low = at.z < ground_m + rules.over_road_m;
+        }
+        if (!too_low && cost < best_cost) {
+          best = option;
+          best_cost = cost;
+        }
       }
     }
-    if (best == nullptr) {
+    if (!best.has_value()) {
       plan.without.push_back(target.key);
       continue;
     }
@@ -322,7 +406,10 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
       });
       return found;
     };
-    if (const auto tap = nearest(best->source->power, kLeadRunM, best->start); tap.has_value())
+    if (best->tap != nullptr) {
+      const auto& down = plan.lines.back().points;
+      plan.lines.push_back({target.key, ServiceLineKind::kPowerLead, hanging(best->tap->aside, down[1], kLeadSlackM)});
+    } else if (const auto tap = nearest(best->source->power, kLeadRunM, best->start); tap.has_value())
       plan.lines.push_back({target.key, ServiceLineKind::kPowerLead, hanging(*tap, best->start, kLeadSlackM)});
     // Neighbours would leave the line at one point if they all took the same distance.
     const std::uint32_t draw = drawn_from(target.key);
@@ -330,8 +417,9 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
     const int phones = draw % 5 < 2 ? 2 : 1;
     for (int phone = 0; phone < phones; ++phone) {
       const double share = static_cast<double>((draw >> (8 + 8 * phone)) % 100) / 99.0;
-      const double run_m = std::lerp(kPhoneFromM, kPhoneToM, share);
-      if (const auto from = nearest(best->source->phone, run_m, low); from.has_value())
+      const double run_m = best->tap == nullptr ? std::lerp(kPhoneFromM, kPhoneToM, share)
+                                                : best->tap->run_m + std::lerp(-kPhoneAsideM, kPhoneAsideM, share);
+      if (const auto from = nearest(best->source->phone, run_m, best->tap == nullptr ? low : best->start); from.has_value())
         plan.lines.push_back({target.key, ServiceLineKind::kCommunication,
                               spanning(*from, {low.x, low.y, low.z - 0.04 * phone})});
     }

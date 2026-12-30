@@ -125,6 +125,7 @@ export interface ViewerSnapshot {
   selection: { kind: SelectionKind; id: string } | null;
   cameraFov: number;
   weather: WeatherName;
+  panini: boolean;
   laying: Progress | null;
   showBackboneOverlay: boolean;
   showGroundGrid: boolean;
@@ -235,6 +236,7 @@ export function createViewerSnapshot(): ViewerSnapshot {
     selection: null,
     cameraFov: 48,
     weather: "cloudy",
+    panini: false,
     laying: null,
     showBackboneOverlay: true,
     showGroundGrid: true,

@@ -264,6 +264,17 @@ describe("viewer numeric inputs", () => {
     expect(choice("曇り").getAttribute("aria-pressed")).toBe("false");
   });
 
+  it("bends the picture and back with one button", async () => {
+    const mounted = await mountViewer();
+    const button = document.querySelector('[aria-label="パニーニ投影"]') as HTMLButtonElement;
+    for (const on of [true, false]) {
+      button.click();
+      await tick();
+      expect(current(mounted.store).panini).toBe(on);
+      expect(button.getAttribute("aria-pressed")).toBe(String(on));
+    }
+  });
+
   it("shows how far each piece of long work is", async () => {
     const mounted = await mountViewer();
     const shown = () => document.querySelector(".work-progress")?.textContent?.replace(/\s+/g, " ").trim();

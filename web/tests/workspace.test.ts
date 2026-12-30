@@ -25,6 +25,7 @@ describe("workspace persistence", () => {
     firstActions.commitGeometry("sagFactor", factorySagFactor + 0.015);
     firstActions.setDrawOption("cameraFov", 67);
     firstActions.setDrawOption("weather", "fair");
+    firstActions.setDrawOption("panini", true);
     firstActions.setDrawOption("showLeftPanel", false);
     firstActions.setDrawOption("rightPanelMode", "road");
     firstActions.setDrawOption("workspaceLeftWidth", 260);
@@ -60,6 +61,7 @@ describe("workspace persistence", () => {
     expect(current(restoredStore)).toEqual(expect.objectContaining({
       cameraFov: 67,
       weather: "fair",
+      panini: true,
       showLeftPanel: false,
       rightPanelMode: "road",
       workspaceLeftWidth: 260,

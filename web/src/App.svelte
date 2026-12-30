@@ -23,6 +23,7 @@
     Minus,
     Mountain,
     MoveHorizontal,
+    Aperture,
     OctagonX,
     Pencil,
     PenLine,
@@ -373,6 +374,12 @@
             onclick={() => actions.setDrawOption("weather", weather)}
           ><Icon size={16} aria-hidden="true" /></button>
         {/each}
+      </div>
+      <div class="weather">
+        <button class="secondary" class:active={snapshot.panini} type="button"
+          aria-label="パニーニ投影" title="パニーニ投影: 広い画角で端の物が横に伸びるのを抑える" aria-pressed={snapshot.panini}
+          onclick={() => actions.setDrawOption("panini", !snapshot.panini)}
+        ><Aperture size={16} aria-hidden="true" /></button>
       </div>
       <a class="sample-link" href="?sample=town" target="_blank" rel="noopener">サンプルの街</a>
     </div>

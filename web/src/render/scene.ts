@@ -29,6 +29,7 @@ import { materializeWirePattern } from "./wirePatternAssets";
 import type { HouseLot } from "../houses";
 import { Houses } from "./houses";
 import { ServiceLines } from "./serviceLines";
+import { tanToEdge, toDrawn, toSeen } from "./panini";
 import { readStayBead, StayWires } from "./stayWires";
 import type { ServiceModels } from "./serviceParts";
 import { Litter } from "./litter";
@@ -532,6 +533,7 @@ export class WireScene {
   private drawnServices: ViewerSnapshot["services"] | null = null;
   private readonly daylight: Daylight;
   private weather: WeatherName = "cloudy";
+  private panini = false;
   private disposed = false;
   private readonly unsubscribe: () => void;
   private frame = 0;
@@ -1014,10 +1016,11 @@ export class WireScene {
 
   private pointerFromClient(clientX: number, clientY: number): THREE.Vector2 {
     const bounds = this.renderer.domElement.getBoundingClientRect();
-    return new THREE.Vector2(
+    const seen = new THREE.Vector2(
       ((clientX - bounds.left) / bounds.width) * 2 - 1,
       -((clientY - bounds.top) / bounds.height) * 2 + 1
     );
+    return this.panini ? toDrawn(seen, tanToEdge(this.camera)) : seen;
   }
 
   private goalRay(clientX: number, clientY: number): THREE.Ray {
@@ -1334,10 +1337,9 @@ export class WireScene {
   private projectToCanvas(point: THREE.Vector3, bounds: DOMRect): THREE.Vector2 | null {
     const projected = point.clone().project(this.camera);
     if (projected.z < -1 || projected.z > 1) return null;
-    return new THREE.Vector2(
-      ((projected.x + 1) * 0.5) * bounds.width,
-      ((1 - projected.y) * 0.5) * bounds.height
-    );
+    const drawn = new THREE.Vector2(projected.x, projected.y);
+    const at = this.panini ? toSeen(drawn, tanToEdge(this.camera)) : drawn;
+    return new THREE.Vector2(((at.x + 1) * 0.5) * bounds.width, ((1 - at.y) * 0.5) * bounds.height);
   }
 
   private animate = (time: number): void => {
@@ -1368,6 +1370,11 @@ export class WireScene {
       this.cameraFov = snapshot.cameraFov;
       this.camera.fov = snapshot.cameraFov;
       this.camera.updateProjectionMatrix();
+    }
+
+    if (this.panini !== snapshot.panini) {
+      this.panini = snapshot.panini;
+      this.daylight.setPanini(snapshot.panini);
     }
 
     if (this.weather !== snapshot.weather) {

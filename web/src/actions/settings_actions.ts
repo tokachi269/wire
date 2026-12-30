@@ -25,6 +25,7 @@ export class SettingsActions {
       | "autoSaveWorkspace"
       | "rightPanelMode"
       | "weather"
+      | "panini"
       | "activeTool"
       | "workspaceLeftWidth"
       | "workspaceWidth",

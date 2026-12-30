@@ -28,6 +28,7 @@
 | Camera FOV | renderer camera action | slider | camera | 操作中に反映 | そのまま | renderer所有でcore非依存 | P1 |
 | Ground Grid | renderer store | toggle | UI | 操作中に反映 | そのまま | world幾何を変えず、地面に沿う格子の表示だけ切り替える | P1 |
 | 天気 | `Daylight.setWeather` | 2択のbutton | UI | 即時 | 追加 | 晴れと曇り。光だけを替え、作った物は変えない。作業データに残す。値は[street_conditions.md](../street_conditions.md#天気と光) | P1 |
+| パニーニ投影 | `Daylight.setPanini` | 押すたびに入り切りするbutton | UI | 即時 | 追加 | 出来上がった絵を曲げ、広い画角で端の物が横に伸びるのを抑える。縦の線はまっすぐ、奥へ向かう線は真ん中へ集まる線だけまっすぐ残る。左右の端は動かさず、真ん中を少し拡大する。クリックする位置も同じ式で直す。作業データに残し、初めは切る | P2 |
 | Reset Workspace | workspaceキャッシュaction | button | Core + UI | commit | 直して移植 | factory CoreStateと既定UIへ戻し、同じ内容でキャッシュを置換する | P1 |
 | Walk Speed / Mouse Sensitivity / Start-Stop Walk | なし | slider / button | desktop入力 | - | 捨てる | 専用のモードは置かない。[カメラ](#カメラ)のキー操作で道の上も歩ける | P2 |
 | Clear Selection | selection action | button | UI | 即時 | そのまま | storeの選択だけを消す | P1 |
@@ -47,7 +48,7 @@
 
 - 作る物を変えず、見え方か選び方だけを変える設定は、Wireの物でもViewへ置く。
 - めったに触らない設定(曲線の細かさ、配置の角度、碍子の寸法、標示の寸法、テンプレート)は畳んでおく。
-- 天気は、欄を閉じたまま見比べられるよう上の欄に置く。
+- 天気とパニーニ投影は、欄を閉じたまま見比べられるよう上の欄に置く。
 - サンプルは街を見る場なので、左右の欄、格子、重ね表示を閉じ、晴れで開く。
 
 時間のかかる仕事の進み具合は、画面の下の中央に、済んだ数と全体の数で出す。欄を閉じていても見え、その間も視点の移動と編集は止めない。柱を多くの道へ並べるときは、1本の道ごとに画面を描き直す。

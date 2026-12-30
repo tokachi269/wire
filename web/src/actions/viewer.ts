@@ -210,6 +210,7 @@ export class ViewerActions {
       | "autoSaveWorkspace"
       | "rightPanelMode"
       | "weather"
+      | "panini"
       | "activeTool"
       | "workspaceLeftWidth"
       | "workspaceWidth",

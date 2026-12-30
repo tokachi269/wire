@@ -75,6 +75,7 @@ export interface WorkspacePreferences {
   autoSaveWorkspace?: boolean;
   rightPanelMode?: RightPanelMode;
   weather?: WeatherName;
+  panini?: boolean;
   activeTool?: "wire" | "road" | "ground";
   workspaceLeftWidth: number;
   workspaceWidth: number;
@@ -134,6 +135,7 @@ export function captureWorkspacePreferences(
     autoSaveWorkspace: snapshot.autoSaveWorkspace,
     rightPanelMode: snapshot.rightPanelMode,
     weather: snapshot.weather,
+    panini: snapshot.panini,
     activeTool: snapshot.activeTool,
     workspaceLeftWidth: snapshot.workspaceLeftWidth,
     workspaceWidth: snapshot.workspaceWidth

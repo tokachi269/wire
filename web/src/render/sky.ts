@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { GTAOPass } from "three/examples/jsm/postprocessing/GTAOPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { PaniniPass } from "./panini";
 import { FullScreenQuad, Pass } from "three/examples/jsm/postprocessing/Pass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { clearSky, CLOUDY_DAY, dustPerKm, type Light, type Weather } from "../daylight";
@@ -191,6 +192,7 @@ export class Daylight {
   private environment: THREE.WebGLRenderTarget | null = null;
   private readonly composer: EffectComposer;
   private readonly corners: GTAOPass;
+  private readonly panini: PaniniPass;
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
@@ -239,6 +241,9 @@ export class Daylight {
     this.composer.addPass(this.corners);
     this.composer.addPass(new ThinPass(scene, camera, this.corners.gtaoMaterial));
     this.composer.addPass(new OutputPass());
+    this.panini = new PaniniPass(camera);
+    this.panini.enabled = false;
+    this.composer.addPass(this.panini);
   }
 
   setWeather(weather: Weather): void {
@@ -297,6 +302,10 @@ export class Daylight {
     dome.geometry.dispose();
     material.dispose();
     clear.dispose();
+  }
+
+  setPanini(on: boolean): void {
+    this.panini.enabled = on;
   }
 
   setSize(width: number, height: number): void {

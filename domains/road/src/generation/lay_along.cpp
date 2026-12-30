@@ -9,6 +9,8 @@ namespace city::road {
 namespace {
 
 constexpr double kLeastPieceM = 0.001;
+// Less than this between two rows is a curve; more is a corner that was cut square.
+constexpr double kFoldRad = 0.6;
 
 double between(double a, double b, double t) { return a + (b - a) * t; }
 Vec2d between(Vec2d a, Vec2d b, double t) { return {between(a.x, b.x, t), between(a.y, b.y, t)}; }
@@ -28,6 +30,8 @@ struct Row {
   std::vector<double> room{};
   std::vector<double> contour_m{};
   double along_m = 0.0;
+  // How much wider the profile is here than square to the road.
+  double stretch = 1.0;
 };
 
 struct Vertex {
@@ -163,8 +167,11 @@ struct Placed {
 
 Placed place(const Row& place_row, const Contour& contour, const Seat& seat) {
   const std::size_t next = seat.face + 1;
-  const Vec2d place = between(plus(place_row.corners[seat.face], seat.from_corner, place_row.room[seat.face]),
-                              plus(place_row.corners[next], seat.from_next, place_row.room[next]), seat.toward_next);
+  const auto off = [&](Vec2d from, std::size_t corner) {
+    return Vec2d{from.x * place_row.stretch * place_row.room[corner], from.y * place_row.room[corner]};
+  };
+  const Vec2d place = between(plus(place_row.corners[seat.face], off(seat.from_corner, seat.face)),
+                              plus(place_row.corners[next], off(seat.from_next, next)), seat.toward_next);
   const double shift_m = between(place_row.contour_m[seat.face] - contour.contour_m[seat.face],
                                  place_row.contour_m[next] - contour.contour_m[next], seat.toward_next);
   return {{place_row.origin.x + place_row.across.x * place.x, place_row.origin.y + place_row.across.y * place.x,
@@ -172,24 +179,54 @@ Placed place(const Row& place_row, const Contour& contour, const Seat& seat) {
           shift_m};
 }
 
-// What of the triangle lies between the two places along the shape.
-std::vector<Vertex> slice(std::vector<Vertex> kept, double from_x, double to_x) {
-  for (const auto& [limit, sign] : {std::pair{from_x, 1.0}, {to_x, -1.0}}) {
-    std::vector<Vertex> inside{};
-    for (std::size_t index = 0; index < kept.size(); ++index) {
-      const Vertex& a = kept[index];
-      const Vertex& b = kept[(index + 1) % kept.size()];
-      const double a_in = (a.at.x - limit) * sign;
-      const double b_in = (b.at.x - limit) * sign;
-      if (a_in >= 0.0) inside.push_back(a);
-      if ((a_in > 0.0 && b_in < 0.0) || (a_in < 0.0 && b_in > 0.0)) {
-        inside.push_back(between(a, b, a_in / (a_in - b_in)));
-        inside.back().at.x = limit;
-      }
-    }
-    kept = std::move(inside);
+// From one row to the next. Where the road folds at either end its blocks stay
+// square to it and are cut along the fold, so the rails differ in where they
+// begin and end.
+struct Leg {
+  Vec2d ahead{};
+  bool cut = false;
+};
+
+Vec2d middle_of(const Row& row) { return plus({row.origin.x, row.origin.y}, row.across, row.corners.back().x * 0.5); }
+
+std::vector<Leg> legs_of(std::vector<Row>& rows) {
+  std::vector<Leg> legs(rows.size() - 1);
+  for (std::size_t index = 0; index < legs.size(); ++index) {
+    const Vec2d ahead = plus(middle_of(rows[index + 1]), middle_of(rows[index]), -1.0);
+    const double length = length_of(ahead);
+    if (length > 1e-9) legs[index].ahead = {ahead.x / length, ahead.y / length};
   }
-  return kept;
+  for (std::size_t row = 1; row < legs.size(); ++row) {
+    const Vec2d before = legs[row - 1].ahead;
+    const Vec2d after = legs[row].ahead;
+    if (before.x * after.x + before.y * after.y > std::cos(kFoldRad)) continue;
+    legs[row - 1].cut = legs[row].cut = true;
+    const double square = std::abs(rows[row].across.x * before.y - rows[row].across.y * before.x);
+    if (square > 0.1) rows[row].stretch = 1.0 / square;
+    rows[row].contour_m = rows[row - 1].contour_m;
+  }
+  return legs;
+}
+
+double along_at(const Leg& leg, const Row& row, const Vec3d& at) {
+  if (!leg.cut) return row.along_m;
+  const Vec2d from = plus({at.x, at.y}, middle_of(row), -1.0);
+  return row.along_m + from.x * leg.ahead.x + from.y * leg.ahead.y;
+}
+
+// What of a face is left where `inside` is not negative.
+template <typename Inside>
+std::vector<Vertex> slice(const std::vector<Vertex>& kept, const Inside& inside) {
+  std::vector<Vertex> left{};
+  for (std::size_t index = 0; index < kept.size(); ++index) {
+    const Vertex& a = kept[index];
+    const Vertex& b = kept[(index + 1) % kept.size()];
+    const double a_in = inside(a);
+    const double b_in = inside(b);
+    if (a_in >= 0.0) left.push_back(a);
+    if ((a_in > 0.0 && b_in < 0.0) || (a_in < 0.0 && b_in > 0.0)) left.push_back(between(a, b, a_in / (a_in - b_in)));
+  }
+  return left;
 }
 
 } // namespace
@@ -217,20 +254,24 @@ bool LayAlong(const ProfileRun& run, const RunShape& shape, Mesh& mesh) {
   if (rows.empty() || reversed.empty()) return false;
   const bool mirrored = misfit(reversed, contour) < misfit(rows, contour);
   if (mirrored) rows = std::move(reversed);
+  const std::vector<Leg> legs = legs_of(rows);
 
   const auto triangle = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
     if (mirrored) std::swap(b, c);
     mesh.indices.insert(mesh.indices.end(), {a, b, c});
   };
-  const auto add = [&](const Vertex& vertex, const Row& a, const Row& b, double from_m) {
+  const auto add = [&](const Vertex& vertex, const Leg& leg, const Row& a, const Row& b, double from_m) {
     const Seat seat = seat_of(vertex.at, shape, contour);
     const Placed before = place(a, contour, seat);
     const Placed after = place(b, contour, seat);
-    const double t = std::clamp((from_m + vertex.at.x - a.along_m) / (b.along_m - a.along_m), 0.0, 1.0);
+    const double begin_m = along_at(leg, a, before.at);
+    const double t = std::clamp((from_m + vertex.at.x - begin_m) /
+                                    std::max(1e-9, along_at(leg, b, after.at) - begin_m), 0.0, 1.0);
     const Vec2d run_xy{after.at.x - before.at.x, after.at.y - before.at.y};
     const double level_m = length_of(run_xy);
     const double grade = level_m > 1e-9 ? (after.at.z - before.at.z) / level_m : 0.0;
     Vec2d across = between(a.across, b.across, t);
+    if (leg.cut) across = mirrored ? Vec2d{leg.ahead.y, -leg.ahead.x} : Vec2d{-leg.ahead.y, leg.ahead.x};
     const double width = length_of(across);
     across = {across.x / width, across.y / width};
     const Vec2d ahead = mirrored ? Vec2d{-across.y, across.x} : Vec2d{across.y, -across.x};
@@ -248,31 +289,51 @@ bool LayAlong(const ProfileRun& run, const RunShape& shape, Mesh& mesh) {
     return Vertex{shape.vertices[index], shape.normals[index], shape.uv0[index]};
   };
 
+  const double start_m = rows.front().along_m;
   const double end_m = rows.back().along_m;
-  std::size_t here = 0;
-  for (double from_m = rows.front().along_m; end_m - from_m > kLeastPieceM; from_m += shape.length_m) {
-    const double until_m = std::min(from_m + shape.length_m, end_m);
-    while (here + 2 < rows.size() && rows[here + 1].along_m <= from_m) ++here;
-    for (std::size_t index = here; index + 1 < rows.size() && rows[index].along_m < until_m; ++index) {
-      const Row& a = rows[index];
-      const Row& b = rows[index + 1];
-      const double low_x = std::max(0.0, a.along_m - from_m);
-      const double high_x = std::min(shape.length_m, b.along_m - from_m);
-      if (low_x <= 0.0 && high_x >= shape.length_m - 1e-9) {
+  for (std::size_t index = 0; index < legs.size(); ++index) {
+    const Leg& leg = legs[index];
+    const Row& a = rows[index];
+    const Row& b = rows[index + 1];
+    // Where the first rail begins and ends, and where the last does.
+    double low_m = a.along_m;
+    double begun_m = a.along_m;
+    double ending_m = b.along_m;
+    double high_m = b.along_m;
+    if (leg.cut) {
+      const auto reach = [&](const Row& row, double& least_m, double& most_m) {
+        for (const Vec2d& corner : row.corners) {
+          const double at_m = along_at(leg, row, {row.origin.x + row.across.x * corner.x,
+                                                  row.origin.y + row.across.y * corner.x, 0.0});
+          least_m = std::min(least_m, at_m);
+          most_m = std::max(most_m, at_m);
+        }
+      };
+      reach(a, low_m, begun_m);
+      reach(b, ending_m, high_m);
+    }
+    const auto first_block = static_cast<long long>(std::floor((low_m - start_m) / shape.length_m + 1e-9));
+    for (long long block = first_block;; ++block) {
+      const double from_m = start_m + static_cast<double>(block) * shape.length_m;
+      if (from_m >= high_m || (from_m > start_m && end_m - from_m <= kLeastPieceM && high_m <= end_m)) break;
+      if (from_m >= begun_m - 1e-9 && from_m + shape.length_m <= ending_m + 1e-9) {
         const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
-        for (std::uint32_t vertex = 0; vertex < shape.vertices.size(); ++vertex) add(vertex_at(vertex), a, b, from_m);
+        for (std::uint32_t vertex = 0; vertex < shape.vertices.size(); ++vertex) add(vertex_at(vertex), leg, a, b, from_m);
         for (std::size_t first = 0; first < shape.indices.size(); first += 3)
           triangle(base + shape.indices[first], base + shape.indices[first + 1], base + shape.indices[first + 2]);
         continue;
       }
+      const auto beyond = [&](const Vertex& vertex, const Row& row) {
+        return from_m + vertex.at.x - along_at(leg, row, leg.cut ? place(row, contour, seat_of(vertex.at, shape, contour)).at : Vec3d{});
+      };
       for (std::size_t first = 0; first < shape.indices.size(); first += 3) {
-        const std::vector<Vertex> kept =
-            slice({vertex_at(shape.indices[first]), vertex_at(shape.indices[first + 1]),
-                   vertex_at(shape.indices[first + 2])},
-                  low_x, high_x);
+        std::vector<Vertex> kept{vertex_at(shape.indices[first]), vertex_at(shape.indices[first + 1]),
+                                 vertex_at(shape.indices[first + 2])};
+        kept = slice(kept, [&](const Vertex& vertex) { return beyond(vertex, a); });
+        kept = slice(kept, [&](const Vertex& vertex) { return -beyond(vertex, b); });
         if (kept.size() < 3) continue;
         const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
-        for (const Vertex& vertex : kept) add(vertex, a, b, from_m);
+        for (const Vertex& vertex : kept) add(vertex, leg, a, b, from_m);
         for (std::uint32_t corner = 1; corner + 1 < kept.size(); ++corner)
           triangle(base, base + corner, base + corner + 1);
       }

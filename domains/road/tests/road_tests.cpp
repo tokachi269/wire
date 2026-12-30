@@ -1099,6 +1099,55 @@ bool a_shape_is_laid_along_every_kind_of_run(std::string& failure) {
   return true;
 }
 
+bool blocks_stay_square_to_a_road_that_folds(std::string& failure) {
+  const std::vector<city::road::ProfilePoint> gutter{{-0.1, 0.0}, {0.0, 0.0}, {0.0, -0.1}, {0.25, -0.075}, {0.35, -0.07}};
+  const auto shape = plain_shape(gutter, 0.6);
+  for (const double turn_deg : {-110.0, -90.0, -40.0, 40.0, 90.0, 110.0}) {
+    const std::string where = "a turn of " + std::to_string(turn_deg);
+    const double turn = turn_deg * 3.14159265358979 / 180.0;
+    const std::array<Vec2d, 2> ahead{Vec2d{1.0, 0.0}, Vec2d{std::cos(turn), std::sin(turn)}};
+    RoadState state{};
+    const auto layout = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+    const auto base = state.AddSegment({MakePath({MakeLine({-40.0, 0.0}, {0.0, 0.0})}), layout});
+    ROAD_TEST_EXPECT(base.ok, base.error);
+    const auto bent = state.AddSegmentConnectedTo(
+        {MakePath({MakeLine({0.0, 0.0}, {ahead[1].x * 40.0, ahead[1].y * 40.0})}), layout,
+         state.graph().segments.front().node_b});
+    ROAD_TEST_EXPECT(bent.ok, bent.error);
+    std::size_t joints = 0;
+    for (const Mesh& mesh : state.derived().connection_meshes) {
+      double laid_area = 0.0;
+      double swept_area = 0.0;
+      if (mesh.runs.empty()) continue;
+      for (std::size_t first = 0; first < mesh.indices.size(); first += 3) swept_area += facet_of(mesh, first).area;
+      for (const auto& run : mesh.runs) {
+        Mesh laid{};
+        ROAD_TEST_EXPECT(city::road::LayAlong(run, shape, laid), where + ": the gutter was not laid");
+        for (std::size_t first = 0; first < laid.indices.size(); first += 3) {
+          laid_area += facet_of(laid, first).area;
+          for (std::size_t corner = 0; corner < 3; ++corner) {
+            const std::uint32_t a = laid.indices[first + corner];
+            const std::uint32_t b = laid.indices[first + (corner + 1) % 3];
+            const double block = laid.uv0[a].x / 0.6;
+            const Vec2d across{laid.vertices[b].x - laid.vertices[a].x, laid.vertices[b].y - laid.vertices[a].y};
+            const double width = std::hypot(across.x, across.y);
+            if (std::abs(block - std::round(block)) > 1e-6 || std::abs(laid.uv0[a].x - laid.uv0[b].x) > 1e-6 || width < 0.02)
+              continue;
+            ++joints;
+            const auto off = [&](Vec2d way) { return std::abs(across.x * way.x + across.y * way.y) / width; };
+            ROAD_TEST_EXPECT(std::min(off(ahead[0]), off(ahead[1])) < 0.02,
+                             where + ": a joint leans by " + std::to_string(std::min(off(ahead[0]), off(ahead[1]))));
+          }
+        }
+      }
+      ROAD_TEST_EXPECT(std::abs(laid_area / swept_area - 1.0) < 0.02,
+                       where + ": the blocks cover " + std::to_string(laid_area / swept_area) + " of the gutter");
+    }
+    ROAD_TEST_EXPECT(joints > 0, where + ": there are no joints to look at");
+  }
+  return true;
+}
+
 // An L gutter whose upper edge is turned with a 20 mm radius, in blocks with a
 // groove between them.
 city::road::RunShape rounded_shape() {
@@ -9301,6 +9350,7 @@ int main(int argc, char** argv) {
       {"a_kerb_of_any_height_carries_its_picture_unstretched",
        a_kerb_of_any_height_carries_its_picture_unstretched},
       {"a_shape_is_laid_along_every_kind_of_run", a_shape_is_laid_along_every_kind_of_run},
+      {"blocks_stay_square_to_a_road_that_folds", blocks_stay_square_to_a_road_that_folds},
       {"a_rounded_kerb_keeps_its_rounding_at_every_height", a_rounded_kerb_keeps_its_rounding_at_every_height},
       {"every_line_state_is_painted", every_line_state_is_painted},
       {"broken_lines_run_on_past_side_streets", broken_lines_run_on_past_side_streets},

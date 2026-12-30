@@ -647,6 +647,7 @@ stripに挟まれた境界では、contourのlateral 0がedge datumであり、�
 | 1回分の整数倍 | 始まりから順に並べる |
 | 端数が出る | 最後の1つを、余った長さで切る |
 | 1回分より短い | 1つを切って使う |
+| 道が折れる | 道に直角のまま並べ、折れ目の線で切る。間の行に合わせて少しずつ傾けない |
 
 - `rounding_m`は、いちばん低く下げた段差の半分以下にする。乗入れは段差0.05 mなので0.025 mまで。
 - 縁石の高さは断面の角と角の高さの差で、丸みは含めない。低くした所でも丸みの半径は変わらない。
@@ -657,7 +658,7 @@ stripに挟まれた境界では、contourのlateral 0がedge datumであり、�
 - 断面を伸ばした面は、差し替えても作り続ける。当たり判定、書き出し、離れた場所の表示はこちらを使える。
 - 差し替えても断面、footprint、縁の線、区画線は変わらない。
 
-`a_shape_is_laid_along_every_kind_of_run`と`a_rounded_kerb_keeps_its_rounding_at_every_height`が、この2つの表を直線、曲線、坂、区間、接続、交差点の角と掛け合わせて検証する。
+`a_shape_is_laid_along_every_kind_of_run`と`a_rounded_kerb_keeps_its_rounding_at_every_height`が、この2つの表を直線、曲線、坂、区間、接続、交差点の角と掛け合わせて検証する。折れる道は`blocks_stay_square_to_a_road_that_folds`が見る。
 
 ## Layout alignment origin
 

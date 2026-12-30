@@ -3,12 +3,16 @@
 from array import array
 from concurrent.futures import Future
 import json
+import multiprocessing.connection
+import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -125,6 +129,10 @@ class Lots(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
+        plan = SimpleNamespace(place_of=lambda lot: SimpleNamespace(points=[(0., 0.), (4., 0.), (0., 9.)], front=1))
+        modules = patch.dict(sys.modules, {'street': SimpleNamespace(plan=plan), 'street.plan': plan})
+        modules.start()
+        self.addCleanup(modules.stop)
         self.out, self.pool, self.told = Path(self.folder.name), Now(), []
 
     def lots(self, version='1'):
@@ -141,7 +149,8 @@ class Lots(unittest.TestCase):
     def test_builds_a_lot_once(self):
         lots = self.lots()
         self.assertEqual(self.ask(lots, ('a/0', 9., None), ('a/1', 9., None)), ['a/0', 'a/1'])
-        self.assertEqual(self.told[0]['front'], [2., 0.])
+        self.assertEqual(self.told[0], {'sites': [{'lot': key, 'ring': [[4., 0.], [0., 9.], [0., 0.]]} for key in ('a/0', 'a/1')]})
+        self.assertEqual(self.told[1]['ring'], [[4., 0.], [0., 9.], [0., 0.]])
         plan = {'storeys': 2}
         cases = [('asked again', [('a/0', 9., None), ('a/1', 9., None)], []),
                  ('with the plan it was given', [('a/0', 9., plan), ('a/1', 9., plan)], []),
@@ -152,7 +161,7 @@ class Lots(unittest.TestCase):
             with self.subTest(name):
                 self.told.clear()
                 self.assertEqual(self.ask(lots, *asked), built)
-                self.assertEqual(len(self.told), len(asked))
+                self.assertEqual(len(self.told), 1+len(asked))
 
     def test_outlives_the_process_but_not_the_code_or_the_file(self):
         self.ask(self.lots(), ('a/0', 9., None))
@@ -161,6 +170,28 @@ class Lots(unittest.TestCase):
         for path in self.out.glob('*.mesh'):
             path.unlink()
         self.assertEqual(self.ask(self.lots(), ('a/0', 9., None)), ['a/0'])
+
+    @unittest.skipUnless(os.name == 'nt', 'waits for a process by its handle')
+    def test_workers_end_with_a_parent_that_is_killed(self):
+        import _winapi
+        parent = subprocess.Popen([sys.executable, '-B', '-c', f'''
+import os, sys, time
+sys.path.insert(0, {str(Path(serve.__file__).parent)!r})
+from concurrent.futures import ProcessPoolExecutor
+import serve
+pool = ProcessPoolExecutor(1, initializer=serve.end_with_parent)
+print(pool.submit(os.getpid).result(), flush=True)
+time.sleep(60)
+'''], stdout=subprocess.PIPE, text=True)
+        with parent:
+            may_wait, may_stop = 0x00100000, 0x0001
+            worker = _winapi.OpenProcess(may_wait | may_stop, False, int(parent.stdout.readline()))
+            self.addCleanup(_winapi.CloseHandle, worker)
+            parent.kill()
+        ended = multiprocessing.connection.wait([worker], 10)
+        if not ended:
+            _winapi.TerminateProcess(worker, 1)
+        self.assertTrue(ended)
 
     def test_forgets_the_oldest_files_first(self):
         import os

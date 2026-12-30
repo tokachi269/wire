@@ -11,8 +11,6 @@ import {
   makeSampledTubeGeometry,
   makeRoadSurfaceMaterial,
   makeRoadMeshGeometry,
-  roadGuideHalfWidth,
-  roadGuidePoints,
   roadSurfaceColor,
   makeBackbonePick,
   poleAxisEndpoints,
@@ -23,6 +21,7 @@ import { WireCells } from "../src/render/wireCells";
 import { wirePatternAssetCache } from "../src/render/wirePatternAssets";
 import { createViewerSnapshot } from "../src/store/viewer";
 import { WireBridge } from "../src/bridge/wire";
+import { roadGuideHalfWidth, roadGuidePoints } from "../src/road";
 import type {
   BundlePlacement,
   ModelAssemblyBootstrapInput,
@@ -210,9 +209,9 @@ describe("road rendering", () => {
       roadLayoutTemplateId: 7
     }, 8);
     expect(points).toHaveLength(9);
-    expect(points[0].toArray()).toEqual([0, 0, 0]);
-    expect(points.at(-1)?.toArray()).toEqual([9, 0, 0]);
-    expect(points[4].y).toBeGreaterThan(0);
+    expect(points[0]).toEqual([0, 0, 0]);
+    expect(points.at(-1)).toEqual([9, 0, 0]);
+    expect(points[4][1]).toBeGreaterThan(0);
     expect(roadGuideHalfWidth([{
       id: 7,
       strips: [

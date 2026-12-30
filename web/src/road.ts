@@ -488,3 +488,48 @@ export function sideOfRoad(
   }
   return left > 0 ? 1 : left < 0 ? -1 : 0;
 }
+
+type GuidePoint = [x: number, y: number, z: number];
+
+export function roadGuidePoints(request: RoadSegmentInput, sampleCount = 32): GuidePoint[] {
+  const points: GuidePoint[] = [];
+  const spans = request.spans?.length ? request.spans : [request];
+  const startZ = request.startElevationM ?? 0;
+  const endZ = request.endElevationM ?? startZ;
+  for (const [spanIndex, span] of spans.entries()) {
+    const count = span.kind === "line" ? 1 : sampleCount;
+    for (let index = spanIndex === 0 ? 0 : 1; index <= count; index += 1) {
+      const t = count === 0 ? 0 : index / count;
+      const inverse = 1 - t;
+      points.push([
+        inverse ** 3 * span.startX + 3 * inverse ** 2 * t * span.handleAX +
+          3 * inverse * t ** 2 * span.handleBX + t ** 3 * span.endX,
+        inverse ** 3 * span.startY + 3 * inverse ** 2 * t * span.handleAY +
+          3 * inverse * t ** 2 * span.handleBY + t ** 3 * span.endY,
+        startZ + (endZ - startZ) * t
+      ]);
+    }
+  }
+  return points;
+}
+
+/** The left and the right edge of a road that is being drawn. */
+export function roadGuideEdges(request: RoadSegmentInput, halfWidthM: number): [GuidePoint[], GuidePoint[]] {
+  const middle = roadGuidePoints(request);
+  const beside = (side: number): GuidePoint[] => middle.map(([x, y, z], index) => {
+    const [ax, ay] = middle[Math.max(0, index - 1)];
+    const [bx, by] = middle[Math.min(middle.length - 1, index + 1)];
+    const away = (side * halfWidthM) / Math.max(1e-6, Math.hypot(bx - ax, by - ay));
+    return [x - (by - ay) * away, y + (bx - ax) * away, z];
+  });
+  return [beside(1), beside(-1)];
+}
+
+export function roadGuideHalfWidth(
+  roadLayoutTemplates: RoadLayoutTemplateData[],
+  roadLayoutTemplateId: number | undefined
+): number {
+  const section = roadLayoutTemplates.find((item) => item.id === roadLayoutTemplateId);
+  const width = section?.strips.reduce((sum, strip) => sum + strip.widthM, 0) ?? 0;
+  return Math.max(0.5, width * 0.5);
+}

@@ -1,11 +1,15 @@
-/** One lot that stands: its shape by the name of its file, and the ground at its front. */
+export type LotRing = ReadonlyArray<readonly [number, number]>;
+
 export interface HouseLot {
   key: string;
-  mesh: string;
-  /** The middle of its edge on the road. */
-  front: [number, number];
+  /** The name of the file with its shape, once the house stands. */
+  mesh: string | null;
+  /** Counterclockwise, from its edge on the road. */
+  ring: LotRing;
   groundM: number;
 }
+
+export const lotFront = ([[ax, ay], [bx, by]]: LotRing): [number, number] => [(ax + bx) / 2, (ay + by) / 2];
 
 export const DISTRICTS = ["suburb", "estate", "inner", "villas"] as const;
 export type District = (typeof DISTRICTS)[number];
@@ -20,14 +24,16 @@ export interface HousesDocument {
 
 export interface HousesState extends HousesDocument {
   lots: readonly HouseLot[];
-  /** Lots answered so far while a request runs. */
-  working: number | null;
+  /** What a road that is being drawn or moved would take. */
+  covered: ReadonlySet<string>;
+  /** Houses that stand of those a running request will bring; of none until the lots are known. */
+  working: { built: number; of: number } | null;
   refused: readonly string[];
   error: string;
 }
 
 export function createHousesState(): HousesState {
-  return { built: false, district: "suburb", seed: 1, plan: null, lots: [], working: null, refused: [], error: "" };
+  return { built: false, district: "suburb", seed: 1, plan: null, lots: [], covered: new Set(), working: null, refused: [], error: "" };
 }
 
 /** Everything of a block is named after the block. */
@@ -69,13 +75,74 @@ export function lotLevels(roads: string, stepM: number): (front: readonly [numbe
   };
 }
 
+type Line = ReadonlyArray<readonly [number, number, number]>;
+
+const STEP_M = 1;
+const TOUCHING_M = 0.3;
+// A road this far below a lot runs under it in a tunnel.
+const BENEATH_M = 2;
+const CELL_M = 32;
+
+/** The lines that go round every road of blockLines(). */
+export function roadOutlines(roads: string): Line[] {
+  const { edges } = JSON.parse(roads) as { edges: Array<{ points: Array<[number, number, number]> }> };
+  return edges.map(({ points }) => points);
+}
+
+/** The lots that any of the lines runs into, further than along their edges. */
+export function lotsUnder(lots: readonly HouseLot[], lines: readonly Line[]): Set<string> {
+  const under = new Set<string>();
+  if (lots.length === 0) return under;
+  const cells = new Map<string, HouseLot[]>();
+  for (const lot of lots) {
+    const [xs, ys] = [0, 1].map((axis) => lot.ring.map((at) => at[axis]));
+    for (let x = Math.floor(Math.min(...xs) / CELL_M); x <= Math.floor(Math.max(...xs) / CELL_M); x += 1) {
+      for (let y = Math.floor(Math.min(...ys) / CELL_M); y <= Math.floor(Math.max(...ys) / CELL_M); y += 1) {
+        const cell = cells.get(`${x}/${y}`);
+        if (cell === undefined) cells.set(`${x}/${y}`, [lot]);
+        else cell.push(lot);
+      }
+    }
+  }
+  for (const line of lines) {
+    for (let index = 1; index < line.length; index += 1) {
+      const [ax, ay, az] = line[index - 1];
+      const [bx, by, bz] = line[index];
+      const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / STEP_M));
+      for (let step = 0; step <= steps; step += 1) {
+        const part = step / steps;
+        const [x, y, z] = [ax + (bx - ax) * part, ay + (by - ay) * part, az + (bz - az) * part];
+        for (const lot of cells.get(`${Math.floor(x / CELL_M)}/${Math.floor(y / CELL_M)}`) ?? []) {
+          if (!under.has(lot.key) && z > lot.groundM - BENEATH_M && depthIn(lot.ring, x, y) > TOUCHING_M) under.add(lot.key);
+        }
+      }
+    }
+  }
+  return under;
+}
+
+/** How far inside an outline a place is; 0 outside. */
+export function depthIn(ring: LotRing, x: number, y: number): number {
+  let inside = false;
+  let nearest = Infinity;
+  ring.forEach(([ax, ay], index) => {
+    const [bx, by] = ring[(index + 1) % ring.length];
+    const [dx, dy] = [bx - ax, by - ay];
+    if (ay > y !== by > y && x < ax + ((y - ay) * dx) / dy) inside = !inside;
+    const part = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / Math.max(1e-9, dx * dx + dy * dy)));
+    nearest = Math.min(nearest, Math.hypot(ax + dx * part - x, ay + dy * part - y));
+  });
+  return inside ? nearest : 0;
+}
+
 export type HouseOpening = [road: number, side: "left" | "right", fromM: number, toM: number];
 
 export type HouseAnswer =
-  | { lot: string; mesh: string; front: [number, number] }
+  | { sites: Array<{ lot: string; ring: LotRing }> }
+  | { lot: string; mesh: string; ring: LotRing }
   | {
       done: true;
-      lots: Array<{ lot: string; mesh: string; front: [number, number] }>;
+      lots: Array<{ lot: string; mesh: string; ring: LotRing }>;
       openings: HouseOpening[];
       plan: Record<string, unknown>;
       refused: string[];

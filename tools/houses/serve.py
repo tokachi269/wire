@@ -2,7 +2,7 @@
 """Builds houses for the web page with the neighbouring repository roof_generator.
 
 Reads one request per line from stdin and answers with lines of JSON: one for every lot
-as soon as it stands, then one with ``done``. docs/houses/architecture.md says who asks
+as soon as it stands, then one with ``done``. The outlines of all lots go ahead of them. docs/houses/architecture.md says who asks
 for what; the shapes of the lots are written to ``--out`` in the form of ``mesh.py``.
 """
 import argparse
@@ -11,10 +11,12 @@ from concurrent.futures.process import BrokenProcessPool
 from dataclasses import replace
 import hashlib
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import pickle
 import sys
+import threading
 import traceback
 
 sys.dont_write_bytecode = True
@@ -53,6 +55,13 @@ def write(path, data):
     os.replace(part, path)
 
 
+def ring_of(lot):
+    """The outline of a lot from its front edge on."""
+    from street.plan import place_of
+    place = place_of(lot)
+    return [[round(q, 3) for q in p[:2]] for p in place.points[place.front:]+place.points[:place.front]]
+
+
 def build_lot(out, name, args):
     from street.parts import Parts
     from street.town import _house
@@ -73,6 +82,7 @@ class Lots:
         rows = list(zip(*columns))
         if work.__name__ != '_house':
             return self.pool.map(work, *columns)
+        self.tell({'sites': [{'lot': args[1].key, 'ring': ring_of(args[1])} for args in rows]})
         results, waiting = [None]*len(rows), {}
         for i, args in enumerate(rows):
             name = name_of(self.version, args)
@@ -104,8 +114,7 @@ class Lots:
             write(self.out/f'{key}.lot', pickle.dumps(self.built[key]))
 
     def report(self, args, name, built, why):
-        a, b = (built.place.points[(built.place.front+k) % len(built.place.points)] for k in (0, 1))
-        self.shown[args[1].key] = {'lot': args[1].key, 'mesh': name, 'front': [(a[0]+b[0])/2, (a[1]+b[1])/2]}
+        self.shown[args[1].key] = {'lot': args[1].key, 'mesh': name, 'ring': ring_of(args[1])}
         self.tell(self.shown[args[1].key])
         return built, why
 
@@ -127,6 +136,12 @@ def answer(lots, request):
     return {'done': True, 'lots': list(lots.shown.values()), 'openings': town.openings, 'plan': town.plan, 'refused': town.refused}
 
 
+def end_with_parent():
+    """A worker whose parent was killed would wait for work for ever."""
+    parent = multiprocessing.parent_process()
+    threading.Thread(target=lambda: (parent.join(), os._exit(0)), daemon=True).start()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
@@ -144,7 +159,7 @@ def main():
     options.out.mkdir(parents=True, exist_ok=True)
     forget_old(options.out)
     version = code_version()
-    with ProcessPoolExecutor(options.jobs) as pool:
+    with ProcessPoolExecutor(options.jobs, initializer=end_with_parent) as pool:
         lots = Lots(pool, options.out, version, tell)
         for line in sys.stdin:
             if code_version() != version:

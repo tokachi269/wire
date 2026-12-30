@@ -15,7 +15,7 @@ import type { RoadSnapInfo } from "../road";
 import { areaHandles } from "../road_areas";
 import type { FenceData, SignData } from "../roadside";
 import { buildSigns, type SignModels } from "./roadSigns";
-import type { RoadMeshData, RoadSegmentInput, RoadLayoutTemplateData, RoadWearData } from "../road";
+import { roadGuideEdges, roadGuideHalfWidth, type RoadMeshData, type RoadWearData } from "../road";
 import { pierFeet, pierMesh, type RoadPierData } from "../road_piers";
 import roadAlbedoUrl from "../assets/road/materials/Asphalt025A_2K-JPG_Color.jpg";
 import roadNormalUrl from "../assets/road/materials/Asphalt025A_2K-JPG_NormalGL.jpg";
@@ -473,37 +473,6 @@ function makeRoadWearMaterial(): THREE.MeshStandardMaterial {
   }), "wear");
 }
 
-export function roadGuideHalfWidth(
-  roadLayoutTemplates: RoadLayoutTemplateData[],
-  roadLayoutTemplateId: number | undefined
-): number {
-  const section = roadLayoutTemplates.find((item) => item.id === roadLayoutTemplateId);
-  const width = section?.strips.reduce((sum, strip) => sum + strip.widthM, 0) ?? 0;
-  return Math.max(0.5, width * 0.5);
-}
-
-export function roadGuidePoints(request: RoadSegmentInput, sampleCount = 32): THREE.Vector3[] {
-  const points: THREE.Vector3[] = [];
-  const spans = request.spans?.length ? request.spans : [request];
-  const startZ = request.startElevationM ?? 0;
-  const endZ = request.endElevationM ?? startZ;
-  for (const [spanIndex, span] of spans.entries()) {
-    const count = span.kind === "line" ? 1 : sampleCount;
-    for (let index = spanIndex === 0 ? 0 : 1; index <= count; index += 1) {
-      const t = count === 0 ? 0 : index / count;
-      const inverse = 1 - t;
-      points.push(new THREE.Vector3(
-        inverse ** 3 * span.startX + 3 * inverse ** 2 * t * span.handleAX +
-          3 * inverse * t ** 2 * span.handleBX + t ** 3 * span.endX,
-        inverse ** 3 * span.startY + 3 * inverse ** 2 * t * span.handleAY +
-          3 * inverse * t ** 2 * span.handleBY + t ** 3 * span.endY,
-        startZ + (endZ - startZ) * t
-      ));
-    }
-  }
-  return points;
-}
-
 export class WireScene {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(48, 1, 0.05, 2000);
@@ -533,6 +502,7 @@ export class WireScene {
   }), "wire_mesh");
   private drawnFences: FenceData[] | null = null;
   private drawnHouses: readonly HouseLot[] = [];
+  private coveredHouses: ReadonlySet<string> = new Set();
   private readonly signs = new THREE.Group();
   private drawnSigns: SignData[] = [];
   private fenceDrawn = new Map<FenceData, THREE.Mesh[]>();
@@ -1429,9 +1399,11 @@ export class WireScene {
       this.syncRoadContent(snapshot);
     }
 
-    if (this.drawnHouses !== snapshot.houses.lots) {
-      this.drawnHouses = snapshot.houses.lots;
-      this.houses.sync(snapshot.houses.lots);
+    const { lots, covered } = snapshot.houses;
+    if (this.drawnHouses !== lots || this.coveredHouses !== covered) {
+      this.drawnHouses = lots;
+      this.coveredHouses = covered;
+      this.houses.sync(lots, covered);
     }
     if (groundChanged || this.roadPiers !== snapshot.road.scene.piers) {
       this.roadPiers = snapshot.road.scene.piers;
@@ -1821,28 +1793,12 @@ export class WireScene {
     }
     if (snapshot.road.operation === "draw" && snapshot.road.previewState === "guide" &&
         snapshot.road.previewRequest !== null) {
-      const centerline = roadGuidePoints(snapshot.road.previewRequest);
-      const halfWidth = roadGuideHalfWidth(
-        snapshot.road.scene.roadLayoutTemplates,
-        snapshot.road.previewRequest.roadLayoutTemplateId
-      );
-      const onGround = snapshot.road.previewRequest.startFollowsGround === true &&
-        snapshot.road.previewRequest.endFollowsGround === true;
-      const left: THREE.Vector3[] = [];
-      const right: THREE.Vector3[] = [];
-      centerline.forEach((point, index) => {
-        const previous = centerline[Math.max(0, index - 1)];
-        const next = centerline[Math.min(centerline.length - 1, index + 1)];
-        const tangent = next.clone().sub(previous);
-        const lateral = tangent.lengthSq() > 1e-12
-          ? new THREE.Vector3(-tangent.y, tangent.x, 0).normalize().multiplyScalar(halfWidth)
-          : new THREE.Vector3();
-        const raised = point.clone();
-        if (onGround) raised.z = this.groundAccess?.heightAt(point.x, point.y) ?? raised.z;
-        raised.z += 0.08;
-        left.push(raised.clone().add(lateral));
-        right.push(raised.clone().sub(lateral));
-      });
+      const { previewRequest, scene: { roadLayoutTemplates } } = snapshot.road;
+      const onGround = previewRequest.startFollowsGround === true && previewRequest.endFollowsGround === true;
+      const [left, right] = roadGuideEdges(
+        previewRequest, roadGuideHalfWidth(roadLayoutTemplates, previewRequest.roadLayoutTemplateId)
+      ).map((edge) => edge.map(([x, y, z]) =>
+        new THREE.Vector3(x, y, 0.08 + ((onGround ? this.groundAccess?.heightAt(x, y) : null) ?? z))));
       if (left.length > 1) {
         this.roadPreview.add(guideBand(left, right, GUIDE_COLORS.draft, 44));
         for (const edge of [left, right]) {

@@ -49,7 +49,7 @@ export function housesPlugin(
           return end(true);
         }
         tell(line);
-        if (said.lot === undefined) end(false);
+        if (said.lot === undefined && said.sites === undefined) end(false);
       };
       const stopped = () => {
         tell(JSON.stringify({ failed: running.error.trim().split("\n").at(-1) || "the house generator stopped" }));

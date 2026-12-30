@@ -14,10 +14,11 @@ import { RoadActions } from "../src/actions/road_actions";
 import { SampleActions, sampleIn } from "../src/actions/sample_actions";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
-import { lotLevels, type HouseAnswer, type HouseOpening, type HouseRequest } from "../src/houses";
+import { depthIn, lotLevels, lotsUnder, type HouseAnswer, type HouseOpening, type HouseRequest, type LotRing } from "../src/houses";
 import { joinFaces, readHouseFile } from "../src/render/houseMesh";
 import { HOUSE_KINDS, houseKind } from "../src/render/houseSurface";
 import { Houses } from "../src/render/houses";
+import { plainPlace } from "../src/render/plainHouses";
 import { plantShape } from "../src/render/plants";
 import { DRIVEWAY, ROAD_TEMPLATE_PRESETS } from "../src/road_templates";
 import { ViewerStore } from "../src/store/viewer";
@@ -25,6 +26,9 @@ import { WorkspaceCache, type WorkspaceRecord } from "../src/store/workspace";
 
 type Place = [number, number];
 type Edge = { segment: number; side: "left" | "right"; points: Array<[number, number, number]>; along: number[] };
+
+const square = (x: number, y: number, long = 10): LotRing => [[x, y], [x + long, y], [x + long, y + long], [x, y + long]];
+const AWAY = square(1000, 1000);
 
 /** The house generator as the test answers for it. */
 class Maker {
@@ -34,13 +38,16 @@ class Maker {
   get last() {
     return this.asked[this.asked.length - 1];
   }
-  lot(lot: string, mesh = `${lot} first`) {
-    this.last.hear({ lot, mesh, front: [10, -4] });
+  sites(sites: Record<string, LotRing>) {
+    this.last.hear({ sites: Object.entries(sites).map(([lot, ring]) => ({ lot, ring })) });
   }
-  async done(lots: string[], openings: HouseOpening[] = [], plan: Record<string, unknown> = { made: this.asked.length }) {
+  lot(lot: string, mesh = `${lot} first`, ring = AWAY) {
+    this.last.hear({ lot, mesh, ring });
+  }
+  async done(lots: string[], openings: HouseOpening[] = [], plan: Record<string, unknown> = { made: this.asked.length }, ring = AWAY) {
     this.last.hear({
       done: true, openings, plan, refused: [],
-      lots: lots.map((lot) => ({ lot, mesh: `${lot} last`, front: [10, -4] as Place }))
+      lots: lots.map((lot) => ({ lot, mesh: `${lot} last`, ring }))
     });
     this.last.leave();
     await settle();
@@ -147,7 +154,7 @@ describe("houses beside the roads", () => {
       const built = houses.build();
       expect(maker.last).toMatchObject({ district: "suburb", plan: null });
       maker.lot("a/0");
-      expect(now()).toMatchObject({ working: 1 });
+      expect(now()).toMatchObject({ working: { built: 1, of: 1 } });
       expect(standing()).toEqual(["a/0 first"]);
       expect(highest("left")).toBeCloseTo(lowest("left"), 3);
       await maker.done(["a/0", "a/1"], [[edges()[0].segment, "left", 20, 24]]);
@@ -203,6 +210,87 @@ describe("houses beside the roads", () => {
       void houses.build();
       expect(maker.asked).toHaveLength(3);
       expect(now().error).toBe("");
+    });
+
+    describe("until they stand", () => {
+      const seen = () => now().lots.map(({ key, mesh }) => [key, mesh]);
+
+      it("are plain, and counted as they come", async () => {
+        road([0, 0], [60, 0]);
+        void houses.build();
+        maker.sites({ "a/0": square(10, 5), "a/1": square(20, 5) });
+        expect(seen()).toEqual([["a/0", null], ["a/1", null]]);
+        expect(now().working).toEqual({ built: 0, of: 2 });
+        maker.lot("a/1", "one", square(20, 5));
+        expect(seen()).toEqual([["a/0", null], ["a/1", "one"]]);
+        expect(now().working).toEqual({ built: 1, of: 2 });
+      });
+
+      it("only where the lot is another than before", async () => {
+        road([0, 0], [60, 0]);
+        void houses.build();
+        await maker.done(["a/0", "a/1", "a/2"]);
+        road([0, 40], [60, 40]);
+        await wait();
+        maker.sites({ "a/0": AWAY, "a/1": square(20, 5) });
+        expect(seen()).toEqual([["a/0", "a/0 last"], ["a/1", null]]);
+        maker.last.hear({ failed: "why" });
+        maker.last.leave();
+        await settle();
+        expect(seen()).toEqual([["a/0", "a/0 last"], ["a/1", null]]);
+      });
+    });
+
+    describe("under a road", () => {
+      const lots = async (...rings: LotRing[]) => {
+        void houses.build();
+        const keys = rings.map((_, index) => `a/${index}`);
+        maker.last.hear({
+          done: true, openings: [], plan: {}, refused: [],
+          lots: rings.map((ring, index) => ({ lot: keys[index], mesh: `m${index}`, ring }))
+        });
+        maker.last.leave();
+        await settle();
+      };
+      const keys = () => now().lots.map(({ key }) => key);
+
+      it("go as soon as it is laid, and do not come back with an answer", async () => {
+        road([0, 0], [60, 0]);
+        await lots(square(10, 20), square(40, 20));
+        expect(keys()).toEqual(["a/0", "a/1"]);
+        road([15, 14], [16, 40]);
+        expect(keys()).toEqual(["a/1"]);
+        await wait();
+        maker.sites({ "a/0": square(10, 20), "a/1": square(40, 20) });
+        expect(keys()).toEqual(["a/1"]);
+        maker.lot("a/0", "m0", square(10, 20));
+        await maker.done(["a/0"], [], {}, square(10, 20));
+        expect(keys()).toEqual([]);
+      });
+
+      it("come back when it is taken back", async () => {
+        road([0, 0], [60, 0]);
+        await lots(square(10, 20));
+        road([15, 14], [16, 40]);
+        await wait();
+        await maker.done(["a/0"], [], {}, square(10, 20));
+        expect(keys()).toEqual([]);
+        roads.undoCommitted();
+        await wait();
+        await maker.done(["a/0"], [], {}, square(10, 20));
+        expect(keys()).toEqual(["a/0"]);
+      });
+
+      it("are told of while it is being drawn", async () => {
+        road([0, 0], [60, 0]);
+        await lots(square(10, 20), square(40, 20));
+        expect(roads.addViewportPoint([15, 14, 0]).kind).toBe("anchor-accepted");
+        roads.previewViewportPoint([16, 40, 0]);
+        expect([...now().covered]).toEqual(["a/0"]);
+        expect(keys()).toEqual(["a/0", "a/1"]);
+        roads.cancelSession();
+        expect([...now().covered]).toEqual([]);
+      });
     });
 
     it.each([
@@ -322,6 +410,47 @@ describe("houses beside the roads", () => {
   });
 });
 
+describe("a lot that a road runs into", () => {
+  const lot = (ring: LotRing, groundM = 0) => ({ key: "a/0", mesh: null, ring, groundM });
+  it.each([
+    ["through it", [[-5, 5, 0], [15, 5, 0]], true],
+    ["along its edge", [[-5, 0, 0], [15, 0, 0]], false],
+    ["a hand's breadth inside its edge", [[-5, 0.2, 0], [15, 0.2, 0]], false],
+    ["past it", [[-5, -3, 0], [15, -3, 0]], false],
+    ["over it on piers", [[-5, 5, 7], [15, 5, 7]], true],
+    ["under it in a tunnel", [[-5, 5, -7], [15, 5, -7]], false]
+  ] as Array<[string, Array<[number, number, number]>, boolean]>)("%s", (_name, line, taken) => {
+    expect(lotsUnder([lot(square(0, 0))], [line]).size).toBe(taken ? 1 : 0);
+  });
+
+  it("is found however many there are", () => {
+    const lots = Array.from({ length: 40000 }, (_, index) => ({ ...lot(square((index % 200) * 12, Math.floor(index / 200) * 12)), key: `a/${index}` }));
+    const began = performance.now();
+    expect(lotsUnder(lots, [[[0, 5, 0], [2400, 5, 0]]]).size).toBe(200);
+    expect(performance.now() - began).toBeLessThan(1000);
+  });
+});
+
+describe("a plain house", () => {
+  it.each([
+    ["a square lot", square(0, 0, 12), true],
+    ["a slanting lot", [[0, 0], [12, 0], [16, 14], [2, 13]], true],
+    ["an L", [[0, 0], [4, 0], [4, 12], [16, 12], [16, 22], [0, 22]], true],
+    ["a sliver", [[0, 0], [20, 0], [20, 3]], false]
+  ] as Array<[string, LotRing, boolean]>)("stands within %s", (_name, ring, stands) => {
+    const place = plainPlace(ring);
+    expect(place !== null).toBe(stands);
+    if (place === null) return;
+    const [cos, sin] = [Math.cos(place.turn), Math.sin(place.turn)];
+    for (const u of [-0.5, 0, 0.5]) {
+      for (const v of [-0.5, 0, 0.5]) {
+        const [x, y] = [u * place.widthM, v * place.depthM];
+        expect(depthIn(ring, place.middle[0] + x * cos - y * sin, place.middle[1] + x * sin + y * cos)).toBeGreaterThan(0.3);
+      }
+    }
+  });
+});
+
 describe("the height of a lot", () => {
   const level = (points: Array<[number, number, number]>, at: Place) =>
     lotLevels(JSON.stringify({ edges: [{ points: [[0, 90, 9], [100, 90, 9]] }, { points }] }), 0.05)(at) + 0.13;
@@ -395,7 +524,7 @@ describe("the shapes of houses", () => {
   describe("on the scene", () => {
     let asked: string[];
     let shown: Houses;
-    const lot = (key: string, x: number, mesh = key) => ({ key, mesh, front: [x, 0] as Place, groundM: 0 });
+    const lot = (key: string, x: number, mesh: string | null = key) => ({ key, mesh, ring: square(x, 0), groundM: 0 });
     beforeEach(() => {
       vi.useFakeTimers();
       asked = [];
@@ -415,20 +544,24 @@ describe("the shapes of houses", () => {
       shown.update(new THREE.Vector3(x, 0, 2));
       await load();
     };
-    const triangles = () => shown.group.children.filter((child) => !(child instanceof THREE.InstancedMesh))
-      .reduce((sum, child) => sum + (child as THREE.Mesh).geometry.index!.count / 3, 0);
+    const triangles = () => shown.group.children.filter((child) => child instanceof THREE.Mesh && !(child instanceof THREE.InstancedMesh))
+      .reduce((sum, child) => {
+        const at = (child as THREE.Mesh).geometry.index!.array;
+        return sum + Array.from({ length: at.length / 3 }, (_, index) => at[index * 3] !== at[index * 3 + 1]).filter(Boolean).length;
+      }, 0);
+    const plain = () => shown.plain.group.children.reduce((sum, child) => sum + (child instanceof THREE.InstancedMesh ? child.count / 2 : 0), 0);
 
     it("stand by the block, and only a changed block is loaded again", async () => {
       shown.sync([lot("a/0", 0), lot("a/1", 5), lot("b/0", 200)]);
       await load();
-      expect(shown.group.children).toHaveLength(2);
+      expect(triangles()).toBe(3);
       expect(asked.sort()).toEqual(["a/0.mesh", "a/1.mesh", "b/0.mesh"]);
       asked.length = 0;
       shown.sync([lot("a/0", 0), lot("a/1", 5), lot("b/0", 200, "b/0 again")]);
       await load();
       expect(asked).toEqual(["b/0 again.mesh"]);
       shown.sync([lot("b/0", 200, "b/0 again")]);
-      expect(shown.group.children).toHaveLength(1);
+      expect(triangles()).toBe(1);
       shown.sync([]);
       expect(triangles()).toBe(0);
     });
@@ -439,10 +572,32 @@ describe("the shapes of houses", () => {
       asked.length = 0;
       shown.sync([lot("a/0", 0), lot("a/1", 5)]);
       shown.sync([lot("a/0", 0), lot("a/1", 5), lot("a/2", 9)]);
-      expect(triangles()).toBe(1);
+      expect([triangles(), plain()]).toEqual([1, 2]);
       await load();
-      expect(asked).toHaveLength(3);
+      expect([asked.length, plain()]).toEqual([3, 0]);
       expect(triangles()).toBe(3);
+    });
+
+    it("give way to a plain one that a road covers, and come back", async () => {
+      shown.sync([lot("a@0/0", 0, "a@0"), lot("a@0/1", 5, "a@5")]);
+      await load();
+      await from(3);
+      const drawn = triangles();
+      asked.length = 0;
+      shown.sync([lot("a@0/0", 0, "a@0"), lot("a@0/1", 5, "a@5")], new Set(["a@0/1"]));
+      expect(plain()).toBe(1);
+      expect(triangles()).toBe(drawn - 1);
+      shown.sync([lot("a@0/0", 0, "a@0"), lot("a@0/1", 5, "a@5")]);
+      expect([triangles(), plain()]).toEqual([drawn, 0]);
+      await load();
+      expect(asked).toEqual([]);
+    });
+
+    it("are gone at once from a lot that is no more", async () => {
+      shown.sync([lot("a/0", 0), lot("a/1", 5)]);
+      await load();
+      shown.sync([lot("a/0", 0), lot("a/2", 20, null)]);
+      expect([triangles(), plain()]).toEqual([1, 1]);
     });
 
     it("have their fine parts and plants near the eye alone", async () => {
@@ -461,13 +616,13 @@ describe("the shapes of houses", () => {
       expect(plants()).toBe(0);
     });
 
-    it("keep the block that stands when a file is gone", async () => {
+    it("give way to a plain one when a file is gone", async () => {
       const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       shown.sync([lot("a/0", 0)]);
       await load();
       shown.sync([lot("a/0", 0, "broken")]);
       await load();
-      expect(triangles()).toBe(1);
+      expect([triangles(), plain()]).toEqual([0, 1]);
       expect(warned).toHaveBeenCalled();
       warned.mockRestore();
     });
@@ -484,11 +639,11 @@ describe("houses in a saved workspace", () => {
       remove: async (key) => void values.delete(key)
     });
     const asked: Array<{ plan: unknown; district: string }> = [];
-    const answer = { done: true, lots: [{ lot: "a/0", mesh: "m", front: [0, 0] }], openings: [], plan: { "1/a": 1 }, refused: [] };
+    const answer = { done: true, lots: [{ lot: "a/0", mesh: "m", ring: AWAY }], openings: [], plan: { "1/a": 1 }, refused: [] };
     vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
       asked.push(JSON.parse(init.body as string));
       // Lines do not end where the parts of an answer do.
-      const text = `${JSON.stringify({ lot: "a/0", mesh: "m", front: [0, 0] })}\n${JSON.stringify(answer)}\n`;
+      const text = `${JSON.stringify({ lot: "a/0", mesh: "m", ring: AWAY })}\n${JSON.stringify(answer)}\n`;
       return new Response(new ReadableStream({
         start(out) {
           for (const part of [text.slice(0, 9), text.slice(9, 80), text.slice(80)]) out.enqueue(new TextEncoder().encode(part));
@@ -540,6 +695,7 @@ describe("the development server's way to the generator", () => {
       count += 1;
       if (say === "stop") { console.error("it broke"); process.exit(1); }
       if (say === "stale" && count > 1) { console.log(JSON.stringify({ stale: true })); process.exit(0); }
+      console.log(JSON.stringify({ sites: [] }));
       console.log(JSON.stringify({ lot: "a/0", process: process.pid }));
       setTimeout(() => console.log(JSON.stringify({ done: true, say, count })), 30);
     });
@@ -574,21 +730,21 @@ describe("the development server's way to the generator", () => {
 
   it("passes answers on, one request after the other, from one process", async () => {
     const [first, second] = await Promise.all([ask("one"), ask("two")]);
-    expect([first, second].map((answer) => answer.map((line) => Object.keys(line)[0]))).toEqual([["lot", "done"], ["lot", "done"]]);
-    expect(new Set([first[1].count, second[1].count])).toEqual(new Set([1, 2]));
-    expect(first[0].process).toBe(second[0].process);
+    expect([first, second].map((answer) => answer.map((line) => Object.keys(line)[0]))).toEqual([["sites", "lot", "done"], ["sites", "lot", "done"]]);
+    expect(new Set([first[2].count, second[2].count])).toEqual(new Set([1, 2]));
+    expect(first[1].process).toBe(second[1].process);
   });
 
   it("starts the generator anew when its code has changed", async () => {
-    const [before] = await ask("one");
-    const [lot, done] = await ask("stale");
+    const [, before] = await ask("one");
+    const [, lot, done] = await ask("stale");
     expect(done).toMatchObject({ done: true, count: 1 });
     expect(lot.process).not.toBe(before.process);
   });
 
   it("says why the generator stopped and is ready for the next", async () => {
     expect(await ask("stop")).toEqual([{ failed: "it broke" }]);
-    expect((await ask("one"))[1]).toMatchObject({ done: true });
+    expect((await ask("one"))[2]).toMatchObject({ done: true });
   });
 
   it("serves files of its own making only", async () => {

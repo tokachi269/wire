@@ -1,7 +1,8 @@
 import {
-  askHouses, blockOf, createHousesState, lotLevels,
-  type District, type HouseAnswer, type HouseLot, type HouseMaker, type HousesDocument, type HousesState
+  askHouses, blockOf, createHousesState, lotFront, lotLevels, lotsUnder, roadOutlines,
+  type District, type HouseAnswer, type HouseLot, type HouseMaker, type HousesDocument, type HousesState, type LotRing
 } from "../houses";
+import { roadGuideEdges, roadGuideHalfWidth, type RoadMeshData, type RoadToolState } from "../road";
 import { DRIVEWAY } from "../road_templates";
 import type { ViewerActionContext } from "./context";
 
@@ -20,15 +21,23 @@ export class HouseActions {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private seenRoads: unknown = null;
   private seenGround: unknown = null;
+  private seenPreview: unknown = null;
   private readonly stop: () => void;
 
   constructor(private readonly ctx: ViewerActionContext, private readonly ask: HouseMaker = askHouses) {
     this.stop = ctx.store.value.subscribe(({ houses, road, ground }) => {
+      const preview = road.previewState === "guide" ? road.previewRequest : road.previewMeshes;
+      if (preview !== this.seenPreview) {
+        this.seenPreview = preview;
+        this.cover(houses, road);
+      }
       const roads = road.scene.surfaceMeshes;
       if (roads === this.seenRoads && ground.tiles === this.seenGround) return;
       this.seenRoads = roads;
       this.seenGround = ground.tiles;
       if (!houses.built) return;
+      const standing = this.clearOfRoads(houses.lots);
+      if (standing.length < houses.lots.length) this.set({ lots: standing });
       if (this.timer !== null) clearTimeout(this.timer);
       this.timer = setTimeout(() => void this.follow(), HOUSES_WAIT_MS);
     });
@@ -42,7 +51,7 @@ export class HouseActions {
   clear(): void {
     this.world += 1;
     this.answered = "";
-    this.set({ built: false, lots: [], working: null, refused: [], error: "" });
+    this.set({ built: false, lots: [], covered: new Set(), working: null, refused: [], error: "" });
     this.lower([]);
   }
 
@@ -89,21 +98,34 @@ export class HouseActions {
       return;
     }
     const levelAt = lotLevels(roads, DRIVEWAY.edgeStepM);
-    const lotOf = ({ lot, mesh, front }: { lot: string; mesh: string; front: [number, number] }): HouseLot =>
-      ({ key: lot, mesh, front, groundM: levelAt(front) });
+    const lotOf = ({ lot, mesh = null, ring }: { lot: string; mesh?: string | null; ring: LotRing }): HouseLot =>
+      ({ key: lot, mesh, ring, groundM: levelAt(lotFront(ring)) });
     const world = this.world;
-    const shown = new Map(this.state().lots.map((lot) => [lot.key, lot]));
-    let heard = 0;
+    let shown = new Map(this.state().lots.map((lot) => [lot.key, lot]));
+    const show = () => this.set({ lots: this.clearOfRoads(inBlocks([...shown.values()])) });
+    let standing = 0;
+    let of = 0;
     let shownAt = -Infinity;
     let ended = false;
     const hear = (answer: HouseAnswer) => {
       if (this.world !== world) return;
+      if ("sites" in answer) {
+        of = answer.sites.length;
+        shown = new Map(answer.sites.map((site) => {
+          const before = shown.get(site.lot);
+          return [site.lot, lotOf({ ...site, mesh: before !== undefined && sameRing(before.ring, site.ring) ? before.mesh : null })];
+        }));
+        this.set({ working: { built: 0, of } });
+        show();
+        return;
+      }
       if ("lot" in answer) {
-        heard += 1;
+        standing += 1;
         shown.set(answer.lot, lotOf(answer));
         if (performance.now() - shownAt < SHOW_EVERY_MS) return;
         shownAt = performance.now();
-        this.set({ lots: inBlocks([...shown.values()]), working: heard });
+        this.set({ working: { built: standing, of: Math.max(of, standing) } });
+        show();
         return;
       }
       ended = true;
@@ -112,13 +134,15 @@ export class HouseActions {
         // Roads that were edited in the meantime have yet to be answered.
         const still = this.ctx.bridge.blockLines() === roads;
         this.lower(answer.openings);
-        this.set({ lots: inBlocks(answer.lots.map(lotOf)) });
+        shown = new Map(answer.lots.map((lot) => [lot.lot, lotOf(lot)]));
+        show();
         this.answered = still ? `${district}/${seed}/${this.ctx.bridge.blockLines()}` : "";
       } else {
+        show();
         this.set({ error: "missing" in answer ? `家を作るroof_generatorが${answer.missing}にありません` : answer.failed });
       }
     };
-    this.set({ working: 0, error: "" });
+    this.set({ working: { built: 0, of: 0 }, error: "" });
     try {
       await this.ask({ roads, seed, district, plan }, hear);
       if (!ended) hear({ failed: "家を作るプログラムが途中で止まりました" });
@@ -126,6 +150,17 @@ export class HouseActions {
       hear({ failed: error instanceof Error ? error.message : String(error) });
     }
     if (this.world === world) this.set({ working: null });
+  }
+
+  private clearOfRoads(lots: readonly HouseLot[]): readonly HouseLot[] {
+    const under = lotsUnder(lots, roadOutlines(this.ctx.bridge.blockLines()));
+    return under.size === 0 ? lots : lots.filter(({ key }) => !under.has(key));
+  }
+
+  private cover({ lots, covered }: HousesState, road: RoadToolState): void {
+    const next = lots.length === 0 ? new Set<string>() : lotsUnder(lots, previewLines(road));
+    if (next.size === covered.size && [...next].every((key) => covered.has(key))) return;
+    this.set({ covered: next });
   }
 
   /** The edge steps down where the houses let cars out. */
@@ -157,6 +192,28 @@ export class HouseActions {
   private set(change: Partial<HousesState>): void {
     this.ctx.store.update((current) => ({ ...current, houses: { ...current.houses, ...change } }));
   }
+}
+
+function previewLines(road: RoadToolState): Array<Array<[number, number, number]>> {
+  const { previewState, previewRequest, previewMeshes, scene } = road;
+  if (previewState !== "guide") return previewMeshes.flatMap(sidesOf);
+  if (previewRequest === null) return [];
+  return roadGuideEdges(previewRequest, roadGuideHalfWidth(scene.roadLayoutTemplates, previewRequest.roadLayoutTemplateId));
+}
+
+function sidesOf({ vertices, indices }: RoadMeshData): Array<Array<[number, number, number]>> {
+  const at = (index: number): [number, number, number] =>
+    [vertices[index * 3], vertices[index * 3 + 1], vertices[index * 3 + 2]];
+  const sides: Array<Array<[number, number, number]>> = [];
+  for (let index = 0; index < indices.length; index += 3) {
+    const [a, b, c] = [at(indices[index]), at(indices[index + 1]), at(indices[index + 2])];
+    sides.push([a, b, c, a]);
+  }
+  return sides;
+}
+
+function sameRing(a: LotRing, b: LotRing): boolean {
+  return a.length === b.length && a.every(([x, y], index) => Math.hypot(x - b[index][0], y - b[index][1]) < 1e-2);
 }
 
 function inBlocks(lots: HouseLot[]): HouseLot[] {

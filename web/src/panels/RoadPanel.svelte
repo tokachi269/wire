@@ -188,7 +188,7 @@
     <p class="panel-label">HOUSES</p>
     <strong class="point-count">{snapshot.houses.working === null
       ? `${snapshot.houses.lots.length}区画`
-      : `作っています ${snapshot.houses.working}区画`}</strong>
+      : `作っています ${snapshot.houses.working.built} / ${snapshot.houses.working.of}区画`}</strong>
   </div>
   <label class="check"><input type="checkbox" checked={snapshot.houses.built}
     onchange={(event) => actions.setHousesBuilt(event.currentTarget.checked)} />道路に囲まれた街区に家を建てる</label>

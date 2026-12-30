@@ -4,7 +4,7 @@ export const HOUSE_KINDS = [
   "siding panel", "facing brick", "facing square", "boards", "tin", "ribs", "seam", "deck", "slate", "tile", "metal",
   "concrete", "block", "asphalt", "soil earth", "soil gravel", "tiles", "panel", "door", "car", "car glass", "tyre",
   "iron", "mirror", "headlamp", "paintline", "lamp", "glass dark", "glass clear", "glass frosted", "screen", "lace",
-  "sheet", "plastic", "ceramic"
+  "sheet", "plastic", "ceramic", "tarp"
 ] as const;
 
 /** What has no colour of its own in the generator, or a paint it does not name. */
@@ -29,6 +29,7 @@ varying vec3 vMade;
 float houseRelief = 0.0;
 float houseRough = 0.6;
 float houseMetal = 0.0;
+float houseDirt = 0.0;
 vec3 fromScreen(vec3 c) { return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878); }
 // Between 0 and 1 for each piece of a bond, and where the joints run.
 vec2 bond(vec2 at, vec2 piece, float gap, float shift) {
@@ -55,6 +56,7 @@ vec3 housed(vec3 tone, vec2 at, vec3 p, float grime, float film) {
   float splash = 0.55 * (1.0 - smoothstep(0.2, 0.62, above + 0.35 * rough));
   float north = mix(0.12, 1.0, smoothstep(-0.1, 0.8, vSurfaceNormal.y));
   float algae = north * mix(1.0, 0.25, smoothstep(0.6, 3.2, above + 1.6 * rough)) * smoothstep(0.42, 0.72, layeredNoise(at * 0.9 + 11.0));
+  houseDirt = min((soot + splash + algae) * pores * grime, 1.0);
   tone *= mix(vec3(1.0), vec3(0.159, 0.144, 0.117), min(soot * pores * grime, 0.95));
   tone *= mix(vec3(1.0), vec3(0.254, 0.188, 0.122), min(splash * pores * grime, 0.95));
   tone *= mix(vec3(1.0), vec3(0.212, 0.254, 0.133), min(algae * pores * grime, 0.95));
@@ -66,6 +68,7 @@ vec3 roofed(vec3 tone, vec2 at, float grime) {
   float bleached = grime * (0.3 + 0.4 * layeredNoise(at * 0.5));
   tone = mix(tone, mix(vec3(dot(tone, vec3(0.333))), vec3(0.168, 0.156, 0.130), 0.45), bleached);
   float north = mix(0.15, 1.0, smoothstep(-0.35, 0.2, vSurfaceNormal.y));
+  houseDirt = bleached;
   float grown = north * smoothstep(0.35, 0.65, layeredNoise(at * 0.7 + 5.0)) * mix(0.25, 1.0, fineNoise(at * 38.0));
   return mix(tone, vec3(0.078, 0.084, 0.045), min(0.9 * grown * grime, 0.8));
 }
@@ -244,8 +247,18 @@ export const HOUSE_SURFACE = /* glsl */ `
     houseRough = 0.45;
   } else if (kind == HOUSE_CERAMIC) {
     houseRough = 0.2;
+  } else if (kind == HOUSE_TARP) {
+    tone = paint * mix(0.8, 1.1, layeredNoise(at * 5.0));
+    houseRelief = 0.012 * layeredNoise(at * vec2(4.0, 1.5));
+    houseRough = 0.42;
   }
   if (!roof && cover == 1.0 && grime > 0.0) tone = housed(tone, at, p, grime, film);
+  // Thin sheets are never quite flat, which shows when they shine.
+  if (kind == HOUSE_METAL || kind == HOUSE_TIN || kind == HOUSE_SEAM || kind == HOUSE_CAR) houseRelief += 0.004 * valueNoise(at * 2.0);
+  if (cover == 1.0) {
+    houseRough *= mix(0.82, 1.2, valueNoise(at * 2.3)) * mix(0.9, 1.1, fineNoise(at * 85.0));
+    houseRough = clamp(houseRough + houseDirt * (0.95 - houseRough), 0.04, 1.0);
+  }
   diffuseColor = vec4(tone, cover);
 `;
 

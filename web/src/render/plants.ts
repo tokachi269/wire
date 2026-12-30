@@ -121,13 +121,7 @@ const GROWN: Record<string, (grow: Growth) => void> = {
       }
     }
   },
-  conifer: (grow) => {
-    grow.stem([[0, 0, 0], [0, 0, 0.5]], [0.05, 0.05], 0x6a5c4c);
-    for (let part = 0; part < 11; part += 1) {
-      const wide = 0.46 * (1 - (part / 11) ** 1.7) + 0.05;
-      grow.leaves([0, 0, 0.25 + 0.21 * part], [wide, wide, 0.22], 560, 0.03, 0x4c6340);
-    }
-  },
+  conifer: (grow) => cone(grow, 0x4c6340),
   broad: (grow) => {
     grow.stem([[0, 0, 0], [0.06, 0.03, 1.2], [0, 0.1, 2.4], [0.12, 0.04, 4]], [0.13, 0.11, 0.08, 0.03], 0x5f5346, 9);
     for (let part = 0; part < 26; part += 1) {
@@ -153,8 +147,17 @@ const GROWN: Record<string, (grow: Growth) => void> = {
     grow.stem([[0, 0, 0], [0, 0, 0.272], [0, 0, 0.312]], [0.115, 0.16, 0.17], 0x4a4a48, 14);
     grow.stem([[0, 0, top], [0, 0.02, top + 0.9]], [0.012, 0.012], 0x6a5c4c, 4);
     grow.leaves([0, 0, top + 0.75], [0.26, 0.26, 0.38], 700, 0.045, 0x52683a);
-  }
+  },
+  "golden conifer": (grow) => cone(grow, 0x84803a)
 };
+
+function cone(grow: Growth, green: number): void {
+  grow.stem([[0, 0, 0], [0, 0, 0.5]], [0.05, 0.05], 0x6a5c4c);
+  for (let part = 0; part < 11; part += 1) {
+    const wide = 0.46 * (1 - (part / 11) ** 1.7) + 0.05;
+    grow.leaves([0, 0, 0.25 + 0.21 * part], [wide, wide, 0.22], 560, 0.03, green);
+  }
+}
 
 function potted(grow: Growth, clay: number, size: number): void {
   grow.stem([[0, 0, 0], [0, 0, size * 1.7], [0, 0, size * 1.95]], [size * 0.72, size, size * 1.08], clay, 14);

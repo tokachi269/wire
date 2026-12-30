@@ -23,7 +23,8 @@ import {
   presetsNotIn,
   roadSectionParts,
   seedRoadSections,
-  type RoadCarriagewayKey
+  type RoadCarriagewayKey,
+  type RoadSideKey
 } from "../src/road_templates";
 import { CommitFailureCategory, type BundlePlacement, type ModelAssemblyBootstrapInput, type ModelTransformInput } from "../src/model";
 import {
@@ -3186,6 +3187,18 @@ describe("road wasm smoke", () => {
     } finally {
       road.delete();
     }
+  });
+
+  it("falls towards a gutter when only one side has one", () => {
+    const falls = (left: RoadSideKey, right: RoadSideKey) =>
+      composeRoadSection({ carriageway: "alley", left, right }).strips
+        .filter((strip) => strip.function === "carriageway")
+        .map((strip) => Math.sign(strip.crossSlope));
+    expect(falls("gutter", "none")).toEqual([1]);
+    expect(falls("none", "gutter")).toEqual([-1]);
+    expect(falls("sidewalk", "none")).toEqual([1]);
+    expect(composeRoadSection({ carriageway: "ramp", left: "shoulder", right: "none" }).strips
+      .every((strip) => strip.crossSlope < 0)).toBe(true);
   });
 
   it("paints each line for the lanes it lies between", () => {

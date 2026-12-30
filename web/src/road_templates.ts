@@ -565,7 +565,13 @@ export function composeRoadSection(
             : strip.widthM;
     return width > 0 ? width : strip.widthM;
   };
-  const strips = [...left.strips, ...carriageway.strips, ...[...right.strips].reverse()].map(
+  // Rain has to reach the only gutter there is.
+  const drainsLeft = carriageway.strips.length === 1 && carriageway.shoulders === undefined &&
+    parts.right === "none" && parts.left !== "none";
+  const carriagewayStrips = drainsLeft
+    ? carriageway.strips.map((strip) => ({ ...strip, crossSlope: Math.abs(strip.crossSlope) }))
+    : carriageway.strips;
+  const strips = [...left.strips, ...carriagewayStrips, ...[...right.strips].reverse()].map(
     (strip) => ({ ...strip, widthM: widthOf(strip) })
   );
   const boundaries = [

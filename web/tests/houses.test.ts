@@ -29,7 +29,7 @@ import { ViewerStore } from "../src/store/viewer";
 import { WorkspaceCache, type WorkspaceRecord } from "../src/store/workspace";
 
 type Place = [number, number];
-type Edge = { segment: number; side: "left" | "right"; points: Array<[number, number, number]>; along: number[] };
+type Edge = { segment: number; side: "left" | "right"; points: Array<[number, number, number]>; along: number[]; pavement: boolean };
 
 const square = (x: number, y: number, long = 10): LotRing => [[x, y], [x + long, y], [x + long, y + long], [x, y + long]];
 const AWAY = square(1000, 1000);
@@ -124,6 +124,29 @@ describe("houses beside the roads", () => {
       expect(highest("right")).toBeCloseTo(lowest("right"), 3);
       expect(bridge.setHouseOpenings([], DRIVEWAY)).toMatchObject({ ok: true });
       expect(highest("left")).toBeCloseTo(lowest("left"), 3);
+    });
+
+    it("lowers no kerb of a pavement where only people cross it", () => {
+      road([0, 0], [60, 0]);
+      section = bridge.roadAddRoadLayoutTemplate(
+        ROAD_TEMPLATE_PRESETS.find(({ key }) => key === "urban-two-lane")!.section
+      ).roadLayoutTemplateId!;
+      road([0, 40], [60, 40]);
+      const [street, paved] = [...new Set(edges().map((item) => item.segment))];
+      const told = (id: number) => edges().filter((item) => item.segment === id).map((item) => item.pavement);
+      expect([told(street), told(paved)]).toEqual([[false, false], [true, true]]);
+      // The whole opening where there is one, else the length asked for.
+      const lowered = (segment: number) => {
+        const [x, y] = edges().find((item) => item.segment === segment && item.side === "left")!.points[0];
+        const line = bridge.edgeOpening(x + 22, y, 1)!;
+        return Math.abs(line[line.length - 3] - line[0]) > 2;
+      };
+      for (const [segment, use, lowers] of [
+        [street, "people", true], [street, "car", true], [paved, "people", false], [paved, "car", true], [paved, undefined, true]
+      ] as const) {
+        expect(bridge.setHouseOpenings([[segment, "left", 20, 24, use]], DRIVEWAY)).toMatchObject({ ok: true, leftOut: 0 });
+        expect(lowered(segment), `${segment === paved ? "pavement" : "street"} ${use}`).toBe(lowers);
+      }
     });
 
     it("leaves what a person made", () => {

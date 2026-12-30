@@ -41,7 +41,7 @@ export interface HousesState extends HousesDocument {
   /** Houses that stand of those a running request will bring; of none until the lots are known. */
   working: { built: number; of: number } | null;
   refused: readonly string[];
-  /** Where the cars get in and out. */
+  /** Where cars and people get in and out. */
   openings: readonly HouseOpening[];
   error: string;
 }
@@ -247,7 +247,7 @@ export function depthIn(ring: LotRing, x: number, y: number): number {
   return inside ? nearest : 0;
 }
 
-export type HouseOpening = [road: number, side: "left" | "right", fromM: number, toM: number];
+export type HouseOpening = [road: number, side: "left" | "right", fromM: number, toM: number, use?: "car" | "people"];
 
 export type HouseAnswer =
   /** Blocks in `kept` are as in the answer before, and not among the rest. */

@@ -2910,7 +2910,7 @@ public:
       list(item.points, point);
       out << ",\"along\":";
       list(item.segment_distances_m, number);
-      out << '}';
+      out << ",\"pavement\":" << (has_walkway(item.segment_id, item.side, item.segment_distances_m.front()) ? "true}" : "false}");
     });
     rows("corners", corners_and_joints(), [&](const city::road::RoadCornerEdge& item) {
       out << "{\"from\":";
@@ -2932,8 +2932,11 @@ public:
       const val item = openings[at];
       const double from_m = item[2].as<double>();
       const double to_m = item[3].as<double>();
-      wanted.push_back({static_cast<city::road::RoadSegmentId>(item[0].as<double>()),
-                        item[1].as<std::string>() == "left" ? city::road::RoadSide::kLeft : city::road::RoadSide::kRight,
+      const auto segment_id = static_cast<city::road::RoadSegmentId>(item[0].as<double>());
+      const auto side = item[1].as<std::string>() == "left" ? city::road::RoadSide::kLeft : city::road::RoadSide::kRight;
+      if (item[4].isString() && item[4].as<std::string>() == "people" && has_walkway(segment_id, side, (from_m + to_m) * 0.5))
+        continue;
+      wanted.push_back({segment_id, side,
                         (from_m + to_m) * 0.5, to_m - from_m, input["edgeStepM"].as<double>(),
                         input["rampM"].as<double>()});
     }
@@ -4571,6 +4574,11 @@ private:
     val result = road_result_value(changed.ok, changed.error, changed.failure_category);
     if (changed.ok) result.set("areaId", static_cast<double>(changed.value));
     return result;
+  }
+
+  bool has_walkway(city::road::RoadSegmentId segment_id, city::road::RoadSide side, double distance_m) const {
+    const auto* segment = city::road::FindDerivedSegment(state_->derived(), segment_id);
+    return segment != nullptr && state_->WalkwayWidthM(segment_id, side, distance_m, segment->length_m) > 0.0;
   }
 
   val changed_meshes(const city::road::DerivedRoad& now) const {

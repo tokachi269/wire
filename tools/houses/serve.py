@@ -279,7 +279,7 @@ def rounds(roads):
             sides.append(here)
             (number, side), line = here, lines[here]
             road, role = segments[number], 'end' if side == 'left' else 'start'
-            read.append([number, side, road['width'], road['on_ground'], shape(line['points'], line['along'])])
+            read.append([number, side, road['width'], road['on_ground'], line.get('pavement'), shape(line['points'], line['along'])])
             corner = corners.get((number, role, side))
             if corner:
                 read.append([corner['to'], corner['from'], shape(corner['points']), segments[corner['from'][0]]['width']])

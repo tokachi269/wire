@@ -233,6 +233,8 @@ struct ResolvedSurfaceStrip {
   std::vector<Vec3d> left{};
   std::vector<Vec3d> right{};
   SurfaceWinding winding = SurfaceWinding::kLeftToRight;
+  // Closes the end of a profile instead of running along one.
+  bool closes_end = false;
 
   bool operator==(const ResolvedSurfaceStrip&) const = default;
 };

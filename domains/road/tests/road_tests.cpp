@@ -9228,6 +9228,70 @@ bool narrow_local_streets_cut_their_corners(std::string& failure) {
   return true;
 }
 
+bool a_gutter_ends_whole_at_a_lane_without_one(std::string& failure) {
+  RoadState state{};
+  const auto street = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0, 4.0));
+  std::size_t ends = 0;
+  for (const bool bare_left : {true, false}) {
+    RoadState here = state;
+    auto lane_layout = road_fixture::LocalStreetLayout(0, 3.0);
+    auto& bare = bare_left ? lane_layout.boundaries.front() : lane_layout.boundaries.back();
+    bare = road_fixture::PaintedLineBoundary(bare.boundary_id, BoundaryRole::kOuterEdge, {});
+    const auto lane = road_fixture::AddLayout(here, lane_layout);
+    const auto base = here.AddSegment(city::road::AddSegmentRequest{
+        MakePath({MakeLine({-40.0, 0.0}, {40.0, 0.0})}), street});
+    ROAD_TEST_EXPECT(base.ok, base.error);
+    const auto branch = here.AddSegmentConnectedToSegment(city::road::AddSegmentConnectedToSegmentRequest{
+        MakePath({MakeLine({0.0, 0.0}, {10.0, 40.0})}), lane, base.value, 40.0});
+    ROAD_TEST_EXPECT(branch.ok, branch.error);
+    ROAD_TEST_EXPECT(junction_fan_is_valid(here, "a lane with one gutter", failure), failure);
+    const auto junctions = road_test_view::junctions(here.derived());
+    ROAD_TEST_EXPECT(junctions.size() == 1, "the lane did not join");
+    const auto& strips = junctions.front()->junction_geometry.surface_strips;
+    std::size_t closed = 0;
+    for (std::size_t index = 0; index < strips.size(); ++index) {
+      const auto& strip = strips[index];
+      if (!strip.closes_end) continue;
+      ++closed;
+      std::size_t last = index;
+      while (last > 0 && strips[last - 1].closes_end) --last;
+      std::size_t first = --last;
+      while (first > 0 && strips[first - 1].right == strips[first].left) --first;
+      const auto& inner = strips[first].left;
+      const auto& outer = strips[last].right;
+      const double width_m = distance_to_line(inner.front(), outer);
+      ROAD_TEST_EXPECT(width_m > 0.3, "the corner has no gutter");
+      for (const Vec3d& point : inner)
+        ROAD_TEST_EXPECT(near(distance_to_line(point, outer), width_m), "the gutter narrows round the corner to " +
+                                                                            std::to_string(distance_to_line(point, outer)));
+      // The end closes what stands above the lane, and faces the lane.
+      for (std::size_t point = 0; point < strip.right.size(); ++point)
+        ROAD_TEST_EXPECT(std::ranges::any_of(strips, [&](const auto& run) {
+                           return !run.closes_end && (run.left.front() == strip.right[point] || run.left.back() == strip.right[point] ||
+                                                      run.right.front() == strip.right[point] || run.right.back() == strip.right[point]);
+                         }), "the end does not meet the gutter");
+      city::road::JunctionGeometry one{};
+      one.surface_strips.push_back(strip);
+      const auto emitted = city::road::generation::emit_junction(one);
+      ROAD_TEST_EXPECT(emitted.ok, emitted.error);
+      const auto& mesh = emitted.value.surface_meshes.front();
+      double towards_lane = 0.0;
+      for (std::size_t at = 0; at + 2 < mesh.indices.size(); at += 3) {
+        const Vec3d& a = mesh.vertices[mesh.indices[at]];
+        const Vec3d& b = mesh.vertices[mesh.indices[at + 1]];
+        const Vec3d& c = mesh.vertices[mesh.indices[at + 2]];
+        towards_lane += ((b.y - a.y) * (c.z - a.z) - (b.z - a.z) * (c.y - a.y)) * 10.0 +
+                        ((b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z)) * 40.0;
+      }
+      ROAD_TEST_EXPECT(towards_lane > 0.0, "the end of a gutter shows its back");
+    }
+    ROAD_TEST_EXPECT(closed == 1, "expected one end of a gutter, not " + std::to_string(closed));
+    ends += closed;
+  }
+  ROAD_TEST_EXPECT(ends == 2, "one side of the lane was not tried");
+  return true;
+}
+
 bool a_junction_surface_meets_the_crown_of_each_road(std::string& failure) {
   for (const auto& layout : {road_fixture::LocalStreetLayout(0),
                              road_fixture::BidirectionalLayout(0),
@@ -9538,6 +9602,7 @@ int main(int argc, char** argv) {
       {"stop_lines_stand_back_from_the_crosswalk", stop_lines_stand_back_from_the_crosswalk},
       {"edge_lines_leave_the_crosswalk_clear", edge_lines_leave_the_crosswalk_clear},
       {"narrow_local_streets_cut_their_corners", narrow_local_streets_cut_their_corners},
+      {"a_gutter_ends_whole_at_a_lane_without_one", a_gutter_ends_whole_at_a_lane_without_one},
       {"a_junction_surface_meets_the_crown_of_each_road", a_junction_surface_meets_the_crown_of_each_road},
       {"every_corner_state_keeps_its_shape", every_corner_state_keeps_its_shape},
       {"the_cut_of_a_corner_can_be_chosen", the_cut_of_a_corner_can_be_chosen},

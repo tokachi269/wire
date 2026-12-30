@@ -997,11 +997,44 @@ struct side {
   std::uint64_t outer_boundary_id = 0;
   BoundaryRole carriageway_boundary_role = BoundaryRole::kOuterEdge;
   bool carriageway_is_painted = false;
+  bool follows_section_order = false;
+  // Only on a side that ends its neighbour's edge: the road below that end.
+  std::vector<Vec3d> below{};
 };
 
 double lateral_projection(const ConnectionGate &gate, const side &value) {
   return (value.chain.front().x - gate.position.x) * gate.lateral.x +
          (value.chain.front().y - gate.position.y) * gate.lateral.y;
+}
+
+// A road without anything at its edge would have the gutter of the next one run
+// out to a point. A gutter comes in blocks of one width, so it goes round the
+// corner whole and stops square at the mouth.
+void end_edge_of(const side &from, const side &opposite, const ConnectionGate &gate, side &to) {
+  const double width_m = from.profile.back().x;
+  const double lateral_m = (to.chain.front().x - gate.position.x) * gate.lateral.x +
+                           (to.chain.front().y - gate.position.y) * gate.lateral.y;
+  const double mirror = gate.approach.endpoint_role == EndpointRole::kEnd ? -1.0 : 1.0;
+  const double inward =
+      dot3(subtract3(opposite.chain.front(), to.chain.front()), gate.lateral) > 0.0 ? 1.0 : -1.0;
+  const auto section_lateral = [&](double from_carriageway_m) {
+    return mirror * (lateral_m + inward * (width_m - from_carriageway_m));
+  };
+  const double foot_m = height_at(gate.boundaries, section_lateral(0.0));
+  std::vector<Vec3d> chain{};
+  for (const Vec2d &point : from.profile) {
+    const double at_m = section_lateral(point.x);
+    chain.push_back(gate_point_at(gate, at_m, foot_m + point.y - from.profile.front().y));
+    to.below.push_back(gate_point_at(gate, at_m, height_at(gate.boundaries, at_m)));
+  }
+  to.chain = std::move(chain);
+  to.profile = from.profile;
+  to.faces = from.faces;
+  const Vec3d along = scale3(gate.tangent, mirror);
+  for (std::size_t face = 0; face + 1 < to.chain.size(); ++face) {
+    const Vec3d edge = subtract3(to.chain[face + 1], to.chain[face]);
+    to.face_normals.push_back(cross3(along, to.follows_section_order ? edge : scale3(edge, -1.0)));
+  }
 }
 
 const ResolvedJunctionCorner *corner_between(
@@ -1088,6 +1121,7 @@ generate_junction_geometry(RoadNodeId node_id,
       resolved.outer_boundary_id = profile.chain.back()->boundary_id;
       resolved.carriageway_boundary_role = profile.chain.front()->role;
       resolved.carriageway_is_painted = profile.chain.front()->marking.enabled;
+      resolved.follows_section_order = profile.follows_section_order;
       return resolved;
     };
     std::array<side, 2> gate_sides{
@@ -1107,6 +1141,25 @@ generate_junction_geometry(RoadNodeId node_id,
         CommitFailureCategory::kInternalError, "road junction resolved geometry is incomplete");
   }
 
+  for (std::size_t index = 0; index < sides.size(); ++index) {
+    side &a = sides[index];
+    side &b = sides[(index + 1) % sides.size()];
+    if (a.approach == b.approach || (a.chain.size() == 1) == (b.chain.size() == 1))
+      continue;
+    const ResolvedJunctionCorner *corner = corner_between(corners, a.approach, b.approach);
+    if (corner == nullptr || corner->walkway_behind())
+      continue;
+    const bool first_is_bare = a.chain.size() == 1;
+    side &bare = first_is_bare ? a : b;
+    const side &opposite = first_is_bare ? sides[(index + sides.size() - 1) % sides.size()]
+                                         : sides[(index + 2) % sides.size()];
+    const double room_m =
+        magnitude(subtract(flat(opposite.chain.front()), flat(bare.chain.front())));
+    const side &edged = first_is_bare ? b : a;
+    if (edged.profile.back().x < 0.5 * room_m)
+      end_edge_of(edged, opposite, gates[(first_is_bare ? index : (index + 1) % sides.size()) / 2], bare);
+  }
+
   std::vector<Vec3d> asphalt_perimeter{};
   for (std::size_t index = 0; index < sides.size(); ++index) {
     const side &a = sides[index];
@@ -1119,6 +1172,11 @@ generate_junction_geometry(RoadNodeId node_id,
       std::vector<Vec3d> crown = crown_at(gate, *sections[index / 2]);
       if (gate.approach.endpoint_role == EndpointRole::kEnd)
         std::reverse(crown.begin(), crown.end());
+      const Vec2d across = subtract(flat(b.chain.front()), flat(a.chain.front()));
+      std::erase_if(crown, [&](const Vec3d &point) {
+        const double on = dot(subtract(flat(point), flat(a.chain.front())), across);
+        return on <= distance_epsilon || on >= dot(across, across) - distance_epsilon;
+      });
       asphalt_perimeter.insert(asphalt_perimeter.end(), crown.begin(),
                                crown.end());
       continue;
@@ -1259,6 +1317,16 @@ generate_junction_geometry(RoadNodeId node_id,
       geometry.surface_strips.push_back(ResolvedSurfaceStrip{
           owner.faces[index], a.carriageway_boundary_id, b.outer_boundary_id,
           swept[face].points, swept[face + 1].points, winding});
+    }
+    for (const side *ended : {&a, &b}) {
+      if (ended->below.empty())
+        continue;
+      const Vec3d across = subtract3(ended->below.back(), ended->below.front());
+      const bool faces_road = dot3(cross3(across, {0.0, 0.0, 1.0}), ended->tangent) > 0.0;
+      geometry.surface_strips.push_back(ResolvedSurfaceStrip{
+          ended->faces.front(), a.carriageway_boundary_id, b.outer_boundary_id,
+          ended->below, ended->chain,
+          faces_road ? SurfaceWinding::kLeftToRight : SurfaceWinding::kRightToLeft, true});
     }
   }
   const double perimeter_area = signed_area_xy(asphalt_perimeter);

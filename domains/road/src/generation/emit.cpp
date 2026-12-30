@@ -776,7 +776,8 @@ Result<junction_output> emit_junction(const JunctionGeometry &input) {
       return Result<junction_output>::Fail(
           CommitFailureCategory::kInternalError, "junction resolved surface strip is invalid");
     }
-    auto found = std::find_if(
+    // By itself, as an authored kerb takes the place of a whole mesh.
+    auto found = strip.closes_end ? output.surface_meshes.end() : std::find_if(
         output.surface_meshes.begin(), output.surface_meshes.end(),
         [&strip](const Mesh &mesh) {
           return mesh.style == strip.style &&

@@ -1091,6 +1091,41 @@ bool C948_lines_lie_apart_as_seen_from_the_road() {
   return true;
 }
 
+bool C955_communication_lines_trade_places_along_a_route() {
+  using namespace city::wire;
+  const CoreState state;
+  const VariationSettings& settings = state.view().variation_settings();
+  const PoleTypeDefinition& type = state.view().pole_types().begin()->second;
+  const auto band = std::ranges::find(type.port_bands, ConnectionCategory::kCommunication, &PortPlacementBand::category);
+  WIRE_TEST_EXPECT(band != type.port_bands.end(), "a pole without communication lines");
+  double low = band->height_min_m;
+  double high = band->height_max_m;
+  for (const PortPlacementBand& held : type.port_bands) {
+    const bool strapped = held.category == ConnectionCategory::kCommunication ||
+                          held.category == ConnectionCategory::kOptical || held.category == ConnectionCategory::kDrop;
+    if (!held.enabled || !strapped) continue;
+    low = std::min(low, held.height_min_m);
+    high = std::max(high, held.height_max_m);
+  }
+  const auto seated = [&](double x, double height_m) {
+    Pole pole{};
+    pole.world_transform.position = {x, 7.0, 0.0};
+    PortPlacementBand placed = *band;
+    placed.height_center_m = height_m;
+    return height_m + DressingForBand(settings, pole, type, placed).height_offset_m;
+  };
+  const double middle = 0.5 * (low + high);
+  int traded = 0;
+  bool above = seated(0.0, middle + 0.05) > seated(0.0, middle - 0.05);
+  for (int at = 1; at <= 40; ++at) {
+    const bool now = seated(at * 30.0, middle + 0.05) > seated(at * 30.0, middle - 0.05);
+    traded += now != above ? 1 : 0;
+    above = now;
+  }
+  WIRE_TEST_EXPECT_ORACLE(traded >= 8 && traded <= 32, "two lines traded places " + std::to_string(traded) + " times in 40 spans");
+  return true;
+}
+
 bool C858_route_bundle_variation_creates_only_requested_authoritative_topology() {
   using namespace city::wire;
   CoreState state;

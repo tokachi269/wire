@@ -461,6 +461,7 @@ bool C935_devices_face_the_side_the_lines_are_on();
 bool C939_a_lead_is_the_cable_the_device_brings();
 bool C940_some_poles_are_crowded_and_some_are_bare();
 bool C948_lines_lie_apart_as_seen_from_the_road();
+bool C955_communication_lines_trade_places_along_a_route();
 bool C950_a_cable_leaves_its_messenger_without_a_kink();
 bool C953_a_sign_faces_along_the_street();
 bool C941_a_lead_bends_as_a_cable_can();

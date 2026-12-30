@@ -205,8 +205,15 @@ BandDressing DressingForBand(const VariationSettings& settings, const Pole& pole
   const double spread = ScaleFromDraw(
       DrawAt(settings, pole.world_transform.position, hash_combine(kPoleSalt, static_cast<std::uint64_t>(crew))),
       kStackSpread);
-  const double from_middle = std::clamp(band.height_center_m, low, high) - 0.5 * (low + high);
-  dressing.height_offset_m = height_draw * height_reach + from_middle * (spread - 1.0);
+  // Each communication company takes what place it finds free, so its line does not keep its place in the stack.
+  constexpr double kOwnPlaceM = 0.3;
+  const double drawn_m = std::clamp(band.height_center_m, low, high);
+  const double own_m = crew != Crew::kCommunication ? 0.0
+      : kOwnPlaceM * DrawAt(settings, pole.world_transform.position,
+                            hash_combine(0x706C616365ull, static_cast<std::uint64_t>(std::llround(drawn_m * 1000.0))));
+  const double seated_m = std::clamp(drawn_m + own_m, low, high);
+  const double from_middle = seated_m - 0.5 * (low + high);
+  dressing.height_offset_m = height_draw * height_reach + from_middle * (spread - 1.0) + seated_m - drawn_m;
   return dressing;
 }
 

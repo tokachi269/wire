@@ -1610,6 +1610,10 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "Lines of one route sit at different distances from the pole",
                          "Invariant", false,
                          C948_lines_lie_apart_as_seen_from_the_road);
+  test_registry::AddTest(tests, "C955_communication_lines_trade_places_along_a_route",
+                         "Two communication lines at near heights change places at some poles and keep them at others",
+                         "Invariant", false,
+                         C955_communication_lines_trade_places_along_a_route);
   test_registry::AddTest(tests, "C950_a_cable_leaves_its_messenger_without_a_kink",
                          "Where a cable leaves its messenger beside a pole, it goes on the same way before it bends",
                          "Invariant", false, C950_a_cable_leaves_its_messenger_without_a_kink);

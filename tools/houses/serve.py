@@ -7,9 +7,10 @@ nothing but ``seen`` tells where the camera has gone meanwhile. docs/houses/arch
 for what; the shapes of the lots are written to ``--out`` in the form of ``mesh.py``.
 """
 import argparse
+from collections import Counter, defaultdict
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import math
@@ -21,6 +22,7 @@ import queue
 import sys
 import threading
 import traceback
+import uuid
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
@@ -127,6 +129,8 @@ class Lots:
         self.pool, self.out, self.version, self.tell, self.ahead = pool, out, version, tell, ahead
         self.built = {}
         self.seen = None
+        self.kept = []
+        self.last = None
 
     def each(self, work, *columns):
         rows = list(zip(*columns))
@@ -134,7 +138,7 @@ class Lots:
             return self.divide(work, rows)
         rows = [on_its_road(args) for args in rows]
         rings = [ring_of(args[1]) for args in rows]
-        self.tell({'sites': [{'lot': args[1].key, 'ring': ring} for args, ring in zip(rows, rings)]})
+        self.tell({'kept': self.kept, 'sites': [{'lot': args[1].key, 'ring': ring} for args, ring in zip(rows, rings)]})
         results, left, running = [None]*len(rows), [], {}
 
         def turns(seen):
@@ -212,13 +216,75 @@ def forget_old(out, most=1 << 30):
             path.unlink(missing_ok=True)
 
 
+def rounds(roads):
+    """The sides of roads round every block, walked as ``read_blocks`` does, with all it reads of them;
+    None instead where the sides do not close."""
+    from street.blocks import _straight
+    segments = {s['id']: s for s in roads['segments']}
+    roads_at = Counter(node for s in roads['segments'] for node in s['nodes'])
+    lines = {(e['segment'], e['side']): e for e in roads['edges']}
+    corners = {tuple(c['to']): c for c in roads['corners']}
+
+    def shape(points, along=()):
+        # Driveways put points on a straight edge that do not change the block.
+        kept = _straight(points, along or range(len(points)), '', 0.)
+        return [[*side.a, *(side.s if along else ())] for side in kept]+[p[:2] for p in points[-1:]]
+    result, left = [], set(lines)
+    for start in sorted(lines):
+        here, sides, read = start, [], []
+        while here in left:
+            left.discard(here)
+            sides.append(here)
+            (number, side), line = here, lines[here]
+            road, role = segments[number], 'end' if side == 'left' else 'start'
+            read.append([number, side, road['width'], road['on_ground'], shape(line['points'], line['along'])])
+            corner = corners.get((number, role, side))
+            if corner:
+                read.append([corner['to'], corner['from'], shape(corner['points']), segments[corner['from'][0]]['width']])
+                here = corner['from'][0], corner['from'][2]
+            elif roads_at[road['nodes'][role == 'end']] == 1:
+                here = number, 'right' if side == 'left' else 'left'
+            else:
+                here = None
+        if sides:
+            result.append((sides, json.dumps(read) if here == start else None))
+    return result
+
+
+@dataclass
+class Block:
+    openings: list
+    refused: list
+
+
 def answer(lots, request):
+    """A block that is as it was for the answer that the page has is not asked for again."""
     from street.district import zones
     from street.town import build
-    lots.shown = {}
-    districts = zones({'like': request['district'], 'areas': request['areas']})
-    town = build(request['roads'], request['seed'], districts, request.get('plan'), lots.each)
-    return {'done': True, 'lots': list(lots.shown.values()), 'openings': town.openings, 'plan': town.plan, 'refused': town.refused}
+    about = json.dumps([request['seed'], request['district'], request['areas']])
+    last = lots.last if lots.last and lots.last['number'] == request.get('after') and lots.last['about'] == about else {'blocks': {}}
+    walked = rounds(request['roads'])
+    blocks = {read: last['blocks'][read] for _, read in walked if read in last['blocks']}
+    changed = {side for sides, read in walked if read not in blocks for side in sides}
+    roads = {**request['roads'], 'edges': [e for e in request['roads']['edges'] if (e['segment'], e['side']) in changed]}
+    lots.shown, lots.kept = {}, sorted(key for key, _ in blocks.values())
+    town = build(roads, request['seed'], zones({'like': request['district'], 'areas': request['areas']}), request.get('plan'), lots.each)
+    round_of = {side: at for at, (sides, _) in enumerate(walked) for side in sides}
+    openings, refused = defaultdict(list), defaultdict(list)
+    for opening in town.openings:
+        openings[round_of[tuple(opening[:2])]].append(opening)
+    for why in town.refused:
+        what, lot = why.split(' ', 2)[:2]
+        refused[lot.rsplit('/', 1)[0] if what == 'lot' else None].append(why)
+    for key in town.plan:
+        # A block is named after one of its sides.
+        name = key.rsplit('/', 1)[1]
+        at = round_of[int(name[:-1]), {'l': 'left', 'r': 'right'}[name[-1]]]
+        blocks[walked[at][1]] = key, Block(openings[at], refused[key])
+    lots.last = {'number': uuid.uuid4().hex, 'about': about, 'blocks': blocks}
+    known = [block for _, block in sorted(blocks.values(), key=lambda named: named[0])]
+    return {'done': True, 'number': lots.last['number'], 'kept': lots.kept, 'lots': list(lots.shown.values()), 'plan': town.plan,
+            'openings': [o for block in known for o in block.openings], 'refused': refused[None]+[why for block in known for why in block.refused]}
 
 
 def own_stdin():

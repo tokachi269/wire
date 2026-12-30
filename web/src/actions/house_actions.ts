@@ -16,6 +16,7 @@ export class HouseActions {
   private again = false;
   // What the houses that stand were asked for.
   private answered = "";
+  private after: string | null = null;
   // Every lot there is, with those that a road took since they were asked for.
   private lots = new Map<string, HouseLot>();
   private under: ReadonlySet<string> = new Set();
@@ -60,6 +61,7 @@ export class HouseActions {
   clear(): void {
     this.world += 1;
     this.answered = "";
+    this.after = null;
     this.lots = new Map();
     this.set({ built: false, lots: [], covered: new Set(), working: null, refused: [], error: "" });
     this.lower([]);
@@ -75,6 +77,7 @@ export class HouseActions {
   restore(saved: HousesDocument | undefined): void {
     this.world += 1;
     this.answered = "";
+    this.after = null;
     this.lots = new Map();
     this.set({ ...createHousesState(), ...saved });
     if (saved?.built) void this.follow();
@@ -112,6 +115,12 @@ export class HouseActions {
       { lot: string; mesh?: string | null; ring: LotRing; service?: HouseLot["service"] }): HouseLot =>
       ({ key: lot, mesh, ring, groundM: levelAt(lotFront(ring)), service });
     const world = this.world;
+    const after = this.after;
+    this.after = null;
+    const stay = (blocks: readonly string[]): HouseLot[] => {
+      const kept = new Set(blocks);
+      return [...this.lots.values()].filter(({ key }) => kept.has(blockOf(key)));
+    };
     const take = (lots: HouseLot[]) => {
       this.lots = new Map(inBlocks(lots).map((lot) => [lot.key, lot]));
       this.keepClear();
@@ -126,11 +135,12 @@ export class HouseActions {
       if ("sites" in answer) {
         of = answer.sites.length;
         this.set({ working: { built: 0, of } });
-        take(answer.sites.map((site) => {
+        const kept = stay(answer.kept).map((lot) => ({ ...lot, groundM: levelAt(lotFront(lot.ring)) }));
+        take(kept.concat(answer.sites.map((site) => {
           const before = this.lots.get(site.lot);
           const stands = before !== undefined && sameRing(before.ring, site.ring);
           return lotOf(stands ? { ...site, mesh: before.mesh, service: before.service } : site);
-        }));
+        })));
         return;
       }
       if ("lot" in answer) {
@@ -146,11 +156,13 @@ export class HouseActions {
       }
       ended = true;
       if ("done" in answer) {
-        this.set({ plan: answer.plan, refused: answer.refused, openings: answer.openings, error: "" });
+        const kept = answer.kept.flatMap((block) => plan !== null && block in plan ? [[block, plan[block]] as const] : []);
+        this.after = answer.number;
+        this.set({ plan: { ...Object.fromEntries(kept), ...answer.plan }, refused: answer.refused, openings: answer.openings, error: "" });
         // Roads that were edited in the meantime have yet to be answered.
         const still = this.ctx.bridge.blockLines() === roads;
         this.lower(answer.openings);
-        take(answer.lots.map(lotOf));
+        take(stay(answer.kept).concat(answer.lots.map(lotOf)));
         this.answered = still ? asked(this.ctx.bridge.blockLines()) : "";
       } else {
         this.show();
@@ -159,7 +171,7 @@ export class HouseActions {
     };
     this.set({ working: { built: 0, of: 0 }, error: "" });
     try {
-      await this.ask({ roads, seed, district, areas, plan, view: this.view }, hear);
+      await this.ask({ roads, seed, district, areas, plan, after, view: this.view }, hear);
       if (!ended) hear({ failed: "家を作るプログラムが途中で止まりました" });
     } catch (error) {
       hear({ failed: error instanceof Error ? error.message : String(error) });

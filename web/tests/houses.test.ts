@@ -42,15 +42,17 @@ class Maker {
   get last() {
     return this.asked[this.asked.length - 1];
   }
-  sites(sites: Record<string, LotRing>) {
-    this.last.hear({ sites: Object.entries(sites).map(([lot, ring]) => ({ lot, ring })) });
+  sites(sites: Record<string, LotRing>, kept: string[] = []) {
+    this.last.hear({ kept, sites: Object.entries(sites).map(([lot, ring]) => ({ lot, ring })) });
   }
   lot(lot: string, mesh = `${lot} first`, ring = AWAY) {
     this.last.hear({ lot, mesh, ring });
   }
-  async done(lots: string[], openings: HouseOpening[] = [], plan: Record<string, unknown> = { made: this.asked.length }, ring = AWAY) {
+  async done(
+    lots: string[], openings: HouseOpening[] = [], plan: Record<string, unknown> = { made: this.asked.length }, ring = AWAY, kept: string[] = []
+  ) {
     this.last.hear({
-      done: true, openings, plan, refused: [],
+      done: true, openings, plan, refused: [], kept, number: `answer ${this.asked.length}`,
       lots: lots.map((lot) => ({ lot, mesh: `${lot} last`, ring }))
     });
     this.last.leave();
@@ -250,7 +252,7 @@ describe("houses beside the roads", () => {
         void houses.build();
         const keys = rings.map((_, index) => `a/${index}`);
         maker.last.hear({
-          done: true, openings: [], plan: {}, refused: [],
+          done: true, number: "x", kept: [], openings: [], plan: {}, refused: [],
           lots: rings.map((ring, index) => ({ lot: keys[index], mesh: `m${index}`, ring }))
         });
         maker.last.leave();
@@ -338,6 +340,33 @@ describe("houses beside the roads", () => {
       expect(maker.asked).toHaveLength(1);
       void houses.build();
       expect(maker.last.plan).toEqual({ made: 1 });
+    });
+
+    it("keeps the blocks that the answer only names", async () => {
+      road([0, 0], [60, 0]);
+      void houses.build();
+      expect(maker.last.after).toBeNull();
+      maker.sites({ "1/1l/0": AWAY, "1/2l/0": square(1100, 0) });
+      await maker.done(["1/1l/0", "1/2l/0"], [], { "1/1l": "first", "1/2l": "first", "1/3l": "gone" });
+      road([0, 40], [60, 40]);
+      await wait();
+      expect(maker.last.after).toBe("answer 1");
+      maker.sites({ "1/2l/0": square(1100, 5), "1/2l/1": AWAY }, ["1/1l"]);
+      expect(now().lots.map(({ key, mesh }) => [key, mesh])).toEqual([["1/1l/0", "1/1l/0 last"], ["1/2l/0", null], ["1/2l/1", null]]);
+      await maker.done(["1/2l/0"], [], { "1/2l": "second" }, AWAY, ["1/1l"]);
+      expect(now().lots.map(({ key }) => key)).toEqual(["1/1l/0", "1/2l/0"]);
+      expect(now().plan).toEqual({ "1/1l": "first", "1/2l": "second" });
+
+      road([0, 80], [60, 80]);
+      await wait();
+      expect(maker.last.after).toBe("answer 2");
+      maker.sites({ "1/2l/0": AWAY }, ["1/1l"]);
+      maker.last.hear({ failed: "it broke" });
+      maker.last.leave();
+      await settle();
+      road([0, 120], [60, 120]);
+      await wait();
+      expect(maker.last.after, "not all of the answer came").toBeNull();
     });
 
     it.each([
@@ -730,6 +759,28 @@ describe("the shapes of houses", () => {
       expect(triangles()).toBe(3);
     });
 
+    it("stand by themselves until their block is whole", async () => {
+      const drawn = () => shown.group.children.filter((child) => child instanceof THREE.Mesh && !(child instanceof THREE.InstancedMesh)).length;
+      shown.sync([lot("a/0", 0), lot("a/1", 5, null), lot("a/2", 9, null)]);
+      await load();
+      expect([triangles(), plain(), drawn()]).toEqual([1, 2, 1]);
+      shown.sync([lot("a/0", 0), lot("a/1", 5), lot("a/2", 9, null)]);
+      await load();
+      expect([triangles(), plain(), drawn()]).toEqual([2, 1, 2]);
+      expect(asked).toEqual(["a/0.mesh", "a/1.mesh"]);
+      shown.sync([lot("a/0", 0, "a/0 again"), lot("a/1", 5), lot("a/2", 9, null)]);
+      await load();
+      expect([triangles(), plain()]).toEqual([2, 1]);
+      shown.sync([lot("a/0", 0, "a/0 again"), lot("a/1", 5), lot("a/2", 9)]);
+      await load();
+      expect([triangles(), plain(), drawn()]).toEqual([3, 0, 1]);
+      shown.sync([lot("a/0", 0, "a/0 again"), lot("a/1", 5, "a/1 again"), lot("a/2", 9, null)]);
+      await vi.advanceTimersByTimeAsync(200);
+      shown.sync([]);
+      await load();
+      expect(drawn()).toBe(0);
+    });
+
     it("give way to a plain one that a road covers, and come back", async () => {
       shown.sync([lot("a@0/0", 0, "a@0"), lot("a@0/1", 5, "a@5")]);
       await load();
@@ -792,9 +843,9 @@ describe("the request for houses", () => {
     });
     try {
       let view: HouseView | null = { at: [0, 0], toward: [1, 0], wide: 0.6 };
-      const asking = askHouses({ roads: "{}", seed: 1, district: "suburb", areas: [], plan: null, view: () => view }, () => undefined);
+      const asking = askHouses({ roads: "{}", seed: 1, district: "suburb", areas: [], plan: null, after: null, view: () => view }, () => undefined);
       await vi.advanceTimersByTimeAsync(2500);
-      expect(posted).toEqual([["/__wire_houses", { roads: {}, seed: 1, district: "suburb", areas: [], plan: null, seen: view }]]);
+      expect(posted).toEqual([["/__wire_houses", { roads: {}, seed: 1, district: "suburb", areas: [], plan: null, after: null, seen: view }]]);
       for (const next of [{ ...view, at: [2, 0] }, { ...view, at: [9, 0] }, { ...view, at: [9, 0], toward: [0, 1] }] as HouseView[]) {
         view = next;
         await vi.advanceTimersByTimeAsync(1000);
@@ -825,7 +876,7 @@ describe("houses in a saved workspace", () => {
       remove: async (key) => void values.delete(key)
     });
     const asked: Array<{ plan: unknown; district: string }> = [];
-    const answer = { done: true, lots: [{ lot: "a/0", mesh: "m", ring: AWAY }], openings: [], plan: { "1/a": 1 }, refused: [] };
+    const answer = { done: true, lots: [{ lot: "a/0", mesh: "m", ring: AWAY }], openings: [], plan: { "1/a": 1 }, refused: [], kept: [], number: "x" };
     vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
       asked.push(JSON.parse(init.body as string));
       // Lines do not end where the parts of an answer do.

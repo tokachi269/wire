@@ -175,7 +175,7 @@ class Lots(unittest.TestCase):
     def test_builds_a_lot_once(self):
         lots = self.lots()
         self.assertEqual(self.ask(lots, ('a/0', 9., None), ('a/1', 9., None)), ['a/0', 'a/1'])
-        self.assertEqual(self.told[0], {'sites': [{'lot': key, 'ring': [[4., 0.], [0., 9.], [0., 0.]]} for key in ('a/0', 'a/1')]})
+        self.assertEqual(self.told[0], {'kept': [], 'sites': [{'lot': key, 'ring': [[4., 0.], [0., 9.], [0., 0.]]} for key in ('a/0', 'a/1')]})
         self.assertEqual(self.told[1]['ring'], [[4., 0.], [0., 9.], [0., 0.]])
         self.assertEqual(self.told[1]['service'], {'entries': [{'point': [2., 0., 5.65], 'heading': 0., 'arc': 3., 'run': []}],
                                                    'walls': [[0., 0.], [4., 0.], [4., 9.]], 'top': 8.65})
@@ -249,6 +249,71 @@ class Lots(unittest.TestCase):
         for path in self.out.glob('*.mesh'):
             path.unlink()
         self.assertEqual(self.ask(self.lots(), ('a/0', 9., None)), ['a/0'])
+
+    def roads(self, *shift):
+        # Two blocks side by side, road 3 between them: 1 and 2 go round the left one, 4 and 5 the right one.
+        self.at = {n: [[n*10., 0., .1], [n*10.+5., 0., .1]] for n in range(1, 6)}
+        for n, by, axis in shift:
+            self.at[n][0][axis] += by
+        corners = [((1, 'left'), (2, 'left')), ((2, 'left'), (3, 'left')), ((3, 'left'), (1, 'left')),
+                   ((3, 'right'), (4, 'left')), ((4, 'left'), (5, 'left')), ((5, 'left'), (3, 'right'))]
+        end = lambda side, leaves: 'end' if (side == 'left') == leaves else 'start'
+        return {'version': 1, 'segments': [{'id': n, 'nodes': [n, n+1], 'width': 4., 'on_ground': True} for n in self.at],
+                'edges': [{'segment': n, 'side': side, 'points': points, 'along': [0., 5.]} for n, points in self.at.items() for side in ('left', 'right')],
+                'corners': [{'to': [a[0], end(a[1], True), a[1]], 'from': [b[0], end(b[1], False), b[1]], 'points': []} for a, b in corners]}
+
+    def test_asks_only_for_the_blocks_that_changed(self):
+        given = []
+
+        def build(roads, seed, zones, plan, each):
+            sides = {(edge['segment'], edge['side']) for edge in roads['edges']}
+            keys = [key for key, side in ((f'{seed}/1l', (1, 'left')), (f'{seed}/3r', (3, 'right'))) if side in sides]
+            given.append(keys)
+            lots = [SimpleNamespace(key=f'{key}/0') for key in keys]
+            each(_house, [District()]*len(keys), lots, [None]*len(keys), ['b']*len(keys))
+            openings = [(int(key[2]), 'left' if key[3] == 'l' else 'right', len(given), 9.) for key in keys]
+            return SimpleNamespace(openings=openings, plan={key: {'made': len(given)} for key in keys},
+                                   refused=[f'lot {key}/0 stays open: round {len(given)}' for key in keys]+['road 2 is odd'])
+        lots, after = self.lots(), None
+
+        def ask(roads, **more):
+            nonlocal after
+            self.told.clear()
+            said = serve.answer(lots, {'roads': roads, 'seed': 1, 'district': 'suburb', 'areas': [], 'after': after, **more})
+            after = said['number']
+            self.assertEqual(self.told[0]['kept'], said['kept'])
+            self.assertEqual([lot['lot'] for lot in said['lots']], [f'{key}/0' for key in given[-1]])
+            self.assertEqual(sorted(said['plan']), given[-1])
+            return given[-1], said
+        def straight(points, along, name, width):
+            if not points:
+                return []
+            keep = [0, *(i for i in range(1, len(points)-1) if points[i][1] != points[0][1]), len(points)-1]
+            return [SimpleNamespace(a=tuple(points[i][:2]), s=(along[i], along[j])) for i, j in zip(keep, keep[1:])]
+        town, district = SimpleNamespace(build=build), SimpleNamespace(zones=lambda data: data)
+        with patch.dict(sys.modules, {'street.town': town, 'street.district': district, 'street.blocks': SimpleNamespace(_straight=straight)}):
+            self.assertEqual(ask(self.roads())[0], ['1/1l', '1/3r'])
+            built, said = ask(self.roads())
+            self.assertEqual((built, said['kept']), ([], ['1/1l', '1/3r']))
+            self.assertEqual(ask(self.roads((5, .7, 2)))[0], [], 'higher only')
+            lowered = self.roads()
+            for edge in lowered['edges']:
+                (x, y, z), *rest = edge['points']
+                edge['points'], edge['along'] = [[x, y, z], [x+2., y, z-.05], *rest], [0., 2., 5.]
+            self.assertEqual(ask(lowered)[0], [], 'a point where a driveway begins')
+            built, said = ask(self.roads((5, .7, 0)))
+            self.assertEqual((built, said['kept']), (['1/3r'], ['1/1l']))
+            self.assertEqual(said['openings'], [(1, 'left', 1, 9.), (3, 'right', 5, 9.)])
+            self.assertEqual(said['refused'], ['road 2 is odd', 'lot 1/1l/0 stays open: round 1', 'lot 1/3r/0 stays open: round 5'])
+            self.assertEqual(ask(self.roads((3, .7, 0)))[0], ['1/1l', '1/3r'], 'the road between them')
+            for name, more in (('another district', {'district': 'inner'}), ('a page that knows nothing', {'after': None}),
+                               ('the answer to another page', {'after': 'x'}), ('another seed', {'seed': 2})):
+                with self.subTest(name):
+                    self.assertEqual(len(ask(self.roads((3, .7, 0)), **more)[0]), 2)
+                    ask(self.roads((3, .7, 0)))
+            broken = self.roads((3, .7, 0))
+            del broken['corners'][0]
+            self.assertEqual(ask(broken)[0], ['1/1l'], 'an outline that no longer closes')
 
     @unittest.skipUnless(os.name == 'nt', 'waits for a process by its handle')
     def test_workers_end_with_a_parent_that_is_killed(self):

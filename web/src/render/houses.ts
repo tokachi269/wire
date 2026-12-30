@@ -37,6 +37,8 @@ interface Block {
   wanted: readonly HouseLot[];
   drawn: THREE.Mesh[];
   lots: Lot[];
+  loading: Set<string>;
+  settling: boolean;
   /** Which of several loads of this block is the last. */
   turn: number;
 }
@@ -85,6 +87,7 @@ export class Houses {
     for (const [key, block] of this.blocks) {
       if (wanted.has(key)) continue;
       block.turn += 1;
+      block.wanted = [];
       this.clearBlock(block);
       this.blocks.delete(key);
       this.seenFrom.setX(Infinity);
@@ -92,10 +95,10 @@ export class Houses {
     for (const [key, next] of wanted) {
       const block = this.blocks.get(key);
       if (block !== undefined && sameLots(block.wanted, next)) continue;
-      const kept = block ?? { wanted: [], drawn: [], lots: [], turn: 0 };
+      const kept = block ?? { wanted: [], drawn: [], lots: [], loading: new Set(), settling: false, turn: 0 };
       kept.wanted = next;
       this.blocks.set(key, kept);
-      void this.loadBlock(kept);
+      void this.settle(kept);
     }
     this.show();
   }
@@ -137,23 +140,59 @@ export class Houses {
     return true;
   }
 
+  /** A block is put together once all of it is there; what comes before that stands by itself. */
+  private async settle(block: Block): Promise<void> {
+    if (block.settling) return;
+    block.settling = true;
+    await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+    block.settling = false;
+    if (this.disposed) return;
+    if (block.wanted.every(({ mesh }) => mesh !== null)) return this.loadBlock(block);
+    for (const source of block.wanted) {
+      if (source.mesh === null || block.loading.has(source.mesh) || block.lots.some((lot) => sameLot(lot.source, source))) continue;
+      void this.loadLot(block, source);
+    }
+  }
+
+  private async loadLot(block: Block, source: HouseLot): Promise<void> {
+    block.loading.add(source.mesh!);
+    const [file] = await this.read([source]);
+    block.loading.delete(source.mesh!);
+    const stands = block.lots.find((lot) => lot.source.key === source.key);
+    if (file === undefined || this.disposed || !block.wanted.some((lot) => sameLot(lot, source)) ||
+      (stands !== undefined && sameLot(stands.source, source))) return;
+    if (stands !== undefined) {
+      this.hide(stands, true);
+      if (stands.near instanceof THREE.Mesh) this.drop(stands.near);
+      block.lots.splice(block.lots.indexOf(stands), 1);
+    }
+    this.draw(block, [source], [file]);
+  }
+
   private async loadBlock(block: Block): Promise<void> {
     const turn = ++block.turn;
-    await new Promise((resolve) => setTimeout(resolve, block.drawn.length === 0 ? 0 : SETTLE_MS));
-    if (this.disposed || block.turn !== turn) return;
-    const wanted = block.wanted.filter(({ mesh }) => mesh !== null);
-    let files: HouseFile[];
+    const wanted = block.wanted;
+    const files = await this.read(wanted);
+    if (files.length < wanted.length || this.disposed || block.turn !== turn) return;
+    this.clearBlock(block);
+    this.draw(block, wanted, files);
+  }
+
+  /** None where one of them cannot be had. */
+  private async read(lots: readonly HouseLot[]): Promise<HouseFile[]> {
     try {
-      files = await Promise.all(wanted.map(async ({ mesh, groundM }) => readHouseFile(await this.load(mesh!, "mesh"), groundM)));
+      return await Promise.all(lots.map(async ({ mesh, groundM }) => readHouseFile(await this.load(mesh!, "mesh"), groundM)));
     } catch (error) {
       console.warn("[houses]", error);
-      return;
+      return [];
     }
-    if (this.disposed || block.turn !== turn) return;
-    this.clearBlock(block);
-    block.lots = wanted.map((source, index) => ({
+  }
+
+  private draw(block: Block, sources: readonly HouseLot[], files: readonly HouseFile[]): void {
+    const lots: Lot[] = sources.map((source, index) => ({
       source, middle: files[index].origin, props: files[index].props, near: null, parts: [], hidden: false
     }));
+    block.lots.push(...lots);
     for (const [name, material] of [["wide", this.solid], ["clear", this.clear]] as const) {
       const faces = joinFaces(files.map((file) => file.groups[name]));
       if (faces.indices.length === 0) continue;
@@ -166,7 +205,7 @@ export class Houses {
       files.forEach((file, index) => {
         const count = file.groups[name].indices.length;
         const indices = faces.indices.slice(first, first + count);
-        if (count > 0) block.lots[index].parts.push({ mesh, first, indices });
+        if (count > 0) lots[index].parts.push({ mesh, first, indices });
         first += count;
       });
     }

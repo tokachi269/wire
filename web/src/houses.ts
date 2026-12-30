@@ -250,10 +250,13 @@ export function depthIn(ring: LotRing, x: number, y: number): number {
 export type HouseOpening = [road: number, side: "left" | "right", fromM: number, toM: number];
 
 export type HouseAnswer =
-  | { sites: Array<{ lot: string; ring: LotRing }> }
+  /** Blocks in `kept` are as in the answer before, and not among the rest. */
+  | { kept: string[]; sites: Array<{ lot: string; ring: LotRing }> }
   | { lot: string; mesh: string; ring: LotRing; service?: HouseService | null }
   | {
       done: true;
+      number: string;
+      kept: string[];
       lots: Array<{ lot: string; mesh: string; ring: LotRing; service?: HouseService | null }>;
       openings: HouseOpening[];
       plan: Record<string, unknown>;
@@ -276,6 +279,8 @@ export interface HouseRequest {
   district: District;
   areas: readonly TownArea[];
   plan: Record<string, unknown> | null;
+  /** The number of the last answer, if all of it is at hand. */
+  after: string | null;
   /** What it sees now is built first, also when that changes on the way. */
   view: () => HouseView | null;
 }

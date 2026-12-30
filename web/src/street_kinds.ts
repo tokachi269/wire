@@ -96,7 +96,7 @@ export const RESIDENTIAL_STREETS: StreetPattern = {
         mostLeanRad: 0.08,
         mostOffCentre: 0.08,
         forms: [["straight", 2], ["curved", 2], ["stepped", 1], ["turned", 2],
-          ["blind", 2, [["alley", 2], ["narrow-street", 1], ["path", 1]]], ["straight", 1.5, [["path", 1]]]]
+          ["blind", 2, [["alley", 2], ["narrow-street", 1]]], ["straight", 1.5, [["alley", 1]]]]
       }]
     },
     {
@@ -109,7 +109,7 @@ export const RESIDENTIAL_STREETS: StreetPattern = {
         mostLeanRad: 0.12,
         mostOffCentre: 0.2,
         forms: [["curved", 3], ["crooked", 1], ["stepped", 2], ["turned", 1],
-          ["blind", 3, [["alley", 3], ["path", 2], ["narrow-street", 1]]], ["straight", 2, [["path", 1]]]]
+          ["blind", 3, [["alley", 3], ["narrow-street", 1]]], ["straight", 2, [["alley", 1]]]]
       }]
     },
     {

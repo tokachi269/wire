@@ -38,7 +38,6 @@ import { colorFromRgba } from "./wireColor";
 const POLE_TOP_DIAMETER_M = 0.190;
 const POLE_TAPER_RATIO = 75;
 export const POLE_RENDER_SIDES = 16;
-const BACKBONE_DISPLAY_PLANE_Z = 0.0;
 const HIDDEN_SUPPORT_DETAIL_MODEL_KEYS = new Set([
   "pole_transformer_20kva_proxy",
   "transformer_intermediate_insulator_proxy",
@@ -84,6 +83,7 @@ const HORIZON_M = 1900;
 
 const BACKBONE_NODE_SNAP_PX = 24;
 const POLE_HOLD_PX = 12;
+const MIDAIR_NODE = 1;
 const DRAFT_DOT_PX: [number, number] = [14, 18];
 
 /** Right, ahead and turn for each key, by where it is on the keyboard. */
@@ -561,6 +561,7 @@ export class WireScene {
   private readonly backboneMarks = new GuideMarks({ color: GUIDE_COLORS.laid, sizePx: [7, 14], sizeM: 0.7, order: 22 });
   private readonly drawnEdges = new Map<string, [SupportNodeInfo, SupportNodeInfo]>();
   private readonly drawnNodes = new Map<string, SupportNodeInfo>();
+  private readonly footByNode = new WeakMap<SupportNodeInfo, THREE.Vector3>();
   private backboneNodes: ViewerSnapshot["supportNodes"] | null = null;
   private backboneEdges: ViewerSnapshot["backboneEdges"] | null = null;
   private guideSignature = "";
@@ -1089,6 +1090,16 @@ export class WireScene {
     return this.heldPickTargets;
   }
 
+  /** Where the path is shown: at the foot of a pole, or on the ground below a point in mid-air. */
+  private footOf(node: SupportNodeInfo): THREE.Vector3 {
+    let foot = this.footByNode.get(node);
+    if (foot === undefined) {
+      foot = new THREE.Vector3(node.x, node.y, node.kind === MIDAIR_NODE ? this.groundHeight(node.x, node.y) : node.z);
+      this.footByNode.set(node, foot);
+    }
+    return foot;
+  }
+
   private pickBackbonePoint(
     clientX: number,
     clientY: number
@@ -1099,8 +1110,7 @@ export class WireScene {
     const { nodeById, axisByPoleId } = this.pickTargets(this.snapshot.supportNodes, this.snapshot.poles);
     let bestNode: { distance: number; point: WorldPoint; pick: PathPickInfo } | null = null;
     for (const node of this.snapshot.supportNodes) {
-      const displayPoint = new THREE.Vector3(node.x, node.y, BACKBONE_DISPLAY_PLANE_Z);
-      const screenPoint = this.projectToCanvas(displayPoint, bounds);
+      const screenPoint = this.projectToCanvas(this.footOf(node), bounds);
       let distance = screenPoint === null ? Number.POSITIVE_INFINITY : screenPoint.distanceTo(pointerPx);
       const axis = axisByPoleId.get(node.poleId);
       if (axis !== undefined) {
@@ -1129,8 +1139,8 @@ export class WireScene {
       const nodeA = nodeById.get(edge.nodeAId);
       const nodeB = nodeById.get(edge.nodeBId);
       if (nodeA === undefined || nodeB === undefined) continue;
-      const screenA = this.projectToCanvas(new THREE.Vector3(nodeA.x, nodeA.y, BACKBONE_DISPLAY_PLANE_Z), bounds);
-      const screenB = this.projectToCanvas(new THREE.Vector3(nodeB.x, nodeB.y, BACKBONE_DISPLAY_PLANE_Z), bounds);
+      const screenA = this.projectToCanvas(this.footOf(nodeA), bounds);
+      const screenB = this.projectToCanvas(this.footOf(nodeB), bounds);
       if (screenA === null || screenB === null) continue;
       const distanceA = screenA.distanceTo(pointerPx);
       const distanceB = screenB.distanceTo(pointerPx);
@@ -2312,7 +2322,6 @@ export class WireScene {
     for (const node of snapshot.supportNodes) {
       nodeById.set(node.id, node);
     }
-    const onDisplayPlane = (node: SupportNodeInfo) => new THREE.Vector3(node.x, node.y, BACKBONE_DISPLAY_PLANE_Z);
     const liveEdges = new Set<string>();
     for (const edge of snapshot.backboneEdges) {
       const nodeA = nodeById.get(edge.nodeAId);
@@ -2322,7 +2331,7 @@ export class WireScene {
       liveEdges.add(key);
       const drawn = this.drawnEdges.get(key);
       if (drawn !== undefined && drawn[0] === nodeA && drawn[1] === nodeB) continue;
-      this.backboneLines.put(key, onDisplayPlane(nodeA), onDisplayPlane(nodeB));
+      this.backboneLines.put(key, this.footOf(nodeA), this.footOf(nodeB));
       this.drawnEdges.set(key, [nodeA, nodeB]);
     }
     for (const key of [...this.drawnEdges.keys()]) {
@@ -2332,7 +2341,7 @@ export class WireScene {
     }
     for (const [id, node] of nodeById) {
       if (this.drawnNodes.get(id) === node) continue;
-      this.backboneMarks.put(id, onDisplayPlane(node));
+      this.backboneMarks.put(id, this.footOf(node));
       this.drawnNodes.set(id, node);
     }
     for (const id of [...this.drawnNodes.keys()]) {

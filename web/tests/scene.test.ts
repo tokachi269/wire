@@ -317,6 +317,7 @@ describe("backbone pick payload", () => {
       supportNodes: [node],
       backboneEdges: []
     };
+    scene.footByNode = new WeakMap();
     scene.renderer = {
       domElement: {
         getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 })
@@ -328,6 +329,38 @@ describe("backbone pick payload", () => {
     expect(hit).not.toBeNull();
     expect(hit.pick.hitKind).toBe(1);
     expect(hit.pick.hitId).toBe(node.id);
+  });
+
+  it("draws and picks a path at the foot of its poles, wherever the ground lies", () => {
+    const at = (id: string, x: number, z: number, poleId: string): SupportNodeInfo =>
+      ({ id, kind: poleId === "" ? 1 : 0, poleId, x, y: 0, z });
+    const scene = Object.create(WireScene.prototype) as any;
+    const drawn = new Map<string, number[]>();
+    scene.drawnEdges = new Map();
+    scene.drawnNodes = new Map();
+    scene.footByNode = new WeakMap();
+    scene.backboneLines = {
+      put: (key: string, a: THREE.Vector3, b: THREE.Vector3) => drawn.set(key, [a.z, b.z]), drop: () => undefined
+    };
+    scene.backboneMarks = { put: (key: string, point: THREE.Vector3) => drawn.set(key, [point.z]), drop: () => undefined };
+    scene.groundAccess = { heightAt: () => 11.5 };
+    scene.snapshot = {
+      ...createViewerSnapshot(),
+      showBackboneOverlay: true,
+      supportNodes: [at("pole", 0, 12, "p"), at("branch", 40, 19, "")],
+      backboneEdges: [{ nodeAId: "pole", nodeBId: "branch" }]
+    };
+    scene.syncBackboneOverlay(scene.snapshot);
+    expect(Object.fromEntries(drawn)).toEqual({ "pole|branch": [12, 11.5], pole: [12], branch: [11.5] });
+
+    scene.renderer = {
+      domElement: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 }) }
+    };
+    scene.projectToCanvas = (point: THREE.Vector3) => new THREE.Vector2(point.x * 10, -point.z * 10);
+    expect(scene.pickBackbonePoint(0, -120).pick.hitId).toBe("pole");
+    expect(scene.pickBackbonePoint(400, -115).pick.hitId).toBe("branch");
+    expect(scene.pickBackbonePoint(200, -117).pick.hitKind).toBe(2);
+    expect(scene.pickBackbonePoint(200, 0)).toBeNull();
   });
 });
 

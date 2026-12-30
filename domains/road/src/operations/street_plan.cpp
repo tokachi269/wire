@@ -250,11 +250,15 @@ private:
     while (!waiting.empty()) {
       Block next = std::move(waiting.back());
       waiting.pop_back();
-      if (may_bend && bend(next, rank, lengthwise)) {
+      const StreetFormChoice *form =
+          may_bend && is_last_cut(next, rank, lengthwise) ? &choose(rank.forms) : nullptr;
+      const std::vector<StreetChoice> &choices =
+          form == nullptr || form->choices.empty() ? rank.choices : form->choices;
+      if (form != nullptr && bend(next, rank, lengthwise, form->form, choices)) {
         out.push_back(std::move(next));
         continue;
       }
-      if (auto halves = halve(next, rank, lengthwise)) {
+      if (auto halves = halve(next, rank, lengthwise, choices)) {
         waiting.push_back(std::move(halves->second));
         waiting.push_back(std::move(halves->first));
       } else {
@@ -299,15 +303,17 @@ private:
   }
 
   std::optional<std::pair<Block, Block>>
-  halve(const Block &block, const StreetRank &rank, Vec2d lengthwise) {
-    auto halves = halve_at(block, rank, cut_of(block, rank, lengthwise));
+  halve(const Block &block, const StreetRank &rank, Vec2d lengthwise,
+        const std::vector<StreetChoice> &choices) {
+    auto halves = halve_at(block, rank, cut_of(block, rank, lengthwise), choices);
     return halves.has_value()
                ? std::move(halves)
-               : halve_at(block, rank, cut_of(block, rank, lengthwise, true));
+               : halve_at(block, rank, cut_of(block, rank, lengthwise, true), choices);
   }
 
   std::optional<std::pair<Block, Block>>
-  halve_at(const Block &block, const StreetRank &rank, const std::optional<Cut> &cut) {
+  halve_at(const Block &block, const StreetRank &rank, const std::optional<Cut> &cut,
+           const std::vector<StreetChoice> &choices) {
     if (!cut.has_value())
       return std::nullopt;
     for (int attempt = 0; attempt < kTries; ++attempt) {
@@ -326,7 +332,7 @@ private:
       if (std::abs(dot(run, cut->axis)) >
           (most_lean + kSnapLeanRad) * std::abs(dot(run, cut->across())))
         continue;
-      draw(choose(rank.choices), {hits->first.at, hits->second.at});
+      draw(choose(choices), {hits->first.at, hits->second.at});
       return part(block, hits->first, hits->second);
     }
     return std::nullopt;
@@ -344,21 +350,22 @@ private:
     return std::max(rank.most_lean_rad, share * share * kFurthestLeanRad);
   }
 
-  // Draws the last street of a block where it is to bend. A bent block is never
-  // parted again, so that the others stay convex.
-  bool bend(const Block &block, const StreetRank &rank, Vec2d lengthwise) {
+  static bool is_last_cut(const Block &block, const StreetRank &rank, Vec2d lengthwise) {
     const std::optional<Cut> cut = cut_of(block, rank, lengthwise);
-    if (rank.forms.empty() || !cut.has_value() || cut->parts != 2.0 ||
-        cut->other_parts >= 2.0)
+    return !rank.forms.empty() && cut.has_value() && cut->parts == 2.0 &&
+           cut->other_parts < 2.0;
+  }
+
+  // A bent block is never parted again, so that the others stay convex.
+  bool bend(const Block &block, const StreetRank &rank, Vec2d lengthwise,
+            StreetForm form, const std::vector<StreetChoice> &choices) {
+    if (form == StreetForm::kStraight)
       return false;
-    const StreetFormChoice &chosen = choose(rank.forms);
-    if (chosen.form == StreetForm::kStraight)
-      return false;
-    const StreetChoice &choice =
-        choose(chosen.choices.empty() ? rank.choices : chosen.choices);
+    const std::optional<Cut> cut = cut_of(block, rank, lengthwise);
+    const StreetChoice &choice = choose(choices);
     for (int attempt = 0; attempt < kTries; ++attempt) {
       const auto lines =
-          bent(block, rank, *cut, chosen.form, off_centre(rank, attempt));
+          bent(block, rank, *cut, form, off_centre(rank, attempt));
       if (lines.empty())
         continue;
       for (const Line &line : lines)

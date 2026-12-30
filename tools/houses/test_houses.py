@@ -2,6 +2,7 @@
 """python tools/houses/test_houses.py, without the house generator."""
 from array import array
 from concurrent.futures import Future
+from dataclasses import dataclass
 import json
 import multiprocessing.connection
 import os
@@ -118,6 +119,11 @@ class Pack(unittest.TestCase):
         self.assertAlmostEqual(area, 12.)
 
 
+@dataclass(frozen=True)
+class District:
+    cars: float = .85
+
+
 class Now:
     """A pool that does its work at once and keeps count."""
     def __init__(self):
@@ -130,6 +136,7 @@ class Now:
             return done
         out, name, args = given
         self.built.append(args[1].key)
+        self.cars = {**getattr(self, 'cars', {}), args[1].key: args[0].cars}
         (out/f'{name}.mesh').write_bytes(b'')
         built = SimpleNamespace(place=SimpleNamespace(points=[(0., 0.), (4., 0.), (4., 9.)], front=0), plan={'storeys': 2},
                                 storeys=(((0., 0.), (4., 0.), (4., 9.)),), attachments=[SimpleNamespace(point=(2., 0., 5.65), heading=0., arc=3.)])
@@ -146,7 +153,7 @@ class Lots(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
-        plan = SimpleNamespace(place_of=lambda lot: SimpleNamespace(points=[(0., 0.), (4., 0.), (0., 9.)], front=1))
+        plan = SimpleNamespace(place_of=lambda lot: SimpleNamespace(points=[(0., 0.), (4., 0.), (0., 9.)], front=1, roads={1: getattr(lot, 'road', 4.)}))
         drops = SimpleNamespace(_run=lambda house, start: [])
         modules = patch.dict(sys.modules, {'street': SimpleNamespace(plan=plan, drops=drops), 'street.plan': plan, 'street.drops': drops})
         modules.start()
@@ -160,7 +167,7 @@ class Lots(unittest.TestCase):
 
     def ask(self, lots, *asked):
         self.pool.built.clear()
-        rows = [('suburb', SimpleNamespace(key=key, width=width), plan, 'builder') for key, width, plan in asked]
+        rows = [(District(), SimpleNamespace(key=key, width=width), plan, 'builder') for key, width, plan in asked]
         lots.each(_house, *zip(*rows))
         return self.pool.built[:]
 
@@ -182,6 +189,11 @@ class Lots(unittest.TestCase):
                 self.told.clear()
                 self.assertEqual(self.ask(lots, *asked), built)
                 self.assertEqual(len(self.told), 1+len(asked))
+
+    def test_leaves_no_car_where_none_gets_to(self):
+        lots = [SimpleNamespace(key=f'a/{road}', road=road) for road in (1.8, 2.7, 4.)]
+        self.lots().each(_house, *zip(*[(District(), lot, None, 'builder') for lot in lots]))
+        self.assertEqual(self.pool.cars, {'a/1.8': 0., 'a/2.7': .85, 'a/4.0': .85})
 
     def test_divides_a_block_once(self):
         divided = []

@@ -16,7 +16,7 @@ const TOWN: StreetArea = {
   outline: [[-40, -135], [120, -115], [185, -10], [130, 110], [-60, 135], [-175, -70]],
   beyondM: 45
 };
-const TOWN_SEED = 2;
+const TOWN_SEED = 4;
 // No arterial round so small a town.
 const TOWN_STREETS = { ...RESIDENTIAL_STREETS, streets: RESIDENTIAL_STREETS.streets.slice(1) };
 

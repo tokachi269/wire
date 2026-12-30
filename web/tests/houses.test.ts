@@ -418,6 +418,26 @@ describe("houses beside the roads", () => {
       }
     });
 
+    // Three homes in ten face a road under 4 m, by the national housing survey.
+    it("has as many narrow streets as a Japanese town", async () => {
+      await open(async () => {
+        maker.last.hear({ missing: "nowhere" });
+        maker.last.leave();
+      });
+      const { segments } = JSON.parse(bridge.blockLines()) as { segments: Array<{ id: number; width: number }> };
+      const width = new Map(segments.map(({ id, width }) => [id, width]));
+      const longM = { narrow: 0, footway: 0, all: 0 };
+      for (const { segment, side, along } of edges()) {
+        if (side !== "left") continue;
+        const run = along[along.length - 1];
+        longM.all += run;
+        if (width.get(segment)! < 3.99) longM.narrow += run;
+        if (width.get(segment)! < 2) longM.footway += run;
+      }
+      expect(longM.narrow / longM.all).toBeGreaterThan(0.3);
+      expect(longM.footway / longM.all).toBeGreaterThan(0.03);
+    });
+
     it("has roads and poles without the generator", async () => {
       await open(async () => {
         maker.last.hear({ missing: "nowhere" });

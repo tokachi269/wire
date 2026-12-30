@@ -28,6 +28,8 @@ import mesh
 
 # The shape of a roof is not kept; no roof of a house rises higher than this over the place for a line.
 ROOF_ABOVE_ENTRY = 3.
+# No car gets down a road narrower than this.
+CAR_ROAD = 2.4
 
 
 def code_version():
@@ -60,6 +62,13 @@ def write(path, data):
     part = path.with_suffix(f'.{os.getpid()}.part')
     part.write_bytes(data)
     os.replace(part, path)
+
+
+def on_its_road(args):
+    from street.plan import place_of
+    district, lot, *rest = args
+    place = place_of(lot)
+    return args if place.roads[place.front] >= CAR_ROAD else (replace(district, cars=0.), lot, *rest)
 
 
 def ring_of(lot):
@@ -101,6 +110,7 @@ class Lots:
         rows = list(zip(*columns))
         if work.__name__ != '_house':
             return self.divide(work, rows)
+        rows = [on_its_road(args) for args in rows]
         self.tell({'sites': [{'lot': args[1].key, 'ring': ring_of(args[1])} for args in rows]})
         results, waiting = [None]*len(rows), {}
         for i, args in enumerate(rows):

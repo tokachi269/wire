@@ -92,10 +92,11 @@ export const RESIDENTIAL_STREETS: StreetPattern = {
       streets: [{
         longM: 84,
         shortM: 35,
-        sections: [["local-street", 4], ["narrow-street", 1], ["broad-street", 1]],
+        sections: [["narrow-street", 8], ["local-street", 4], ["alley", 5], ["broad-street", 1]],
         mostLeanRad: 0.08,
         mostOffCentre: 0.08,
-        forms: [["straight", 2], ["curved", 2], ["stepped", 1], ["turned", 2], ["blind", 2, [["narrow-street", 1], ["local-street", 1]]]]
+        forms: [["straight", 2], ["curved", 2], ["stepped", 1], ["turned", 2],
+          ["blind", 2, [["alley", 2], ["narrow-street", 1], ["path", 1]]], ["straight", 1.5, [["path", 1]]]]
       }]
     },
     {
@@ -104,10 +105,11 @@ export const RESIDENTIAL_STREETS: StreetPattern = {
       streets: [{
         longM: 74,
         shortM: 31,
-        sections: [["local-street", 3], ["narrow-street", 2]],
+        sections: [["narrow-street", 3], ["alley", 3], ["local-street", 1]],
         mostLeanRad: 0.12,
         mostOffCentre: 0.2,
-        forms: [["curved", 3], ["crooked", 1], ["stepped", 2], ["turned", 1], ["blind", 3, [["alley", 1], ["narrow-street", 2]]]]
+        forms: [["curved", 3], ["crooked", 1], ["stepped", 2], ["turned", 1],
+          ["blind", 3, [["alley", 3], ["path", 2], ["narrow-street", 1]]], ["straight", 2, [["path", 1]]]]
       }]
     },
     {
@@ -116,7 +118,7 @@ export const RESIDENTIAL_STREETS: StreetPattern = {
       streets: [{
         longM: 95,
         shortM: 38,
-        sections: [["local-street", 2], ["broad-street", 2]],
+        sections: [["local-street", 4], ["narrow-street", 5], ["alley", 2], ["broad-street", 1]],
         mostLeanRad: 0.05,
         mostOffCentre: 0.05,
         forms: [["straight", 3], ["curved", 1], ["turned", 2]]

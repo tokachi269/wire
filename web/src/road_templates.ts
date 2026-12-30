@@ -305,6 +305,7 @@ export function roadSectionLines(
 }
 
 export type RoadCarriagewayKey =
+  | "path"
   | "alley"
   | "narrow-street"
   | "local-street"
@@ -446,6 +447,7 @@ function oneWay(carriageway: RoadCarriageway, besideTrafficM: number, farM: numb
 }
 
 const carriageways: Record<RoadCarriagewayKey, RoadCarriageway> = {
+  path: lanes("JP path 1.8 m", "local", [], [45], [], 1.8, 1),
   alley: lanes("JP alley 2.7 m", "local", [], [43], [], 2.7, 2),
   "narrow-street": lanes("JP narrow street 3.6 m", "local", [], [44], [], 3.6, 2),
   "broad-street": lanes("JP street 5 m", "local", [23], [37], dividers(200), 2.5, 3),
@@ -717,6 +719,7 @@ export const ROAD_TEMPLATE_PRESETS: readonly RoadTemplatePreset[] = [
   preset("median-four-lane", "JP 4 lane / median", "median-four-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
   preset("shouldered-six-lane", "JP 6 lane / shoulder", "six-lane", "shoulder-sidewalk", "shoulder-sidewalk"),
   preset("local-street", "JP local street", "local-street", "gutter", "gutter"),
+  preset("path", "JP path 1.8 m", "path", "gutter", "none"),
   preset("alley", "JP alley 2.7 m", "alley", "gutter", "none"),
   preset("narrow-street", "JP narrow street 3.6 m", "narrow-street", "gutter", "gutter"),
   preset("broad-street", "JP street 5 m", "broad-street", "gutter", "gutter"),

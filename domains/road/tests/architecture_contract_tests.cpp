@@ -3827,6 +3827,9 @@ bool streets_turn_inside_the_blocks_they_part(std::string& failure) {
       ROAD_CONTRACT_EXPECT(laid.refused.empty(), where + std::to_string(laid.refused.size()) + " of " +
                                                      std::to_string(plan.value.streets.size()) +
                                                      " refused: " + laid.refused.front().why);
+      ROAD_CONTRACT_EXPECT(std::ranges::any_of(state.graph().segments, [&](const RoadSegment& segment) {
+                             return segment.layout_template == lane;
+                           }), where + "no street has the section of its form");
       std::map<RoadNodeId, std::vector<Vec2d>> ways{};
       for (const RoadSegment& segment : state.graph().segments) {
         const Vec2d a = state.graph().nodes.find(segment.node_a)->position;

@@ -867,8 +867,8 @@ bool a_row_of_posts_shares_the_post_at_a_corner(std::string& failure) {
   const std::vector<Line> across{{holders[0], holders[1]}};
   const auto shared = [&](double x, double y) {
     RowPart part{{{x, -10.0, 0.0}, {x, y, 0.0}}, std::nullopt, Point{x, y + 1.0, 0.0}};
-    share_posts(part, across, holders, rules, 8.0);
-    const auto join = join_ahead(part.posts.back(), *part.after, across, holders, rules);
+    share_posts(part, across, holders, {}, rules, 8.0);
+    const auto join = join_ahead(part.posts.back(), *part.after, across, holders, {}, rules);
     return std::pair{part.posts.size(), join};
   };
   const auto [close, to_close] = shared(7.0, 17.0);
@@ -878,8 +878,43 @@ bool a_row_of_posts_shares_the_post_at_a_corner(std::string& failure) {
   const auto [between, to_between] = shared(-5.0, 17.0);
   ROADSIDE_EXPECT(between == 2 && to_between && !to_between->object, "a branch far from any post is not left in the air");
   RowPart lone{{{7.0, 17.0, 0.0}}, std::nullopt, Point{7.0, 18.0, 0.0}};
-  share_posts(lone, across, holders, rules, 8.0);
+  share_posts(lone, across, holders, {}, rules, 8.0);
   ROADSIDE_EXPECT(lone.posts.size() == 1, "the only post of a row went away");
+  return true;
+}
+
+// A side street 4 m wide meets a street along y = 20..26 from below, between two lots.
+bool a_row_of_posts_keeps_its_wires_off_the_lots(std::string& failure) {
+  constexpr JoinRules rules{30.0, 12.0};
+  const std::vector<std::vector<Point>> edges{
+      {{-2.0, -30.0, 0.0}, {-2.0, 20.0, 0.0}}, {{-2.0, 20.0, 0.0}, {-60.0, 20.0, 0.0}},
+      {{2.0, -30.0, 0.0}, {2.0, 20.0, 0.0}},   {{2.0, 20.0, 0.0}, {60.0, 20.0, 0.0}},
+      {{-60.0, 26.0, 0.0}, {60.0, 26.0, 0.0}}};
+  ROADSIDE_EXPECT(over_land_m({1.5, -10.0, 0.0}, {1.5, 25.0, 0.0}, edges) == 0.0, "a wire along a street is over land");
+  ROADSIDE_EXPECT(over_land_m({1.5, 15.0, 0.0}, {4.0, 21.0, 0.0}, edges) == 0.0, "a wire past the tip of a lot is over it");
+  ROADSIDE_EXPECT(near(over_land_m({0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}, edges), 26.0), "a wire over a lot is not");
+  const auto across = [](double right_x) {
+    return std::vector<Post>{{1, {right_x - 30.0, 21.0, 0.0}}, {2, {right_x, 21.0, 0.0}}};
+  };
+  const auto end_of_row = [&](double right_x, double y) {
+    const auto holders = across(right_x);
+    const std::vector<Line> lines{{holders[0], holders[1]}};
+    RowPart part{{{1.5, -12.0, 0.0}, {1.5, y, 0.0}}, std::nullopt, Point{1.5, y + 1.0, 0.0}};
+    share_posts(part, lines, holders, edges, rules, 8.0);
+    return std::pair{part.posts.size(), join_ahead(part.posts.back(), *part.after, lines, holders, edges, rules)};
+  };
+  const auto [corner, at_corner] = end_of_row(3.0, 17.0);
+  ROADSIDE_EXPECT(corner == 1 && at_corner && at_corner->object == 2, "the post at the corner is not shared");
+  const auto [beside, at_beside] = end_of_row(7.0, 17.0);
+  ROADSIDE_EXPECT(beside == 2 && at_beside && at_beside->object == 2, "a wire cuts across a lot to a shared post");
+  const auto [far, at_far] = end_of_row(12.0, 10.0);
+  ROADSIDE_EXPECT(far == 2 && at_far && !at_far->object, "a wire cuts across a lot rather than branch in the air");
+
+  const std::vector<Post> ahead{{1, {14.0, 21.0, 0.0}}, {2, {-1.0, 25.0, 0.0}}};
+  const auto clear = join_ahead({1.5, 8.0, 0.0}, {1.5, 9.0, 0.0}, {}, ahead, edges, rules);
+  ROADSIDE_EXPECT(clear && clear->object == 2, "a nearer post over a lot is joined");
+  const auto only = join_ahead({1.5, 8.0, 0.0}, {1.5, 9.0, 0.0}, {}, {ahead[0]}, edges, rules);
+  ROADSIDE_EXPECT(only && only->object == 1, "a row is left alone for a lot in its way");
   return true;
 }
 
@@ -888,7 +923,7 @@ bool a_row_of_posts_joins_the_wires_it_meets(std::string& failure) {
   const std::vector<Post> holders{{1, {-20.0, 20.0, 0.0}}, {2, {10.0, 20.0, 0.0}}};
   const std::vector<Line> across{{holders[0], holders[1]}};
   const auto ahead = [&](double x, const std::vector<Line>& lines, const std::vector<Post>& posts) {
-    return join_ahead({x, 0.0, 0.0}, {x, 1.0, 0.0}, lines, posts, rules);
+    return join_ahead({x, 0.0, 0.0}, {x, 1.0, 0.0}, lines, posts, {}, rules);
   };
   const auto between = ahead(-5.0, across, holders);
   ROADSIDE_EXPECT(between && !between->object && near(between->at.x, -5.0) && near(between->at.y, 20.0),
@@ -902,7 +937,7 @@ bool a_row_of_posts_joins_the_wires_it_meets(std::string& failure) {
   const auto past = ahead(16.0, across, holders);
   ROADSIDE_EXPECT(past && past->object == 2, "the nearest post ahead is not joined");
   ROADSIDE_EXPECT(!ahead(80.0, across, holders), "a row joins a wire far away");
-  const auto behind = join_ahead({-5.0, 0.0, 0.0}, {-5.0, -1.0, 0.0}, across, holders, rules);
+  const auto behind = join_ahead({-5.0, 0.0, 0.0}, {-5.0, -1.0, 0.0}, across, holders, {}, rules);
   ROADSIDE_EXPECT(!behind, "a row joins a wire behind it");
   const std::vector<Line> beside{{{1, {-3.0, -10.0, 0.0}}, {2, {-3.0, 40.0, 0.0}}}};
   ROADSIDE_EXPECT(!ahead(-3.0, beside, {}), "a row joins a wire that runs along it");
@@ -915,12 +950,12 @@ bool a_row_of_posts_joins_the_wires_it_meets(std::string& failure) {
                   "a part looks the wrong way");
   for (const auto& [from, toward] : {std::pair{parts[0].posts.back(), *parts[0].after},
                                      std::pair{parts[1].posts.front(), *parts[1].before}}) {
-    const auto join = join_ahead(from, toward, across, holders, rules);
+    const auto join = join_ahead(from, toward, across, holders, {}, rules);
     ROADSIDE_EXPECT(join && near(join->at.x, -5.0) && near(join->at.y, 20.0), "the parts do not meet on the wire");
   }
   ROADSIDE_EXPECT(part_where_crossed(whole, {}).size() == 1, "a row is parted by nothing");
   const auto wide = part_where_crossed({{{-5.0, -15.0, 0.0}, {-5.0, 25.0, 0.0}}, std::nullopt, std::nullopt}, across);
-  ROADSIDE_EXPECT(wide.size() == 2 && join_ahead(wide[0].posts.back(), *wide[0].after, across, holders, rules),
+  ROADSIDE_EXPECT(wide.size() == 2 && join_ahead(wide[0].posts.back(), *wide[0].after, across, holders, {}, rules),
                   "a part does not reach the wire that parted it");
   return true;
 }
@@ -948,6 +983,7 @@ int main() {
       {"a_row_of_posts_keeps_to_a_bend_and_off_a_driveway", a_row_of_posts_keeps_to_a_bend_and_off_a_driveway},
       {"a_row_of_posts_has_one_ready_at_every_corner", a_row_of_posts_has_one_ready_at_every_corner},
       {"a_row_of_posts_shares_the_post_at_a_corner", a_row_of_posts_shares_the_post_at_a_corner},
+      {"a_row_of_posts_keeps_its_wires_off_the_lots", a_row_of_posts_keeps_its_wires_off_the_lots},
       {"a_row_of_posts_joins_the_wires_it_meets", a_row_of_posts_joins_the_wires_it_meets},
       {"posts_go_back_with_a_road_that_is_undone", posts_go_back_with_a_road_that_is_undone},
       {"posts_keep_to_the_road_whatever_is_done", posts_keep_to_the_road_whatever_is_done},

@@ -2844,6 +2844,18 @@ public:
     return corners;
   }
 
+  // Where the land beside the roads begins.
+  std::vector<std::vector<city::roadside::Point>> land_edges_of() const {
+    std::vector<std::vector<city::roadside::Point>> edges{};
+    const auto add = [&edges](const auto& points) {
+      auto& edge = edges.emplace_back();
+      for (const auto& at : points) edge.push_back({at.x, at.y, at.z});
+    };
+    for (const auto& edge : state_->derived().edges) add(edge.points);
+    for (const auto& corner : corners_and_joints()) add(corner.points);
+    return edges;
+  }
+
   // The roads as the houses beside them are told of them, in JSON. The other
   // side's TOWN.md says what is in it.
   std::string block_lines() const {
@@ -3074,8 +3086,9 @@ public:
 
     val parts = val::array();
     const auto holders = holders_of(wire);
+    const auto land_edges = land_edges_of();
     for (auto& part : city::roadside::part_where_crossed(std::move(whole), lines)) {
-      city::roadside::share_posts(part, lines, holders, kPoleJoin, rules.closest_m);
+      city::roadside::share_posts(part, lines, holders, land_edges, kPoleJoin, rules.closest_m);
       val item = val::object();
       item.set("points", road_point_array(part.posts));
       item.set("before", part.before ? road_point_array(std::vector{*part.before}) : val::null());
@@ -3093,7 +3106,7 @@ public:
       return city::roadside::Point{value[0].as<double>(), value[1].as<double>(), value[2].as<double>()};
     };
     const std::vector<city::roadside::Line> lines = lines_of(wire);
-    const auto join = city::roadside::join_ahead(point(from), point(toward), lines, holders_of(wire), kPoleJoin);
+    const auto join = city::roadside::join_ahead(point(from), point(toward), lines, holders_of(wire), land_edges_of(), kPoleJoin);
     return join.has_value() ? join_value(*join, lines) : val::null();
   }
 
@@ -3119,7 +3132,7 @@ public:
       const city::roadside::Point end = is_a ? only.a.at : only.b.at;
       const city::roadside::Point other = is_a ? only.b.at : only.a.at;
       const city::roadside::Point toward{2.0 * end.x - other.x, 2.0 * end.y - other.y, end.z};
-      const auto join = city::roadside::join_ahead(end, toward, row, {}, kPoleJoin);
+      const auto join = city::roadside::join_ahead(end, toward, row, {}, {}, kPoleJoin);
       if (!join.has_value()) continue;
       val item = val::object();
       item.set("nodeId", std::to_string(node.node_id));

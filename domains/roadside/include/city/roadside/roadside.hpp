@@ -349,14 +349,20 @@ struct Join {
   std::size_t line = 0;
 };
 
+// How far a wire hangs over what lies beyond the edges of the roads, past the
+// strip along them where nothing is built. `from` stands on a road.
+[[nodiscard]] double over_land_m(const Point& from, const Point& to, const std::vector<std::vector<Point>>& edges);
+
+// Keeps off the land beyond the edges of the roads where it can.
 [[nodiscard]] std::optional<Join> join_ahead(const Point& from, const Point& toward,
                                              const std::vector<Line>& lines,
                                              const std::vector<Post>& holders,
+                                             const std::vector<std::vector<Point>>& edges,
                                              const JoinRules& rules);
 
 // Lets an end of a part go where a post it would join already stands beside it.
 void share_posts(RowPart& part, const std::vector<Line>& lines, const std::vector<Post>& holders,
-                 const JoinRules& rules, double closest_m);
+                 const std::vector<std::vector<Point>>& edges, const JoinRules& rules, double closest_m);
 
 // The signs that stand of their own accord.
 [[nodiscard]] std::vector<StopSign> derive_stop_signs(const RoadsideState& state,

@@ -10,6 +10,9 @@ namespace {
 // Below this a row runs beside a wire rather than across it.
 constexpr double kAcross = 0.3;
 constexpr double kSamePlaceM = 0.05;
+// Houses stand back from the edge of the road by about this much.
+constexpr double kBesideRoadM = 2.0;
+constexpr double kOverLandM = 1.0;
 
 struct Room {
   const RowEdge* edge = nullptr;
@@ -199,8 +202,58 @@ std::vector<RowPart> part_where_crossed(RowPart row, const std::vector<Line>& li
   return parts;
 }
 
+double over_land_m(const Point& from, const Point& to, const std::vector<std::vector<Point>>& edges) {
+  const double length_m = apart(from, to);
+  if (length_m <= 0.0) return 0.0;
+  const double dx = (to.x - from.x) / length_m;
+  const double dy = (to.y - from.y) / length_m;
+  struct Seen {
+    double along_a = 0.0;
+    double off_a = 0.0;
+    double along_b = 0.0;
+    double off_b = 0.0;
+  };
+  std::vector<Seen> near{};
+  std::vector<double> crossed{};
+  for (const auto& edge : edges) {
+    for (std::size_t index = 1; index < edge.size(); ++index) {
+      const auto along = [&](const Point& at) { return (at.x - from.x) * dx + (at.y - from.y) * dy; };
+      const auto off = [&](const Point& at) { return (at.y - from.y) * dx - (at.x - from.x) * dy; };
+      const Seen seen{along(edge[index - 1]), off(edge[index - 1]), along(edge[index]), off(edge[index])};
+      if (std::max(seen.along_a, seen.along_b) < -kBesideRoadM ||
+          std::min(seen.along_a, seen.along_b) > length_m + kBesideRoadM ||
+          std::min(seen.off_a, seen.off_b) > kBesideRoadM || std::max(seen.off_a, seen.off_b) < -kBesideRoadM)
+        continue;
+      near.push_back(seen);
+      if ((seen.off_a > 0.0) == (seen.off_b > 0.0)) continue;
+      const double at_m = seen.along_a + (seen.along_b - seen.along_a) * seen.off_a / (seen.off_a - seen.off_b);
+      if (at_m > 0.0 && at_m < length_m) crossed.push_back(at_m);
+    }
+  }
+  std::ranges::sort(crossed);
+  const auto beside_road = [&near](double at_m) {
+    return std::ranges::any_of(near, [at_m](const Seen& seen) {
+      const double ux = seen.along_b - seen.along_a;
+      const double uy = seen.off_b - seen.off_a;
+      const double long_2 = ux * ux + uy * uy;
+      const double t =
+          long_2 <= 0.0 ? 0.0 : std::clamp(((at_m - seen.along_a) * ux - seen.off_a * uy) / long_2, 0.0, 1.0);
+      return std::hypot(seen.along_a + ux * t - at_m, seen.off_a + uy * t) < kBesideRoadM;
+    });
+  };
+  constexpr double kStepM = 0.5;
+  double over_m = 0.0;
+  for (std::size_t index = 0; index < crossed.size(); index += 2) {
+    const double to_m = index + 1 < crossed.size() ? crossed[index + 1] : length_m;
+    for (double at_m = crossed[index] + kStepM * 0.5; at_m < to_m; at_m += kStepM)
+      if (!beside_road(at_m)) over_m += kStepM;
+  }
+  return over_m;
+}
+
 std::optional<Join> join_ahead(const Point& from, const Point& toward, const std::vector<Line>& lines,
-                               const std::vector<Post>& holders, const JoinRules& rules) {
+                               const std::vector<Post>& holders, const std::vector<std::vector<Point>>& edges,
+                               const JoinRules& rules) {
   const double length_m = apart(from, toward);
   if (length_m <= 0.0) return std::nullopt;
   for (const Post& holder : holders)
@@ -222,27 +275,36 @@ std::optional<Join> join_ahead(const Point& from, const Point& toward, const std
     const double s = met->along_second;
     found = Join{{a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s, a.z + (b.z - a.z) * s}, std::nullopt, index};
   }
-  double off_m = found.has_value() ? rules.held_m : rules.reach_m;
-  const Point about = found.has_value() ? found->at : from;
+  const bool crosses = found.has_value();
+  const Point about = crosses ? found->at : from;
+  double off_m = crosses ? rules.held_m : rules.reach_m;
+  double over_m = crosses ? over_land_m(from, about, edges) : std::numeric_limits<double>::infinity();
   for (const Post& holder : holders) {
     const double here_m = apart(about, holder.at);
-    if (here_m > off_m) continue;
+    if (here_m > (crosses ? rules.held_m : rules.reach_m)) continue;
     const double ahead_m = (holder.at.x - from.x) * dx + (holder.at.y - from.y) * dy;
     // Beside a crossing either corner will do.
-    if (ahead_m <= (found.has_value() ? 0.0 : 0.5) * apart(from, holder.at)) continue;
+    if (ahead_m <= (crosses ? 0.0 : 0.5) * apart(from, holder.at)) continue;
+    const double here_over_m = over_land_m(from, holder.at, edges);
+    const bool clear = here_over_m <= kOverLandM;
+    const bool clear_so_far = over_m <= kOverLandM;
+    if (clear != clear_so_far ? !clear : clear ? here_m > off_m : here_over_m >= over_m) continue;
     off_m = here_m;
+    over_m = here_over_m;
     found = Join{holder.at, holder.object, found.has_value() ? found->line : 0};
   }
   return found;
 }
 
 void share_posts(RowPart& part, const std::vector<Line>& lines, const std::vector<Post>& holders,
-                 const JoinRules& rules, double closest_m) {
+                 const std::vector<std::vector<Point>>& edges, const JoinRules& rules, double closest_m) {
   const auto share = [&](std::optional<Point>& toward, bool ending) {
     if (!toward.has_value() || part.posts.size() < 2) return;
     const Point end = ending ? part.posts.back() : part.posts.front();
-    const auto join = join_ahead(end, *toward, lines, holders, rules);
+    const auto join = join_ahead(end, *toward, lines, holders, edges, rules);
     if (!join.has_value() || !join->object.has_value() || apart(end, join->at) >= closest_m) return;
+    const Point& before = ending ? part.posts[part.posts.size() - 2] : part.posts[1];
+    if (over_land_m(before, join->at, edges) > kOverLandM) return;
     toward = join->at;
     part.posts.erase(ending ? std::prev(part.posts.end()) : part.posts.begin());
   };

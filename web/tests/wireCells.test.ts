@@ -33,6 +33,42 @@ describe("WireCells", () => {
     expect(radius.getX(held[0].geometry.getAttribute("position").count)).toBeCloseTo(0.03);
   });
 
+  it("keeps the colour and the way each face looks when it packs them", () => {
+    const cells = new WireCells();
+    const held = [wire(1), { ...wire(5), color: new THREE.Color(0x0a0b0c), opacity: 0.5 }];
+    held.forEach((one, index) => cells.put(String(index), one));
+    cells.update();
+
+    const { geometry } = meshes(cells)[0];
+    const paint = geometry.getAttribute("color");
+    const normal = geometry.getAttribute("normal") as THREE.BufferAttribute;
+    const drawn = new THREE.Vector3();
+    const wanted = new THREE.Vector3();
+    let first = 0;
+    for (const { geometry: own, color, opacity } of held) {
+      const from = own.getAttribute("normal") as THREE.BufferAttribute;
+      for (let index = 0; index < from.count; index += 1) {
+        drawn.fromBufferAttribute(normal, first + index);
+        expect(drawn.distanceTo(wanted.fromBufferAttribute(from, index))).toBeLessThan(0.01);
+        expect(paint.getX(first + index)).toBeCloseTo(color.r, 4);
+        expect(paint.getZ(first + index)).toBeCloseTo(color.b, 4);
+        expect(paint.getW(first + index)).toBeCloseTo(opacity, 4);
+      }
+      first += from.count;
+    }
+    expect(first).toBe(paint.count);
+  });
+
+  it("reaches every corner of a square with more of them than sixteen bits count", () => {
+    const cells = new WireCells();
+    cells.put("long", wire(1, 20000));
+    cells.put("next", wire(2, 3000));
+    cells.update();
+    let last = 0;
+    for (const index of meshes(cells)[0].geometry.getIndex()!.array as Iterable<number>) last = Math.max(last, index);
+    expect(last).toBe(68999);
+  });
+
   it("draws again only the square an edit touched", () => {
     const cells = new WireCells();
     cells.put("near", wire(1));

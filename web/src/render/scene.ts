@@ -17,9 +17,9 @@ import type { FenceData, SignData } from "../roadside";
 import { buildSigns, type SignModels } from "./roadSigns";
 import { roadGuideEdges, roadGuideHalfWidth, type RoadMeshData, type RoadWearData } from "../road";
 import { pierFeet, pierMesh, type RoadPierData } from "../road_piers";
-import roadAlbedoUrl from "../assets/road/materials/Asphalt025A_2K-JPG_Color.jpg";
-import roadNormalUrl from "../assets/road/materials/Asphalt025A_2K-JPG_NormalGL.jpg";
-import roadRoughnessUrl from "../assets/road/materials/Asphalt025A_2K-JPG_Roughness.jpg";
+import roadAlbedoUrl from "../assets/road/materials/Asphalt025A_2K_Color.webp";
+import roadNormalUrl from "../assets/road/materials/Asphalt025A_2K_NormalGL.jpg";
+import roadRoughnessUrl from "../assets/road/materials/Asphalt025A_2K_Roughness.webp";
 import roadSpecularUrl from "../assets/road/materials/Asphalt025A_2K-JPG_Specular.png";
 import {
   type LoadedModelAsset,

@@ -104,22 +104,24 @@ function joined(wires: HeldWire[]): THREE.BufferGeometry {
     indexCount += geometry.getIndex()!.count;
   }
   const positions = new Float32Array(vertexCount * 3);
-  const normals = new Float32Array(vertexCount * 3);
-  const colors = new Float32Array(vertexCount * 4);
+  const normals = new Int8Array(vertexCount * 4);
+  // Eight bits would step visibly between the dark sheaths.
+  const colors = new Uint16Array(vertexCount * 4);
   const radii = new Float32Array(vertexCount);
-  const indices = new Uint32Array(indexCount);
+  const indices = new (vertexCount <= 0xffff ? Uint16Array : Uint32Array)(indexCount);
   let vertex = 0;
   let corner = 0;
   for (const { geometry, color, opacity, radiusM } of wires) {
     const position = geometry.getAttribute("position");
     positions.set(position.array, vertex * 3);
-    normals.set(geometry.getAttribute("normal").array, vertex * 3);
+    const normal = geometry.getAttribute("normal").array;
+    const paint = [color.r, color.g, color.b, opacity].map((value) => THREE.MathUtils.normalize(value, colors));
     radii.fill(radiusM, vertex, vertex + position.count);
     for (let index = vertex; index < vertex + position.count; index += 1) {
-      colors[index * 4] = color.r;
-      colors[index * 4 + 1] = color.g;
-      colors[index * 4 + 2] = color.b;
-      colors[index * 4 + 3] = opacity;
+      for (let channel = 0; channel < 4; channel += 1) colors[index * 4 + channel] = paint[channel];
+      for (let axis = 0; axis < 3; axis += 1) {
+        normals[index * 4 + axis] = Math.round(normal[(index - vertex) * 3 + axis] * 127);
+      }
     }
     const index = geometry.getIndex()!;
     for (let from = 0; from < index.count; from += 1) indices[corner + from] = index.array[from] + vertex;
@@ -128,8 +130,8 @@ function joined(wires: HeldWire[]): THREE.BufferGeometry {
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
-  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 4));
+  geometry.setAttribute("normal", new THREE.BufferAttribute(normals, 4, true));
+  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 4, true));
   geometry.setAttribute("wireRadiusM", new THREE.BufferAttribute(radii, 1));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeBoundingSphere();

@@ -164,9 +164,9 @@ describe("road rendering", () => {
   });
 
   it("uses image texture placeholders for authored material channels", () => {
-    expect(defaultRoadMaterialTextureDefinition.albedoUrl).toMatch(/Asphalt025A_2K-JPG_Color\.jpg/);
-    expect(defaultRoadMaterialTextureDefinition.normalUrl).toMatch(/Asphalt025A_2K-JPG_NormalGL\.jpg/);
-    expect(defaultRoadMaterialTextureDefinition.roughnessUrl).toMatch(/Asphalt025A_2K-JPG_Roughness\.jpg/);
+    expect(defaultRoadMaterialTextureDefinition.albedoUrl).toMatch(/Asphalt025A_2K_Color\.webp/);
+    expect(defaultRoadMaterialTextureDefinition.normalUrl).toMatch(/Asphalt025A_2K_NormalGL\.jpg/);
+    expect(defaultRoadMaterialTextureDefinition.roughnessUrl).toMatch(/Asphalt025A_2K_Roughness\.webp/);
     expect(defaultRoadMaterialTextureDefinition.specularUrl).toMatch(/Asphalt025A_2K-JPG_Specular\.png/);
 
     const material = makeRoadSurfaceMaterial("asphalt");
@@ -525,13 +525,15 @@ describe("scene part reuse", () => {
         const at = geometry.getAttribute("position");
         for (let index = 0; index < at.count; index += 1) {
           if (Math.abs(at.getY(index) - y) < 0.1) {
-            return [...geometry.getAttribute("color").array.slice(index * 4, index * 4 + 4)];
+            const color = geometry.getAttribute("color");
+            return [color.getX(index), color.getY(index), color.getZ(index), color.getW(index)];
           }
         }
       }
       throw new Error(`nothing is drawn at ${y}`);
     };
     expect(Math.max(...drawnAt(0).slice(0, 3))).toBeLessThan(0.2);
+    expect(drawnAt(0)[3]).toBe(1);
     expect(drawnAt(1)).toEqual(drawnAt(0));
     expect(drawnAt(2)).not.toEqual(drawnAt(1));
 

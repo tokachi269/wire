@@ -1,0 +1,147 @@
+#include "city/wire/service_lines.hpp"
+#include "helpers.hpp"
+#include "registry.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <string>
+#include <vector>
+
+using namespace city::wire;
+
+namespace {
+
+constexpr ServiceRules kRules{35.0, 5.0, 0.4, 4.0};
+
+CoreState street() {
+  CoreState state;
+  BackboneSpec spec{};
+  spec.pole_type_id = 2;
+  spec.path.polyline = {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}, {60.0, 0.0, 0.0}};
+  helpers::add_backbone_bundle(spec, BundleKind::kLowVoltage);
+  helpers::add_backbone_bundle(spec, BundleKind::kCommunication);
+  if (!state.GenerateFromBackboneSpec(spec).ok) state = CoreState{};
+  return state;
+}
+
+/** Ten metres square and two storeys, with its door to the street and a place for a line on that wall. */
+ServiceTarget house(const std::string& key, double x, double y) {
+  const auto square = [&](double half) {
+    return std::vector<Vec3d>{{x - half, y - half, 0.0}, {x + half, y - half, 0.0}, {x + half, y + half, 0.0},
+                              {x - half, y + half, 0.0}};
+  };
+  return {key, {{{x, y - 5.08, 5.65}, -std::numbers::pi / 2.0, std::numbers::pi}}, square(5.0), 8.65, square(6.0), 0.0};
+}
+
+std::vector<const ServiceLine*> lines_of(const ServicePlan& plan, const std::string& key, ServiceLineKind kind) {
+  std::vector<const ServiceLine*> found{};
+  for (const ServiceLine& line : plan.lines)
+    if (line.key == key && line.kind == kind) found.push_back(&line);
+  return found;
+}
+
+double flat(const Vec3d& a, const Vec3d& b) { return std::hypot(a.x - b.x, a.y - b.y); }
+
+const Pole& pole_near(const CoreState& state, double x) {
+  const auto& poles = state.view().poles().items();
+  return *std::ranges::min_element(poles, {}, [x](const Pole& pole) { return std::abs(pole.world_transform.position.x - x); });
+}
+
+bool C942_a_house_is_served_from_the_nearest_pole() {
+  const CoreState state = street();
+  WIRE_TEST_EXPECT(state.view().poles().size() == 3, "the street could not be put up");
+  std::string before{};
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&before).ok, "the street could not be saved");
+  const ServicePlan plan = plan_service_lines(state.view(), {house("a", 27.0, 14.0)}, kRules, {});
+  const auto power = lines_of(plan, "a", ServiceLineKind::kPower);
+  const auto lead = lines_of(plan, "a", ServiceLineKind::kPowerLead);
+  const auto phone = lines_of(plan, "a", ServiceLineKind::kCommunication);
+  WIRE_TEST_EXPECT_PRESENCE(power.size() == 1 && lead.size() == 1 && !phone.empty() && plan.without.empty(),
+                            "the house did not get its lines");
+  const Pole& middle = pole_near(state, 30.0);
+  WIRE_TEST_EXPECT_ORACLE(plan.choices.at("a").pole_id == middle.id, "another pole than the nearest serves the house");
+  const Vec3d foot = middle.world_transform.position;
+  WIRE_TEST_EXPECT_ORACLE(flat(power.front()->points.front(), foot) < 0.4, "the power line is not held on the pole");
+  WIRE_TEST_EXPECT_ORACLE(flat(lead.front()->points.back(), power.front()->points.front()) < 1e-6 &&
+                              lead.front()->points.front().z > lead.front()->points.back().z,
+                          "nothing brings the power down to where the line is held");
+  for (const ServiceLine* line : phone) {
+    const double run_m = flat(line->points.front(), foot);
+    WIRE_TEST_EXPECT_ORACLE(run_m > 0.4 && run_m < 3.6, "the telephone does not leave the line beside the pole");
+  }
+  WIRE_TEST_EXPECT_ORACLE(std::abs(power.front()->points.back().z - 5.65) < 1e-9 &&
+                              phone.front()->points.back().z < 5.65,
+                          "a line does not arrive where it may");
+  std::string after{};
+  WIRE_TEST_EXPECT(state.SerializeAuthoritative(&after).ok, "the street could not be saved again");
+  WIRE_TEST_EXPECT_ORACLE(after == before, "serving a house changed what is saved");
+  return true;
+}
+
+bool C943_a_service_line_keeps_clear() {
+  const CoreState state = street();
+  const auto served = [&](const std::vector<ServiceTarget>& targets) {
+    return plan_service_lines(state.view(), targets, kRules, {});
+  };
+  WIRE_TEST_EXPECT_ORACLE(served({house("far", 30.0, 60.0)}).without == std::vector<std::string>{"far"},
+                          "a line longer than allowed was put up");
+  ServiceTarget turned = house("turned", 30.0, 14.0);
+  turned.entries.front().heading_rad = std::numbers::pi / 2.0;
+  WIRE_TEST_EXPECT_ORACLE(served({turned}).without.size() == 1, "a line went through the house it serves");
+  ServiceTarget low = house("low", 30.0, 14.0);
+  low.entries.front().point.z = 2.8;
+  low.ground = {};
+  WIRE_TEST_EXPECT_ORACLE(served({low}).without.size() == 1, "a line hangs too low over the road");
+  low.ground = {{18.0, -1.0, 0.0}, {42.0, -1.0, 0.0}, {42.0, 20.0, 0.0}, {18.0, 20.0, 0.0}};
+  WIRE_TEST_EXPECT_ORACLE(served({low}).without.empty(), "a line over the lot it serves was refused for its height");
+
+  // Its nearest pole is behind another house.
+  const ServiceTarget behind = house("behind", 30.0, 26.0);
+  WIRE_TEST_EXPECT_ORACLE(served({behind}).choices.at("behind").pole_id == pole_near(state, 30.0).id,
+                          "the pole in front does not serve a house with nothing before it");
+  ServiceTarget between = house("between", 30.0, 9.0);
+  between.obstacle_top_m = 20.0;
+  between.entries.clear();
+  const ServicePlan around = served({behind, between});
+  WIRE_TEST_EXPECT_ORACLE(!around.choices.contains("behind") ||
+                              around.choices.at("behind").pole_id != pole_near(state, 30.0).id,
+                          "a line went through the house of another");
+  return true;
+}
+
+bool C944_a_service_line_stays_with_its_pole() {
+  const CoreState state = street();
+  const Pole& middle = pole_near(state, 30.0);
+  const Pole& last = pole_near(state, 60.0);
+  // A little nearer to the middle one.
+  const std::vector<ServiceTarget> targets{house("a", 44.0, 14.0)};
+  const auto pole_of = [&](const ServiceChoices& before) {
+    return plan_service_lines(state.view(), targets, kRules, before).choices.at("a").pole_id;
+  };
+  WIRE_TEST_EXPECT_ORACLE(pole_of({}) == middle.id, "the nearer pole does not serve the house");
+  WIRE_TEST_EXPECT_ORACLE(pole_of({{"a", {last.id, 0}}}) == last.id, "a small gain moved the line to another pole");
+  const std::vector<ServiceTarget> nearer{house("a", 34.0, 14.0)};
+  WIRE_TEST_EXPECT_ORACLE(plan_service_lines(state.view(), nearer, kRules, {{"a", {last.id, 0}}}).choices.at("a").pole_id ==
+                              middle.id,
+                          "the line stayed with a pole that is far worse");
+  WIRE_TEST_EXPECT_ORACLE(pole_of({{"a", {ObjectId{999999}, 7}}}) == middle.id,
+                          "a pole that is gone still counts");
+  return true;
+}
+
+void register_service_line_tests(test_registry::TestRegistry& tests) {
+  test_registry::AddTest(tests, "C942_ServiceLines_FromTheNearestPole",
+                         "A house gets power from the pole and the telephone from the line beside it, and nothing saved changes",
+                         "Invariant", false, C942_a_house_is_served_from_the_nearest_pole);
+  test_registry::AddTest(tests, "C943_ServiceLines_KeepClear",
+                         "Lines are not too long or low, and go through no house", "Boundary", false,
+                         C943_a_service_line_keeps_clear);
+  test_registry::AddTest(tests, "C944_ServiceLines_StayWithTheirPole",
+                         "A line moves to another pole only where that gains enough", "Invariant", false,
+                         C944_a_service_line_stays_with_its_pole);
+}
+
+WIRE_REGISTER_TEST_SUITE(register_service_line_tests);
+
+} // namespace

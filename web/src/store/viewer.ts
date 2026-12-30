@@ -21,6 +21,7 @@ import type {
 import { CommitFailureCategory, type CommitFailure, type OperationResult } from "../model";
 import type { WeatherName } from "../daylight";
 import { createHousesState, type HousesState } from "../houses";
+import type { ServicesState } from "../service_lines";
 import { createGroundToolState, type GroundToolState } from "../ground";
 import { createRoadsideState, type RoadsideState } from "../roadside";
 import { createRoadToolState, type RoadToolState } from "../road";
@@ -154,6 +155,7 @@ export interface ViewerSnapshot {
   ground: GroundToolState;
   roadside: RoadsideState;
   houses: HousesState;
+  services: ServicesState;
 }
 
 export function createViewerSnapshot(): ViewerSnapshot {
@@ -257,7 +259,8 @@ export function createViewerSnapshot(): ViewerSnapshot {
     road: createRoadToolState(),
     ground: createGroundToolState(),
     roadside: createRoadsideState(),
-    houses: createHousesState()
+    houses: createHousesState(),
+    services: { lines: [], without: [] }
   };
 }
 

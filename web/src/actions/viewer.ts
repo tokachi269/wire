@@ -28,6 +28,7 @@ import type { District } from "../houses";
 import { GroundActions } from "./ground_actions";
 import { HouseActions } from "./house_actions";
 import { SampleActions, type Sample } from "./sample_actions";
+import { ServiceActions } from "./service_actions";
 import type { RoadCarrier } from "../road_structures";
 import { RoadActions } from "./road_actions";
 import { SettingsActions } from "./settings_actions";
@@ -46,6 +47,7 @@ export class ViewerActions {
   private readonly templates: TemplateActions;
   private readonly workspace: WorkspaceActions;
   private readonly houses: HouseActions;
+  private readonly services: ServiceActions;
   private readonly samples: SampleActions;
 
   constructor(
@@ -105,6 +107,7 @@ export class ViewerActions {
     this.settings = new SettingsActions(this.ctx);
     this.templates = new TemplateActions(this.ctx);
     this.houses = new HouseActions(this.ctx);
+    this.services = new ServiceActions(this.ctx);
     this.workspace = new WorkspaceActions(this.ctx, this.houses);
     this.samples = new SampleActions(this.ctx, this.road, this.houses, this.poleRows);
   }
@@ -394,6 +397,7 @@ export class ViewerActions {
 
   dispose(): void {
     this.houses.dispose();
+    this.services.dispose();
     this.workspace.dispose();
   }
 

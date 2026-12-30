@@ -109,13 +109,16 @@ class Now:
     def __init__(self):
         self.built = []
 
-    def map(self, work, *columns):
-        return map(work, *columns)
-
-    def submit(self, _work, out, name, args):
+    def submit(self, work, *given):
+        if work is not serve.build_lot:
+            done = Future()
+            done.set_result(work(*given))
+            return done
+        out, name, args = given
         self.built.append(args[1].key)
         (out/f'{name}.mesh').write_bytes(b'')
-        built = SimpleNamespace(place=SimpleNamespace(points=[(0., 0.), (4., 0.), (4., 9.)], front=0), plan={'storeys': 2})
+        built = SimpleNamespace(place=SimpleNamespace(points=[(0., 0.), (4., 0.), (4., 9.)], front=0), plan={'storeys': 2},
+                                storeys=(((0., 0.), (4., 0.), (4., 9.)),), attachments=[SimpleNamespace(point=(2., 0., 5.65), heading=0., arc=3.)])
         done = Future()
         done.set_result((built, ''))
         return done
@@ -130,7 +133,8 @@ class Lots(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         plan = SimpleNamespace(place_of=lambda lot: SimpleNamespace(points=[(0., 0.), (4., 0.), (0., 9.)], front=1))
-        modules = patch.dict(sys.modules, {'street': SimpleNamespace(plan=plan), 'street.plan': plan})
+        drops = SimpleNamespace(_run=lambda house, start: [])
+        modules = patch.dict(sys.modules, {'street': SimpleNamespace(plan=plan, drops=drops), 'street.plan': plan, 'street.drops': drops})
         modules.start()
         self.addCleanup(modules.stop)
         self.out, self.pool, self.told = Path(self.folder.name), Now(), []
@@ -151,6 +155,8 @@ class Lots(unittest.TestCase):
         self.assertEqual(self.ask(lots, ('a/0', 9., None), ('a/1', 9., None)), ['a/0', 'a/1'])
         self.assertEqual(self.told[0], {'sites': [{'lot': key, 'ring': [[4., 0.], [0., 9.], [0., 0.]]} for key in ('a/0', 'a/1')]})
         self.assertEqual(self.told[1]['ring'], [[4., 0.], [0., 9.], [0., 0.]])
+        self.assertEqual(self.told[1]['service'], {'entries': [{'point': [2., 0., 5.65], 'heading': 0., 'arc': 3., 'run': []}],
+                                                   'walls': [[0., 0.], [4., 0.], [4., 9.]], 'top': 8.65})
         plan = {'storeys': 2}
         cases = [('asked again', [('a/0', 9., None), ('a/1', 9., None)], []),
                  ('with the plan it was given', [('a/0', 9., plan), ('a/1', 9., plan)], []),
@@ -162,6 +168,24 @@ class Lots(unittest.TestCase):
                 self.told.clear()
                 self.assertEqual(self.ask(lots, *asked), built)
                 self.assertEqual(len(self.told), 1+len(asked))
+
+    def test_divides_a_block_once(self):
+        divided = []
+
+        def _divide(district, ring, key, plan):
+            divided.append(key)
+            return [f'{key} of {district}'], {'key': key}, plan is not None
+
+        def ask(lots, *plans):
+            divided.clear()
+            return lots.each(_divide, ['suburb', 'inner'], ['ring', 'ring'], ['a', 'b'], plans), divided[:]
+        first = [(['a of suburb'], {'key': 'a'}, False), (['b of inner'], {'key': 'b'}, False)]
+        self.assertEqual(ask(self.lots(), None, None), (first, ['a', 'b']))
+        self.assertEqual(ask(self.lots(), None, None), (first, []))
+        self.assertEqual(ask(self.lots('2'), None, None), (first, ['a', 'b']))
+        # A plan is followed again, which is quick and hardly ever the same twice.
+        self.assertEqual(ask(self.lots(), {'key': 'a'}, None)[1], ['a'])
+        self.assertEqual(ask(self.lots(), {'key': 'a'}, None)[1], ['a'])
 
     def test_outlives_the_process_but_not_the_code_or_the_file(self):
         self.ask(self.lots(), ('a/0', 9., None))

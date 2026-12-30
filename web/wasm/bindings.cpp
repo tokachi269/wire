@@ -28,6 +28,7 @@
 #include "city/wire/core_state.hpp"
 #include "city/wire/core_view.hpp"
 #include "city/wire/model_descriptor.hpp"
+#include "city/wire/service_lines.hpp"
 #include "city/road/road.hpp"
 #include "city/road/run_shape.hpp"
 #include "city/road/street_plan.hpp"
@@ -1241,6 +1242,55 @@ public:
     output.set("category", static_cast<int>(port.category));
     output.set("layer", port.template_layer);
     return output;
+  }
+
+  // One row of numbers for every house, in the order of serviceNumbers() of the page.
+  [[nodiscard]] val service_lines(const val& row, const val& input) {
+    const std::vector<double> numbers = emscripten::convertJSArrayToNumberVector<double>(row);
+    std::size_t at = 0;
+    const auto next = [&] { return at < numbers.size() ? numbers[at++] : throw std::invalid_argument("service lines: too few numbers"); };
+    std::vector<city::wire::ServiceTarget> targets{};
+    city::wire::ServiceChoices before{};
+    while (at < numbers.size()) {
+      city::wire::ServiceTarget& target = targets.emplace_back();
+      target.key = std::to_string(targets.size() - 1);
+      const auto pole_id = static_cast<city::wire::ObjectId>(next());
+      const double entry = next();
+      if (entry >= 0.0) before.emplace(target.key, city::wire::ServiceChoice{pole_id, static_cast<std::size_t>(entry)});
+      target.ground_m = next();
+      for (double left = next(); left > 0.0; left -= 1.0) {
+        city::wire::ServiceEntry& into = target.entries.emplace_back();
+        for (double* value : {&into.point.x, &into.point.y, &into.point.z, &into.heading_rad, &into.arc_rad}) *value = next();
+      }
+      target.obstacle_top_m = next();
+      for (auto* outline : {&target.obstacle, &target.ground}) {
+        for (double left = next(); left > 0.0; left -= 1.0) {
+          const double x = next();
+          outline->push_back({x, next(), 0.0});
+        }
+      }
+    }
+    const city::wire::ServicePlan plan = city::wire::plan_service_lines(
+        CoreView(*state_), targets,
+        {input["longestM"].as<double>(), input["overRoadM"].as<double>(), input["clearOfOthersM"].as<double>(),
+         input["stayM"].as<double>()},
+        before);
+    std::vector<double> choices(targets.size() * 2, 0.0);
+    for (std::size_t index = 0; index < targets.size(); ++index) {
+      const auto found = plan.choices.find(targets[index].key);
+      choices[index * 2] = found == plan.choices.end() ? 0.0 : static_cast<double>(found->second.pole_id);
+      choices[index * 2 + 1] = found == plan.choices.end() ? -1.0 : static_cast<double>(found->second.entry);
+    }
+    std::vector<double> lines{};
+    std::vector<double> points{};
+    for (const city::wire::ServiceLine& line : plan.lines) {
+      lines.insert(lines.end(), {std::stod(line.key), static_cast<double>(line.kind), static_cast<double>(line.points.size())});
+      for (const city::wire::Vec3d& point : line.points) points.insert(points.end(), {point.x, point.y, point.z});
+    }
+    val result = val::object();
+    for (const auto& [name, values] : {std::pair{"choices", &choices}, {"lines", &lines}, {"points", &points}})
+      result.set(name, val(emscripten::typed_memory_view(values->size(), values->data())).call<val>("slice"));
+    return result;
   }
 
   [[nodiscard]] val ports() {
@@ -4640,6 +4690,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("lastGenerationTiming", &WireState::last_generation_timing)
       .function("visualScene", &WireState::visual_scene)
       .function("visualSceneUpdate", &WireState::visual_scene_update)
+      .function("serviceLines", &WireState::service_lines)
       .function("ports", &WireState::ports)
       .function("portsOfPole", &WireState::ports_of_pole)
       .function("unownedPorts", &WireState::unowned_ports)

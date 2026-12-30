@@ -1,3 +1,5 @@
+import type { HouseService } from "./service_lines";
+
 export type LotRing = ReadonlyArray<readonly [number, number]>;
 
 export interface HouseLot {
@@ -7,6 +9,8 @@ export interface HouseLot {
   /** Counterclockwise, from its edge on the road. */
   ring: LotRing;
   groundM: number;
+  /** Where a line from a pole may arrive; null where nothing stands that would need one. */
+  service?: HouseService | null;
 }
 
 export const lotFront = ([[ax, ay], [bx, by]]: LotRing): [number, number] => [(ax + bx) / 2, (ay + by) / 2];
@@ -163,10 +167,10 @@ export type HouseOpening = [road: number, side: "left" | "right", fromM: number,
 
 export type HouseAnswer =
   | { sites: Array<{ lot: string; ring: LotRing }> }
-  | { lot: string; mesh: string; ring: LotRing }
+  | { lot: string; mesh: string; ring: LotRing; service?: HouseService | null }
   | {
       done: true;
-      lots: Array<{ lot: string; mesh: string; ring: LotRing }>;
+      lots: Array<{ lot: string; mesh: string; ring: LotRing; service?: HouseService | null }>;
       openings: HouseOpening[];
       plan: Record<string, unknown>;
       refused: string[];

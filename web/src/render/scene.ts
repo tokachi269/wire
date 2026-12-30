@@ -28,6 +28,7 @@ import {
 import { materializeWirePattern } from "./wirePatternAssets";
 import type { HouseLot } from "../houses";
 import { Houses } from "./houses";
+import { ServiceLines } from "./serviceLines";
 import { Litter } from "./litter";
 import { WEATHERS, type WeatherName } from "../daylight";
 import { Daylight } from "./sky";
@@ -523,6 +524,8 @@ export class WireScene {
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
   private readonly litter = new Litter();
   private readonly houses = new Houses();
+  private readonly services = new ServiceLines();
+  private drawnServices: ViewerSnapshot["services"] | null = null;
   private readonly daylight: Daylight;
   private weather: WeatherName = "cloudy";
   private disposed = false;
@@ -606,7 +609,7 @@ export class WireScene {
     this.scene.add(this.road);
     this.road.add(this.roadWear);
     this.stock = this.makeStock();
-    this.scene.add(this.litter.group, this.houses.group);
+    this.scene.add(this.litter.group, this.houses.group, this.services.group);
     this.scene.add(this.roadPreview);
     this.scene.add(this.roadEditHandles);
     this.snapPreview.add(this.snapPreviewRing);
@@ -900,6 +903,7 @@ export class WireScene {
     this.disposeGroup(this.groundRing);
     this.litter.dispose();
     this.houses.dispose();
+    this.services.dispose();
     this.daylight.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -1411,6 +1415,10 @@ export class WireScene {
       this.drawnHouses = lots;
       this.coveredHouses = covered;
       this.houses.sync(lots, covered);
+    }
+    if (this.drawnServices !== snapshot.services) {
+      this.drawnServices = snapshot.services;
+      this.services.sync(snapshot.services.lines);
     }
     if (groundChanged || this.roadPiers !== snapshot.road.scene.piers) {
       this.roadPiers = snapshot.road.scene.piers;

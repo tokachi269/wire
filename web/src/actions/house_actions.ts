@@ -97,8 +97,9 @@ export class HouseActions {
     const asked = (lines: string) => JSON.stringify([district, areas, seed, lines]);
     if (asked(roads) === this.answered) return;
     const levelAt = lotLevels(roads, DRIVEWAY.edgeStepM);
-    const lotOf = ({ lot, mesh = null, ring }: { lot: string; mesh?: string | null; ring: LotRing }): HouseLot =>
-      ({ key: lot, mesh, ring, groundM: levelAt(lotFront(ring)) });
+    const lotOf = ({ lot, mesh = null, ring, service = null }:
+      { lot: string; mesh?: string | null; ring: LotRing; service?: HouseLot["service"] }): HouseLot =>
+      ({ key: lot, mesh, ring, groundM: levelAt(lotFront(ring)), service });
     const world = this.world;
     let shown = new Map(this.state().lots.map((lot) => [lot.key, lot]));
     const show = () => this.set({ lots: this.clearOfRoads(inBlocks([...shown.values()])) });
@@ -112,7 +113,8 @@ export class HouseActions {
         of = answer.sites.length;
         shown = new Map(answer.sites.map((site) => {
           const before = shown.get(site.lot);
-          return [site.lot, lotOf({ ...site, mesh: before !== undefined && sameRing(before.ring, site.ring) ? before.mesh : null })];
+          const stands = before !== undefined && sameRing(before.ring, site.ring);
+          return [site.lot, lotOf(stands ? { ...site, mesh: before.mesh, service: before.service } : site)];
         }));
         this.set({ working: { built: 0, of } });
         show();

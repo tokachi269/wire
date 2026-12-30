@@ -1,3 +1,4 @@
+import type { SERVICE_RULES, ServiceAnswer } from "../service_lines";
 import type { GroundEditInput, GroundTileData } from "../ground";
 import type { FenceChoice, FenceData, PoleRow, PoleRowTail } from "../roadside";
 import type {
@@ -161,6 +162,7 @@ export interface WireStateHandle {
   ): ResolvedPathPointInfo;
   clearPendingSupportNodes(): OperationResult;
   lastGenerationTiming(): GenerationTiming;
+  serviceLines(numbers: number[], rules: typeof SERVICE_RULES): ServiceAnswer;
   ports(): PackedList;
   portsOfPole(poleId: string): PackedList;
   unownedPorts(): PackedList;

@@ -26,6 +26,9 @@ sys.path[:0] = [str(HERE), str(MAKER/'python'), str(MAKER/'addon')]
 
 import mesh
 
+# The shape of a roof is not kept; no roof of a house rises higher than this over the place for a line.
+ROOF_ABOVE_ENTRY = 3.
+
 
 def code_version():
     """Changes with every edit of the code that decides what a lot looks like."""
@@ -64,6 +67,18 @@ def ring_of(lot):
     from street.plan import place_of
     place = place_of(lot)
     return [[round(q, 3) for q in p[:2]] for p in place.points[place.front:]+place.points[:place.front]]
+
+
+def service_of(house):
+    """Where lines from a pole may arrive, what they must keep clear of, and their way from there to the meter."""
+    from street.drops import _run
+    if not getattr(house, 'attachments', None):
+        return None
+    flat = lambda points: [[round(q, 3) for q in p[:2]] for p in points]
+    return {
+        'entries': [{'point': [round(q, 3) for q in a.point], 'heading': round(a.heading, 4), 'arc': round(a.arc, 4),
+                     'run': [[round(q, 3) for q in p] for p in _run(house, a.point)]} for a in house.attachments],
+        'walls': flat(house.storeys[-1]), 'top': round(house.attachments[0].point[2]+ROOF_ABOVE_ENTRY, 3)}
 
 
 def build_lot(out, name, args):
@@ -134,7 +149,7 @@ class Lots:
             write(self.out/f'{key}.lot', pickle.dumps(self.built[key]))
 
     def report(self, args, name, built, why):
-        self.shown[args[1].key] = {'lot': args[1].key, 'mesh': name, 'ring': ring_of(args[1])}
+        self.shown[args[1].key] = {'lot': args[1].key, 'mesh': name, 'ring': ring_of(args[1]), 'service': service_of(built)}
         self.tell(self.shown[args[1].key])
         return built, why
 

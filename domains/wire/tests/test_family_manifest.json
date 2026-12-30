@@ -69,6 +69,13 @@
       "notes": "Does not own topology."
     },
     {
+      "name": "service_lines",
+      "status": "keep",
+      "owner": "Derived lines from the poles to what they serve",
+      "sources": ["domains/wire/tests/service_lines.cpp"],
+      "notes": "Reads the finished lines and changes nothing."
+    },
+    {
       "name": "template_policy",
       "status": "migrated",
       "owner": "Wire template validation and mutation-safe generated output policy",

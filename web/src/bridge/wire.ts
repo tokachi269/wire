@@ -7,6 +7,7 @@ import {
   type WireModuleOptions,
   type WireStateHandle
 } from "./wasm";
+import type { SERVICE_RULES, ServiceAnswer } from "../service_lines";
 import type {
   BackboneEdgeInfo,
   BundlePlacement,
@@ -563,6 +564,11 @@ export class WireBridge {
 
   spanById(spanId: string): SpanInfo | null {
     return this.state.spanById(spanId);
+  }
+
+  /** The lines from the poles as they stand to the houses of serviceNumbers(). */
+  serviceLines(numbers: number[], rules: typeof SERVICE_RULES): ServiceAnswer {
+    return this.state.serviceLines(numbers, rules);
   }
 
   unownedPorts(): PortInfo[] {

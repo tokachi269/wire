@@ -658,6 +658,9 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C925 | Behavior | Invariant | 合流したルートの本数やseedを後から変えられる。先に立っていた線も本数に数え、合流先のルートは変わらない。合流先を変えるとき、後から来た線は数えない | `presence` `oracle` `differential` | 合流した線の分だけ本数が増える回帰と、変更が拒否される回帰を検出する |
 | C926 | Behavior | Invariant | 空中から引いたルートの本数やseedを後から変えられる。その場所に来なかった種類は外れたまま | `presence` `oracle` `differential` | 来なかった線を理由に変更が拒否される回帰を検出する |
 | C918 | Behavior | Invariant | 下描きは線を引いたあと、世界も派生キャッシュも元のまま残し、索引を世界ぶん読み直さない | `presence` `oracle` `differential` | 下描きが世界を汚す回帰と、戻すたびに世界ぶん読み直す回帰を検出する |
+| C942 | Behavior | Invariant | 家の引込線は一番近い柱から出る。電力は柱に留めて低圧線とつなぎ、通信は柱の脇の本線から出る。保存される状態は変わらない | `oracle` `presence` | 引込線が柱の接続や保存に混ざる回帰と、電力が空中で分かれる回帰を検出する |
+| C943 | Behavior | Boundary | 長すぎる線、低すぎる線、自分や他人の家を通る線は張らない。自分の敷地の上なら低くてもよい | `oracle` | 家を貫く引込線と、道を塞ぐ高さの引込線を検出する |
+| C944 | Behavior | Invariant | 前回の柱より十分に得なときだけ別の柱へ替える。前回の柱が消えていれば選び直す | `oracle` | 小さな編集で引込線が次々に別の柱へ移る回帰を検出する |
 | C836 | Behavior | Invariant | 操作×状態表の各確定セルを実際の正本状態から分類し、各Observation tokenへその操作結果の独立した証拠を結び付けて実行する | `oracle` `presence` `anchor` | テストケース内の別cellやObserve自体の検証条件で未検証cellをcoverage済みにする、または接続状態だけ正しく派生frameが分裂する回帰を防ぐ |
 
 ## 廃止済み旧pipeline検査

@@ -1318,6 +1318,42 @@ bool C940_some_poles_are_crowded_and_some_are_bare() {
   return true;
 }
 
+bool C953_a_sign_faces_along_the_street() {
+  CoreState state;
+  WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(pole_device("low", 1.0, rigid_part(device_id, "sign", {}))).ok,
+                   "register a sign");
+  auto spec = hv_poly3_req(state);
+  auto& path = spec.path.polyline;
+  // Across a street first, then straight on, a slight bend and a square corner.
+  path = {{-8, -6, 0}, {0, 0, 0}, {30, 0, 0}, {60, 0, 0}, {88, 11, 0}, {116, 22, 0}, {105, 50, 0}, {94, 78, 0}, {83, 106, 0}};
+  const auto generated = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(generated.ok, generated.error);
+  const auto turned_from = [](double yaw_deg, const Vec3d& way) {
+    return std::abs(std::remainder(yaw_deg + 90.0 - std::atan2(way.y, way.x) * 180.0 / std::numbers::pi, 180.0));
+  };
+  int signs = 0;
+  for (const auto& instance : state.view().visual_model_instances().instances) {
+    if (instance.model_key != "sign") continue;
+    ++signs;
+    const auto& at = instance.world_transform.position;
+    const auto pole = std::ranges::find_if(path, [&](const Vec3d& p) { return std::hypot(p.x - at.x, p.y - at.y) < 1.0; });
+    WIRE_TEST_EXPECT(pole != path.end(), "a sign away from the poles");
+    std::vector<Vec3d> ways;
+    if (pole != path.begin()) ways.push_back(*pole - *(pole - 1));
+    if (pole + 1 != path.end()) ways.push_back(*(pole + 1) - *pole);
+    double longest_m = 0.0;
+    for (const Vec3d& way : ways) longest_m = std::max(longest_m, std::hypot(way.x, way.y));
+    double off = 180.0;
+    for (const Vec3d& way : ways) {
+      if (std::hypot(way.x, way.y) < 0.9 * longest_m) continue;
+      off = std::min(off, turned_from(instance.world_transform.rotation_euler_deg.z, way));
+    }
+    WIRE_TEST_EXPECT_ORACLE(off < 5.0, "a sign faces " + std::to_string(off) + " degrees away from the long lines of its pole");
+  }
+  WIRE_TEST_EXPECT_PRESENCE(signs == static_cast<int>(path.size()), "poles without a sign");
+  return true;
+}
+
 bool C941_a_lead_bends_as_a_cable_can() {
   CoreState state;
   auto spec = hv_poly3_req(state);

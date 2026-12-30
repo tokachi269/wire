@@ -462,6 +462,7 @@ bool C939_a_lead_is_the_cable_the_device_brings();
 bool C940_some_poles_are_crowded_and_some_are_bare();
 bool C948_lines_lie_apart_as_seen_from_the_road();
 bool C950_a_cable_leaves_its_messenger_without_a_kink();
+bool C953_a_sign_faces_along_the_street();
 bool C941_a_lead_bends_as_a_cable_can();
 bool C936_carried_poles_take_their_lines_and_join_the_last_step();
 bool C937_a_moved_pole_takes_its_node_and_the_branches_of_its_lines();

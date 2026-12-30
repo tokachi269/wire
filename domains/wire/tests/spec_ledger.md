@@ -669,6 +669,7 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C950 | Behavior | Invariant | 柱の手前で支持線から離れる通信線は、離れてから15 cmの間は径間の向きのまま進み、12度以上は曲がらない | `oracle` `presence` | 線のつながる所が山なりに折れて見える回帰を検出する |
 | C951 | Behavior | Invariant | 端の柱と急な角の柱を、線の引く力の反対へ支線で引き留める。まっすぐな柱、緩い角、途中の分岐には付けない。保存内容は変わらない | `oracle` `presence` | 片側から引かれた柱が、支えなしで立って見えない |
 | C952 | Behavior | Boundary | 支線は道、家、柵の上に立たず、決めた高さより低くは通らない。避けられない柱には付けない | `oracle` | 道や家を支線がふさがない |
+| C953 | Behavior | Invariant | 線をつながない柱上機材は、角の柱でも一番長い線に沿い、ずれは5度未満。道を渡る短い線には合わせない | `oracle` `presence` | 看板や札が道路から斜めに向く回帰を検出する |
 | C836 | Behavior | Invariant | 操作×状態表の各確定セルを実際の正本状態から分類し、各Observation tokenへその操作結果の独立した証拠を結び付けて実行する | `oracle` `presence` `anchor` | テストケース内の別cellやObserve自体の検証条件で未検証cellをcoverage済みにする、または接続状態だけ正しく派生frameが分裂する回帰を防ぐ |
 
 ## 廃止済み旧pipeline検査

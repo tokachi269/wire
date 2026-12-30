@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -163,9 +164,29 @@ bool lines_lean_other_way(const CoreView& view, const Pole& pole, double layout_
   return lean_m > kLengthToleranceM;
 }
 
+// A row at a corner looks between its two lines, which is along neither street.
+// The short lines of a pole cross one, so the longest runs along it.
+double street_yaw_deg(const CoreView& view, const SavedBackboneNode& node, double row_yaw_deg) {
+  const auto edges = view.backbone_index().node_edges.find(node.node_id);
+  if (edges == view.backbone_index().node_edges.end() || edges->second.empty()) return row_yaw_deg;
+  Vec3d way{};
+  for (const auto edge_id : edges->second) {
+    const SavedBackboneEdge* edge = view.backbone_edge(edge_id);
+    if (edge == nullptr) continue;
+    const SavedBackboneNode* other = view.backbone_node(edge->node_a == node.node_id ? edge->node_b : edge->node_a);
+    if (other == nullptr) continue;
+    const Vec3d to_other = other->position - node.position;
+    if (std::hypot(to_other.x, to_other.y) > std::hypot(way.x, way.y)) way = to_other;
+  }
+  if (way.x == 0.0 && way.y == 0.0) return row_yaw_deg;
+  const double along_deg = std::atan2(way.y, way.x) * 180.0 / std::numbers::pi;
+  // Either way along the street will do, so the side of the pole stays that of the row.
+  return row_yaw_deg + std::remainder(along_deg - row_yaw_deg, 180.0);
+}
+
 // Yaw for the row this decoration taps, or nullopt unless every kind of
-// line it ties to lands on the pole. A device that taps nothing faces like any
-// row there.
+// line it ties to lands on the pole. A device that taps nothing is there for
+// the street.
 // A pole may carry rows at two angles, so the lowest bundle and lane decide
 // instead of the stored binding order.
 std::optional<double> decoration_target_yaw_deg(const CoreView& view,
@@ -197,7 +218,7 @@ std::optional<double> decoration_target_yaw_deg(const CoreView& view,
   if (chosen == nullptr || (!categories.empty() && present.size() < categories.size())) {
     return std::nullopt;
   }
-  return chosen->layout_yaw_deg;
+  return categories.empty() ? street_yaw_deg(view, *node, chosen->layout_yaw_deg) : chosen->layout_yaw_deg;
 }
 
 EditResult<PortFixtureContext> port_fixture_context(const CoreState& state, const Port& port) {
@@ -736,6 +757,8 @@ VisualModelInstance place_line_model(const ModelAssemblyPart& part, const Vec3d&
 
 // How far a crew's work strays from square to the line and from the drawn height.
 constexpr double kDecorationTurnDeg = 16.0;
+// What is read from the street, or lights it, is set square to it by eye.
+constexpr double kStreetTurnDeg = 3.0;
 constexpr double kDecorationRiseM = 0.22;
 
 using PoleDevices = std::map<std::string_view, std::vector<const ModelAssemblyTemplate*>>;
@@ -750,7 +773,9 @@ static PoleDevices pole_devices(const CoreView& view) {
 }
 
 static PoleDecorationPlacement place_device(const VariationSettings& settings, const Pole& pole,
-                                            ModelAssemblyTemplateId id, double yaw_deg, bool turned) {
+                                            const ModelAssemblyTemplate& device, double yaw_deg, bool turned) {
+  const ModelAssemblyTemplateId id = device.id;
+  const double stray_deg = connect_socket_categories(device).empty() ? kStreetTurnDeg : kDecorationTurnDeg;
   const Vec3d& place = pole.world_transform.position;
   const std::uint64_t turn = support::hash_combine(id, std::uint64_t{1});
   const std::uint64_t rise = support::hash_combine(id, std::uint64_t{2});
@@ -761,7 +786,7 @@ static PoleDecorationPlacement place_device(const VariationSettings& settings, c
   // Turn around the physical pole axis, preserving its tilt. Replacing only
   // Euler Z would also turn the tilt direction and move the mounting datum.
   const PoleFrame frame = BuildPoleFrame(
-      pole.world_transform, yaw_deg + (turned ? 90.0 : -90.0) + kDecorationTurnDeg * DrawAt(settings, place, turn));
+      pole.world_transform, yaw_deg + (turned ? 90.0 : -90.0) + stray_deg * DrawAt(settings, place, turn));
   placement.root.rotation_euler_deg = transform_from_frame(frame, frame.origin).rotation_euler_deg;
   placement.root.position = placement.root.position +
       ScaleVec(frame.up, kDecorationRiseM * DrawAt(settings, place, rise));
@@ -789,7 +814,7 @@ static std::vector<PoleDecorationPlacement> pole_decorations_for(const CoreView&
       left -= device->pole_share;
       if (left >= 0.0) continue;
       if (const auto yaw_deg = decoration_target_yaw_deg(view, pole, *device)) {
-        chosen.push_back(place_device(settings, pole, device->id, *yaw_deg,
+        chosen.push_back(place_device(settings, pole, *device, *yaw_deg,
                                       lines_lean_other_way(view, pole, *yaw_deg)));
       }
       break;

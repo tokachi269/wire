@@ -1,3 +1,4 @@
+import { framePassed } from "../frames";
 import { CommitFailureCategory, type EditResult, type PathPickInfo } from "../model";
 import { DEFAULT_PREFERRED_SIDE_SIGN, routeBundleRules } from "../profile/defaultBundlePreset";
 import { sideOfRoad } from "../road";
@@ -38,20 +39,25 @@ export class PoleRowActions {
   }
 
   /** One line along every road on the ground that has none yet. */
-  layAlongAll(): void {
+  async layAlongAll(): Promise<void> {
     const { bridge, store } = this.ctx;
-    const before = this.ctx.readSnapshot().lastCommitFailure;
     const { edges } = JSON.parse(bridge.blockLines()) as { edges: Array<{ segment: number; points: WorldPoint[] }> };
     const sides = new Map<number, WorldPoint[]>();
     for (const { segment, points } of edges) {
       if (points.length > 0) sides.set(segment, [...(sides.get(segment) ?? []), points[Math.floor(points.length / 2)]]);
     }
+    let done = 0;
     for (const [segment, middles] of sides) {
+      store.update((current) => ({ ...current, laying: { what: "poles", done, of: sides.size } }));
+      await framePassed();
+      done += 1;
       // Either side will do, but a road needs only one.
       if (middles.some(([x, y]) => !bridge.poleRow(x, y, this.spacing()).ok)) continue;
-      this.lay(middles[segment % middles.length]);
+      const before = this.ctx.readSnapshot().lastCommitFailure;
+      const { kind } = this.lay(middles[segment % middles.length]);
+      if (kind === "commit-rejected") store.update((current) => ({ ...current, lastCommitFailure: before }));
     }
-    store.update((current) => ({ ...current, lastCommitFailure: before }));
+    store.update((current) => ({ ...current, laying: null }));
   }
 
   lay(point: WorldPoint): DrawActionResult {

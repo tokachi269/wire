@@ -22,6 +22,9 @@ const TOKYO = { latitudeDeg: 35.7, longitudeDeg: 139.7, clockH: 9 };
 export const CLOUDY_DAY: Weather = { ...TOKYO, dayOfYear: 290, hour: 11, humidity: 0.75, cloud: 1 };
 export const FAIR_DAY: Weather = { ...TOKYO, dayOfYear: 262, hour: 10, humidity: 0.55, cloud: 0.25 };
 
+export const WEATHERS = { fair: FAIR_DAY, cloudy: CLOUDY_DAY };
+export type WeatherName = keyof typeof WEATHERS;
+
 const RADIAN = Math.PI / 180;
 
 export function sunDirection(weather: Weather): Vec3 {

@@ -386,6 +386,7 @@ export class WorkspaceActions {
           ? orderedPlacements
           : current.drawBundlePlacements,
         showGroundGrid: preferences.showGroundGrid ?? current.showGroundGrid,
+        weather: preferences.weather ?? current.weather,
         pathPoints: [],
         pathPointSpecs: [],
         wirePreview: { state: "none", request: null }

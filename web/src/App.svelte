@@ -10,6 +10,7 @@
     Check,
     CheckCheck,
     CircleDashed,
+    Cloud,
     CornerDownRight,
     Equal,
     Eraser,
@@ -33,6 +34,7 @@
     Spline,
     Split,
     SquareDashed,
+    Sun,
     Trash2,
     TriangleRight,
     UtilityPole,
@@ -44,19 +46,30 @@
   import Settings from "./panels/Settings.svelte";
   import Templates from "./panels/Templates.svelte";
   import Outliner from "./panels/Outliner.svelte";
+  import HousesPanel from "./panels/HousesPanel.svelte";
   import RoadPanel from "./panels/RoadPanel.svelte";
   import SelectionInspector from "./panels/SelectionInspector.svelte";
+  import ViewSettings from "./panels/ViewSettings.svelte";
+  import WorkProgress from "./panels/WorkProgress.svelte";
   import { buildInfo } from "./buildInfo";
   import { categoryShort, drawIssueText } from "./labels";
+  import type { WeatherName } from "./daylight";
   import type { AreaChoice } from "./road_areas";
   import type { JunctionChoice } from "./road";
   import { CommitFailureCategory, type CommitFailure, type GenerationTiming } from "./model";
   import {
+    RIGHT_PANELS,
     createViewerSnapshot,
+    type RightPanelMode,
     type ViewerSnapshot,
     type ViewerStore
   } from "./store/viewer";
 
+  const RIGHT_PANEL_LABELS: Record<RightPanelMode, string> = { wire: "Wire", road: "Road", houses: "Houses", view: "View" };
+  const WEATHER_CHOICES: { weather: WeatherName; label: string; icon: typeof Split }[] = [
+    { weather: "fair", label: "晴れ", icon: Sun },
+    { weather: "cloudy", label: "曇り", icon: Cloud }
+  ];
   const JUNCTION_CHOICES: { label: string; choice: JunctionChoice; icon: typeof Split }[] = [
     { label: "Junction: decide who stops from the roads", choice: { of: "junction", priority: "auto" }, icon: RotateCcw },
     { label: "Junction: the road you click passes, without crosswalks", choice: { of: "junction", priority: "one_road_passes" }, icon: MoveHorizontal },
@@ -353,6 +366,14 @@
       <button class="secondary" type="button" onclick={() => actions.resetWorkspace()}>
         Reset
       </button>
+      <div class="weather" role="group" aria-label="天気">
+        {#each WEATHER_CHOICES as { weather, label, icon: Icon } (weather)}
+          <button class="secondary" class:active={snapshot.weather === weather} type="button"
+            aria-label={label} title={label} aria-pressed={snapshot.weather === weather}
+            onclick={() => actions.setDrawOption("weather", weather)}
+          ><Icon size={16} aria-hidden="true" /></button>
+        {/each}
+      </div>
       <a class="sample-link" href="?sample=town" target="_blank" rel="noopener">サンプルの街</a>
     </div>
   </header>
@@ -554,6 +575,8 @@
       {/if}
     </div>
 
+    <WorkProgress {snapshot} />
+
     <div class="session-controls" aria-label="Drawing session controls">
       <button type="button" aria-label="Confirm" title="Confirm and continue"
         disabled={!canConfirm(snapshot)} onclick={() => actions.confirmDrawStep()}>
@@ -582,20 +605,11 @@
       ></button>
       <div class="right-region">
         <div class="domain-tabs">
-          <button
-            class:active={snapshot.rightPanelMode === "wire"}
-            type="button"
-            onclick={() => actions.setDrawOption("rightPanelMode", "wire")}
-          >
-            Wire
-          </button>
-          <button
-            class:active={snapshot.rightPanelMode === "road"}
-            type="button"
-            onclick={() => actions.setDrawOption("rightPanelMode", "road")}
-          >
-            Road
-          </button>
+          {#each RIGHT_PANELS as panel (panel)}
+            <button class:active={snapshot.rightPanelMode === panel} type="button"
+              onclick={() => actions.setDrawOption("rightPanelMode", panel)}
+            >{RIGHT_PANEL_LABELS[panel]}</button>
+          {/each}
         </div>
         {#if snapshot.rightPanelMode === "wire"}
           <div class="draw-panel">
@@ -650,9 +664,6 @@
                 {/if}
               {/each}
             </fieldset>
-            <label class="check"><input type="checkbox" checked={snapshot.showBackboneOverlay}
-              onchange={(event) => actions.setDrawOption("showBackboneOverlay", event.currentTarget.checked)} />
-              Backbone overlay</label>
             <label class="check"><input type="checkbox" checked={snapshot.showPreview}
               onchange={(event) => actions.setDrawOption("showPreview", event.currentTarget.checked)} />
               Preview</label>
@@ -683,13 +694,22 @@
             </label>
             <p class="hint">LMB: commit interval / Enter: commit and finish / Esc: cancel preview</p>
           </div>
-        {:else}
+        {:else if snapshot.rightPanelMode === "road"}
           <RoadPanel {actions} {snapshot} />
+        {:else if snapshot.rightPanelMode === "houses"}
+          <HousesPanel {actions} {snapshot} />
+        {:else}
+          <ViewSettings {actions} {snapshot} />
         {/if}
-        <SelectionInspector {actions} {snapshot} />
+        {#if snapshot.rightPanelMode === "wire" || snapshot.rightPanelMode === "road"}
+          <SelectionInspector {actions} {snapshot} />
+        {/if}
         {#if snapshot.rightPanelMode === "wire"}
           <Settings {actions} {snapshot} />
-          <Templates {actions} {snapshot} />
+          <details class="folded">
+            <summary>Templates</summary>
+            <Templates {actions} {snapshot} />
+          </details>
         {/if}
       </div>
     {/if}

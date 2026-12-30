@@ -203,6 +203,7 @@ export class ViewerActions {
       | "showRightPanel"
       | "autoSaveWorkspace"
       | "rightPanelMode"
+      | "weather"
       | "activeTool"
       | "workspaceLeftWidth"
       | "workspaceWidth",

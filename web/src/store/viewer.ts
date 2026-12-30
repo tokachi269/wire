@@ -19,6 +19,7 @@ import type {
   WireIntervalRequest
 } from "../model";
 import { CommitFailureCategory, type CommitFailure, type OperationResult } from "../model";
+import type { WeatherName } from "../daylight";
 import { createHousesState, type HousesState } from "../houses";
 import { createGroundToolState, type GroundToolState } from "../ground";
 import { createRoadsideState, type RoadsideState } from "../roadside";
@@ -32,7 +33,14 @@ export type SelectionKind =
   | "supportNode"
   | "road"
   | "roadSegment";
-export type RightPanelMode = "wire" | "road";
+export const RIGHT_PANELS = ["wire", "road", "houses", "view"] as const;
+export type RightPanelMode = (typeof RIGHT_PANELS)[number];
+/** Work that takes many frames, and how much of it is done. */
+export interface Progress {
+  what: "streets" | "poles" | "houses";
+  done: number;
+  of: number;
+}
 /** One line from point to point, or poles along the whole side of a road. */
 export type WireOperation = "line" | "along-road";
 
@@ -114,6 +122,8 @@ export interface ViewerSnapshot {
   logs: string[];
   selection: { kind: SelectionKind; id: string } | null;
   cameraFov: number;
+  weather: WeatherName;
+  laying: Progress | null;
   showBackboneOverlay: boolean;
   showGroundGrid: boolean;
   showPreview: boolean;
@@ -220,6 +230,8 @@ export function createViewerSnapshot(): ViewerSnapshot {
     logs: [],
     selection: null,
     cameraFov: 48,
+    weather: "cloudy",
+    laying: null,
     showBackboneOverlay: true,
     showGroundGrid: true,
     showPreview: true,

@@ -32,35 +32,6 @@
 
 <div class="settings">
   <section>
-    <h2>Viewport</h2>
-    <label>
-      Camera FOV
-      <input type="range" min="20" max="110" value={snapshot.cameraFov}
-        oninput={(event) => actions.setDrawOption("cameraFov", numberValue(event))} />
-      <output>{snapshot.cameraFov.toFixed(0)}</output>
-    </label>
-    <label class="check"><input type="checkbox" checked={snapshot.showGroundGrid}
-      onchange={(event) => actions.setDrawOption("showGroundGrid", checkedValue(event))} />
-      Ground grid</label>
-    <label class="check"><input type="checkbox" checked={snapshot.solidSupportRender}
-      onchange={(event) => actions.setDrawOption("solidSupportRender", checkedValue(event))} />
-      Solid support render</label>
-  </section>
-
-  <section>
-    <h2>Selection</h2>
-    <label class="check"><input type="checkbox" checked={snapshot.selectionIncludePoles}
-      onchange={(event) => actions.setDrawOption("selectionIncludePoles", checkedValue(event))} />
-      Select poles</label>
-    <label class="check"><input type="checkbox" checked={snapshot.selectionIncludeMidair}
-      onchange={(event) => actions.setDrawOption("selectionIncludeMidair", checkedValue(event))} />
-      Select midair</label>
-    <label class="check"><input type="checkbox" checked={snapshot.selectionIncludeSpans}
-      onchange={(event) => actions.setDrawOption("selectionIncludeSpans", checkedValue(event))} />
-      Select spans</label>
-  </section>
-
-  <section>
     <h2>Route variation</h2>
     <p class="setting-note">{routeTarget()}。スライダーはtarget route全体へ即時反映します。</p>
     <label>
@@ -128,8 +99,8 @@
     </button>
   </section>
 
-  <section>
-    <h2>Geometry</h2>
+  <details class="folded">
+    <summary>Geometry</summary>
     <label>
       Curve samples
       <input
@@ -180,10 +151,10 @@
     <button class="secondary" type="button" onclick={() => actions.resetSpanReferenceLengths()}>
       Reset span reference lengths
     </button>
-  </section>
+  </details>
 
-  <section>
-    <h2>Layout</h2>
+  <details class="folded">
+    <summary>Layout</summary>
     <label class="check">
       <input
         type="checkbox"
@@ -223,10 +194,10 @@
           actions.commitLayout("maxSideScale", numberValue(event))}
       />
     </label>
-  </section>
+  </details>
 
-  <section>
-    <h2>Visual</h2>
+  <details class="folded">
+    <summary>Visual</summary>
     <label class="check">
       <input
         type="checkbox"
@@ -260,5 +231,5 @@
           actions.commitVisual("insulatorLength", numberValue(event))}
       />
     </label>
-  </section>
+  </details>
 </div>

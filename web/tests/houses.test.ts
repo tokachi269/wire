@@ -14,13 +14,17 @@ import { RoadActions } from "../src/actions/road_actions";
 import { SampleActions, sampleIn } from "../src/actions/sample_actions";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
-import { depthIn, lotLevels, lotsUnder, type HouseAnswer, type HouseOpening, type HouseRequest, type LotRing } from "../src/houses";
+import {
+  depthIn, DISTRICTS, lotLevels, lotsUnder, townAreas,
+  type District, type HouseAnswer, type HouseOpening, type HouseRequest, type LotRing, type TownArea
+} from "../src/houses";
 import { joinFaces, readHouseFile } from "../src/render/houseMesh";
 import { HOUSE_KINDS, houseKind } from "../src/render/houseSurface";
 import { Houses } from "../src/render/houses";
 import { plainPlace } from "../src/render/plainHouses";
 import { plantShape } from "../src/render/plants";
 import { DRIVEWAY, ROAD_TEMPLATE_PRESETS } from "../src/road_templates";
+import { RESIDENTIAL_STREETS } from "../src/street_kinds";
 import { ViewerStore } from "../src/store/viewer";
 import { WorkspaceCache, type WorkspaceRecord } from "../src/store/workspace";
 
@@ -354,7 +358,7 @@ describe("houses beside the roads", () => {
     it("asks for the world that was loaded while it waited", async () => {
       road([0, 0], [60, 0]);
       void houses.build();
-      houses.restore({ built: true, district: "estate", seed: 4, plan: { saved: true } });
+      houses.restore({ built: true, district: "estate", areas: [], seed: 4, plan: { saved: true } });
       await maker.done(["a/0"]);
       expect(maker.asked).toHaveLength(2);
       expect(maker.last).toMatchObject({ district: "estate", seed: 4, plan: { saved: true } });
@@ -362,12 +366,33 @@ describe("houses beside the roads", () => {
     });
   });
 
+  // Angles at which the outline of the junction once broke, or began at the wrong road.
+  it.each([
+    ["urban-two-lane", 60.4], ["urban-two-lane", 118.5], ["one-walk-two-lane", 112.9], ["one-walk-two-lane", 124.8]
+  ])("has all three corners where an alley leaves %s at %f degrees", (wide, degrees) => {
+    const add = (name: string) => bridge.roadAddRoadLayoutTemplate(
+      ROAD_TEMPLATE_PRESETS.find(({ key }) => key === name)!.section
+    ).roadLayoutTemplateId!;
+    section = add(wide);
+    road([-60, 0], [60, 0]);
+    const segmentId = ctx.readSnapshot().road.scene.editableSegments[0].id;
+    section = add("alley");
+    ctx.store.update((current) => ({ ...current, road: { ...current.road, selectedRoadLayoutTemplateId: section } }));
+    roads.addViewportPoint([0, 0, 0], { kind: "road", nodeId: 0, segmentId, segmentDistanceM: 60 });
+    const turn = degrees * Math.PI / 180;
+    expect(roads.addViewportPoint([50 * Math.cos(turn), 50 * Math.sin(turn), 0]).kind).toBe("commit-succeeded");
+    expect(JSON.parse(bridge.blockLines()).corners).toHaveLength(3);
+  });
+
   describe("the sample town", () => {
     const open = async (answer: () => Promise<void>) => {
       const sample = new SampleActions(ctx, roads, houses, new PoleRowActions(ctx));
       const opened = sample.open("town");
-      await settle();
+      while (maker.asked.length === 0) await vi.advanceTimersByTimeAsync(1);
       await answer();
+      let still = true;
+      void opened.finally(() => (still = false));
+      while (still) await vi.advanceTimersByTimeAsync(1);
       await opened;
     };
 
@@ -401,12 +426,98 @@ describe("houses beside the roads", () => {
       expect(now().error).toContain("nowhere");
     });
 
+    it("opens as a view, on a fair day with the panels closed", async () => {
+      await open(() => maker.done(["a/0"]));
+      expect(ctx.readSnapshot()).toMatchObject({
+        weather: "fair", showLeftPanel: false, showRightPanel: false, showGroundGrid: false, showBackboneOverlay: false
+      });
+    });
+
+    it("says what it is doing and draws between one road and the next", async () => {
+      const seen: string[] = [];
+      let polesAt = 0;
+      let mostAtOnce = 0;
+      const stop = ctx.store.value.subscribe(({ laying, poles }) => {
+        const now = laying === null ? "" : laying.what === "poles" ? `${laying.done}/${laying.of}` : laying.what;
+        if (now !== seen[seen.length - 1]) {
+          seen.push(now);
+          mostAtOnce = Math.max(mostAtOnce, poles.length - polesAt);
+          polesAt = poles.length;
+        }
+      });
+      await open(() => maker.done(["a/0"]));
+      stop();
+      const roadsWithEdges = new Set(edges().map(({ segment }) => segment)).size;
+      expect(seen.slice(0, 4)).toEqual(["", "streets", "", `0/${roadsWithEdges}`]);
+      expect(seen[seen.length - 1]).toBe("");
+      expect(mostAtOnce).toBeLessThan(ctx.readSnapshot().poles.length / 4);
+    });
+
+    it("goes on laying poles after a road is taken away in between", async () => {
+      await open(async () => {
+        const [{ segment }] = edges();
+        ctx.store.value.subscribe(({ laying }) => {
+          if (laying?.what === "poles" && laying.done === 1) queueMicrotask(() => ctx.bridge.roadDeleteSegment(segment));
+        });
+        await maker.done(["a/0"]);
+      });
+      expect(ctx.readSnapshot().poles.length).toBeGreaterThan(30);
+      expect(ctx.readSnapshot().laying).toBeNull();
+      expect(ctx.readSnapshot().lastCommitFailure).toBeNull();
+    });
+
+    it.each([1, 2, 3, 4, 7, 8])("has a corner wherever two of its edges meet, laid from %i", (seed) => {
+      type End = [number, "start" | "end", "left" | "right"];
+      const area = { outline: [[-40, -135], [120, -115], [185, -10], [130, 110], [-60, 135], [-175, -70]] as [number, number][], beyondM: 45 };
+      roads.layStreets(area, seed, RESIDENTIAL_STREETS);
+      const lines = JSON.parse(bridge.blockLines()) as {
+        segments: Array<{ id: number; nodes: [number, number] }>; edges: Edge[]; corners: Array<{ from: End; to: End }>;
+      };
+      const met = new Map<number, number>();
+      for (const node of lines.segments.flatMap(({ nodes }) => nodes)) met.set(node, (met.get(node) ?? 0) + 1);
+      const nodes = new Map(lines.segments.map((segment) => [segment.id, segment.nodes]));
+      const joined = new Set(lines.corners.flatMap(({ from, to }) => [from.join(), to.join()]));
+      const loose = lines.edges.flatMap(({ segment, side }) => (["start", "end"] as const)
+        .filter((end) => met.get(nodes.get(segment)![end === "start" ? 0 : 1])! > 1)
+        .map((end) => [segment, end, side].join())
+        .filter((end) => !joined.has(end)));
+      expect(loose).toEqual([]);
+    });
+
+    it("differs from place to place", async () => {
+      await open(() => maker.done(["a/0"]));
+      const { areas } = maker.last;
+      expect(new Set(areas.map(({ like }) => like))).toEqual(new Set(DISTRICTS));
+      expect(now().areas).toEqual(areas);
+      const width = ({ segment, points: [[x, y]] }: Edge) => Math.min(...edges()
+        .filter((other) => other.segment === segment && other.side === "right")
+        .flatMap(({ points }) => points.map(([bx, by]) => Math.hypot(bx - x, by - y))));
+      const widths = new Set(edges().filter(({ side }) => side === "left").map((item) => width(item).toFixed(1)));
+      expect(widths.size).toBeGreaterThanOrEqual(5);
+    });
+
+    it("becomes all of one kind when one is chosen", async () => {
+      await open(() => maker.done(["a/0"]));
+      void houses.setDistrict("suburb");
+      expect(maker.last).toMatchObject({ district: "suburb", areas: [], plan: null });
+    });
+
     it("does not build over roads that are there", async () => {
       road([0, 0], [60, 0]);
       await new SampleActions(ctx, roads, houses, new PoleRowActions(ctx)).open("town");
       expect(ctx.readSnapshot().road.scene.segmentCount).toBe(1);
       expect(maker.asked).toHaveLength(0);
     });
+  });
+});
+
+describe("parts of a town", () => {
+  const area = (like: District, x: number, size = 100): TownArea => ({ like, outline: [[x, 0], [x + size, 0], [x + size, size], [x, size]] });
+  it("put the newest first and drop what it covers", () => {
+    const old = [area("suburb", 0), area("estate", 200)];
+    expect(townAreas(old, [])).toEqual(old);
+    expect(townAreas(old, [area("inner", 20)])).toEqual([area("inner", 20), area("estate", 200)]);
+    expect(townAreas(old, [area("inner", 90)])).toEqual([area("inner", 90), ...old]);
   });
 });
 

@@ -1,4 +1,6 @@
+import type { WeatherName } from "../daylight";
 import type {
+  RightPanelMode,
   SelectionKind,
   ViewerSnapshot
 } from "./viewer";
@@ -71,7 +73,8 @@ export interface WorkspacePreferences {
   showLeftPanel: boolean;
   showRightPanel: boolean;
   autoSaveWorkspace?: boolean;
-  rightPanelMode?: "wire" | "road";
+  rightPanelMode?: RightPanelMode;
+  weather?: WeatherName;
   activeTool?: "wire" | "road" | "ground";
   workspaceLeftWidth: number;
   workspaceWidth: number;
@@ -92,13 +95,13 @@ export function createWorkspaceDocument(
   roadState?: string,
   terrainState?: string
 ): WorkspaceDocument {
-  const { built, district, seed, plan } = snapshot.houses;
+  const { built, district, areas, seed, plan } = snapshot.houses;
   return {
     version: WORKSPACE_VERSION,
     coreState,
     ...(roadState === undefined ? {} : { roadState }),
     ...(terrainState === undefined ? {} : { terrainState }),
-    ...(built || plan !== null ? { houses: { built, district, seed, plan } } : {}),
+    ...(built || plan !== null ? { houses: { built, district, areas, seed, plan } } : {}),
     viewer: captureWorkspacePreferences(snapshot)
   };
 }
@@ -130,6 +133,7 @@ export function captureWorkspacePreferences(
     showRightPanel: snapshot.showRightPanel,
     autoSaveWorkspace: snapshot.autoSaveWorkspace,
     rightPanelMode: snapshot.rightPanelMode,
+    weather: snapshot.weather,
     activeTool: snapshot.activeTool,
     workspaceLeftWidth: snapshot.workspaceLeftWidth,
     workspaceWidth: snapshot.workspaceWidth

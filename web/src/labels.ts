@@ -1,10 +1,17 @@
 import type { District } from "./houses";
+import type { Progress } from "./store/viewer";
 
 export const DISTRICT_LABELS: Record<District, string> = {
   suburb: "郊外の住宅地",
   estate: "新しい分譲地",
   inner: "古い下町",
   villas: "お屋敷町"
+};
+
+export const PROGRESS_LABELS: Record<Progress["what"], { label: string; unit: string }> = {
+  streets: { label: "道を引いています", unit: "" },
+  poles: { label: "電柱を立てています", unit: "本の道" },
+  houses: { label: "家を建てています", unit: "軒" }
 };
 
 export const CATEGORY_LABELS = [

@@ -221,12 +221,64 @@ describe("viewer numeric inputs", () => {
   it("starts with 24 curve samples and toggles the ground grid", async () => {
     const mounted = await mountViewer();
     expect(mounted.bridge.geometrySettings().curveSamples).toBe(24);
+    expect(document.body.textContent).not.toContain("Ground grid");
+    await openPanel("View");
     const grid = inputForLabel("Ground grid");
     expect(grid.checked).toBe(true);
     grid.checked = false;
     grid.dispatchEvent(new Event("change", { bubbles: true }));
     await tick();
     expect(current(mounted.store).showGroundGrid).toBe(false);
+  });
+
+  it("keeps what each panel is for in one place", async () => {
+    await mountViewer();
+    const where: Record<string, string> = {
+      "Clicked points only": "Wire",
+      "Sag factor": "Wire",
+      "Junction corner radius (m)": "Road",
+      "Area length": "Road",
+      "街の型": "Houses",
+      "Backbone overlay": "View",
+      "Select poles": "View"
+    };
+    for (const panel of ["Wire", "Road", "Houses", "View"]) {
+      await openPanel(panel);
+      const shown = document.querySelector(".right-region")!.textContent!;
+      expect(Object.keys(where).filter((label) => shown.includes(label)))
+        .toEqual(Object.keys(where).filter((label) => where[label] === panel));
+    }
+  });
+
+  it("changes the weather with both panels closed", async () => {
+    const mounted = await mountViewer();
+    mounted.actions.setDrawOption("showLeftPanel", false);
+    mounted.actions.setDrawOption("showRightPanel", false);
+    await tick();
+    const choice = (label: string) => document.querySelector(`.weather [aria-label="${label}"]`) as HTMLButtonElement;
+    expect(choice("曇り").getAttribute("aria-pressed")).toBe("true");
+    choice("晴れ").click();
+    await tick();
+    expect(current(mounted.store).weather).toBe("fair");
+    expect(choice("晴れ").getAttribute("aria-pressed")).toBe("true");
+    expect(choice("曇り").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("shows how far each piece of long work is", async () => {
+    const mounted = await mountViewer();
+    const shown = () => document.querySelector(".work-progress")?.textContent?.replace(/\s+/g, " ").trim();
+    expect(shown()).toBeUndefined();
+    mounted.store.update((now) => ({ ...now, laying: { what: "streets", done: 0, of: 0 } }));
+    await tick();
+    expect(shown()).toBe("道を引いています");
+    mounted.store.update((now) => ({
+      ...now,
+      laying: { what: "poles", done: 3, of: 40 },
+      houses: { ...now.houses, working: { built: 12, of: 396 } }
+    }));
+    await tick();
+    expect(shown()).toContain("3 / 40本の道");
+    expect(shown()).toContain("12 / 396軒");
   });
 
   it("exposes helix controls and applies them to the selected bundle template", async () => {
@@ -592,6 +644,12 @@ describe("viewer numeric inputs", () => {
       parts: []
     }));
   });
+
+  async function openPanel(label: string): Promise<void> {
+    [...document.querySelectorAll<HTMLButtonElement>(".domain-tabs button")]
+      .find((button) => button.textContent?.trim() === label)!.click();
+    await tick();
+  }
 
   async function mountViewer(generate = true) {
     const wasmBinary = await readFile(resolve("src/wasm-generated/wire_web_core.wasm"));

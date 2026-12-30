@@ -46,6 +46,7 @@ async function main(): Promise<void> {
       }
     }));
     const actions = new ViewerActions(bridge, store);
+    mountTarget.replaceChildren();
     mount(App, {
       target: mountTarget,
       props: { actions, store, mountScene: () => undefined }
@@ -94,6 +95,7 @@ async function main(): Promise<void> {
     roadSigns
   );
 
+  mountTarget.replaceChildren();
   mount(App, {
     target: mountTarget,
     props: {
@@ -112,4 +114,7 @@ async function main(): Promise<void> {
   });
 }
 
-void main();
+main().catch((error: unknown) => {
+  mountTarget.textContent = `開けませんでした: ${error instanceof Error ? error.message : String(error)}`;
+  throw error;
+});

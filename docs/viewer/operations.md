@@ -27,11 +27,30 @@
 | Left/Right Panel / Workspace Width | web layout store | toggle / slider | UI | 操作中に反映 | 直して移植 | desktopのunified/window modeは持たず、左右panelの表示と幅だけを管理する | P1 |
 | Camera FOV | renderer camera action | slider | camera | 操作中に反映 | そのまま | renderer所有でcore非依存 | P1 |
 | Ground Grid | renderer store | toggle | UI | 操作中に反映 | そのまま | world幾何を変えず、地面に沿う格子の表示だけ切り替える | P1 |
+| 天気 | `Daylight.setWeather` | 2択のbutton | UI | 即時 | 追加 | 晴れと曇り。光だけを替え、作った物は変えない。作業データに残す。値は[street_conditions.md](../street_conditions.md#天気と光) | P1 |
 | Reset Workspace | workspaceキャッシュaction | button | Core + UI | commit | 直して移植 | factory CoreStateと既定UIへ戻し、同じ内容でキャッシュを置換する | P1 |
 | Walk Speed / Mouse Sensitivity / Start-Stop Walk | なし | slider / button | desktop入力 | - | 捨てる | 専用のモードは置かない。[カメラ](#カメラ)のキー操作で道の上も歩ける | P2 |
 | Clear Selection | selection action | button | UI | 即時 | そのまま | storeの選択だけを消す | P1 |
 | Outliner: Poles / Ports / Spans / Midair SupportNodes | readモデル + selection action | selectable list | UI | 即時 | そのまま | topologyを解釈せず公開viewの項目を表示する | P1 |
 | Related entity links | selection action | small button | UI | 即時 | そのまま | 公開inspectionの参照先へ選択を移すだけ | P1 |
+
+## 置き場所
+
+右の欄は、何を触るかで分ける。どの道具を使うかと、どの欄を開くかは別で、道具を替えても欄は替わらない。
+
+| 欄 | 置く物 |
+|---|---|
+| Wire | 線の引き方、束の置き方、選んだ路線の揺らぎ、たるみ、柱の傾き、細かい設定、テンプレート |
+| Road | 断面、支える物、交差点の角、車線の追加、手で置く標示 |
+| Houses | 家を建てるか、街の型、建てた区画の数 |
+| View | 画角、格子、柱のつながりの重ね表示、柱を立体で描くか、クリックで選ぶ物の種類 |
+
+- 作る物を変えず、見え方か選び方だけを変える設定は、Wireの物でもViewへ置く。
+- めったに触らない設定(曲線の細かさ、配置の角度、碍子の寸法、標示の寸法、テンプレート)は畳んでおく。
+- 天気は、欄を閉じたまま見比べられるよう上の欄に置く。
+- サンプルは街を見る場なので、左右の欄、格子、重ね表示を閉じ、晴れで開く。
+
+時間のかかる仕事の進み具合は、画面の下の中央に、済んだ数と全体の数で出す。欄を閉じていても見え、その間も視点の移動と編集は止めない。柱を多くの道へ並べるときは、1本の道ごとに画面を描き直す。
 
 ## カメラ
 

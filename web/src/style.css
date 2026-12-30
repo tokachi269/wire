@@ -75,6 +75,81 @@ button:hover {
   gap: 0.65rem;
 }
 
+.weather {
+  display: flex;
+  gap: 2px;
+}
+
+.weather button {
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  padding: 0.2rem;
+}
+
+.loading {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  animation: loading 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes loading {
+  to { opacity: 0.35; }
+}
+
+.work-progress {
+  position: absolute;
+  z-index: 17;
+  left: 50%;
+  bottom: 98px;
+  display: grid;
+  gap: 6px;
+  width: 260px;
+  padding: 8px 10px;
+  border: 1px solid rgba(83, 96, 102, 0.85);
+  border-radius: 3px;
+  background: rgba(27, 32, 35, 0.9);
+  color: #d7dddb;
+  font-size: 12px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.work-progress div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px;
+}
+
+.work-progress progress {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 6px;
+  accent-color: #6da7e8;
+}
+
+.folded {
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--panel-raised);
+  padding: 0.65rem;
+}
+
+.folded > summary {
+  cursor: pointer;
+  color: var(--accent);
+  font: 600 var(--sidebar-title-size) "JetBrains Mono", monospace;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.road-panel .folded {
+  margin-top: 0.65rem;
+}
+
 .sample-link {
   color: inherit;
   font-size: 12px;
@@ -234,7 +309,7 @@ h1 {
 
 .domain-tabs {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
   padding: 2px;
   border: 1px solid var(--line);

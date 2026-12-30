@@ -29,6 +29,7 @@ import { materializeWirePattern } from "./wirePatternAssets";
 import type { HouseLot } from "../houses";
 import { Houses } from "./houses";
 import { Litter } from "./litter";
+import { WEATHERS, type WeatherName } from "../daylight";
 import { Daylight } from "./sky";
 import { setViewScale } from "./thinWire";
 import { CameraRig, wheelZoom, type KeyMoves } from "./cameraRig";
@@ -523,6 +524,7 @@ export class WireScene {
   private readonly litter = new Litter();
   private readonly houses = new Houses();
   private readonly daylight: Daylight;
+  private weather: WeatherName = "cloudy";
   private disposed = false;
   private readonly unsubscribe: () => void;
   private frame = 0;
@@ -1351,6 +1353,11 @@ export class WireScene {
       this.cameraFov = snapshot.cameraFov;
       this.camera.fov = snapshot.cameraFov;
       this.camera.updateProjectionMatrix();
+    }
+
+    if (this.weather !== snapshot.weather) {
+      this.weather = snapshot.weather;
+      this.daylight.setWeather(WEATHERS[snapshot.weather]);
     }
 
     if (this.wireContentSourcesChanged(snapshot) && this.syncContent(snapshot)) {

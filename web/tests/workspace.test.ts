@@ -24,6 +24,7 @@ describe("workspace persistence", () => {
     const factorySagFactor = firstBridge.geometrySettings().sagFactor;
     firstActions.commitGeometry("sagFactor", factorySagFactor + 0.015);
     firstActions.setDrawOption("cameraFov", 67);
+    firstActions.setDrawOption("weather", "fair");
     firstActions.setDrawOption("showLeftPanel", false);
     firstActions.setDrawOption("rightPanelMode", "road");
     firstActions.setDrawOption("workspaceLeftWidth", 260);
@@ -58,6 +59,7 @@ describe("workspace persistence", () => {
       .toBeGreaterThan(0);
     expect(current(restoredStore)).toEqual(expect.objectContaining({
       cameraFov: 67,
+      weather: "fair",
       showLeftPanel: false,
       rightPanelMode: "road",
       workspaceLeftWidth: 260,

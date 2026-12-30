@@ -1,4 +1,5 @@
-import type { StreetArea } from "../street_kinds";
+import { framePassed } from "../frames";
+import { RESIDENTIAL_STREETS, type StreetArea } from "../street_kinds";
 import type { ViewerActionContext } from "./context";
 import type { HouseActions } from "./house_actions";
 import type { PoleRowActions } from "./pole_row_actions";
@@ -11,8 +12,13 @@ export function sampleIn(search: string): Sample | null {
   return SAMPLES.find((sample) => sample === new URLSearchParams(search).get("sample")) ?? null;
 }
 
-const TOWN: StreetArea = { cornerX: -105, cornerY: -75, alongX: 1, alongY: 0, lengthM: 210, depthM: 150 };
-const TOWN_SEED = 7;
+const TOWN: StreetArea = {
+  outline: [[-40, -135], [120, -115], [185, -10], [130, 110], [-60, 135], [-175, -70]],
+  beyondM: 45
+};
+const TOWN_SEED = 2;
+// No arterial round so small a town.
+const TOWN_STREETS = { ...RESIDENTIAL_STREETS, streets: RESIDENTIAL_STREETS.streets.slice(1) };
 
 /** Lays a whole town with the same edits a person would make. */
 export class SampleActions {
@@ -25,9 +31,20 @@ export class SampleActions {
 
   async open(_sample: Sample): Promise<void> {
     if (this.ctx.readSnapshot().road.scene.segmentCount > 0) return;
-    this.road.layStreets(TOWN, TOWN_SEED);
+    this.ctx.store.update((current) => ({
+      ...current,
+      weather: "fair",
+      showLeftPanel: false,
+      showRightPanel: false,
+      showGroundGrid: false,
+      showBackboneOverlay: false,
+      laying: { what: "streets", done: 0, of: 0 }
+    }));
+    await framePassed();
+    this.road.layStreets(TOWN, TOWN_SEED, TOWN_STREETS);
+    this.ctx.store.update((current) => ({ ...current, laying: null }));
     // The poles leave the driveways clear, so these come first.
     await this.houses.build();
-    this.poles.layAlongAll();
+    await this.poles.layAlongAll();
   }
 }

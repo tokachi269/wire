@@ -62,6 +62,11 @@ float fineNoise(vec2 p) {
   // Turned, or its rows and columns would line up with the road.
   return mix(valueNoise(mat2(0.8, 0.6, -0.6, 0.8) * p), 0.5, smoothstep(0.25, 0.8, width));
 }
+// Kept for as long as it is wider than a pixel one way: seen along a road, the other way goes at once.
+float speck(vec2 p) {
+  float width = sqrt(length(dFdx(p)) * length(dFdy(p)));
+  return mix(valueNoise(mat2(0.8, 0.6, -0.6, 0.8) * p), 0.5, smoothstep(0.5, 1.5, width));
+}
 // The scan is a metre across; laid side by side it would show as a grid.
 vec4 untiled(sampler2D scan, vec2 at) {
   float place = valueNoise(at * 0.7 + 31.0) * 8.0;
@@ -134,10 +139,12 @@ float yearsPaved(vec2 at) {
 }
 float roadAge(vec2 at) { return clamp(yearsPaved(at) / 30.0, 0.0, 1.0); }
 // Binder is black when laid; sun and tyres bare the paler stone.
-vec3 asphaltTone(float old) { return mix(vec3(0.072, 0.070, 0.067), vec3(0.114, 0.112, 0.106), sqrt(old)); }
+vec3 asphaltTone(float old) { return mix(vec3(0.066, 0.065, 0.064), vec3(0.176, 0.168, 0.153), sqrt(old)); }
 // The binder goes first over the stones, so an old surface is the more speckled.
 vec3 laidStones(vec3 tone, vec2 at, float old) {
-  tone *= mix(0.84, 1.16, fineNoise(at * 90.0));
+  // Stones lie closer in some hands' breadths than in others, which is what still shows from metres away.
+  tone *= 1.0 + mix(0.20, 0.32, old) * (speck(at * 47.0) - 0.5) + mix(0.06, 0.14, old) * (speck(at * 19.0 + 8.0) - 0.5);
+  tone *= mix(0.78, 1.22, speck(at * 95.0));
   tone = mix(tone, vec3(0.40, 0.375, 0.33), 0.55 * old * smoothstep(0.76, 0.90, fineNoise(at * 210.0)));
   return tone * (1.0 - 0.35 * smoothstep(0.76, 0.92, fineNoise(at * 180.0 + 40.0)));
 }
@@ -343,10 +350,10 @@ const SURFACES = {
     float cover = 0.0;
     vec2 inside = min(along, size - along);
     if (kind == KIND_DUG) {
-      if (share > old * mix(0.75, 0.35, uUpkeep)) discard;
+      if (share > old * mix(1.1, 0.7, uUpkeep)) discard;
       float seamWidth = max(length(fwidth(along)), 1e-4);
       float in_m = min(inside.x, inside.y);
-      float own = old * (1.0 - 0.45 * strength * strength);
+      float own = old * (1.0 - 0.65 * strength * strength);
       tone = laidStones(asphaltTone(own) * mix(1.0, stoneAt(at + 5.0), mix(0.7, 1.1, own)), at, own);
       tone *= 1.0 - 0.45 * old * crackLine(at * 0.6 + share * 40.0, 0.0016) * step(0.5, 1.0 - strength);
       float ragged = 0.002 + 0.005 * layeredNoise(at * 7.0);

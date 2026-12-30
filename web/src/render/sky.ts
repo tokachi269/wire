@@ -21,6 +21,9 @@ const FAIR_LEVEL = 6.0;
 const BALANCED = 0.72;
 // They deepen its blue as well.
 const DEEPENED = 1.3;
+// Shade in a street is lit by sunny walls and ground as well as by the sky.
+const THROWN_BACK = 0.45;
+const THROWN_BACK_BY = new THREE.Color(1.22, 1.1, 0.96);
 // Dusk is let go dark: a camera only makes up for so much.
 const LEAST_LIGHT = 0.16;
 const FAR_HILLS_KM = 16;
@@ -54,6 +57,7 @@ uniform float uCloud;
 uniform float uVeiled;
 uniform float uCloudLight;
 uniform float uDisc;
+uniform vec3 uThrownBack;
 uniform vec2 uHillsLeft;
 ${NOISE_GLSL}
 float ridge(float bearing, float waves, float seed) {
@@ -102,6 +106,7 @@ void main() {
             smoothstep(-0.0012, 0.0012, far - direction.z));
   sky = mix(sky, low * mix(vec3(1.0), vec3(0.529, 0.612, 0.691), (0.62 + 0.28 * lifted) * uHillsLeft.y),
             smoothstep(-0.0012, 0.0012, near - direction.z));
+  sky = mix(sky, dot(sky, vec3(0.2126, 0.7152, 0.0722)) * uThrownBack, ${THROWN_BACK} * (1.0 - uDisc));
   // Broken up by less than one step of the screen, or the smooth sky shows bands.
   sky *= 1.0 + 0.012 * (hash21(gl_FragCoord.xy) - 0.5);
   gl_FragColor = vec4(mix(uGround, sky, smoothstep(-0.12, -0.03, direction.z)), 1.0);
@@ -269,6 +274,7 @@ export class Daylight {
         uVeiled: { value: veiled },
         uCloudLight: { value: level / Math.PI },
         uDisc: { value: 0 },
+        uThrownBack: { value: THROWN_BACK_BY },
         uHillsLeft: { value: [FAR_HILLS_KM, NEAR_HILLS_KM].map((km) =>
           THREE.MathUtils.lerp(Math.min(1, 3 * Math.exp(-clearPerM * 1000 * km)), 1, veiled)) }
       },

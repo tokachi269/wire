@@ -55,7 +55,10 @@ export function houseGeometry(faces: HouseFaces): THREE.BufferGeometry {
 /** The houses of the town: whole blocks from afar, the fine parts of a lot only close by. */
 export class Houses {
   readonly group = new THREE.Group();
-  readonly solid = weathered(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }), "house");
+  readonly solid = weathered(new THREE.MeshStandardMaterial({
+    // A lit wall drawn into the shadow map would stripe itself.
+    side: THREE.DoubleSide, shadowSide: THREE.BackSide
+  }), "house");
   readonly clear = weathered(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, transparent: true, depthWrite: false }), "house");
   readonly leaves = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75, side: THREE.DoubleSide });
   readonly plain = new PlainHouses();

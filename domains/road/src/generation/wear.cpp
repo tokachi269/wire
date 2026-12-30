@@ -34,6 +34,7 @@ constexpr double kWidestFaceM = 0.5;
 
 enum class Topic : std::uint64_t {
   kDug = 1,
+  kRelaid,
   kPipe,
   kPipeSide,
   kManhole,
@@ -274,6 +275,23 @@ private:
   std::vector<Row> rows_{};
   WearMesh &mesh_;
 };
+
+// Whole lengths paved anew from side to side, after works or where the road had failed.
+void lay_relaid(WearBuilder &road) {
+  constexpr double cell_m = 42.0;
+  constexpr double shortest_m = 5.0;
+  constexpr double longest_m = 34.0;
+  for (const Slot &slot : road.slots(cell_m, Topic::kRelaid)) {
+    const auto roll = [&slot](std::uint64_t which) {
+      return chance(slot.column, slot.row, Topic::kRelaid, which);
+    };
+    const double half_m = 0.5 * std::lerp(shortest_m, longest_m, roll(3) * roll(3));
+    road.lay(WearKind::kDug, 0.05 + 0.95 * roll(4), roll(5),
+             slot.distance_m - half_m, slot.distance_m + half_m,
+             [](const Row &row) { return row.right_m; },
+             [](const Row &row) { return row.left_m; });
+  }
+}
 
 struct Pipe {
   double from_m = 0.0;
@@ -530,8 +548,10 @@ derive_segment_wear(const SavedRoadGraph &graph, const DerivedSegment &segment) 
       internal::find_segment(graph, segment.id)->structure);
   const bool on_ground = structure == nullptr ||
                          structure->kind == StructureKind::kCutting;
-  if (on_ground)
+  if (on_ground) {
+    lay_relaid(road);
     lay_dug_places(road, lay_pipes(road));
+  }
   const double busy =
       std::min(1.0, 0.25 * static_cast<double>(layout.value.lane_bands.size()));
   const auto lay_driven = [&road, busy](auto middle) {

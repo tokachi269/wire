@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
+#include <optional>
 #include <vector>
 
 // Where the traffic has to be told something. docs/roadside/architecture.md has
@@ -30,14 +32,24 @@ struct SignRoads {
   std::function<double(road::RoadSegmentId, roadside::Side)> walkway_m;
 };
 
-// The same for one mouth however the road is moved.
-[[nodiscard]] inline double sign_chance(const roadside::SignKey& key, std::uint64_t which) {
+[[nodiscard]] inline double chance_of(std::initializer_list<std::uint64_t> what) {
   std::uint64_t mixed = 0x9E3779B97F4A7C15ULL;
-  for (const std::uint64_t next : {key.mouth.road, static_cast<std::uint64_t>(key.mouth.end), static_cast<std::uint64_t>(key.use), which}) {
+  for (const std::uint64_t next : what) {
     mixed = (mixed ^ (mixed >> 30U)) * 0xBF58476D1CE4E5B9ULL + next;
     mixed = (mixed ^ (mixed >> 27U)) * 0x94D049BB133111EBULL;
   }
   return static_cast<double>((mixed ^ (mixed >> 31U)) >> 11U) * 0x1.0p-53;
+}
+
+// The same for one mouth however the road is moved.
+[[nodiscard]] inline double sign_chance(const roadside::SignKey& key, std::uint64_t which) {
+  return chance_of({key.mouth.road, static_cast<std::uint64_t>(key.mouth.end), static_cast<std::uint64_t>(key.use), which});
+}
+
+// docs/roadside/architecture.md says how many are closed plainly enough to be seen.
+[[nodiscard]] inline std::optional<road::SetThrough> closed_round(const road::RoundThing& thing, std::uint64_t id, double seen) {
+  if (chance_of({id, 41}) >= seen) return std::nullopt;
+  return road::SetThrough{thing, 0.10 + 0.15 * chance_of({id, 42}), chance_of({id, 43}), chance_of({id, 44})};
 }
 
 inline void add_sign_places(const road::ResolvedConnection& connection, const SignRoads& roads,

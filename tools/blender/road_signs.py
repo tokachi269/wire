@@ -248,6 +248,7 @@ def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     metal = material("sign_back", (0.4, 0.41, 0.41), 0.6)
     paint = material("sign_post", (0.55, 0.55, 0.52), 0.5)
+    mortar = material("mortar", (0.30, 0.29, 0.265), 0.95)
     orange = material("mirror_shell", (0.78, 0.17, 0.02), 0.45)
     glass = material("mirror_glass", (0.82, 0.84, 0.84), 0.03, 1.0)
     image = bpy.data.images.load(str(FACES))
@@ -272,6 +273,14 @@ def main():
     shape = Shape()
     shape.add(*box((-POST_RADIUS_M - 0.004, -0.045, -0.014), (POST_RADIUS_M + 0.004, 0.045, 0.014)))
     shape.make("sign_clamp", [metal])
+    # Poured into the hole, trowelled off a little above the ground.
+    shape = Shape()
+    low, high = 0.18, 0.16
+    ring = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+    corners = [(x * half, y * half, z) for half, z in ((low, -0.3), (low, 0.012), (high, 0.03)) for x, y in ring]
+    shape.add(corners, [(8, 9, 10, 11)] + [(4 * row + i, 4 * row + (i + 1) % 4, 4 * row + 4 + (i + 1) % 4, 4 * row + 4 + i)
+                                           for row in range(2) for i in range(4)])
+    shape.make("footing", [mortar])
     shape = Shape()
     shape.add(*box((-0.02, -0.5, -0.02), (0.02, 0.5, 0.02)))
     shape.make("mirror_bar", [orange])

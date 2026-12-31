@@ -2757,7 +2757,7 @@ public:
                     {at.x, at.y, at.z, sign.toward.x, sign.toward.y, sign.outward.x, sign.outward.y,
                      pole_radius_m,
                      static_cast<double>(sign.key.mouth.road * 2 + (sign.key.mouth.end == city::roadside::End::kEnd ? 1 : 0)),
-                     static_cast<double>(sign.key.use)});
+                     static_cast<double>(sign.key.use), sign.on_plot ? 1.0 : 0.0});
     }
     return road_number_array(values.data(), values.size());
   }
@@ -2792,6 +2792,43 @@ public:
       list.call<void>("push", item);
     }
     broken_ = std::move(kept);
+    return list;
+  }
+
+  // Where the paving was closed again round what stands in it, a mesh for each
+  // segment. A mesh stays the same object while nothing about it has changed.
+  val patches(WireState& wire) {
+    std::map<city::road::RoadSegmentId, std::vector<city::road::SetThrough>> set{};
+    const auto put = [&](std::uint64_t road, const auto& at, double radius_m, std::uint64_t id, double seen) {
+      if (auto closed = city::web::closed_round({{at.x, at.y, at.z}, radius_m}, id, seen)) set[road].push_back(*closed);
+    };
+    const city::wire::CoreView view(wire.core());
+    for (const auto& standing : roadside_.standings()) {
+      const auto* pole = view.poles().find(standing.object);
+      if (pole == nullptr) continue;
+      put(standing.edge.road, pole->world_transform.position, view.pole_radius_at_height_m(*pole, 0.0), standing.object, 0.5);
+    }
+    for (const auto& sign : signs_standing()) {
+      if (sign.object != 0 || sign.on_plot) continue;
+      const std::uint64_t mouth = sign.key.mouth.road * 2 + (sign.key.mouth.end == city::roadside::End::kEnd ? 1 : 0);
+      put(sign.key.mouth.road, sign.at, kSignRules.clearance.radius_m, mouth, 0.7);
+    }
+    val list = val::array();
+    decltype(patched_) kept{};
+    for (auto& [road, things] : set) {
+      const auto* part = state_->derived().segments.of({city::road::PartOwner::Kind::kSegment, road});
+      if (part == nullptr) continue;
+      const auto before = patched_.find(road);
+      if (before != patched_.end() && before->second.of == part->items && before->second.things == things) {
+        kept.insert(*before);
+      } else {
+        const auto mesh = city::road::PatchesAround(state_->derived(), road, things);
+        if (!mesh.ok || mesh.value.marks.empty()) continue;
+        kept.emplace(road, Patched{part->items, std::move(things), road_wear_value(mesh.value)});
+      }
+      list.call<void>("push", kept.at(road).mesh);
+    }
+    patched_ = std::move(kept);
     return list;
   }
 
@@ -5029,6 +5066,12 @@ private:
   WaysIn ways_in_{};
   std::vector<DrawnFence> drawn_fences_{};
   std::map<city::road::PartOwner, std::pair<std::vector<city::road::Mesh>, val>> broken_{};
+  struct Patched {
+    std::shared_ptr<const city::road::DerivedSegment> of{};
+    std::vector<city::road::SetThrough> things{};
+    val mesh;
+  };
+  std::map<city::road::RoadSegmentId, Patched> patched_{};
   std::shared_ptr<const city::terrain::HeightField> ground_{};
   std::vector<StyledRunShape> run_shapes_{};
   RoadPieceValues values_{};
@@ -5067,6 +5110,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("setFence", &RoadStateBinding::set_fence)
       .function("signs", &RoadStateBinding::signs)
       .function("brokenLines", &RoadStateBinding::broken_lines)
+      .function("patches", &RoadStateBinding::patches)
       .function("signOutline", &RoadStateBinding::sign_outline)
       .function("toggleSign", &RoadStateBinding::toggle_sign)
       .function("edgeOpening", &RoadStateBinding::edge_opening)

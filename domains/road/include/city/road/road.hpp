@@ -103,6 +103,8 @@ private:
 struct RoundThing {
   Vec3d at{};
   double radius_m = 0.0;
+
+  bool operator==(const RoundThing&) const = default;
 };
 
 // The lines of one part, drawn again with room left round what stands on them.
@@ -114,6 +116,22 @@ struct BrokenLines {
 // Only the parts whose lines something stands on. The road itself stays as it is.
 [[nodiscard]] Result<std::vector<BrokenLines>> BreakLinesAround(const DerivedRoad& derived,
                                                                 std::vector<RoundThing> things);
+
+// Something set up through the paving, and the square that was opened for it.
+struct SetThrough {
+  RoundThing thing{};
+  double beyond_m = 0.0;
+  // As in WearMark.
+  double share = 0.0;
+  double strength = 0.0;
+
+  bool operator==(const SetThrough&) const = default;
+};
+
+// What closing the paving round them left on one segment. Nothing where they
+// stand beside its paving or on a kerb.
+[[nodiscard]] Result<WearMesh> PatchesAround(const DerivedRoad& derived, RoadSegmentId segment_id,
+                                             const std::vector<SetThrough>& things);
 
 [[nodiscard]] Result<bool> ValidateGraphInvariants(const SavedRoadGraph& graph, const DerivedRoad& derived);
 [[nodiscard]] Result<SegmentShape> SegmentShapeFromPath(const Path& path);

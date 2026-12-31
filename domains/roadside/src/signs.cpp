@@ -87,6 +87,7 @@ std::vector<RoadSign> derive_signs(const RoadsideState& state, const std::vector
       const double y = place.read_from->y - sign.at.y;
       if (const double long_m = std::hypot(x, y); long_m > 0.0) sign.toward = {x / long_m, y / long_m, 0.0};
     }
+    sign.on_plot = edge.walkway_m <= 0.0;
     signs.push_back(sign);
   }
   return signs;

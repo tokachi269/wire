@@ -248,6 +248,8 @@ struct RoadSign {
   Point outward{};
   // What carries it, 0 for a post of its own.
   std::uint64_t object = 0;
+  // Not on the paving of the road.
+  bool on_plot = false;
 
   bool operator==(const RoadSign&) const = default;
 };

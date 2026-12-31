@@ -48,6 +48,20 @@ describe("the lines of a town with poles", { timeout: 60_000 }, () => {
     await vi.waitFor(() => expect(ctx.readSnapshot().roadside.brokenLines.length).toBeGreaterThan(10));
   }, 60_000);
 
+  it("close the paving round half the poles, and only again round one that has changed", async () => {
+    await vi.waitFor(() => expect(ctx.readSnapshot().roadside.patches.length).toBe(ctx.bridge.patches().length));
+    const { poles, roadside } = ctx.readSnapshot();
+    const near = poles.filter(({ positionX, positionY }) => roadside.patches.some(({ vertices }) => {
+      for (let at = 0; at < vertices.length; at += 3) if (Math.hypot(vertices[at] - positionX, vertices[at + 1] - positionY) < 0.65) return true;
+      return false;
+    }));
+    expect(near.length).toBeGreaterThan(poles.length * 0.3);
+    expect(near.length).toBeLessThan(poles.length * 0.7);
+    const again = ctx.bridge.patches();
+    expect(again.length).toBe(roadside.patches.length);
+    again.forEach((mesh, index) => expect(mesh).toBe(roadside.patches[index]));
+  });
+
   it("pass under no pole", () => {
     const { poles, road } = ctx.readSnapshot();
     const under = (meshes: readonly RoadMeshData[]) => poles.filter(({ positionX, positionY }) => {
@@ -79,7 +93,7 @@ describe("the lines of a town with poles", { timeout: 60_000 }, () => {
 
   it("go on again where an undo takes the poles away", async () => {
     const before = ctx.readSnapshot().roadside.brokenLines.length;
-    while (ctx.bridge.undoDepth() > 0 && ctx.bridge.brokenLines().length === before) {
+    while (ctx.bridge.undoDepth() > 0 && ctx.bridge.brokenLines().length >= before) {
       ctx.bridge.undoLastEdit();
       ctx.refreshScene();
     }

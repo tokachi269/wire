@@ -403,7 +403,25 @@ const SURFACES = {
     vec3 tone = asphaltTone(old);
     float cover = 0.0;
     vec2 inside = min(along, size - along);
-    if (kind == KIND_DUG || kind >= KIND_DUG_TO_RIGHT) {
+    if (kind >= KIND_REFILLED) {
+      float pixel = max(length(fwidth(along)), 1e-4);
+      float number = floor(share * 997.0);
+      // Trowelled by hand up to a cut, or a little over it.
+      float in_m = min(inside.x, inside.y) - 0.012 - 0.030 * layeredNoise(at * 9.0 + number) - 0.006 * fineNoise(at * 70.0);
+      float laid = smoothstep(-0.5 * pixel, 0.5 * pixel, in_m);
+      float joint = 1.0 - smoothstep(0.002, 0.004 + pixel, abs(in_m));
+      if (kind == KIND_MORTARED || share > 0.6) {
+        vec3 dry = mix(vec3(0.215, 0.208, 0.192), vec3(0.330, 0.322, 0.300), strength);
+        tone = dry * (1.0 + 0.40 * (layeredNoise(at * 5.0 + number) - 0.5) + 0.16 * (grain - 0.5));
+        tone *= 1.0 - 0.25 * smoothstep(0.55, 0.75, layeredNoise(at * 2.3 + number + 20.0));
+        tone *= 1.0 - 0.5 * crackLine(at * 2.4 + number, 0.004) * step(0.4, 1.0 - strength);
+      } else {
+        float own = old * (1.0 - 0.8 * strength);
+        tone = laidStones(asphaltTone(own), at, own) * (1.0 + 0.4 * (layeredNoise(at * 3.0 + number) - 0.5));
+      }
+      tone = mix(tone, vec3(0.055, 0.050, 0.043), 0.6 * joint);
+      cover = max(laid, 0.6 * joint);
+    } else if (kind == KIND_DUG || kind >= KIND_DUG_TO_RIGHT) {
       if (share > old * mix(1.1, 0.7, tended(at))) discard;
       float pixel = max(length(fwidth(along)), 1e-4);
       float number = floor(share * 997.0);
@@ -650,7 +668,7 @@ const SURFACES = {
 
 // In the order of the road's WearKind.
 const WEAR_KINDS = ["DUG", "DRIVEN", "DRIVEN_ACROSS", "RIGHT_EDGE", "LEFT_EDGE", "RIGHT_GUTTER", "LEFT_GUTTER", "RIGHT_VERGE", "LEFT_VERGE", "DRAIN", "MANHOLE", "LID",
-  "DUG_TO_RIGHT", "DUG_TO_LEFT", "DUG_ACROSS"]
+  "DUG_TO_RIGHT", "DUG_TO_LEFT", "DUG_ACROSS", "REFILLED", "MORTARED"]
   .map((name, index) => `#define KIND_${name} ${index}.0`).join("\n");
 // Average of the asphalt picture, so that the colour is decided here and the
 // picture only gives the stones.

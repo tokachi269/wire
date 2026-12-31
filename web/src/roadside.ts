@@ -1,4 +1,4 @@
-import type { BrokenLines } from "./road";
+import type { BrokenLines, RoadWearData } from "./road";
 import type { RoadClass } from "./road_templates";
 import type { GroundMeshData } from "./ground";
 
@@ -23,6 +23,8 @@ export interface SignData {
   outward: [number, number];
   /** Of the pole it hangs on, 0 for a post of its own. */
   poleRadiusM: number;
+  /** Behind the edge of the road, not on its paving. */
+  onPlot: boolean;
   /** The mouth it stands at. */
   seed: number;
 }
@@ -72,9 +74,9 @@ export interface PoleRowTrunk {
 }
 
 export function signsFrom(values: Float64Array): SignData[] {
-  return Array.from({ length: values.length / 10 }, (_, index) => {
-    const [x, y, z, towardX, towardY, outwardX, outwardY, poleRadiusM, seed, use] = values.subarray(index * 10);
-    return { at: [x, y, z], toward: [towardX, towardY], outward: [outwardX, outwardY], poleRadiusM, seed, use: SIGN_USES[use] };
+  return Array.from({ length: values.length / 11 }, (_, index) => {
+    const [x, y, z, towardX, towardY, outwardX, outwardY, poleRadiusM, seed, use, onPlot] = values.subarray(index * 11);
+    return { at: [x, y, z], toward: [towardX, towardY], outward: [outwardX, outwardY], poleRadiusM, seed, use: SIGN_USES[use], onPlot: onPlot === 1 };
   });
 }
 
@@ -83,10 +85,11 @@ export interface RoadsideState {
   fences: FenceData[];
   signs: SignData[];
   brokenLines: readonly BrokenLines[];
+  patches: readonly RoadWearData[];
   /** The stretch of road edge a click would change. */
   stretch: Float64Array | null;
 }
 
 export function createRoadsideState(): RoadsideState {
-  return { fence: "block", fences: [], signs: [], brokenLines: [], stretch: null };
+  return { fence: "block", fences: [], signs: [], brokenLines: [], patches: [], stretch: null };
 }

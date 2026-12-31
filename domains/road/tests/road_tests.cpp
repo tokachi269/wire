@@ -3827,6 +3827,55 @@ bool lines_stop_short_of_what_stands_on_them(std::string& failure) {
   return false;
 }
 
+bool paving_is_closed_round_what_stands_in_it(std::string& failure) {
+  using city::road::SetThrough;
+  using city::road::WearKind;
+  RoadState state{};
+  auto layout = road_fixture::BidirectionalLayout(0);
+  const auto section = road_fixture::AddLayout(state, layout);
+  const auto road = state.AddSegment(city::road::AddSegmentRequest{MakePath({MakeLine({0.0, 0.0}, {80.0, 0.0})}), section});
+  ROAD_TEST_EXPECT(road.ok, road.error);
+  const auto* segment = city::road::FindDerivedSegment(state.derived(), road.value);
+  const auto& across = segment->sections.front().boundaries;
+  const auto closed = [&](double x, double y, double z = 0.0) {
+    return city::road::PatchesAround(state.derived(), road.value, {SetThrough{{{x, y, z}, 0.17}, 0.2, 0.3, 0.7}});
+  };
+  const auto width = [](const city::road::WearMesh& mesh) { return mesh.marks.empty() ? 0.0 : mesh.marks.front().width_m; };
+
+  const auto middle = closed(40.0, 0.5);
+  ROAD_TEST_EXPECT(middle.ok && middle.value.marks.size() == 1, "nothing is closed round a pole on the asphalt");
+  const auto& mark = middle.value.marks.front();
+  ROAD_TEST_EXPECT(mark.kind == WearKind::kRefilled && std::abs(mark.length_m - 0.74) < 1e-6 && std::abs(mark.width_m - 0.74) < 1e-6 &&
+                       mark.share == 0.3 && mark.strength == 0.7 && middle.value.owner_segment_id == road.value,
+                   "the square is " + std::to_string(mark.length_m) + " by " + std::to_string(mark.width_m) + " m");
+  for (const auto& vertex : middle.value.vertices)
+    ROAD_TEST_EXPECT(std::abs(vertex.x - 40.0) < 0.3701 && std::abs(vertex.y - 0.5) < 0.3701 && std::abs(vertex.z) < 0.1,
+                     "the square is not round the pole");
+
+  // Asphalt ends where the boundaries of its faces do.
+  double left_m = 0.0;
+  for (std::size_t index = 0; index + 1 < across.size(); ++index)
+    if (segment->sections.front().surface_styles[index] ==
+        city::road::RenderStyleFromSurface(city::road::builtin_surface_styles::kAsphalt))
+      left_m = std::max(left_m, across[index + 1].lateral_m);
+  const auto edge = closed(40.0, left_m - 0.1);
+  ROAD_TEST_EXPECT(edge.ok && std::abs(width(edge.value) - 0.47) < 1e-6, "asphalt is laid beyond its edge");
+  const auto beside = closed(40.0, left_m + 0.02);
+  ROAD_TEST_EXPECT(beside.ok && !beside.value.marks.empty() && beside.value.marks.front().kind == WearKind::kRefilled &&
+                       std::abs(width(beside.value) - 0.35) < 1e-6,
+                   "the asphalt beside a pole at its edge stays whole");
+  const double outer_m = across.back().lateral_m;
+  ROAD_TEST_EXPECT(outer_m > left_m + 1.0, "the road has no footway to try");
+  const auto footway = closed(40.0, outer_m - 0.5);
+  ROAD_TEST_EXPECT(footway.ok && footway.value.marks.size() == 1 && footway.value.marks.front().kind == WearKind::kMortared,
+                   "a footway is not closed with mortar");
+  ROAD_TEST_EXPECT(closed(40.0, outer_m + 1.0).value.marks.empty(), "a plot is paved");
+  ROAD_TEST_EXPECT(closed(40.0, 0.5, 5.0).value.marks.empty(), "the road under a bridge is closed round its pole");
+  ROAD_TEST_EXPECT(closed(-3.0, 0.5).value.marks.empty(), "the end of a road is closed round a pole beyond it");
+  ROAD_TEST_EXPECT(!city::road::PatchesAround(state.derived(), road.value + 1000, {}).ok, "a road that is not there is paved");
+  return true;
+}
+
 bool broken_lines_of_a_road_keep_one_rhythm(std::string& failure) {
   for (const bool drawn_back : {false, true}) {
     RoadState state{};
@@ -9650,6 +9699,7 @@ int main(int argc, char** argv) {
       {"every_line_state_is_painted", every_line_state_is_painted},
       {"broken_lines_run_on_past_side_streets", broken_lines_run_on_past_side_streets},
       {"lines_stop_short_of_what_stands_on_them", lines_stop_short_of_what_stands_on_them},
+      {"paving_is_closed_round_what_stands_in_it", paving_is_closed_round_what_stands_in_it},
       {"broken_lines_of_a_road_keep_one_rhythm", broken_lines_of_a_road_keep_one_rhythm},
       {"a_stop_line_without_a_centre_line_is_as_long_as_a_car_is_wide",
        a_stop_line_without_a_centre_line_is_as_long_as_a_car_is_wide},

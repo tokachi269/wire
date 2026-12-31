@@ -37,7 +37,7 @@ import type {
   WireIntervalRequest,
   WireIntervalResult
 } from "../model";
-import type { BrokenLines, CornerCut, JunctionPriority, RoadCondition, RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
+import type { BrokenLines, CornerCut, JunctionPriority, RoadCondition, RoadMeshData, RoadSceneData, RoadSegmentInput, RoadWearData } from "../road";
 import type { GroundEditInput, GroundTileData } from "../ground";
 import type { RoadStructureInput } from "../road_structures";
 import type { PlannedQuarter, RefusedStreet, StreetPlanInput } from "../street_kinds";
@@ -936,6 +936,11 @@ export class WireBridge {
   /** The lines of the scene last read that something stands on, and what to draw instead. */
   brokenLines(): BrokenLines[] {
     return this.roadState.brokenLines(this.state);
+  }
+
+  /** Where the paving was closed again round what stands in it. */
+  patches(): RoadWearData[] {
+    return this.roadState.patches(this.state);
   }
 
   signOutline(x: number, y: number): Float64Array | null {

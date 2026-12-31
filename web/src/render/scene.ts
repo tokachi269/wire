@@ -596,6 +596,7 @@ export class WireScene {
   private roadSurfaceMeshes: ViewerSnapshot["road"]["scene"]["surfaceMeshes"] | null = null;
   private roadMarkingMeshes: ViewerSnapshot["road"]["scene"]["markingMeshes"] | null = null;
   private brokenLines: ViewerSnapshot["roadside"]["brokenLines"] | null = null;
+  private patches: ViewerSnapshot["roadside"]["patches"] | null = null;
   private roadDrawn = new Map<RoadMeshData | RoadWearData, THREE.Mesh>();
   private roadPiers: RoadPierData[] | null = null;
   private piersDrawn = new Map<RoadPierData, { feet: string; mesh: THREE.Mesh }>();
@@ -1553,7 +1554,9 @@ export class WireScene {
   private roadContentSourcesChanged(snapshot: ViewerSnapshot): boolean {
     const changed = this.roadSurfaceMeshes !== snapshot.road.scene.surfaceMeshes ||
       this.roadMarkingMeshes !== snapshot.road.scene.markingMeshes ||
-      this.brokenLines !== snapshot.roadside.brokenLines;
+      this.brokenLines !== snapshot.roadside.brokenLines ||
+      this.patches !== snapshot.roadside.patches;
+    this.patches = snapshot.roadside.patches;
     this.brokenLines = snapshot.roadside.brokenLines;
     this.roadSurfaceMeshes = snapshot.road.scene.surfaceMeshes;
     this.roadMarkingMeshes = snapshot.road.scene.markingMeshes;
@@ -1714,6 +1717,14 @@ export class WireScene {
       draw(data, () => {
         const mesh = new THREE.Mesh(makeRoadWearGeometry(data), this.roadMaterial("wear"));
         mesh.receiveShadow = true;
+        return mesh;
+      }, this.roadWear);
+    }
+    for (const data of snapshot.roadside.patches) {
+      draw(data, () => {
+        const mesh = new THREE.Mesh(makeRoadWearGeometry(data), this.roadMaterial("wear"));
+        mesh.receiveShadow = true;
+        mesh.renderOrder = 1;
         return mesh;
       }, this.roadWear);
     }

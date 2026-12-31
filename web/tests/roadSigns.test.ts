@@ -6,7 +6,7 @@ import { buildSigns, placeSigns, readRoadSigns } from "../src/render/roadSigns";
 import { SIGN_USES, type SignData } from "../src/roadside";
 
 const sign = (change: Partial<SignData> = {}): SignData => ({
-  at: [10, 20, 1], use: "stop", toward: [0, 1], outward: [-1, 0], poleRadiusM: 0, seed: 3, ...change
+  at: [10, 20, 1], use: "stop", toward: [0, 1], outward: [-1, 0], poleRadiusM: 0, onPlot: false, seed: 3, ...change
 });
 const seeds = (count: number, change: Partial<SignData> = {}) => Array.from({ length: count }, (_, seed) => sign({ seed, ...change }));
 const FACES = /^(stop_board|speed_30|no_parking|no_entry|one_way|school|both_ways|care)/;
@@ -53,6 +53,21 @@ describe("road sign models", () => {
     expect(aside).toBeLessThan(110);
     expect(folded).toBeGreaterThan(4);
     expect(folded).toBeLessThan(40);
+  });
+
+  it("show the concrete some posts were set in, behind the kerb only", () => {
+    const poured = seeds(200, { onPlot: true }).flatMap((item) => placeSigns([item]).get("footing") ?? []);
+    expect(poured.length).toBeGreaterThan(80);
+    expect(poured.length).toBeLessThan(140);
+    // The plot lies towards -x, and the post has to come out of the block.
+    for (const { place } of poured) {
+      const x = [-0.18, 0.18].map((half) => point(place, half, 0, 0).x - 10);
+      expect(Math.max(...x)).toBeLessThan(0.07);
+      expect(Math.max(...x)).toBeGreaterThan(0.03);
+      expect(Math.min(...x)).toBeLessThan(-0.2);
+    }
+    expect(placeSigns(seeds(100)).has("footing")).toBe(false);
+    expect(placeSigns(seeds(100, { onPlot: true, poleRadiusM: 0.17 })).has("footing")).toBe(false);
   });
 
   it("hang clear of the pole that carries them", () => {
@@ -131,7 +146,7 @@ describe("road sign models", () => {
     const gltf = await new GLTFLoader().parseAsync(
       whole.buffer.slice(whole.byteOffset, whole.byteOffset + whole.byteLength) as ArrayBuffer, "");
     const models = readRoadSigns(gltf.scene);
-    const many = SIGN_USES.flatMap((use) => seeds(150).map((item) => ({ ...item, at: [item.seed * 5, 20, 1] as [number, number, number], use, poleRadiusM: item.seed % 4 === 0 ? 0.17 : 0 })));
+    const many = SIGN_USES.flatMap((use) => seeds(150).map((item) => ({ ...item, at: [item.seed * 5, 20, 1] as [number, number, number], use, onPlot: item.seed % 2 === 0, poleRadiusM: item.seed % 4 === 0 ? 0.17 : 0 })));
     for (const model of placeSigns(many).keys()) expect(models.has(model), model).toBe(true);
     expect(buildSigns(many, models).length).toBeGreaterThan(5);
     const box = new THREE.Box3().setFromBufferAttribute(

@@ -134,6 +134,10 @@ enum class WearKind : std::uint8_t {
   kDugToRight,
   kDugToLeft,
   kDugAcross,
+  // Closed again round what was set up there: on the asphalt with asphalt or
+  // mortar as the share says, on any other paving with mortar.
+  kRefilled,
+  kMortared,
 };
 struct WearMark {
   WearKind kind = WearKind::kDug;

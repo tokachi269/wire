@@ -10,9 +10,11 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace city::road::generation {
@@ -218,6 +220,30 @@ public:
         share, strength, from_m, to_m,
         [=](const Row &row) { return to_right ? row.right_m : std::max(row.right_m, right_m); },
         [=](const Row &row) { return to_left ? row.left_m : std::min(row.left_m, left_m); });
+  }
+
+  // Along the road and across it, for a point the road passes.
+  [[nodiscard]] std::optional<Vec2d> on_road(const Vec3d &point) const {
+    std::optional<Vec2d> found{};
+    double least_m = std::numeric_limits<double>::max();
+    for (std::size_t index = 0; index + 1 < rows_.size(); ++index) {
+      const Vec3d &a = rows_[index].frame.position;
+      const Vec3d &b = rows_[index + 1].frame.position;
+      const double x = b.x - a.x;
+      const double y = b.y - a.y;
+      const double long_m = std::hypot(x, y);
+      if (long_m <= distance_epsilon)
+        continue;
+      const double t = ((point.x - a.x) * x + (point.y - a.y) * y) / (long_m * long_m);
+      const double lateral_m = ((point.y - a.y) * x - (point.x - a.x) * y) / long_m;
+      // Outside a bend a point is past one length and before the next.
+      const double off_m = std::hypot(lateral_m, long_m * (t - std::clamp(t, 0.0, 1.0)));
+      if (off_m >= least_m || std::abs(off_m - std::abs(lateral_m)) > 0.05)
+        continue;
+      least_m = off_m;
+      found = Vec2d{std::lerp(rows_[index].distance_m, rows_[index + 1].distance_m, std::clamp(t, 0.0, 1.0)), lateral_m};
+    }
+    return found;
   }
 
   [[nodiscard]] Vec3d middle_at(double distance_m) const {
@@ -775,7 +801,59 @@ Result<std::vector<Row>> asphalt_rows(const DerivedSegment &segment) {
   return Out::Ok(std::move(rows));
 }
 
+// The flat paving a point is on, beside the asphalt.
+std::optional<std::pair<double, double>> paving_at(const Row &row, double lateral_m) {
+  constexpr double steepest = 0.1;
+  const auto &at = row.section->boundaries;
+  for (std::size_t index = 0; index + 1 < at.size(); ++index) {
+    const double width_m = at[index + 1].lateral_m - at[index].lateral_m;
+    if (lateral_m < at[index].lateral_m || lateral_m > at[index + 1].lateral_m || width_m <= distance_epsilon)
+      continue;
+    if (std::abs(at[index + 1].height_m - at[index].height_m) > steepest * width_m)
+      return std::nullopt;
+    return std::pair{at[index].lateral_m, at[index + 1].lateral_m};
+  }
+  return std::nullopt;
+}
+
 } // namespace
+
+Result<WearMesh> derive_patches(const DerivedSegment &segment, const std::vector<SetThrough> &things) {
+  using Out = Result<WearMesh>;
+  constexpr double narrowest_m = 0.1;
+  constexpr double same_level_m = 1.0;
+  Result<std::vector<Row>> rows = asphalt_rows(segment);
+  if (!rows.ok)
+    return Out::Fail(rows.failure_category, rows.error);
+  WearMesh mesh{};
+  mesh.owner_segment_id = segment.id;
+  if (rows.value.size() < 2)
+    return Out::Ok(std::move(mesh));
+  WearBuilder road{std::move(rows.value), mesh};
+  for (const SetThrough &set : things) {
+    const std::optional<Vec2d> at = road.on_road(set.thing.at);
+    if (!at.has_value())
+      continue;
+    const Row &row = road.row_at(at->x);
+    if (std::abs(row.frame.position.z - set.thing.at.z) > same_level_m)
+      continue;
+    const double half_m = set.thing.radius_m + set.beyond_m;
+    const auto close = [&](WearKind kind, double from_m, double to_m) {
+      const double right_m = std::max(at->y - half_m, from_m);
+      const double left_m = std::min(at->y + half_m, to_m);
+      if (left_m - right_m < narrowest_m)
+        return;
+      road.lay(kind, set.share, set.strength, at->x - half_m, at->x + half_m,
+               [right_m](const Row &) { return right_m; }, [left_m](const Row &) { return left_m; });
+    };
+    close(WearKind::kRefilled, row.right_m, row.left_m);
+    if (at->y >= row.right_m && at->y <= row.left_m)
+      continue;
+    if (const auto paving = paving_at(row, at->y))
+      close(WearKind::kMortared, paving->first, paving->second);
+  }
+  return Out::Ok(std::move(mesh));
+}
 
 Result<std::vector<WearMesh>>
 derive_segment_wear(const SavedRoadGraph &graph, const DerivedSegment &segment) {
@@ -889,3 +967,15 @@ derive_connection_wear(const SavedRoadGraph &graph, const ResolvedConnection &co
 }
 
 } // namespace city::road::generation
+
+namespace city::road {
+
+Result<WearMesh> PatchesAround(const DerivedRoad& derived, RoadSegmentId segment_id,
+                               const std::vector<SetThrough>& things) {
+  const DerivedSegment* segment = FindDerivedSegment(derived, segment_id);
+  if (segment == nullptr)
+    return Result<WearMesh>::Fail(CommitFailureCategory::kInvalidInput, "segment does not exist");
+  return generation::derive_patches(*segment, things);
+}
+
+} // namespace city::road

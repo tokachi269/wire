@@ -169,7 +169,7 @@ export function placeSigns(signs: readonly SignData[], conditions: StreetConditi
         lowestM += low + high + BETWEEN_M;
       }
     }
-    const [{ at, outward, poleRadiusM, seed }] = mirror === undefined ? boards : [mirror];
+    const [{ at, outward, poleRadiusM, onPlot, seed }] = mirror === undefined ? boards : [mirror];
     const postRadiusM = mirror === undefined ? POST_RADIUS_M : MIRROR_POST_RADIUS_M;
     const onPole = poleRadiusM > 0;
     const topM = Math.max(boards.length === 0 ? 0 : lowestM - 0.02,
@@ -178,6 +178,12 @@ export function placeSigns(signs: readonly SignData[], conditions: StreetConditi
     let stands = moved(...at);
     if (!onPole) {
       // Along the road or over it. A post leaning the other way would reach into the house.
+      if (onPlot && share(seed, 25) < 0.55) {
+        // Poured behind the kerb, so that the post is near its edge.
+        const wide = 0.85 + 0.4 * share(seed, 26);
+        put("footing", chain(stands, turned(Math.atan2(outward[1], outward[0]) + 0.05 * chance(seed, 27)),
+          moved(0.18 * wide - 0.055, 0.04 * chance(seed, 28), 0), scaled(wide, wide * (0.85 + 0.4 * share(seed, 29)), 1)));
+      }
       const away = Math.atan2(outward[1], outward[0]) + Math.PI + chance(seed, 2) * Math.PI / 2;
       const lean = (rad: number) => new THREE.Matrix4().makeRotationAxis(new THREE.Vector3(-Math.sin(away), Math.cos(away), 0), rad);
       stands.multiply(lean(0.008 + 0.055 * Math.abs(chance(seed, 3)) ** 3));

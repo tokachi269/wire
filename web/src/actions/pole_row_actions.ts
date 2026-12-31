@@ -1,8 +1,8 @@
 import { framePassed } from "../frames";
 import { CommitFailureCategory, type EditResult, type PathPickInfo } from "../model";
-import { DEFAULT_PREFERRED_SIDE_SIGN, routeBundleRules } from "../profile/defaultBundlePreset";
+import { DEFAULT_PREFERRED_SIDE_SIGN, rowBundleRules } from "../profile/defaultBundlePreset";
 import { sideOfRoad } from "../road";
-import type { PoleRowPart } from "../roadside";
+import type { PoleRow } from "../roadside";
 import type { DrawActionResult, PathPointSpec, WorldPoint } from "../store/viewer";
 import type { ViewerActionContext } from "./context";
 import { newRouteSeed } from "./draw_defaults";
@@ -88,7 +88,7 @@ export class PoleRowActions {
     if (!row.ok) return refuse(row.error, row.reasonCode, CommitFailureCategory.RequirementConstraint);
 
     bridge.pushUndoSnapshot();
-    const lines = this.lines(row.parts);
+    const lines = this.lines(row);
     const fresh: string[] = [];
     let failed: EditResult | null = null;
     const put = (points: WorldPoint[], specs: Array<PathPointSpec | null>): void => {
@@ -167,7 +167,7 @@ export class PoleRowActions {
   }
 
   // One set of lines for the whole road, even where it is parted.
-  private lines(parts: PoleRowPart[]): Lines {
+  private lines(row: Extract<PoleRow, { ok: true }>): Lines {
     const { bridge } = this.ctx;
     const current = this.ctx.readSnapshot();
     const poleType = current.selectedPoleTemplateId ?? 1;
@@ -182,9 +182,9 @@ export class PoleRowActions {
           flat(points), placements, 0, poleType, current.directionMode, current.maxTiltDeg, nodes(specs))
       };
     }
-    const rules = routeBundleRules(current.routeVariation);
+    const rules = rowBundleRules(current.routeVariation, row);
     const seed = newRouteSeed();
-    const longest = parts.reduce((best, part) => part.points.length > best.points.length ? part : best);
+    const longest = row.parts.reduce((best, part) => part.points.length > best.points.length ? part : best);
     const side = sideOfRoad(worldPoints(longest.points), current.road.scene.centerlineSegments) ||
       DEFAULT_PREFERRED_SIDE_SIGN;
     const resolved = bridge.resolveRouteBundleVariation(rules, seed, side, poleType);

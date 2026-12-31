@@ -3116,8 +3116,13 @@ public:
       item.set("after", part.after ? road_point_array(std::vector{*part.after}) : val::null());
       parts.call<void>("push", item);
     }
+    double long_m = 0.0;
+    for (const Walked& step : row) long_m += step.edge->segment_distances_m.back() - step.edge->segment_distances_m.front();
     val result = road_result_value(true, "", city::road::CommitFailureCategory::kNone);
     result.set("parts", parts);
+    result.set("roadClass", std::string(road_class_key(state_->graph().layout_templates.find(first->layout_template)->road_class)));
+    result.set("blind", !open_before || !open_after);
+    result.set("longM", std::abs(long_m));
     return result;
   }
 

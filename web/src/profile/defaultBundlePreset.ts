@@ -1,4 +1,5 @@
 import type { RandomBundleRule, RouteVariationControls } from "../model";
+import type { PoleRow } from "../roadside";
 
 // Initial visual-evaluation envelopes. They are input data, not Japanese
 // engineering-standard values; Core persists the resolved route descriptor.
@@ -42,6 +43,24 @@ export const DEFAULT_ROUTE_VARIATION_CONTROLS: RouteVariationControls = {
   heightSpread: 1,
   lateralSpread: 1
 };
+
+const HIGH_VOLTAGE = 101;
+const MAIN_ROAD_DENSITY = 1.5;
+const BLIND_ROAD_DENSITY = 0.4;
+const BLIND_WITHOUT_HIGH_VOLTAGE_M = 60;
+
+/** The lines a road carries by what it leads to. docs/roadside/architecture.md has the table. */
+export function rowBundleRules(
+  controls: RouteVariationControls,
+  { roadClass, blind, longM }: Pick<Extract<PoleRow, { ok: true }>, "roadClass" | "blind" | "longM">
+): RandomBundleRule[] {
+  const local = roadClass === "local";
+  const density = controls.density * (!local ? MAIN_ROAD_DENSITY : blind ? BLIND_ROAD_DENSITY : 1);
+  const rules = routeBundleRules({ ...controls, density });
+  return local && blind && longM <= BLIND_WITHOUT_HIGH_VOLTAGE_M
+    ? rules.filter(({ bundleTemplateId }) => bundleTemplateId !== HIGH_VOLTAGE)
+    : rules;
+}
 
 export function routeBundleRules(
   controls: RouteVariationControls,

@@ -1,3 +1,4 @@
+import type { RoadClass } from "./road_templates";
 import type { GroundMeshData } from "./ground";
 
 export type FenceChoice = "block" | "block_and_mesh" | "none";
@@ -28,7 +29,14 @@ export interface PoleRowPart {
 }
 
 export type PoleRow =
-  | { ok: true; parts: PoleRowPart[] }
+  | {
+      ok: true;
+      parts: PoleRowPart[];
+      roadClass: RoadClass;
+      /** The road leads nowhere at one end. */
+      blind: boolean;
+      longM: number;
+    }
   | { ok: false; error: string; reasonCode: string };
 
 /** A line that ended at a mouth and now reaches a new row. */

@@ -144,6 +144,31 @@ describe("poles along a road", () => {
     expect(main.size).toBe(4);
   });
 
+  it("carries more along a main road and little into a blind alley", () => {
+    road("urban-two-lane", [0, 0], [300, 0]);
+    road("local-street", [100, 0], [100, 200]);
+    road("urban-two-lane", [0, 200], [300, 200]);
+    road("alley", [200, 0], [200, 50]);
+    road("local-street", [250, 0], [250, 90]);
+    for (const [x, y] of [[20, 8], [20, 208], [103, 100], [202, 30], [253, 60]]) lay(x, y);
+    const { supportNodes } = ctx.readSnapshot();
+    const ports = new Map(bridge.allPorts().map((port) => [port.id, port]));
+    const of = (inside: (x: number, y: number) => boolean) => {
+      const spans = bridge.allSpans().map((span) => [span.portAId, span.portBId].map((id) => ports.get(id)!))
+        .filter((ends) => ends.every(({ x, y }) => inside(x, y)));
+      const poles = supportNodes.filter(({ poleId, x, y }) => poleId !== "0" && inside(x, y)).length;
+      return { each: spans.length / Math.max(poles - 1, 1), kinds: new Set(spans.map(([port]) => port.category)) };
+    };
+    const main = of((_, y) => Math.abs(y) < 10);
+    const through = of((x, y) => Math.abs(x - 100) < 8 && y > 12 && y < 188);
+    const blind = of((x, y) => Math.abs(x - 250) < 8 && y > 12);
+    const alley = of((x, y) => Math.abs(x - 200) < 8 && y > 8);
+    expect(main.each).toBeGreaterThan(through.each);
+    expect(through.each).toBeGreaterThan(blind.each);
+    expect(blind.kinds.size).toBe(4);
+    expect(alley.kinds.size).toBe(3);
+  });
+
   for (const x of [60, 77, 100]) {
     it(`is parted where it crosses a line ${x} m along, and both parts join it there`, () => {
       road("urban-two-lane", [0, 0], [200, 0]);

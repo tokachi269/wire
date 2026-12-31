@@ -430,6 +430,8 @@ struct ResolvedApproach {
   bool gives_way = false;
   std::optional<double> crosswalk_distance_m{};
   double crosswalk_half_length_m = 0.0;
+  // Boundaries whose line stops at the crosswalk, as none goes on round the corner.
+  std::vector<std::uint64_t> edges_end_at_crosswalk{};
   // Along the segment, at the end of the letters next to the stop line.
   std::optional<double> stop_letters_distance_m{};
   double stop_letters_scale = 1.0;

@@ -588,6 +588,45 @@ bool crosswalks_without_lights_are_warned_of(std::string& failure) {
   return true;
 }
 
+bool edge_lines_end_at_a_crosswalk_unless_they_turn_the_corner(std::string& failure) {
+  auto narrow = road_fixture::LocalStreetLayout(0, 3.6);
+  for (auto& boundary : narrow.boundaries) boundary.marking.enabled = false;
+  const auto collector = road_fixture::BidirectionalLayout(0);
+  const Vec2d west{-60.0, 0.0}, east{60.0, 0.0}, north{0.0, 40.0}, south{0.0, -40.0};
+  const struct {
+    const char* name;
+    std::vector<std::pair<Vec2d, city::road::RoadLayoutTemplate>> arms;
+    bool turns;
+  } scenarios[] = {{"a street without edge lines goes across", {{west, collector}, {north, narrow}, {east, collector}, {south, narrow}}, false},
+                   {"every road has edge lines", {{west, collector}, {north, collector}, {east, collector}, {south, collector}}, true}};
+  for (const auto& scenario : scenarios) {
+    const std::string where = std::string(scenario.name) + ": ";
+    const PaintedJunctions made{scenario.arms, 1};
+    ROAD_TEST_EXPECT(made.error.empty(), where + made.error);
+    int crosswalks = 0;
+    int between = 0;
+    for (const auto& approach : road_test_view::junctions(made.state.derived()).front()->approaches) {
+      if (!approach.crosswalk_distance_m.has_value()) continue;
+      ++crosswalks;
+      const double nearest_m = std::abs(*approach.crosswalk_distance_m - approach.gate_segment_distance_m) - approach.crosswalk_half_length_m;
+      int before = 0;
+      for (const auto& marking : made.state.derived().markings) {
+        if (marking.role != MarkingRole::kCarriagewayEdge || marking.owner.segment_id != approach.key.segment_id) continue;
+        const auto [least, most] = std::ranges::minmax(marking.along_m, {}, [&](double along_m) {
+          return std::abs(along_m - approach.gate_segment_distance_m);
+        });
+        if (std::abs(most - approach.gate_segment_distance_m) < nearest_m + 0.01) ++between;
+        else ++before;
+      }
+      ROAD_TEST_EXPECT(before == 2, where + "the lines before the crosswalk are gone");
+    }
+    ROAD_TEST_EXPECT(crosswalks > 0, where + "there is no crosswalk");
+    ROAD_TEST_EXPECT(between == (scenario.turns ? 2 * crosswalks : 0),
+                     where + std::to_string(between) + " lines between the crosswalks and the junction");
+  }
+  return true;
+}
+
 bool a_road_gives_way_with_or_without_paint(std::string& failure) {
   const auto wide = road_fixture::LocalStreetLayout(0, 5.0);
   const auto alley = road_fixture::LocalStreetLayout(0, 2.7);
@@ -10201,6 +10240,7 @@ int main(int argc, char** argv) {
       {"crosswalks_without_lights_are_warned_of", crosswalks_without_lights_are_warned_of},
       {"narrow_roads_show_where_they_cross", narrow_roads_show_where_they_cross},
       {"a_road_gives_way_with_or_without_paint", a_road_gives_way_with_or_without_paint},
+      {"edge_lines_end_at_a_crosswalk_unless_they_turn_the_corner", edge_lines_end_at_a_crosswalk_unless_they_turn_the_corner},
       {"paint_across_a_lane_knows_where_wheels_run", paint_across_a_lane_knows_where_wheels_run},
       {"stop_lines_stand_back_from_the_crosswalk", stop_lines_stand_back_from_the_crosswalk},
       {"edge_lines_leave_the_crosswalk_clear", edge_lines_leave_the_crosswalk_clear},

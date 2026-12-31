@@ -349,6 +349,50 @@ bool is_joined_at_gate(const SavedRoadGraph &graph, const ApproachKey &approach,
              });
 }
 
+// The edge of the carriageway on the side of the next approach round the node,
+// or of the one before.
+const BoundaryProfile *edge_facing(const RoadLayoutTemplate &layout,
+                                   EndpointRole endpoint_role, bool next) {
+  const auto carries_cars = [](const RoadLayoutStrip &strip) {
+    return strip.function == StripFunction::kCarriageway;
+  };
+  const auto &strips = layout.strips;
+  if (layout.boundaries.size() != strips.size() + 1)
+    return nullptr;
+  if ((endpoint_role == EndpointRole::kEnd) == next) {
+    const auto first = std::ranges::find_if(strips, carries_cars);
+    return first == strips.end()
+               ? nullptr
+               : &layout.boundaries[static_cast<std::size_t>(first - strips.begin())];
+  }
+  const auto last = std::find_if(strips.rbegin(), strips.rend(), carries_cars);
+  return last == strips.rend()
+             ? nullptr
+             : &layout.boundaries[static_cast<std::size_t>(last.base() - strips.begin())];
+}
+
+std::vector<std::uint64_t>
+edges_without_a_corner_line(const SavedRoadGraph &graph,
+                            const std::vector<ApproachKey> &round,
+                            const std::vector<const RoadLayoutTemplate *> &layouts,
+                            std::size_t index) {
+  std::vector<std::uint64_t> ending{};
+  for (const bool next : {false, true}) {
+    const std::size_t beside =
+        (index + (next ? 1 : round.size() - 1)) % round.size();
+    const BoundaryProfile *own =
+        edge_facing(*layouts[index], round[index].endpoint_role, next);
+    const BoundaryProfile *met =
+        edge_facing(*layouts[beside], round[beside].endpoint_role, !next);
+    if (own == nullptr || (met != nullptr && met->marking.enabled) ||
+        is_joined_at_gate(graph, round[index], own->boundary_id,
+                          role_from_boundary(own->role, own->marking)))
+      continue;
+    ending.push_back(own->boundary_id);
+  }
+  return ending;
+}
+
 struct lateral_extent {
   double left_m = 0.0;
   double right_m = 0.0;
@@ -497,6 +541,16 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
                  approach->crosswalk_half_length_m - distance_epsilon;
     });
   };
+  const auto past_the_last_crosswalk = [&marked](double distance_m, std::uint64_t boundary_id) {
+    return std::ranges::any_of(marked, [&](const ResolvedApproach *approach) {
+      return approach->crosswalk_distance_m.has_value() &&
+             std::ranges::find(approach->edges_end_at_crosswalk, boundary_id) !=
+                 approach->edges_end_at_crosswalk.end() &&
+             std::abs(distance_m - approach->gate_segment_distance_m) <
+                 std::abs(*approach->crosswalk_distance_m - approach->gate_segment_distance_m) +
+                     approach->crosswalk_half_length_m - distance_epsilon;
+    });
+  };
   std::map<std::pair<std::uint64_t, MarkingRole>, line_track> tracks{};
   std::optional<double> before_m{};
   for (const double distance : segment.surface_segment_distances_m) {
@@ -536,7 +590,8 @@ derive_segment_lines(const SavedRoadGraph &graph, const DerivedSegment &segment,
                    distance < opening.unlined_to_m - distance_epsilon;
           }))
         continue;
-      if (role == MarkingRole::kCarriagewayEdge && on_a_crosswalk(distance))
+      if (role == MarkingRole::kCarriagewayEdge &&
+          (on_a_crosswalk(distance) || past_the_last_crosswalk(distance, boundary.boundary_id)))
         continue;
       const MarkingOwner owner{MarkingOwner::Kind::kRoadSegment, segment.id, 0,
                                0};
@@ -1325,6 +1380,7 @@ resolve_approach_marks(const SavedRoadGraph &graph,
     ResolvedApproach *approach = nullptr;
     approach_marks marks{};
     const RoadLayoutTemplate *layout = nullptr;
+    std::vector<std::uint64_t> edges_end{};
   };
   std::vector<marked_approach> marked{};
   std::unordered_map<RoadSegmentId, std::pair<double, double>> surfaces{};
@@ -1388,7 +1444,8 @@ resolve_approach_marks(const SavedRoadGraph &graph,
       found->gives_way = marks.gives_way;
       if (!marks.stop_line && !marks.crosswalk)
         continue;
-      marked.push_back({&*found, marks, layouts[index]});
+      marked.push_back({&*found, marks, layouts[index],
+                        edges_without_a_corner_line(graph, connection.ordered_approaches, layouts, index)});
     }
   }
   for (const auto &[id, ends] : mouths) {
@@ -1435,6 +1492,7 @@ resolve_approach_marks(const SavedRoadGraph &graph,
           approach.gate_segment_distance_m +
           inward * (crosswalk_end_m - 0.5 * paint.crosswalk_depth_m);
       approach.crosswalk_half_length_m = 0.5 * paint.crosswalk_depth_m;
+      approach.edges_end_at_crosswalk = item.edges_end;
     }
     const double stop_m =
         crosswalk ? std::min(crosswalk_end_m +

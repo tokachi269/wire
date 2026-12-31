@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ViewerActions } from "../actions/viewer";
   import { drawIssueText } from "../labels";
-  import { roadSectionName } from "../road";
+  import { conditionOf, roadSectionName } from "../road";
   import {
     ROAD_CLASSES,
     ROAD_SIDES,
@@ -27,6 +27,9 @@
       ? snapshot.road.scene.editableSegments.find((segment) => segment.id === snapshot.road.selectedEditSegmentId)
       : undefined)?.carrier ?? snapshot.road.carrier
   );
+  const edited = $derived(snapshot.road.operation === "edit" ? snapshot.road.selectedEditSegmentId : 0);
+  const condition = $derived(conditionOf(snapshot.road.scene, edited));
+  const given = (text: string): number | null => (text === "" ? null : Number(text));
   const sectionLabel = (id: number): string => roadSectionName(snapshot.road, id);
 
   const selectedTemplate = $derived(
@@ -104,6 +107,17 @@
   {#if lowPlaces.length > 0}
     <p class="hint">Too low over a road in {lowPlaces.length} place{lowPlaces.length === 1 ? "" : "s"}:
       {Math.max(0, Math.min(...lowPlaces.map((place) => place.clearM))).toFixed(1)} m of {lowPlaces[0].wantedM} m.</p>
+  {/if}
+
+  {#if edited !== 0}
+    <div class="road-grid">
+      <label><span>Years since laid</span><input type="number" min="0" max="100" step="1" placeholder="auto"
+        value={condition.laidYears ?? ""}
+        onchange={(event) => actions.setRoadCondition({ laidYears: given(event.currentTarget.value) })} /></label>
+      <label><span>Dirt (0 to 1)</span><input type="number" min="0" max="1" step="0.1" placeholder="auto"
+        value={condition.dirt ?? ""}
+        onchange={(event) => actions.setRoadCondition({ dirt: given(event.currentTarget.value) })} /></label>
+    </div>
   {/if}
 
   <label><span>Junction corner radius (m)</span><input type="number" min="0" step="0.1"

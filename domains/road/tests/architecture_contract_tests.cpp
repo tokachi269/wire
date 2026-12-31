@@ -1914,6 +1914,49 @@ bool a_column_stands_clear_of_the_road_below(std::string& failure) {
 }
 
 // docs/road/operation_semantics.md, the table of structures.
+bool a_road_keeps_its_age_and_dirt(std::string& failure) {
+  RoadState state{};
+  const auto layout = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0, 6.0));
+  const auto road = state.AddSegment({MakePath({MakeLine({0.0, 0.0}, {120.0, 0.0})}), layout});
+  ROAD_CONTRACT_EXPECT(road.ok, road.error);
+  const auto of = [&](RoadSegmentId id) { return state.graph().segments.find(id)->condition; };
+  ROAD_CONTRACT_EXPECT(of(road.value) == SurfaceCondition{}, "a new road has an age");
+  const auto shape = state.derived();
+  const SurfaceCondition old{40.0, 0.9};
+  ROAD_CONTRACT_EXPECT(state.SetSegmentCondition({{road.value}, old}).ok && of(road.value) == old, "the age was not taken");
+  ROAD_CONTRACT_EXPECT(state.derived().segment_meshes == shape.segment_meshes, "an age bends the road");
+  const auto rest = state.SplitSegmentAtDistance({road.value, 60.0});
+  ROAD_CONTRACT_EXPECT(rest.ok && of(road.value) == old && of(rest.value) == old, "half a road forgets its age");
+  const RoadNodeId middle = state.graph().segments.find(rest.value)->node_a;
+  ROAD_CONTRACT_EXPECT(state.MoveNode({middle, {60.0, 4.0}}).ok && of(rest.value) == old, "a moved road forgets its age");
+  const auto side = state.AddSegmentConnectedTo({MakePath({MakeLine({60.0, 4.0}, {60.0, 60.0})}), layout, middle});
+  ROAD_CONTRACT_EXPECT(side.ok && of(side.value) == SurfaceCondition{}, "a road takes over the age of what it joins");
+  const auto across = state.AddSegment({MakePath({MakeLine({90.0, -40.0}, {90.0, 40.0})}), layout});
+  ROAD_CONTRACT_EXPECT(across.ok, across.error);
+  int aged = 0;
+  for (const auto& segment : state.graph().segments) aged += segment.condition == old;
+  ROAD_CONTRACT_EXPECT(aged == 3, "a road that is crossed forgets its age");
+  const SurfaceCondition dirty{std::nullopt, 1.0};
+  ROAD_CONTRACT_EXPECT(state.SetSegmentCondition({{road.value}, dirty}).ok && of(road.value) == dirty, "one of the two cannot be left open");
+  const std::string saved = state.Save().value;
+  const auto loaded = RoadState::Load(saved);
+  ROAD_CONTRACT_EXPECT(loaded.ok && loaded.value.graph().segments == state.graph().segments, "a saved age does not open");
+  std::string kept{};
+  std::istringstream lines(saved);
+  for (std::string line; std::getline(lines, line);)
+    if (line.find(".laid_years=") == std::string::npos && line.find(".dirt=") == std::string::npos) kept += line + "\n";
+  const auto before = RoadState::Load(kept);
+  ROAD_CONTRACT_EXPECT(before.ok && before.value.graph().segments.find(road.value)->condition == SurfaceCondition{},
+                       "a road saved before ages does not open: " + before.error);
+  for (const auto& wrong : {SurfaceCondition{-1.0, 0.5}, SurfaceCondition{101.0, 0.5}, SurfaceCondition{10.0, -0.1}, SurfaceCondition{10.0, 1.1}})
+    ROAD_CONTRACT_EXPECT(expect_failed_unchanged(state, [&] { return state.SetSegmentCondition({{road.value}, wrong}); },
+                                                 "an age out of range", failure), failure);
+  ROAD_CONTRACT_EXPECT(expect_failed_unchanged(state, [&] { return state.SetSegmentCondition({{road.value, 999999}, old}); },
+                                               "a missing road", failure), failure);
+  ROAD_CONTRACT_EXPECT(state.SetSegmentCondition({{road.value}, {}}).ok && of(road.value) == SurfaceCondition{}, "an age cannot be given up");
+  return true;
+}
+
 bool a_structure_goes_where_its_road_goes(std::string& failure) {
   RoadState state{};
   const auto layout = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
@@ -6188,6 +6231,7 @@ int main(int argc, char** argv) {
       {"partial_generation_matches_the_whole", partial_generation_matches_the_whole},
       {"a_structure_is_closed_along_the_road", a_structure_is_closed_along_the_road},
       {"a_structure_goes_where_its_road_goes", a_structure_goes_where_its_road_goes},
+      {"a_road_keeps_its_age_and_dirt", a_road_keeps_its_age_and_dirt},
       {"a_column_stands_clear_of_the_road_below", a_column_stands_clear_of_the_road_below},
       {"a_road_drawn_across_another_joins_it", a_road_drawn_across_another_joins_it},
       {"crossing_one_road_twice_is_one_operation", crossing_one_road_twice_is_one_operation},

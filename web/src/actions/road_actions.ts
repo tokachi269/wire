@@ -6,7 +6,9 @@ import {
   type RoadSnapInfo,
   type RoadPoint,
   type RoadToolMode,
-  type RoadToolState
+  type RoadToolState,
+  conditionOf,
+  type RoadCondition
 } from "../road";
 import type { FenceChoice } from "../roadside";
 import { CommitFailureCategory } from "../model";
@@ -86,6 +88,14 @@ export class RoadActions {
       drawPlaneZ: ROAD_CARRIERS.find((item) => item.key === carrier)?.heightM ?? 0,
       road: { ...current.road, carrier, previewIssue: "", lastError: "" }
     }));
+  }
+
+  /** Of the road being edited. */
+  setCondition(change: Partial<RoadCondition>): void {
+    const { selectedEditSegmentId: segmentId, scene } = this.ctx.readSnapshot().road;
+    if (segmentId === 0) return;
+    const { laidYears, dirt } = conditionOf(scene, segmentId);
+    this.finish(this.ctx.bridge.roadSetSegmentCondition(segmentId, { laidYears, dirt, ...change }), "road condition");
   }
 
   setMode(mode: RoadToolMode): void {

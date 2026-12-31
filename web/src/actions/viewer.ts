@@ -22,7 +22,7 @@ import { PoleRowActions } from "./pole_row_actions";
 import { DrawSessionController, type DrawPick } from "./draw_session";
 import { SelectionActions } from "./selection_actions";
 import type { GroundOperation, GroundToolState } from "../ground";
-import type { RoadSnapInfo } from "../road";
+import type { RoadCondition, RoadSnapInfo } from "../road";
 import type { RoadSectionAdjustments, RoadSideKey } from "../road_templates";
 import type { District, HouseView } from "../houses";
 import { GroundActions } from "./ground_actions";
@@ -321,6 +321,10 @@ export class ViewerActions {
 
   updateSelectedRoadLayoutTemplate(input: RoadSectionAdjustments): void {
     this.road.updateSelectedRoadLayoutTemplate(input);
+  }
+
+  setRoadCondition(change: Partial<RoadCondition>): void {
+    this.road.setCondition(change);
   }
 
   selectRoadCarrier(carrier: RoadCarrier): void {

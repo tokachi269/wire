@@ -37,7 +37,7 @@ import type {
   WireIntervalRequest,
   WireIntervalResult
 } from "../model";
-import type { CornerCut, JunctionPriority, RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
+import type { CornerCut, JunctionPriority, RoadCondition, RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
 import type { GroundEditInput, GroundTileData } from "../ground";
 import type { RoadStructureInput } from "../road_structures";
 import type { PlannedQuarter, RefusedStreet, StreetPlanInput } from "../street_kinds";
@@ -751,6 +751,10 @@ export class WireBridge {
 
   roadDeleteSegment(segmentId: number): OperationResult {
     return this.roadState.deleteSegment(segmentId);
+  }
+
+  roadSetSegmentCondition(segmentId: number, { laidYears, dirt }: RoadCondition): OperationResult {
+    return this.roadState.setSegmentCondition(segmentId, laidYears, dirt);
   }
 
   roadSetSegmentStructure(segmentId: number, structure: RoadStructureInput | null): OperationResult {

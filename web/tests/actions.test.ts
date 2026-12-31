@@ -774,6 +774,7 @@ function actionBridge(overrides: BridgeOverrides = {}): WireBridge {
       corridors: [],
       roadLayoutTemplates: [],
       editableSegments: [],
+      conditions: [],
       surfaceMeshes: [],
       markingMeshes: [],
       wearMeshes: [],
@@ -3299,6 +3300,7 @@ describe("P1 action contracts", () => {
     expect(clearSocket).toHaveBeenNthCalledWith(1, "77", true);
     expect(clearSocket).toHaveBeenNthCalledWith(2, "77", false);
     expect(clearBranch).toHaveBeenCalledWith("77");
+    actions.dispose();
   });
 
   it("updates draw and selection state without touching the bridge", () => {

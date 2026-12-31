@@ -782,6 +782,8 @@ Result<std::string> SaveRoad(const SavedRoadGraph& graph,
     writer.UInt(prefix + ".transition", segment.transition.value_or(0));
     writer.Double(prefix + ".corner_radius_m", segment.corner_radius_m);
     writer.UInt(prefix + ".structure", segment.structure);
+    if (segment.condition.laid_years) writer.Double(prefix + ".laid_years", *segment.condition.laid_years);
+    if (segment.condition.dirt) writer.Double(prefix + ".dirt", *segment.condition.dirt);
     writer.Int(prefix + ".shape.intent", static_cast<int>(segment.shape.intent));
     write_vec2(writer, prefix + ".shape.start_handle", segment.shape.start_handle);
     write_vec2(writer, prefix + ".shape.end_handle", segment.shape.end_handle);
@@ -1372,6 +1374,13 @@ Result<LoadedRoad> LoadRoad(const std::string& text) {
       const Result<std::uint64_t> structure = reader.RequireU64(prefix + ".structure");
       if (!structure.ok) return Result<LoadedRoad>::Fail(structure.failure_category, structure.error);
       segment.structure = structure.value;
+    }
+    for (const auto& [key, field] : {std::pair{".laid_years", &segment.condition.laid_years},
+                                     std::pair{".dirt", &segment.condition.dirt}}) {
+      if (!reader.Has(prefix + key)) continue;
+      const Result<double> value = reader.RequireDouble(prefix + key);
+      if (!value.ok) return Result<LoadedRoad>::Fail(value.failure_category, value.error);
+      *field = value.value;
     }
     Result<std::size_t> knot_count = require_count(prefix + ".shape.knot.count");
     if (!knot_count.ok) return Result<LoadedRoad>::Fail(knot_count.failure_category, knot_count.error);

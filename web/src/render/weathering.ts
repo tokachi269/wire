@@ -141,7 +141,12 @@ float yearsStanding(vec2 where, float topic) {
   return years * mix(byPlace(where, topic + 0.5), 1.0, kept);
 }
 // Whole stretches of road are laid at once, so this changes slowly.
+// A road may have its own years and dirt, each with one added; 0 is for one that has none.
+float tended(vec2 at) {
+  return vKept.y > 0.0 ? 2.0 - vKept.y : clamp(uUpkeep + 0.7 * (valueNoise(at * 0.011 + 31.0) - 0.5), 0.0, 1.0);
+}
 float yearsPaved(vec2 at) {
+  if (vKept.x > 0.0) return vKept.x - 1.0;
   float every = mix(45.0, 18.0, uUpkeep);
   return min(max(uNow - uDeveloped, 0.0), every) * mix(0.3, 1.0, smoothstep(0.2, 0.8, valueNoise(at * 0.006 + 5.0)));
 }
@@ -372,7 +377,7 @@ const SURFACES = {
     float cover = 0.0;
     vec2 inside = min(along, size - along);
     if (kind == KIND_DUG || kind >= KIND_DUG_TO_RIGHT) {
-      if (share > old * mix(1.1, 0.7, uUpkeep)) discard;
+      if (share > old * mix(1.1, 0.7, tended(at))) discard;
       float pixel = max(length(fwidth(along)), 1e-4);
       float number = floor(share * 997.0);
       bool toRight = kind == KIND_DUG_TO_RIGHT || kind == KIND_DUG_ACROSS;
@@ -418,12 +423,12 @@ const SURFACES = {
       cover = used * (0.24 * wheel + 0.07 * oil) * mix(0.45, 1.25, layeredNoise(at * 0.35 + 210.0)) + (goesOn ? 0.45 * broken * max(wheel, 0.15) : 0.0);
     } else if (kind == KIND_RIGHT_EDGE || kind == KIND_LEFT_EDGE) {
       float out_m = kind == KIND_RIGHT_EDGE ? along.y : size.y - along.y;
-      float unswept = mix(1.0, 0.4, uUpkeep);
+      float unswept = mix(1.0, 0.4, tended(at));
       tone = vec3(0.185, 0.165, 0.130);
       cover = 0.22 * unswept * exp(-out_m * 9.0) * mix(0.5, 1.0, grain);
     } else if (kind == KIND_RIGHT_GUTTER || kind == KIND_LEFT_GUTTER) {
       float foot_m = kind == KIND_RIGHT_GUTTER ? along.y : size.y - along.y;
-      float unswept = mix(1.0, 0.35, uUpkeep);
+      float unswept = mix(1.0, 0.35, tended(at));
       float pixel = max(fwidth(foot_m), 1e-5);
       float lip_m = size.y - OVER_GUTTER_M;
       // Soil comes to rest along the foot, more in some lengths than in others.
@@ -506,8 +511,8 @@ const SURFACES = {
   // Precast blocks laid end to end, 0.6 m each. uv0 runs along the road and
   // down the profile in metres, so a joint crosses every face in line.
   precast: /* glsl */ `
-    float stood = clamp(max(uNow - uDeveloped, 0.0) / 40.0, 0.0, 1.0);
-    float dirty = stood * mix(1.0, 0.45, uUpkeep);
+    float stood = clamp((vKept.x > 0.0 ? vKept.x - 1.0 : max(uNow - uDeveloped, 0.0)) / 40.0, 0.0, 1.0);
+    float dirty = stood * mix(1.0, 0.45, tended(vSurfaceAt.xy));
     vec2 at = vSurfaceUv;
     // Joints lie on whole blocks, so a block is numbered from the joint before it.
     float one = floor(at.x / 0.6);
@@ -546,7 +551,7 @@ const SURFACES = {
   // Paint goes first where the stone below stands proud, and breaks off in flakes.
   marking: /* glsl */ `
     vec2 at = vSurfaceAt.xy;
-    float painted = clamp(max(uNow - uDeveloped, 0.0) / 6.0, 0.0, 1.0) * mix(1.0, 0.35, uUpkeep);
+    float painted = clamp((vKept.x > 0.0 ? vKept.x - 1.0 : max(uNow - uDeveloped, 0.0)) / 6.0, 0.0, 1.0) * mix(1.0, 0.35, tended(at));
     // Mostly whole; a few lengths are worn down to the tops of the stones.
     float gone = painted * (0.03 + 0.42 * smoothstep(0.55, 0.75, layeredNoise(at * 0.16 + 200.0)));
     float off = mix(scattered(at, 330.0, gone), gone, 0.25);
@@ -603,10 +608,13 @@ const ASPHALT_MEAN = "0.0615";
 
 export type Surface = keyof typeof SURFACES;
 
+const ROAD_SURFACES: ReadonlySet<Surface> = new Set<Surface>(["asphalt", "marking", "precast", "paving", "concrete", "wear"]);
+
 /** Gives a flat colour the unevenness of the real thing, placed by where it stands in the world. */
 export function weathered<T extends THREE.MeshStandardMaterial>(material: T, surface: Surface): T {
   const marks = surface === "wear";
   const house = surface === "house";
+  const road = ROAD_SURFACES.has(surface);
   const hasUv = marks || surface === "block" || surface === "precast" || surface === "wire_mesh";
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, conditions);
@@ -617,6 +625,8 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         varying vec2 vSurfaceUv;
         varying vec3 vOrigin;
         varying vec3 vLocal;
+        varying vec2 vKept;
+        ${road ? "attribute vec2 kept;" : ""}
         ${hasUv ? "attribute vec2 uv0;" : ""}
         ${marks ? "attribute vec4 mark; varying vec4 vMark;" : ""}
         ${house ? "attribute vec4 paint; attribute vec4 made; attribute vec4 laid; varying vec4 vPaint; varying vec4 vMade; varying vec3 vLaid;" : ""}`)
@@ -629,6 +639,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         vSurfaceNormal = normalize(mat3(surfaceFrame) * normal);
         vOrigin = surfaceFrame[3].xyz;
         vLocal = position;
+        vKept = ${road ? "kept" : "vec2(0.0)"};
         ${marks ? "vMark = mark;" : ""}
         ${house ? "vPaint = paint; vMade = made * 255.0; vLaid = vec3(laid.xy * 32.767, laid.z * 327.67);" : ""}
         vSurfaceUv = ${hasUv ? "uv0" : "vec2(0.0)"};`)
@@ -642,6 +653,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         varying vec2 vSurfaceUv;
         varying vec3 vOrigin;
         varying vec3 vLocal;
+        varying vec2 vKept;
         uniform float uDeveloped;
         uniform float uNow;
         uniform float uUpkeep;

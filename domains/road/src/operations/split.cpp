@@ -284,7 +284,7 @@ Result<PlannedSegmentSplit> plan_segment_split(
                    find_node(graph, source->node_b)->follows_ground});
   RoadSegment second{second_id, split_node, source->node_b, second_shape.value,
                      source->layout_template, source->transition,
-                     source->corner_radius_m, std::move(second_breaks), source->structure};
+                     source->corner_radius_m, std::move(second_breaks), source->structure, source->condition};
   if (remapped_transition.has_value()) {
     if (transition_moves_to_second) {
       second.layout_template = remapped_transition->from_template;

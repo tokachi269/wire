@@ -15,7 +15,7 @@ import type { RoadSnapInfo } from "../road";
 import { areaHandles } from "../road_areas";
 import type { FenceData, SignData } from "../roadside";
 import { buildSigns, type SignModels } from "./roadSigns";
-import { roadGuideEdges, roadGuideHalfWidth, type RoadMeshData, type RoadWearData } from "../road";
+import { roadGuideEdges, roadGuideHalfWidth, type RoadCondition, type RoadMeshData, type RoadWearData } from "../road";
 import { pierFeet, pierMesh, type RoadPierData } from "../road_piers";
 import roadAlbedoUrl from "../assets/road/materials/Asphalt025A_2K_Color.webp";
 import roadNormalUrl from "../assets/road/materials/Asphalt025A_2K_NormalGL.jpg";
@@ -291,6 +291,20 @@ export function makeRoadMeshGeometry(data: {
   return geometry;
 }
 
+/** Without the attribute every vertex reads as 0, which is for what follows from the place. */
+export function keepAs(geometry: THREE.BufferGeometry, condition: RoadCondition | undefined): void {
+  const kept = condition === undefined ? null : [(condition.laidYears ?? -1) + 1, (condition.dirt ?? -1) + 1];
+  const before = geometry.getAttribute("kept");
+  if (kept === null ? before === undefined : before?.getX(0) === Math.fround(kept[0]) && before.getY(0) === Math.fround(kept[1])) return;
+  if (kept === null) {
+    geometry.deleteAttribute("kept");
+    return;
+  }
+  const values = new Float32Array(geometry.getAttribute("position").count * 2);
+  for (let at = 0; at < values.length; at += 1) values[at] = kept[at % 2];
+  geometry.setAttribute("kept", new THREE.BufferAttribute(values, 2));
+}
+
 function makeRoadWearGeometry(data: RoadWearData): THREE.BufferGeometry {
   const geometry = makeRoadMeshGeometry(data);
   geometry.setAttribute("mark", new THREE.BufferAttribute(new Float32Array(data.marks), 4));
@@ -406,24 +420,24 @@ function makeFallbackRoadTextureSet(material: string): RoadTextureSet {
   for (let y = 0; y < 64; y += 1) {
     for (let x = 0; x < 64; x += 1) {
       const offset = (y * 64 + x) * 4;
-      const seam = x % 16 === 0 || y % 16 === 0;
-      const grain = (((x * 73856093) ^ (y * 19349663) ^ seed) & 15) - 7;
+      const mixed = Math.imul((x * 73856093) ^ (y * 19349663) ^ seed, 0x45d9f3b);
+      const grain = ((mixed ^ (mixed >>> 16)) & 15) - 7;
       albedo[offset] = Math.max(0, Math.min(255, Math.round(color.r * 255 + grain)));
       albedo[offset + 1] = Math.max(0, Math.min(255, Math.round(color.g * 255 + grain)));
       albedo[offset + 2] = Math.max(0, Math.min(255, Math.round(color.b * 255 + grain)));
       albedo[offset + 3] = 255;
 
       normal[offset] = 128 + (grain > 0 ? 2 : -2);
-      normal[offset + 1] = 128 + (seam ? 3 : 0);
+      normal[offset + 1] = 128;
       normal[offset + 2] = 255;
       normal[offset + 3] = 255;
 
       roughness[offset] = roughness[offset + 1] = roughness[offset + 2] =
-        Math.max(0, Math.min(255, rough - (seam ? 18 : 0) + grain));
+        Math.max(0, Math.min(255, rough + grain));
       roughness[offset + 3] = 255;
 
       specular[offset] = specular[offset + 1] = specular[offset + 2] =
-        Math.max(0, Math.min(255, spec + (seam ? 24 : 0) - grain));
+        Math.max(0, Math.min(255, spec - grain));
       specular[offset + 3] = 255;
     }
   }
@@ -1693,6 +1707,8 @@ export class WireScene {
     }
     this.disposeGroup(gone);
     this.roadDrawn = drawn;
+    const conditions = new Map(snapshot.road.scene.conditions.map((item) => [item.segmentId, item]));
+    for (const [data, mesh] of drawn) keepAs(mesh.geometry, conditions.get(data.ownerSegmentId));
   }
 
   /** One for all meshes of a kind: a change of material costs more than a mesh. */

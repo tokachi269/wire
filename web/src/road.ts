@@ -100,6 +100,7 @@ export interface RoadSceneData {
   corridors: RoadCorridorData[];
   roadLayoutTemplates: RoadLayoutTemplateData[];
   editableSegments: RoadEditableSegmentData[];
+  conditions: Array<RoadCondition & { segmentId: number }>;
   surfaceMeshes: RoadMeshData[];
   markingMeshes: RoadMeshData[];
   wearMeshes: RoadWearData[];
@@ -213,6 +214,13 @@ export interface RoadLayoutTemplateData {
   hasOuterLines: boolean;
   lanes: Array<{ id: number; stripId: number; direction: 0 | 1 }>;
   boundaries: Array<{ id: number; role: number }>;
+}
+
+/** What a person settled about how a road looks; null for what follows from the place. */
+export interface RoadCondition {
+  laidYears: number | null;
+  /** 0 is swept, 1 is left alone. */
+  dirt: number | null;
 }
 
 export interface RoadEditableSegmentData {
@@ -442,6 +450,7 @@ export function emptyRoadScene(): RoadSceneData {
     corridors: [],
     roadLayoutTemplates: [],
     editableSegments: [],
+    conditions: [],
     surfaceMeshes: [],
     markingMeshes: [],
     wearMeshes: [],
@@ -532,4 +541,8 @@ export function roadGuideHalfWidth(
   const section = roadLayoutTemplates.find((item) => item.id === roadLayoutTemplateId);
   const width = section?.strips.reduce((sum, strip) => sum + strip.widthM, 0) ?? 0;
   return Math.max(0.5, width * 0.5);
+}
+
+export function conditionOf({ conditions }: RoadSceneData, segmentId: number): RoadCondition {
+  return conditions.find((item) => item.segmentId === segmentId) ?? { laidYears: null, dirt: null };
 }

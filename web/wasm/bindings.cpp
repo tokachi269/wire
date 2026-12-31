@@ -3209,6 +3209,17 @@ public:
     return road_result_value(result.ok, result.error, result.failure_category);
   }
 
+  // Null for what is to follow from the place.
+  val set_segment_condition(std::uint64_t segment_id, const val& laid_years, const val& dirt) {
+    const auto given = [](const val& value) {
+      return value.isNull() ? std::nullopt : std::optional<double>(value.as<double>());
+    };
+    const auto result = edit([&] {
+      return state_->SetSegmentCondition({{segment_id}, {given(laid_years), given(dirt)}});
+    });
+    return road_result_value(result.ok, result.error, result.failure_category);
+  }
+
   // Registers one cross section and reports the ID Core assigned. The caller
   // never chooses the ID.
   val add_section_template(const val& input) {
@@ -3676,6 +3687,16 @@ public:
     });
     editable_segments = editable_segments.call<val>("flat", 2);
     editable_values_.keep_only_used();
+    val conditions = val::array();
+    for (const auto& segment : graph.segments) {
+      const auto& [laid_years, dirt] = segment.condition;
+      if (!laid_years && !dirt) continue;
+      val item = val::object();
+      item.set("segmentId", static_cast<double>(segment.id));
+      item.set("laidYears", laid_years ? val(*laid_years) : val::null());
+      item.set("dirt", dirt ? val(*dirt) : val::null());
+      conditions.call<void>("push", item);
+    }
     val surface_meshes = val::array();
     const auto shaped = [this](const city::road::Mesh& mesh) {
       return road_mesh_value(with_run_shape(mesh).value_or(mesh));
@@ -3827,6 +3848,7 @@ public:
     result.set("corridors", corridors);
     result.set("roadLayoutTemplates", layout_templates);
     result.set("editableSegments", editable_segments);
+    result.set("conditions", conditions);
     result.set("surfaceMeshes", surface_meshes);
     result.set("markingMeshes", marking_meshes);
     result.set("wearMeshes", wear_meshes);
@@ -4738,6 +4760,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("previewInterval", &RoadStateBinding::preview_interval)
       .function("addRoadLayoutTemplate", &RoadStateBinding::add_section_template)
       .function("setSegmentStructure", &RoadStateBinding::set_segment_structure)
+      .function("setSegmentCondition", &RoadStateBinding::set_segment_condition)
       .function("addLane", &RoadStateBinding::add_lane)
       .function("endLane", &RoadStateBinding::end_lane)
       .function("scene", &RoadStateBinding::scene)

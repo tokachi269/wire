@@ -107,6 +107,10 @@ struct SetSegmentStructureRequest {
   std::vector<RoadSegmentId> segment_ids{};
   RoadStructureId structure = 0;
 };
+struct SetSegmentConditionRequest {
+  std::vector<RoadSegmentId> segment_ids{};
+  SurfaceCondition condition{};
+};
 struct AddRoadLayoutTemplateRequest { RoadLayoutTemplate layout_template{}; };
 struct EditRoadLayoutTemplateRequest { RoadLayoutTemplate layout_template{}; };
 struct AddLaneRequest {

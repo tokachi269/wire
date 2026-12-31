@@ -278,6 +278,10 @@ Result<bool> check(const SavedRoadGraph& graph, const RoadStructure& structure) 
   return Result<bool>::Ok(true);
 }
 
+bool within(const std::optional<double>& value, double most) {
+  return !value.has_value() || (*value >= 0.0 && *value <= most);
+}
+
 Result<bool> check(const SavedRoadGraph& graph, const RoadSegment& segment) {
   if (!owns_id(graph, segment.id)) return id_taken("segment");
   if (!graph.nodes.contains(segment.node_a) ||
@@ -289,7 +293,8 @@ Result<bool> check(const SavedRoadGraph& graph, const RoadSegment& segment) {
       !finite(segment.shape) || !finite(segment.corner_radius_m) ||
       segment.corner_radius_m < 0.0 ||
       static_cast<int>(segment.shape.intent) < 0 ||
-      static_cast<int>(segment.shape.intent) > 1) {
+      static_cast<int>(segment.shape.intent) > 1 ||
+      !within(segment.condition.laid_years, 100.0) || !within(segment.condition.dirt, 1.0)) {
     return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
                               "road segment is invalid");
   }

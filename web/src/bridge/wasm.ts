@@ -313,6 +313,7 @@ export interface RoadScenePayload {
     segments: Array<{ segmentId: number; reversed: boolean; lengthM: number }>;
   }>;
   roadLayoutTemplates: RoadLayoutTemplatePayload[];
+  conditions: Array<{ segmentId: number; laidYears: number | null; dirt: number | null }>;
   editableSegments: Array<{
     id: number;
     nodeAId: number;
@@ -427,6 +428,7 @@ export interface RoadStateHandle {
   previewSegment(input: RoadSegmentInput): OperationResult & { meshes: RoadMeshPayload[] };
   previewInterval(input: RoadSegmentInput): RoadIntervalPreview;
   setSegmentStructure(segmentId: number, structure: RoadStructureInput | null): OperationResult;
+  setSegmentCondition(segmentId: number, laidYears: number | null, dirt: number | null): OperationResult;
   addLane(input: RoadAddLaneInput): OperationResult & { laneId?: number };
   endLane(input: RoadLaneChangeInput): OperationResult & { laneId?: number };
   scene(): RoadScenePayload;

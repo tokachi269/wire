@@ -151,6 +151,22 @@ Result<bool> RoadState::SetSegmentStructure(SetSegmentStructureRequest request) 
   return Execute(plan);
 }
 
+Result<bool> RoadState::SetSegmentCondition(SetSegmentConditionRequest request) {
+  operations::OperationPlan plan{};
+  plan.next_id_after = next_id_;
+  for (const RoadSegmentId segment_id : request.segment_ids) {
+    const RoadSegment* segment = find_segment(graph_, segment_id);
+    if (segment == nullptr) {
+      return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
+                                "road segment does not exist");
+    }
+    RoadSegment replacement = *segment;
+    replacement.condition = request.condition;
+    plan.replace_segments.push_back(std::move(replacement));
+  }
+  return Execute(plan);
+}
+
 Result<bool> RoadState::DeleteSegment(DeleteSegmentRequest request) {
   const RoadSegmentId segment_id = request.segment_id;
   const RoadSegment* target = find_segment(graph_, segment_id);

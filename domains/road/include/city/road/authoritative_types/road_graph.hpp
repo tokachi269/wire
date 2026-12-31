@@ -76,6 +76,14 @@ struct RoadStructure {
 
   bool operator==(const RoadStructure&) const = default;
 };
+// How the surface looks for its age. Without a value it follows from the place.
+struct SurfaceCondition {
+  std::optional<double> laid_years{};
+  // 0 is swept, 1 is left alone.
+  std::optional<double> dirt{};
+
+  bool operator==(const SurfaceCondition&) const = default;
+};
 struct RoadSegment {
   RoadSegmentId id = 0;
   RoadNodeId node_a = 0;
@@ -87,6 +95,7 @@ struct RoadSegment {
   std::vector<GradeBreak> grade_breaks{};
   // 0 on the ground.
   RoadStructureId structure = 0;
+  SurfaceCondition condition{};
 
   bool operator==(const RoadSegment&) const = default;
 };

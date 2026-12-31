@@ -41,6 +41,10 @@ std::vector<Room> rooms_of(const std::vector<RowEdge>& edges, const RowRules& ru
     const double end_m = line.along_m.back() - rules.off_corner_m;
     const double inset_m = post_insets(item.edge.walkway_m, item.edge.gutter_m, rules.clearance).back();
     std::vector<std::pair<double, double>> clear = item.kept_clear;
+    for (auto& [from_m, to_m] : clear) {
+      from_m -= rules.clearance.radius_m;
+      to_m += rules.clearance.radius_m;
+    }
     std::ranges::sort(clear);
     clear.emplace_back(end_m, end_m);
     std::vector<Room> here{};
@@ -366,7 +370,7 @@ std::optional<Join> join_ahead(const Point& from, const Point& toward, const std
     if (here_m > off_m) continue;
     const double ahead_m = (holder.at.x - from.x) * dx + (holder.at.y - from.y) * dy;
     // Beside a crossing either corner will do.
-    if (ahead_m <= (crosses ? 0.0 : 0.5) * apart(from, holder.at)) continue;
+    if (ahead_m <= (crosses ? 0.0 : rules.ahead) * apart(from, holder.at)) continue;
     if (over_land_m(from, holder.at, edges) > kOverLandM) continue;
     off_m = here_m;
     found = Join{holder.at, holder.object, found.has_value() ? found->line : 0};
@@ -395,6 +399,17 @@ void share_posts(RowPart& part, const std::vector<Post>& holders, const std::vec
   };
   share(part.before, false);
   share(part.after, true);
+}
+
+std::size_t faults_of(const RowPart& part, const std::vector<Post>& holders,
+                      const std::vector<std::vector<Point>>& edges, double closest_m) {
+  std::size_t faults = 0;
+  for (std::size_t index = 0; index < part.posts.size(); ++index) {
+    const Point& post = part.posts[index];
+    if (index > 0 && over_land_m(part.posts[index - 1], post, edges) > kOverLandM) ++faults;
+    if (std::ranges::any_of(holders, [&](const Post& holder) { return apart(post, holder.at) < closest_m; })) ++faults;
+  }
+  return faults;
 }
 
 } // namespace city::roadside

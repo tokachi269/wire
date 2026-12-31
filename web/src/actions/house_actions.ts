@@ -1,9 +1,10 @@
 import {
   askHouses, blockOf, createHousesState, lotFront, lotLevels, lotsUnder, roadOutlines,
-  type District, type HouseAnswer, type HouseLot, type HouseMaker, type HousesDocument, type HousesState, type HouseView, type LotRing
+  type District, type HouseAnswer, type HouseEntrances, type HouseLot, type HouseOpening, type HouseMaker, type HousesDocument, type HousesState, type HouseView, type LotRing
 } from "../houses";
 import { roadGuideEdges, roadGuideHalfWidth, type RoadMeshData, type RoadToolState } from "../road";
 import { DRIVEWAY } from "../road_templates";
+import type { RoadEdge } from "../roadside";
 import type { ViewerActionContext } from "./context";
 
 // The generator takes the whole answer of a drag at once, not each step of it.
@@ -23,6 +24,14 @@ export class HouseActions {
   private view: () => HouseView | null = () => null;
   // Answers to roads that were loaded away are dropped.
   private world = 0;
+  // The lots without an answer yet, by the side of the road that they are entered from.
+  private unknown = new Map<string, Set<string>>();
+  private whole = true;
+  // The ways in that came ahead of the whole answer, and how many of them the roads have.
+  private early: HouseOpening[] = [];
+  private lowered = 0;
+  private roads = "";
+  private hearers: Array<() => void> = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
   private seenRoads: unknown = null;
   private seenGround: unknown = null;
@@ -53,6 +62,22 @@ export class HouseActions {
     this.view = view;
   }
 
+  entrances(): HouseEntrances {
+    const world = this.world;
+    return {
+      known: (edge) => this.whole && !this.unknown.has(sideOf(edge)),
+      lower: () => {
+        if (this.early.length === this.lowered) return;
+        this.lowered = this.early.length;
+        const edited = this.ctx.bridge.blockLines() !== this.roads;
+        this.lower([...this.state().openings, ...this.early]);
+        if (!edited) this.roads = this.ctx.bridge.blockLines();
+      },
+      more: () => this.running === null ? Promise.resolve() : new Promise((heard) => this.hearers.push(heard)),
+      gone: () => this.world !== world
+    };
+  }
+
   build(): Promise<void> {
     this.set({ built: true, error: "" });
     return this.follow();
@@ -60,6 +85,7 @@ export class HouseActions {
 
   clear(): void {
     this.world += 1;
+    this.tell();
     this.answered = "";
     this.after = null;
     this.lots = new Map();
@@ -76,6 +102,7 @@ export class HouseActions {
   /** What a workspace was saved with; nothing for one without houses. */
   restore(saved: HousesDocument | undefined): void {
     this.world += 1;
+    this.tell();
     this.answered = "";
     this.after = null;
     this.lots = new Map();
@@ -100,7 +127,10 @@ export class HouseActions {
         this.again = false;
         await this.request();
       } while (this.again);
-    })().finally(() => (this.running = null));
+    })().finally(() => {
+      this.running = null;
+      this.tell();
+    });
     return this.running;
   }
 
@@ -110,6 +140,11 @@ export class HouseActions {
     const roads = this.ctx.bridge.blockLines();
     const asked = (lines: string) => JSON.stringify([district, areas, seed, lines]);
     if (asked(roads) === this.answered) return;
+    this.roads = roads;
+    this.whole = false;
+    this.unknown.clear();
+    this.early = [];
+    this.lowered = 0;
     const levelAt = lotLevels(roads, DRIVEWAY.edgeStepM);
     const lotOf = ({ lot, mesh = null, ring, service = null }:
       { lot: string; mesh?: string | null; ring: LotRing; service?: HouseLot["service"] }): HouseLot =>
@@ -131,9 +166,17 @@ export class HouseActions {
     let shownAt = -Infinity;
     let ended = false;
     const hear = (answer: HouseAnswer) => {
+      this.tell();
       if (this.world !== world) return;
       if ("sites" in answer) {
         of = answer.sites.length;
+        this.unknown.clear();
+        for (const { lot, front } of answer.sites) {
+          if (front == null) continue;
+          const lots = this.unknown.get(sideOf(front)) ?? new Set();
+          this.unknown.set(sideOf(front), lots.add(lot));
+        }
+        this.whole = answer.whole === true;
         this.set({ working: { built: 0, of } });
         const kept = stay(answer.kept).map((lot) => ({ ...lot, groundM: levelAt(lotFront(lot.ring)) }));
         take(kept.concat(answer.sites.map((site) => {
@@ -145,6 +188,10 @@ export class HouseActions {
       }
       if ("lot" in answer) {
         standing += 1;
+        this.early.push(...(answer.openings ?? []));
+        for (const [side, lots] of this.unknown) {
+          if (lots.delete(answer.lot) && lots.size === 0) this.unknown.delete(side);
+        }
         const place = this.lots.get(answer.lot);
         if (place === undefined || !sameRing(place.ring, answer.ring)) take([...this.lots.values(), lotOf(answer)]);
         else this.lots.set(answer.lot, { ...place, mesh: answer.mesh, service: answer.service ?? null });
@@ -160,7 +207,9 @@ export class HouseActions {
         this.after = answer.number;
         this.set({ plan: { ...Object.fromEntries(kept), ...answer.plan }, refused: answer.refused, openings: answer.openings, error: "" });
         // Roads that were edited in the meantime have yet to be answered.
-        const still = this.ctx.bridge.blockLines() === roads;
+        const still = this.ctx.bridge.blockLines() === this.roads;
+        this.early = [];
+        this.lowered = 0;
         this.lower(answer.openings);
         take(stay(answer.kept).concat(answer.lots.map(lotOf)));
         this.answered = still ? asked(this.ctx.bridge.blockLines()) : "";
@@ -176,7 +225,13 @@ export class HouseActions {
     } catch (error) {
       hear({ failed: error instanceof Error ? error.message : String(error) });
     }
+    this.whole = true;
+    this.unknown.clear();
     if (this.world === world) this.set({ working: null });
+  }
+
+  private tell(): void {
+    for (const heard of this.hearers.splice(0)) heard();
   }
 
   private keepClear(): void {
@@ -223,6 +278,8 @@ export class HouseActions {
     this.ctx.store.update((current) => ({ ...current, houses: { ...current.houses, ...change } }));
   }
 }
+
+const sideOf = ([road, side]: RoadEdge): string => `${road} ${side}`;
 
 function previewLines(road: RoadToolState): Array<Array<[number, number, number]>> {
   const { previewState, previewRequest, previewMeshes, scene } = road;

@@ -215,6 +215,43 @@ describe("houses beside the roads", () => {
       expect(maker.asked).toHaveLength(1);
     });
 
+    it("tells of the ways in on a side of a road once all that face it have answered", async () => {
+      road([0, 0], [60, 0]);
+      const built = houses.build();
+      const entrances = houses.entrances();
+      const [{ segment }] = edges();
+      const known = () => (["left", "right"] as const).map((side) => entrances.known([segment, side]));
+      const sites = [["a/0", "left"], ["a/1", "left"], ["a/2", null]].map(([lot, side]) =>
+        ({ lot: lot!, ring: AWAY, front: side === null ? null : [segment, "left"] as [number, "left"] }));
+      expect(known()).toEqual([false, false]);
+      maker.last.hear({ kept: [], sites });
+      expect(known()).toEqual([false, false]);
+      maker.last.hear({ kept: [], sites, whole: true });
+      expect(known()).toEqual([false, true]);
+      let heard = 0;
+      const answer = async (lot: string, from: number) => {
+        void entrances.more().then(() => (heard += 1));
+        maker.last.hear({ lot, mesh: lot, ring: AWAY, openings: [[segment, "left", from, from + 4]] });
+        await settle();
+      };
+      await answer("a/0", 10);
+      expect([heard, ...known()]).toEqual([1, false, true]);
+      await answer("a/1", 30);
+      expect([heard, ...known()]).toEqual([2, true, true]);
+      const lowered = () => edges()[0].along.filter((_, index) => edges()[0].points[index][2] < highest("left") - 0.05);
+      expect(lowered()).toEqual([]);
+      entrances.lower();
+      expect(lowered().some((m) => m > 9 && m < 15) && lowered().some((m) => m > 29 && m < 35)).toBe(true);
+      await maker.done(["a/0", "a/1", "a/2"], [[segment, "left", 10, 14]]);
+      await built;
+      expect(lowered().some((m) => m > 29)).toBe(false);
+      await wait();
+      expect(maker.asked).toHaveLength(1);
+      expect(entrances.gone()).toBe(false);
+      houses.clear();
+      expect(entrances.gone()).toBe(true);
+    });
+
     it("asks again with the plan once an edit of the roads has settled", async () => {
       road([0, 0], [60, 0]);
       void houses.build();
@@ -548,6 +585,21 @@ describe("houses beside the roads", () => {
       expect(seen.slice(0, 4)).toEqual(["", "streets", "", `0/${roadsWithEdges}`]);
       expect(seen[seen.length - 1]).toBe("");
       expect(mostAtOnce).toBeLessThan(ctx.readSnapshot().poles.length / 4);
+    });
+
+    it("lays no more poles for a town that was cleared while it waited", async () => {
+      const opened = new SampleActions(ctx, roads, houses, new PoleRowActions(ctx)).open("town");
+      while (maker.asked.length === 0) await vi.advanceTimersByTimeAsync(1);
+      maker.last.hear({ kept: [], whole: true, sites: edges().map(({ segment, side }, index) =>
+        ({ lot: `a/${index}`, ring: AWAY, front: [segment, side] as [number, "left" | "right"] })) });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(ctx.readSnapshot().laying).toMatchObject({ what: "poles", done: 0, waiting: true });
+      houses.clear();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(ctx.readSnapshot().laying).toBeNull();
+      maker.last.leave();
+      await opened;
+      expect(ctx.readSnapshot().poles).toEqual([]);
     });
 
     it("goes on laying poles after a road is taken away in between", async () => {

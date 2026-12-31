@@ -344,6 +344,8 @@ struct JoinRules {
   double reach_m = 0.0;
   // Something this near the crossing holds the branch.
   double held_m = 0.0;
+  // How much of the way to a post must lead ahead where nothing is crossed.
+  double ahead = 0.5;
 };
 
 struct Join {
@@ -367,6 +369,10 @@ struct Join {
 // Lets an end of a part go where a post it would join already stands beside it.
 void share_posts(RowPart& part, const std::vector<Post>& holders, const std::vector<std::vector<Point>>& edges,
                  double within_m);
+
+// How many wires of a part leave the road, and how many of its posts crowd another.
+[[nodiscard]] std::size_t faults_of(const RowPart& part, const std::vector<Post>& holders,
+                                    const std::vector<std::vector<Point>>& edges, double closest_m);
 
 // The signs that stand of their own accord.
 [[nodiscard]] std::vector<StopSign> derive_stop_signs(const RoadsideState& state,

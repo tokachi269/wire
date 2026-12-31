@@ -42,6 +42,8 @@ export interface Progress {
   what: "parts" | "streets" | "poles" | "houses";
   done: number;
   of: number;
+  /** Nothing can be done just now. */
+  waiting?: boolean;
 }
 /** One line from point to point, or poles along the whole side of a road. */
 export type WireOperation = "line" | "along-road";

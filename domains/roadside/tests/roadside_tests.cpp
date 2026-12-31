@@ -833,7 +833,8 @@ bool a_row_of_posts_keeps_to_a_bend_and_off_a_driveway(std::string& failure) {
   ROADSIDE_EXPECT(moved.size() == free.size(), "a driveway takes a post away");
   for (const Point& post : moved)
     for (const auto& [from, to] : edges.front().kept_clear)
-      ROADSIDE_EXPECT(post.x <= from + 1e-6 || post.x >= to - 1e-6, "a post stands in a driveway");
+      ROADSIDE_EXPECT(post.x <= from - kRow.clearance.radius_m + 1e-6 || post.x >= to + kRow.clearance.radius_m - 1e-6,
+                      "a post stands in a driveway");
   return true;
 }
 
@@ -901,7 +902,7 @@ bool a_row_of_posts_has_one_ready_at_every_corner(std::string& failure) {
     const auto moved = plan_row(edges, kRow);
     ROADSIDE_EXPECT(std::ranges::none_of(moved, [&](const Point& post) {
                       const double along = post.x - edges.front().edge.line.points.front().x;
-                      return along > 35.0 + 1e-6 && along < 55.0 - 1e-6;
+                      return along > 35.0 - kRow.clearance.radius_m + 1e-6 && along < 55.0 + kRow.clearance.radius_m - 1e-6;
                     }),
                     "a post at a corner stands in a driveway");
   }
@@ -965,6 +966,19 @@ bool a_row_of_posts_keeps_its_wires_off_the_lots(std::string& failure) {
   const std::vector<Post> next_block{{1, {-30.0, 38.0, 0.0}}, {2, {30.0, 38.0, 0.0}}};
   const auto beyond = join_ahead({1.5, 17.0, 0.0}, {1.5, 18.0, 0.0}, {{next_block[0], next_block[1]}}, next_block, edges, rules);
   ROADSIDE_EXPECT(!beyond, "a wire goes over the lots across the street to a line behind them");
+  return true;
+}
+
+bool a_row_of_posts_tells_what_is_wrong_with_it(std::string& failure) {
+  const std::vector<std::vector<Point>> lot{{{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}, {30.0, 30.0, 0.0}}};
+  const auto faults = [&](std::vector<Point> posts, const std::vector<Post>& holders = {}) {
+    return faults_of({std::move(posts), std::nullopt, std::nullopt}, holders, lot, 8.0);
+  };
+  const Point corner{30.5, -0.5, 0.0};
+  ROADSIDE_EXPECT(faults({{0.0, -0.5, 0.0}, corner, {30.5, 30.0, 0.0}}) == 0, "a row along the edges is at fault");
+  ROADSIDE_EXPECT(faults({{0.0, -0.5, 0.0}, {30.5, 30.0, 0.0}}) == 1, "a wire past a corner is not told");
+  ROADSIDE_EXPECT(faults({corner}, {{1, {30.5, 7.0, 0.0}}}) == 1, "a post beside another is not told");
+  ROADSIDE_EXPECT(faults({corner}, {{1, {30.5, 9.0, 0.0}}}) == 0, "a post well apart is at fault");
   return true;
 }
 
@@ -1036,6 +1050,7 @@ int main() {
       {"a_row_of_posts_has_one_ready_at_every_corner", a_row_of_posts_has_one_ready_at_every_corner},
       {"a_row_of_posts_shares_the_post_at_a_corner", a_row_of_posts_shares_the_post_at_a_corner},
       {"a_row_of_posts_keeps_its_wires_off_the_lots", a_row_of_posts_keeps_its_wires_off_the_lots},
+      {"a_row_of_posts_tells_what_is_wrong_with_it", a_row_of_posts_tells_what_is_wrong_with_it},
       {"a_row_of_posts_joins_the_wires_it_meets", a_row_of_posts_joins_the_wires_it_meets},
       {"posts_go_back_with_a_road_that_is_undone", posts_go_back_with_a_road_that_is_undone},
       {"posts_keep_to_the_road_whatever_is_done", posts_keep_to_the_road_whatever_is_done},

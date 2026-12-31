@@ -402,7 +402,7 @@ export class ViewerActions {
   /** A sample goes back to the sample, not to bare ground. */
   async resetWorkspace(): Promise<void> {
     const { opening, laying } = this.ctx.readSnapshot();
-    if (opening || laying !== null) return;
+    if (opening || (laying !== null && !laying.waiting)) return;
     await this.workspace.resetWorkspace();
     if (this.sample !== null) await this.samples.open(this.sample);
   }
@@ -418,6 +418,7 @@ export class ViewerActions {
 
   buildHousesFrom(view: () => HouseView | null): void {
     this.houses.watchFrom(view);
+    this.poleRows.watchFrom(view);
   }
 
   setDistrict(district: District): void {

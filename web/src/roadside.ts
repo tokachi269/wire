@@ -29,10 +29,16 @@ export interface PoleRowPart {
   after: Float64Array | null;
 }
 
+export type RoadEdge = [road: number, side: "left" | "right"];
+
 export type PoleRow =
   | {
       ok: true;
       parts: PoleRowPart[];
+      /** The edges of the roads that it runs along. */
+      along: RoadEdge[];
+      /** Wires that leave the road, and posts too near another. */
+      faults: number;
       roadClass: RoadClass;
       /** The road leads nowhere at one end. */
       blind: boolean;
@@ -51,6 +57,8 @@ export interface PoleRowTail {
 export interface PoleRowTrunk {
   points: Float64Array;
   nodeIds: string[];
+  /** The first of the posts had it already. */
+  carried: boolean;
 }
 
 export function signsFrom(values: Float64Array): SignData[] {

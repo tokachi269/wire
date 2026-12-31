@@ -2990,7 +2990,7 @@ public:
   // Lowers the edges where houses want them, instead of where they did before.
   val set_house_openings(const val& openings, const val& input) {
     const double ramp_m = input["rampM"].as<double>();
-    std::map<std::pair<city::road::RoadSegmentId, city::road::RoadSide>, std::vector<std::pair<double, double>>> lowered{};
+    WaysIn lowered{};
     for (unsigned at = 0; at < openings["length"].as<unsigned>(); ++at) {
       const val item = openings[at];
       const double from_m = item[2].as<double>();
@@ -3001,6 +3001,7 @@ public:
         continue;
       lowered[{segment_id, side}].emplace_back(from_m, to_m);
     }
+    ways_in_ = lowered;
     std::vector<city::road::AddSideOverrideRequest> wanted{};
     for (auto& [edge, spans] : lowered) {
       std::ranges::sort(spans);
@@ -3113,6 +3114,8 @@ public:
         for (const auto& opening : segment->side_overrides)
           if (opening.drawn && opening.side == step.edge->side) edge.kept_clear.emplace_back(opening.from_m, opening.to_m);
       }
+      if (const auto ways = ways_in_.find({step.edge->segment_id, step.edge->side}); ways != ways_in_.end())
+        edge.kept_clear.insert(edge.kept_clear.end(), ways->second.begin(), ways->second.end());
       const auto* here = connection_after(step);
       edge.roads_join_after = here != nullptr && here->approaches.size() > 2;
       edges.push_back(std::move(edge));
@@ -3147,10 +3150,12 @@ public:
     if (open_after) whole.after = from(whole.posts.back(), looking(row.back(), true));
 
     val parts = val::array();
+    std::size_t faults = 0;
     const auto holders = holders_of(wire);
     const auto land_edges = land_edges_of();
     for (auto& part : city::roadside::part_where_crossed(std::move(whole), lines)) {
       city::roadside::share_posts(part, holders, land_edges, 14.0);
+      faults += city::roadside::faults_of(part, holders, land_edges, rules.closest_m);
       val item = val::object();
       item.set("points", road_point_array(part.posts));
       item.set("before", part.before ? road_point_array(std::vector{*part.before}) : val::null());
@@ -3161,6 +3166,15 @@ public:
     for (const Walked& step : row) long_m += step.edge->segment_distances_m.back() - step.edge->segment_distances_m.front();
     val result = road_result_value(true, "", city::road::CommitFailureCategory::kNone);
     result.set("parts", parts);
+    result.set("faults", static_cast<double>(faults));
+    val along = val::array();
+    for (const Walked& step : row) {
+      val edge = val::array();
+      edge.set(0, static_cast<double>(step.edge->segment_id));
+      edge.set(1, std::string(step.edge->side == city::road::RoadSide::kLeft ? "left" : "right"));
+      along.call<void>("push", edge);
+    }
+    result.set("along", along);
     result.set("roadClass", std::string(road_class_key(state_->graph().layout_templates.find(first->layout_template)->road_class)));
     result.set("blind", !open_before || !open_after);
     result.set("longM", std::abs(long_m));
@@ -3169,12 +3183,21 @@ public:
 
   // What the end of a row would be joined to, as a pick on the wires. `own` are
   // the supports of the row itself, which its other part joins only for want of
-  // a line between them.
-  val pole_row_join(const val& from, const val& toward, const val& own, const WireState& wire) const {
+  // a line between them. A line is joined part way only if it has all `kinds`
+  // that can leave another in the air.
+  val pole_row_join(const val& from, const val& toward, const val& own, const val& kinds, const WireState& wire) const {
     const auto point = [](const val& value) {
       return city::roadside::Point{value[0].as<double>(), value[1].as<double>(), value[2].as<double>()};
     };
-    const std::vector<city::roadside::Line> lines = lines_of(wire);
+    const city::wire::CoreView view(wire.core());
+    auto templates = emscripten::convertJSArrayToNumberVector<int>(kinds);
+    std::erase_if(templates, [&view](const int id) {
+      const auto found = view.bundle_templates().find(static_cast<city::wire::BundleTemplateId>(id));
+      return found == view.bundle_templates().end() || !found->second.allow_midair_branch;
+    });
+    const std::vector<city::roadside::Line> lines = lines_of(wire, [&](const auto& edge) {
+      return std::ranges::all_of(templates, [&](const int id) { return carries(view, edge, id); });
+    });
     std::vector<city::roadside::Post> holders = holders_of(wire);
     std::vector<city::roadside::Post> others = holders;
     const auto row = node_ids(own);
@@ -3191,20 +3214,14 @@ public:
     const city::wire::CoreView view(wire.core());
     std::vector<city::roadside::Post> carriers{};
     std::vector<city::roadside::Post> poles{};
+    std::unordered_set<std::uint64_t> carrying{};
+    for (const auto& edge : wire.edges())
+      if (carries(view, edge, bundle_template_id)) carrying.insert({edge.node_a, edge.node_b});
     for (const auto& node : wire.nodes()) {
       if (node.pole_id == 0) continue;
       const city::roadside::Post post{node.node_id, {node.position.x, node.position.y, node.position.z}};
       poles.push_back(post);
-      const auto edges = view.backbone_index().node_edges.find(node.node_id);
-      if (edges == view.backbone_index().node_edges.end()) continue;
-      const bool carries = std::ranges::any_of(edges->second, [&](const auto edge) {
-        const auto held = view.backbone_index().edge_bundles.find(edge);
-        return held != view.backbone_index().edge_bundles.end() && std::ranges::any_of(held->second, [&](const auto id) {
-          const auto* bundle = view.bundles().find(view.backbone_edge_bundle(id)->bundle_id);
-          return bundle != nullptr && static_cast<int>(bundle->bundle_template_id) == bundle_template_id;
-        });
-      });
-      if (carries) carriers.push_back(post);
+      if (carrying.contains(node.node_id)) carriers.push_back(post);
     }
     std::vector<city::roadside::Post> way{};
     const auto numbers = emscripten::convertJSArrayToNumberVector<double>(posts);
@@ -3216,12 +3233,16 @@ public:
       way.push_back(*found);
     }
     if (way.empty()) return val::null();
+    const bool carried = std::ranges::find(carriers, way.front()) != carriers.end();
     std::erase_if(carriers, [&way](const auto& post) { return std::ranges::find(way, post) != way.end(); });
     const auto land_edges = land_edges_of();
+    // The pole may stand to either side of the place where the line is crossed.
+    city::roadside::JoinRules rules = kPoleJoin;
+    rules.ahead = 0.0;
     const auto feeder = [&](const city::roadside::Post& end, const val& toward) -> std::optional<city::roadside::Post> {
       if (toward.isNull()) return std::nullopt;
       const city::roadside::Point ahead{toward[0].as<double>(), toward[1].as<double>(), toward[2].as<double>()};
-      const auto join = city::roadside::join_ahead(end.at, ahead, {}, carriers, land_edges, kPoleJoin);
+      const auto join = city::roadside::join_ahead(end.at, ahead, {}, carriers, land_edges, rules);
       if (!join.has_value()) return std::nullopt;
       return *std::ranges::find(carriers, *join->object, &city::roadside::Post::object);
     };
@@ -3239,6 +3260,7 @@ public:
     val result = val::object();
     result.set("points", road_point_array(points));
     result.set("nodeIds", nodes);
+    result.set("carried", carried);
     return result;
   }
 
@@ -4222,6 +4244,7 @@ public:
     state_ = std::make_unique<city::road::RoadState>();
     roadside_ = {};
     posts_.Restart();
+    ways_in_.clear();
     read_ground();
     return road_result_value(true, {});
   }
@@ -4248,6 +4271,7 @@ public:
     undo_.clear();
     roadside_ = std::move(roadside);
     posts_.Restart();
+    ways_in_.clear();
     *state_ = loaded.value;
     read_ground();
     return road_result_value(true, {});
@@ -4488,11 +4512,23 @@ private:
     return holders;
   }
 
+  static bool carries(const city::wire::CoreView& view, const city::wire::BackboneEdge& edge, int bundle_template_id) {
+    return std::ranges::any_of(edge.bundles, [&](const auto id) {
+      const auto* bundle = view.bundles().find(id);
+      return bundle != nullptr && static_cast<int>(bundle->bundle_template_id) == bundle_template_id;
+    });
+  }
+
   static std::vector<city::roadside::Line> lines_of(const WireState& wire) {
+    return lines_of(wire, [](const auto&) { return true; });
+  }
+
+  static std::vector<city::roadside::Line> lines_of(const WireState& wire, const auto& wanted) {
     std::unordered_map<std::uint64_t, city::roadside::Post> holders{};
     for (const auto& holder : holders_of(wire)) holders.emplace(holder.object, holder);
     std::vector<city::roadside::Line> lines{};
     for (const auto& edge : wire.edges()) {
+      if (!wanted(edge)) continue;
       const auto a = holders.find(edge.node_a);
       const auto b = holders.find(edge.node_b);
       if (a != holders.end() && b != holders.end()) lines.push_back({a->second, b->second});
@@ -4854,6 +4890,9 @@ private:
   std::unique_ptr<city::road::RoadState> state_;
   city::roadside::RoadsideState roadside_{};
   city::roadside::PostHistory posts_{};
+  // Of the houses, also where the edge has no step that could be lowered.
+  using WaysIn = std::map<std::pair<city::road::RoadSegmentId, city::road::RoadSide>, std::vector<std::pair<double, double>>>;
+  WaysIn ways_in_{};
   std::vector<DrawnFence> drawn_fences_{};
   std::map<city::road::PartOwner, std::pair<std::vector<city::road::Mesh>, val>> broken_{};
   std::shared_ptr<const city::terrain::HeightField> ground_{};

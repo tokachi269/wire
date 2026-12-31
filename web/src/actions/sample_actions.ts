@@ -25,7 +25,7 @@ export class SampleActions {
   constructor(
     private readonly ctx: ViewerActionContext,
     private readonly road: Pick<RoadActions, "layStreets">,
-    private readonly houses: Pick<HouseActions, "build">,
+    private readonly houses: Pick<HouseActions, "build" | "entrances">,
     private readonly poles: Pick<PoleRowActions, "layAlongAll">
   ) {}
 
@@ -44,9 +44,10 @@ export class SampleActions {
     await framePassed();
     this.road.layStreets(TOWN, TOWN_SEED, TOWN_STREETS);
     this.ctx.store.update((current) => ({ ...current, laying: null }));
-    // The poles leave the driveways clear, so these come first.
-    await this.houses.build();
+    const built = this.houses.build();
+    const entrances = this.houses.entrances();
     await parts;
-    await this.poles.layAlongAll();
+    await this.poles.layAlongAll(entrances);
+    await built;
   }
 }

@@ -889,8 +889,8 @@ export class WireBridge {
     return this.roadState.poleRow(x, y, spacingM, this.state);
   }
 
-  poleRowJoin(from: ArrayLike<number>, toward: ArrayLike<number>, ownNodeIds: string[]): PathPickInfo | null {
-    return this.roadState.poleRowJoin(from, toward, ownNodeIds, this.state);
+  poleRowJoin(from: ArrayLike<number>, toward: ArrayLike<number>, ownNodeIds: string[], bundleTemplateIds: number[]): PathPickInfo | null {
+    return this.roadState.poleRowJoin(from, toward, ownNodeIds, bundleTemplateIds, this.state);
   }
 
   poleRowTrunk(part: PoleRowPart, bundleTemplateId: number): PoleRowTrunk | null {

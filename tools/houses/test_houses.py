@@ -152,6 +152,10 @@ class District:
     cars: float = .85
 
 
+# Every edge of a lot lies on the same road.
+RING = [SimpleNamespace(name=('road', 7, 'left'))]*3
+
+
 class Now:
     """A pool that does its work at once and keeps count."""
     def __init__(self):
@@ -181,7 +185,8 @@ class Lots(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
-        plan = SimpleNamespace(place_of=lambda lot: SimpleNamespace(points=[(0., 0.), (4., 0.), (0., 9.)], front=1, roads={1: getattr(lot, 'road', 4.)}))
+        plan = SimpleNamespace(place_of=lambda lot: SimpleNamespace(points=[(0., 0.), (4., 0.), (0., 9.)], front=1, roads={1: getattr(lot, 'road', 4.)}),
+                               openings=lambda house, lot: [(('road', 7, 'left'), 1., 2.5, 'car'), (('cut',), 0., 1., 'people')])
         drops = SimpleNamespace(_run=lambda house, start: [])
         modules = patch.dict(sys.modules, {'street': SimpleNamespace(plan=plan, drops=drops), 'street.plan': plan, 'street.drops': drops})
         modules.start()
@@ -195,15 +200,16 @@ class Lots(unittest.TestCase):
 
     def ask(self, lots, *asked):
         self.pool.built.clear()
-        rows = [(District(), SimpleNamespace(key=key, width=width), plan, 'builder') for key, width, plan in asked]
+        rows = [(District(), SimpleNamespace(key=key, width=width, ring=RING), plan, 'builder') for key, width, plan in asked]
         lots.each(_house, *zip(*rows))
         return self.pool.built[:]
 
     def test_builds_a_lot_once(self):
         lots = self.lots()
         self.assertEqual(self.ask(lots, ('a/0', 9., None), ('a/1', 9., None)), ['a/0', 'a/1'])
-        self.assertEqual(self.told[0], {'kept': [], 'sites': [{'lot': key, 'ring': [[4., 0.], [0., 9.], [0., 0.]]} for key in ('a/0', 'a/1')]})
+        self.assertEqual(self.told[0], {'kept': [], 'sites': [{'lot': key, 'ring': [[4., 0.], [0., 9.], [0., 0.]], 'front': [7, 'left']} for key in ('a/0', 'a/1')], 'whole': True})
         self.assertEqual(self.told[1]['ring'], [[4., 0.], [0., 9.], [0., 0.]])
+        self.assertEqual(self.told[1]['openings'], [(7, 'left', 1., 2.5, 'car')])
         self.assertEqual(self.told[1]['service'], {'entries': [{'point': [2., 0., 5.65], 'heading': 0., 'arc': 3., 'run': []}],
                                                    'walls': [[0., 0.], [4., 0.], [4., 9.]], 'top': 8.65, 'stands': None})
         plan = {'storeys': 2}
@@ -233,7 +239,7 @@ class Lots(unittest.TestCase):
     def test_builds_first_what_the_camera_sees_and_what_is_near(self):
         def built(lots):
             self.pool.built.clear()
-            rows = [(District(), SimpleNamespace(key=key, at=at), None, 'builder')
+            rows = [(District(), SimpleNamespace(key=key, at=at, ring=RING), None, 'builder')
                     for key, at in (('far', (90., 0.)), ('behind', (-40., 0.)), ('ahead', (60., 5.)), ('beside', (0., -8.)))]
             lots.each(_house, *zip(*rows))
             return self.pool.built[:]
@@ -258,7 +264,7 @@ class Lots(unittest.TestCase):
                 self.assertEqual(built(lots), ['beside', 'ahead', 'behind', 'far'])
 
     def test_leaves_no_car_where_none_gets_to(self):
-        lots = [SimpleNamespace(key=f'a/{road}', road=road) for road in (1.8, 2.7, 4.)]
+        lots = [SimpleNamespace(key=f'a/{road}', road=road, ring=RING) for road in (1.8, 2.7, 4.)]
         self.lots().each(_house, *zip(*[(District(), lot, None, 'builder') for lot in lots]))
         self.assertEqual(self.pool.cars, {'a/1.8': 0., 'a/2.7': .85, 'a/4.0': .85})
 
@@ -267,14 +273,14 @@ class Lots(unittest.TestCase):
 
         def _divide(district, ring, key, plan):
             divided.append(key)
-            return [SimpleNamespace(key=f'{key}/{district}')], {'key': key}, plan is not None
+            return [SimpleNamespace(key=f'{key}/{district}', ring=RING)], {'key': key}, plan is not None
         rings = [[SimpleNamespace(a=(x, 0.))] for x in (100., 0.)]
 
         def ask(lots, *plans, seen=None):
             divided.clear()
             lots.seen = seen
             return lots.each(_divide, ['suburb', 'inner'], rings, ['a', 'b'], plans), divided[:]
-        first = [([SimpleNamespace(key='a/suburb')], {'key': 'a'}, False), ([SimpleNamespace(key='b/inner')], {'key': 'b'}, False)]
+        first = [([SimpleNamespace(key='a/suburb', ring=RING)], {'key': 'a'}, False), ([SimpleNamespace(key='b/inner', ring=RING)], {'key': 'b'}, False)]
         self.assertEqual(ask(self.lots(), None, None), (first, ['a', 'b']))
         self.assertEqual(ask(self.lots(), None, None), (first, []))
         self.assertEqual(ask(self.lots('2'), None, None), (first, ['a', 'b']))
@@ -328,7 +334,7 @@ class Lots(unittest.TestCase):
             sides = {(edge['segment'], edge['side']) for edge in roads['edges']}
             keys = [key for key, side in ((f'{seed}/1l', (1, 'left')), (f'{seed}/3r', (3, 'right'))) if side in sides]
             given.append(keys)
-            lots = [SimpleNamespace(key=f'{key}/0') for key in keys]
+            lots = [SimpleNamespace(key=f'{key}/0', ring=RING) for key in keys]
             each(_house, [District()]*len(keys), lots, [None]*len(keys), ['b']*len(keys))
             openings = [(int(key[2]), 'left' if key[3] == 'l' else 'right', len(given), 9.) for key in keys]
             return SimpleNamespace(openings=openings, plan={key: {'made': len(given)} for key in keys},

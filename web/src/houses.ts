@@ -1,3 +1,4 @@
+import type { RoadEdge } from "./roadside";
 import type { HouseService } from "./service_lines";
 
 export type LotRing = ReadonlyArray<readonly [number, number]>;
@@ -249,10 +250,17 @@ export function depthIn(ring: LotRing, x: number, y: number): number {
 
 export type HouseOpening = [road: number, side: "left" | "right", fromM: number, toM: number, use?: "car" | "people"];
 
+/** `front` is where cars and people come in; null at the corner of two roads. */
+export interface HouseSite {
+  lot: string;
+  ring: LotRing;
+  front?: RoadEdge | null;
+}
+
 export type HouseAnswer =
   /** Blocks in `kept` are as in the answer before, and not among the rest. */
-  | { kept: string[]; sites: Array<{ lot: string; ring: LotRing }> }
-  | { lot: string; mesh: string; ring: LotRing; service?: HouseService | null }
+  | { kept: string[]; sites: HouseSite[]; /** No more lots will be told of. */ whole?: true }
+  | { lot: string; mesh: string; ring: LotRing; service?: HouseService | null; openings?: HouseOpening[] }
   | {
       done: true;
       number: string;
@@ -270,6 +278,28 @@ export interface HouseView {
   at: [number, number];
   toward: [number, number];
   wide: number;
+}
+
+/** How far a place is, one out of sight counting as farther; tools/houses/serve.py builds in this order. */
+export function farFrom({ at, toward, wide }: HouseView): (point: readonly number[]) => number {
+  const edge = Math.cos(wide);
+  return ([x, y]) => {
+    const [dx, dy] = [x - at[0], y - at[1]];
+    const away = Math.hypot(dx, dy);
+    return away < 15 || dx * toward[0] + dy * toward[1] >= away * edge ? away : away * 4;
+  };
+}
+
+/** What is known of the ways in while the houses are still being built. */
+export interface HouseEntrances {
+  /** Whether every house entered from here has its ways in. */
+  known(edge: RoadEdge): boolean;
+  /** Lowers the edges for those that are known. */
+  lower(): void;
+  /** Resolves when more is known. */
+  more(): Promise<void>;
+  /** The roads they were asked for were loaded away. */
+  gone(): boolean;
 }
 
 export interface HouseRequest {

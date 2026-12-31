@@ -16,7 +16,7 @@ export class ServiceActions {
   constructor(private readonly ctx: ViewerActionContext) {
     this.stop = ctx.store.value.subscribe(({ houses, sceneRevision, laying }) => {
       // Every row of poles would plan the whole town once more.
-      if (laying !== null) return;
+      if (laying !== null && !laying.waiting) return;
       if (houses.lots === this.seenLots && (sceneRevision === this.seenWires || houses.lots.length === 0)) return;
       this.seenLots = houses.lots;
       this.seenWires = sceneRevision;

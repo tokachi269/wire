@@ -96,6 +96,13 @@ def ring_of(lot):
     return [[round(q, 3) for q in p[:2]] for p in place.points[place.front:]+place.points[:place.front]]
 
 
+def front_of(lot):
+    """The side of a road that the lot is entered from; None at the corner of two."""
+    from street.plan import place_of
+    name = lot.ring[place_of(lot).front].name
+    return [name[1], name[2]] if name[0] == 'road' else None
+
+
 def own_poles(out, version):
     """The files with the small poles, by what they are made of. Each stands at 0 along the x axis, its box towards y."""
     from street.equipment import own_pole
@@ -135,6 +142,11 @@ def service_of(house, files):
         'entries': [{'point': [round(q, 3) for q in a.point], 'heading': round(a.heading, 4), 'arc': round(a.arc, 4),
                      'run': [[round(q, 3) for q in p] for p in _run(house, a.point)]} for a in house.attachments],
         'walls': flat(house.storeys[-1]), 'top': round(house.attachments[0].point[2]+ROOF_ABOVE_ENTRY, 3), 'stands': stands_of(house, files)}
+
+
+def openings_of(house, lot):
+    from street.plan import openings
+    return [(*name[1:3], a, b, kind) for name, a, b, kind in openings(house, lot) if name[0] == 'road']
 
 
 def far_from(seen):
@@ -181,7 +193,7 @@ class Lots:
             return self.divide(work, rows)
         rows = [on_its_road(args) for args in rows]
         rings = [ring_of(args[1]) for args in rows]
-        self.tell({'kept': self.kept, 'sites': self.sites_of([[args[1] for args in rows]])})
+        self.tell({'kept': self.kept, 'sites': self.sites_of([[args[1] for args in rows]]), 'whole': True})
         results, left, running = [None]*len(rows), [], {}
 
         def turns(seen):
@@ -259,7 +271,7 @@ class Lots:
 
     @staticmethod
     def sites_of(division):
-        return [{'lot': lot.key, 'ring': ring_of(lot)} for lot in division[0]]
+        return [{'lot': lot.key, 'ring': ring_of(lot), 'front': front_of(lot)} for lot in division[0]]
 
     def known(self, name):
         if name not in self.built:
@@ -279,7 +291,7 @@ class Lots:
 
     def report(self, args, name, built, why):
         self.shown[args[1].key] = {'lot': args[1].key, 'mesh': name, 'ring': ring_of(args[1]), 'service': service_of(built, self.poles)}
-        self.tell(self.shown[args[1].key])
+        self.tell({**self.shown[args[1].key], 'openings': openings_of(built, args[1])})
         return built, why
 
 

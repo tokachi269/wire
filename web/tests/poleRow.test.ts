@@ -3,6 +3,7 @@ import { ViewerActionContext } from "../src/actions/context";
 import { PoleRowActions } from "../src/actions/pole_row_actions";
 import { RoadActions } from "../src/actions/road_actions";
 import { WireBridge } from "../src/bridge/wire";
+import { DEFAULT_ROUTE_VARIATION_CONTROLS, rowBundleRules } from "../src/profile/defaultBundlePreset";
 import { roadStructure } from "../src/road_structures";
 import { ROAD_TEMPLATE_PRESETS } from "../src/road_templates";
 import { ViewerStore, type WorldPoint } from "../src/store/viewer";
@@ -144,29 +145,25 @@ describe("poles along a road", () => {
     expect(main.size).toBe(4);
   });
 
-  it("carries more along a main road and little into a blind alley", () => {
+  it("asks for more along a main road and little for a blind alley", () => {
     road("urban-two-lane", [0, 0], [300, 0]);
-    road("local-street", [100, 0], [100, 200]);
     road("urban-two-lane", [0, 200], [300, 200]);
-    road("alley", [200, 0], [200, 50]);
-    road("local-street", [250, 0], [250, 90]);
-    for (const [x, y] of [[20, 8], [20, 208], [103, 100], [202, 30], [253, 60]]) lay(x, y);
-    const { supportNodes } = ctx.readSnapshot();
-    const ports = new Map(bridge.allPorts().map((port) => [port.id, port]));
-    const of = (inside: (x: number, y: number) => boolean) => {
-      const spans = bridge.allSpans().map((span) => [span.portAId, span.portBId].map((id) => ports.get(id)!))
-        .filter((ends) => ends.every(({ x, y }) => inside(x, y)));
-      const poles = supportNodes.filter(({ poleId, x, y }) => poleId !== "0" && inside(x, y)).length;
-      return { each: spans.length / Math.max(poles - 1, 1), kinds: new Set(spans.map(([port]) => port.category)) };
+    // An end laid just on another road does not join it.
+    road("local-street", [100, -1], [100, 201]);
+    road("alley", [200, -1], [200, 50]);
+    road("local-street", [250, -1], [250, 90]);
+    // How many a street gets is drawn by lot, so what it is drawn from is compared.
+    const asked = (x: number, y: number) => {
+      const row = bridge.poleRow(x, y, 30);
+      if (!row.ok) throw new Error(row.error);
+      const rules = rowBundleRules(DEFAULT_ROUTE_VARIATION_CONTROLS, row);
+      return { kinds: rules.length, lines: rules.reduce((sum, { minInstances, maxInstances }) => sum + (minInstances + maxInstances) / 2, 0) };
     };
-    const main = of((_, y) => Math.abs(y) < 10);
-    const through = of((x, y) => Math.abs(x - 100) < 8 && y > 12 && y < 188);
-    const blind = of((x, y) => Math.abs(x - 250) < 8 && y > 12);
-    const alley = of((x, y) => Math.abs(x - 200) < 8 && y > 8);
-    expect(main.each).toBeGreaterThan(through.each);
-    expect(through.each).toBeGreaterThan(blind.each);
-    expect(blind.kinds.size).toBe(4);
-    expect(alley.kinds.size).toBe(3);
+    const [main, through, blind, alley] = [asked(20, 8), asked(103, 100), asked(253, 60), asked(202, 30)];
+    expect(main.lines).toBeGreaterThan(1.2 * through.lines);
+    expect(through.lines).toBeGreaterThan(1.2 * blind.lines);
+    expect([main, through, blind, alley].map(({ kinds }) => kinds)).toEqual([4, 4, 4, 3]);
+    for (const [x, y] of [[20, 8], [20, 208], [103, 100], [202, 30], [253, 60]]) expect(lay(x, y).kind).toBe("operation-applied");
   });
 
   for (const x of [60, 77, 100]) {

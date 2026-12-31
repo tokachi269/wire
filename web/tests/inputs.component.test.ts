@@ -14,9 +14,11 @@ import { ViewerStore, type ViewerSnapshot } from "../src/store/viewer";
 describe("viewer numeric inputs", () => {
   let bridge: WireBridge | null = null;
   let app: ReturnType<typeof mount> | null = null;
+  let actions: ViewerActions | null = null;
 
   afterEach(async () => {
     if (app !== null) await unmount(app);
+    actions?.dispose();
     bridge?.dispose();
     document.body.replaceChildren();
   });
@@ -666,7 +668,7 @@ describe("viewer numeric inputs", () => {
     const wasmBinary = await readFile(resolve("src/wasm-generated/wire_web_core.wasm"));
     bridge = await WireBridge.create({ wasmBinary });
     const store = new ViewerStore();
-    const actions = new ViewerActions(bridge, store);
+    actions = new ViewerActions(bridge, store);
     actions.initialize();
     actions.setDrawOption("maxTiltDeg", 0);
     if (generate) {

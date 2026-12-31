@@ -102,6 +102,9 @@
   let sceneHost: HTMLElement;
   let snapshot: ViewerSnapshot = $state(createViewerSnapshot());
   let headerPx = $state(46);
+  let toolsPx = $state(47);
+  let controlsPx = $state(41);
+  let footerPx = $state(24);
   let stopResize: (() => void) | null = null;
   let editStart:
     | {
@@ -388,7 +391,7 @@
 
   <section
     class="workspace"
-    style={`--left-width:${snapshot.workspaceLeftWidth}px;--right-width:${snapshot.workspaceWidth}px;--header-height:${headerPx}px`}
+    style={`--left-width:${snapshot.workspaceLeftWidth}px;--right-width:${snapshot.workspaceWidth}px;--header-height:${headerPx}px;--tools-height:${toolsPx}px;--controls-height:${controlsPx}px;--footer-height:${footerPx}px`}
   >
     <button
       class="side-tab left-tab"
@@ -423,7 +426,7 @@
 
     <div class="viewport" bind:this={sceneHost}></div>
 
-    <div class="viewport-tools" aria-label="Viewport draw tools">
+    <div class="viewport-tools" bind:offsetHeight={toolsPx} aria-label="Viewport draw tools">
       <div class="tool-group domain-tools">
         <button
           class:active={snapshot.activeTool === "wire"}
@@ -585,7 +588,7 @@
 
     <WorkProgress {snapshot} />
 
-    <div class="session-controls" aria-label="Drawing session controls">
+    <div class="session-controls" bind:offsetHeight={controlsPx} aria-label="Drawing session controls">
       <button type="button" aria-label="Confirm" title="Confirm and continue"
         disabled={!canConfirm(snapshot)} onclick={() => actions.confirmDrawStep()}>
         <Check size={17} aria-hidden="true" />Confirm
@@ -723,7 +726,7 @@
     {/if}
   </section>
 
-  <footer class="bottom-region">
+  <footer class="bottom-region" bind:offsetHeight={footerPx}>
     <aside>
       <span>parts <strong>{snapshot.parts.length}</strong></span>
       <span>poles <strong>{snapshot.poles.length}</strong></span>

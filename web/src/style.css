@@ -1209,14 +1209,17 @@ summary {
   }
 
   .workspace {
+    --panel-top: calc(var(--header-height) + var(--tools-height) + 14px);
+    --controls-bottom: calc(var(--footer-height) + 8px);
+    --panel-bottom: calc(var(--controls-bottom) + var(--controls-height) + 6px);
     min-height: 0;
   }
 
   .left-region {
-    top: calc(var(--header-height) + 8px);
+    top: var(--panel-top);
     bottom: auto;
     max-height: 42vh;
-    width: min(var(--left-width), calc(100vw - 8px));
+    width: min(var(--left-width), calc(100vw - 50px));
   }
 
   .viewport-tools {
@@ -1226,8 +1229,17 @@ summary {
     justify-content: center;
   }
 
+  .tool-group {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .work-progress {
+    bottom: var(--panel-bottom);
+  }
+
   .session-controls {
-    bottom: 48px;
+    bottom: var(--controls-bottom);
     width: min-content;
     max-width: calc(100vw - 8px);
   }
@@ -1237,9 +1249,9 @@ summary {
   }
 
   .right-region {
-    top: calc(var(--header-height) + 8px);
-    bottom: 44px;
-    width: min(var(--right-width), calc(100vw - 8px));
+    top: var(--panel-top);
+    bottom: var(--panel-bottom);
+    width: min(var(--right-width), calc(100vw - 50px));
   }
 
   .resize-handle {
@@ -1247,16 +1259,16 @@ summary {
   }
 
   .side-tab {
-    top: calc(var(--header-height) + 14px);
+    top: calc(var(--panel-top) + 6px);
     height: 68px;
   }
 
   .left-tab.active {
-    left: calc(6px + min(var(--left-width), calc(100vw - 8px)));
+    left: calc(6px + min(var(--left-width), calc(100vw - 50px)));
   }
 
   .right-tab.active {
-    right: calc(6px + min(var(--right-width), calc(100vw - 8px)));
+    right: calc(6px + min(var(--right-width), calc(100vw - 50px)));
   }
 
   .viewport {

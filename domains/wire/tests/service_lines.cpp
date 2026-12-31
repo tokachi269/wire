@@ -254,6 +254,70 @@ bool C947_a_service_line_hangs_loose() {
   return true;
 }
 
+/** As `house`, but with walls too low for a line over the road, and places for a small pole at its front. */
+ServiceTarget low_house(double x, double mouth_rad) {
+  ServiceTarget target = house("low", x, 14.0);
+  ServiceEntry& wall = target.entries.front();
+  wall.point.z = 2.8;
+  for (Vec3d& at : wall.run) at.z = std::min(at.z, 2.8);
+  target.obstacle_top_m = 5.8;
+  for (const double aside : {-5.0, 5.0})
+    target.entries.push_back({{x + aside, 8.4, 5.55}, 0.0, 3.0 * std::numbers::pi, {{x + aside + 0.1 * std::cos(mouth_rad), 8.4 + 0.1 * std::sin(mouth_rad), 5.35}}, 0.06});
+  return target;
+}
+
+bool C956_a_house_out_of_reach_has_a_pole_of_its_own() {
+  const CoreState state = street();
+  std::vector<const std::vector<Vec3d>*> spans{};
+  for (const Span& span : state.view().spans().items()) spans.push_back(&state.find_curve_cache(span.id)->detail.sample_points);
+  for (const auto& [x, mouth_rad] : {std::pair{15.0, 0.0}, {29.0, 0.0}, {46.0, 0.0}, {15.0, 1.3}, {29.0, 1.6}, {46.0, 2.0}}) {
+    const std::string where = "at " + std::to_string(x) + ", mouth at " + std::to_string(mouth_rad) + ": ";
+    const ServiceTarget target = low_house(x, mouth_rad);
+    const ServicePlan plan = plan_service_lines(state.view(), {target}, kRules, {});
+    WIRE_TEST_EXPECT_ORACLE(plan.without.empty() && plan.choices.at("low").entry > 0, where + "the house has no line at a pole of its own");
+    const ServiceEntry& stand = target.entries[plan.choices.at("low").entry];
+    const auto power = lines_of(plan, "low", ServiceLineKind::kPower);
+    const auto phone = lines_of(plan, "low", ServiceLineKind::kCommunication);
+    WIRE_TEST_EXPECT_PRESENCE(power.size() == 1 && !phone.empty(), where + "a line is missing");
+    std::vector<const std::vector<Vec3d>*> held = spans;
+    for (const auto& lines : {power, phone})
+      for (const ServiceLine* line : lines) {
+        held.push_back(&line->points);
+        const Vec3d& end = line->points.back();
+        const double off_m = flat(end, stand.point);
+        WIRE_TEST_EXPECT_ORACLE(off_m > stand.pole_radius_m && off_m < stand.pole_radius_m + 0.12, where + "a line ends inside the pole or beside it");
+        WIRE_TEST_EXPECT_ORACLE(flat(line->points.front(), end) < flat(line->points.front(), stand.point) + 1e-9,
+                                where + "a line goes round the pole that holds it");
+      }
+    for (const Vec3d& at : power.front()->points)
+      WIRE_TEST_EXPECT_ORACLE(at.y > 8.0 || at.z > kRules.over_road_m - 1e-9, where + "a line hangs too low over the road");
+    for (const ServiceLine& line : plan.lines)
+      for (const Vec3d& end : {line.points.front(), line.points.back()})
+        WIRE_TEST_EXPECT_ORACLE(off_lines(end, held) < 0.03 || Length(end - stand.run.front()) < 1e-6 ||
+                                    std::ranges::any_of(plan.parts, [&](const ServicePart& part) { return Length(part.at - end) < 0.13; }),
+                                where + "a line of kind " + std::to_string(static_cast<int>(line.kind)) + " ends in the air");
+    for (const ServiceLine& line : plan.lines)
+      for (std::size_t i = 1; i < line.points.size(); ++i)
+        WIRE_TEST_EXPECT_ORACLE(flat(ScaleVec(line.points[i - 1] + line.points[i], 0.5), stand.point) > stand.pole_radius_m &&
+                                    flat(line.points[i], stand.point) > stand.pole_radius_m,
+                                where + "a line of kind " + std::to_string(static_cast<int>(line.kind)) + " goes through the pole");
+    const auto on_wall = [](const ServicePart& part) {
+      return part.kind == ServicePartKind::kCabinet || part.kind == ServicePartKind::kProtector || part.kind == ServicePartKind::kSaddle;
+    };
+    WIRE_TEST_EXPECT_ORACLE(lines_of(plan, "low", ServiceLineKind::kConduit).empty() && std::ranges::none_of(plan.parts, on_wall),
+                            where + "what belongs on a wall hangs on the pole");
+    for (const ServicePart& part : plan.parts)
+      WIRE_TEST_EXPECT_ORACLE(std::abs(Length(part.along) - 1.0) < 1e-6 && std::abs(Dot(part.along, part.up)) < 0.99,
+                              where + "a part of kind " + std::to_string(static_cast<int>(part.kind)) + " faces nowhere");
+
+    ServiceTarget tall = target;
+    tall.entries.front() = house("low", x, 14.0).entries.front();
+    WIRE_TEST_EXPECT_ORACLE(plan_service_lines(state.view(), {tall}, kRules, plan.choices).choices.at("low").entry == 0,
+                            where + "the house keeps its pole though a line reaches its wall");
+  }
+  return true;
+}
+
 void register_service_line_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C942_ServiceLines_FromTheNearestPole",
                          "A house gets power from the pole and the telephone from the line beside it, and nothing saved changes",
@@ -273,6 +337,9 @@ void register_service_line_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C947_ServiceLines_HangLoose",
                          "Lines to houses hang by 1.5 to 4 percent of their length, not all alike", "Boundary", false,
                          C947_a_service_line_hangs_loose);
+  test_registry::AddTest(tests, "C956_ServiceLines_OwnPole",
+                         "A house whose walls no line reaches gets one at a small pole on its lot, and only such a house", "Boundary",
+                         false, C956_a_house_out_of_reach_has_a_pole_of_its_own);
 }
 
 WIRE_REGISTER_TEST_SUITE(register_service_line_tests);

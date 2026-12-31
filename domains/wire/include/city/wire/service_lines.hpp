@@ -17,8 +17,16 @@ struct ServiceEntry {
   Vec3d point{};
   double heading_rad = 0.0;
   double arc_rad = 0.0;
-  /** From the point along the wall to where the line goes inside. Empty where nothing is known of the wall. */
+  /**
+   * From the point along the wall to where the line goes inside. Empty where nothing is known of the wall.
+   * On a small pole only the mouth of its pipe.
+   */
   std::vector<Vec3d> run{};
+  /**
+   * Of a small pole beside the target, whose axis the point is on; 0 on a wall.
+   * Such a pole is there only if a line comes to it, and none does that could reach a wall.
+   */
+  double pole_radius_m = 0.0;
 };
 
 /** What a service line runs to. Outlines go counter-clockwise; their z is not read. */

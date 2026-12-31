@@ -11,8 +11,22 @@ export interface ServiceEntry {
   run: WorldPoint[];
 }
 
+/** Where a house could have a small pole of its own. Heights are over its lot. */
+export interface ServiceStands {
+  /** The file with its shape, which stands at 0 along the x axis. */
+  mesh: string;
+  /** Where a line is held, and how thick the pole is there. */
+  high: number;
+  radius: number;
+  /** The mouth of its pipe: how far along x, and how high. */
+  mouth: [along: number, high: number];
+  at: Array<[x: number, y: number, turn: number]>;
+}
+
 export interface HouseService {
   entries: ServiceEntry[];
+  /** For a house that no line reaches at any of these. */
+  stands?: ServiceStands | null;
   /** What another line may not go through, and up to which height. */
   walls: Array<[number, number]>;
   top: number;
@@ -41,7 +55,17 @@ export interface ServiceChoice {
   entry: number;
 }
 
+/** A small pole that stands on a lot. */
+export interface OwnPole {
+  /** Of the lot. */
+  key: string;
+  mesh: string;
+  at: WorldPoint;
+  turn: number;
+}
+
 export interface ServicesState {
+  poles: readonly OwnPole[];
   lines: readonly ServiceLine[];
   parts: readonly ServicePart[];
   /** Houses that no line reaches. */
@@ -65,16 +89,32 @@ const KINDS: ServiceLineKind[] = ["power", "lead", "communication", "communicati
 const PART_KINDS: ServicePartKind[] = ["line_hook", "sleeve", "tap_grip", "line_clamp", "cable_anchor", "wall_eye",
   "cabinet", "protector", "conduit_cap", "saddle"];
 const PART_NUMBERS = 11;
+// More than a turn, as lines keep some way off the ends of it.
+const ALL_ROUND = 3 * Math.PI;
 const NO_POLE: ServiceChoice = { poleId: 0, entry: -1 };
+
+interface Arrival { point: WorldPoint; heading: number; arc: number; radius: number; run: WorldPoint[] }
+
+/** Every place of a house for a line, small poles last. */
+function arrivals({ entries, stands }: HouseService): Arrival[] {
+  const walls = entries.map((entry) => ({ ...entry, radius: 0 }));
+  if (stands == null) return walls;
+  const { high, radius, mouth: [along, mouthHigh] } = stands;
+  return [...walls, ...stands.at.map(([x, y, turn]): Arrival => ({
+    point: [x, y, high], heading: 0, arc: ALL_ROUND, radius,
+    run: [[x + along * Math.cos(turn), y + along * Math.sin(turn), mouthHigh]]
+  }))];
+}
 
 /** The houses in the order in which the lines are planned, as one row of numbers. */
 export function serviceNumbers(lots: readonly HouseLot[], before: ReadonlyMap<string, ServiceChoice>): number[] {
   const numbers: number[] = [];
   for (const { key, ring, groundM, service } of lots) {
     const { poleId, entry } = before.get(key) ?? NO_POLE;
-    numbers.push(poleId, entry, groundM, service!.entries.length);
-    for (const { point: [x, y, z], heading, arc, run } of service!.entries) {
-      numbers.push(x, y, z + groundM, heading, arc, run.length);
+    const places = arrivals(service!);
+    numbers.push(poleId, entry, groundM, places.length);
+    for (const { point: [x, y, z], heading, arc, radius, run } of places) {
+      numbers.push(x, y, z + groundM, heading, arc, radius, run.length);
       for (const [alongX, alongY, alongZ] of run) numbers.push(alongX, alongY, alongZ + groundM);
     }
     numbers.push(service!.top + groundM);
@@ -87,18 +127,21 @@ export function serviceNumbers(lots: readonly HouseLot[], before: ReadonlyMap<st
 }
 
 export function readServices(lots: readonly HouseLot[], { choices, lines, points, parts }: ServiceAnswer): {
-  chosen: Map<string, ServiceChoice>; lines: ServiceLine[]; parts: ServicePart[]; without: string[];
+  chosen: Map<string, ServiceChoice>; lines: ServiceLine[]; parts: ServicePart[]; poles: OwnPole[]; without: string[];
 } {
   const chosen = new Map<string, ServiceChoice>();
   const found: ServiceLine[] = [];
+  const poles: OwnPole[] = [];
   const without: string[] = [];
-  lots.forEach(({ key }, index) => {
+  lots.forEach(({ key, groundM, service }, index) => {
     const [poleId, entry] = [choices[index * 2], choices[index * 2 + 1]];
     if (entry < 0) {
       without.push(key);
       return;
     }
     chosen.set(key, { poleId, entry });
+    const stand = service!.stands?.at[entry - service!.entries.length];
+    if (stand !== undefined) poles.push({ key, mesh: service!.stands!.mesh, at: [stand[0], stand[1], groundM], turn: stand[2] });
   });
   let at = 0;
   for (let index = 0; index < lines.length; index += 3) {
@@ -112,7 +155,7 @@ export function readServices(lots: readonly HouseLot[], { choices, lines, points
       key: lots[parts[index]].key, kind: PART_KINDS[parts[index + 1]], pose: parts.slice(index + 2, index + PART_NUMBERS)
     });
   }
-  return { chosen, lines: found, parts: held, without };
+  return { chosen, lines: found, parts: held, poles, without };
 }
 
 const nameOf = ({ key, kind }: ServiceLine, of: Map<string, number>): string => {

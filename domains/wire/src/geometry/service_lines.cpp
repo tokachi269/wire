@@ -19,6 +19,7 @@ namespace {
 
 constexpr double kBelowLineM = 0.35;
 constexpr double kOffShaftM = 0.05;
+constexpr double kRoundShaftM = 0.014;
 constexpr double kLeadRunM = 0.45;
 /** Pulled by hand, so by a share of the length and never quite alike. */
 constexpr double kLeastSag = 0.018;
@@ -180,10 +181,13 @@ std::ptrdiff_t tap_beside(const std::vector<Tap>& taps, const Vec3d& to) {
   return std::lround(t * static_cast<double>(taps.size() - 1));
 }
 
-/** On the shaft, on the side of what the line goes to. */
-Vec3d held_at(const Source& source, const Vec3d& toward) {
-  const Vec3d& axis = source.axis;
-  const double share = source.off_axis_m / std::max(flat_distance(axis, toward), kGeometryToleranceM);
+bool on_own_pole(const ServiceEntry& into) { return into.pole_radius_m > 0.0; }
+
+double off_point_m(const ServiceEntry& into) { return on_own_pole(into) ? into.pole_radius_m + kOffShaftM : 0.0; }
+
+/** On a shaft, on the side of what the line goes to. */
+Vec3d held_at(const Vec3d& axis, double off_axis_m, const Vec3d& toward) {
+  const double share = off_axis_m / std::max(flat_distance(axis, toward), kGeometryToleranceM);
   return {axis.x + share * (toward.x - axis.x), axis.y + share * (toward.y - axis.y), axis.z};
 }
 
@@ -219,6 +223,7 @@ struct Option {
   const Source* source = nullptr;
   std::size_t entry = 0;
   Vec3d start{};
+  Vec3d end{};
   /** None where the line is held on the pole. */
   const Tap* tap = nullptr;
 };
@@ -250,6 +255,13 @@ Wall wall_of(const ServiceEntry& into) {
   return {into.point - ScaleVec(heading, kHookReachM), {-heading.y, heading.x, 0.0}, heading, kBoxesWideM};
 }
 
+/** The side of a small pole that a line comes to, as if it were a wall. */
+Wall side_of(const ServiceEntry& into, const Vec3d& held) {
+  const double off_m = std::max(flat_distance(into.point, held), kGeometryToleranceM);
+  const Vec3d out{(held.x - into.point.x) / off_m, (held.y - into.point.y) / off_m, 0.0};
+  return {into.point, {-out.y, out.x, 0.0}, out, kBoxesWideM};
+}
+
 constexpr Vec3d kUp{0.0, 0.0, 1.0};
 
 Vec3d unit(const Vec3d& way) { return ScaleVec(way, 1.0 / std::max(Length(way), kGeometryToleranceM)); }
@@ -277,6 +289,25 @@ std::vector<Vec3d> bent(const Tied& a, const Tied& b, double drop_m) {
   return points;
 }
 
+/** Led round a small pole where it would go through. */
+std::vector<Vec3d> round_pole(std::vector<Vec3d> points, const ServiceEntry& into) {
+  if (!on_own_pole(into)) return points;
+  const double least_m = into.pole_radius_m + kRoundShaftM;
+  if (std::ranges::none_of(points, [&](const Vec3d& at) { return flat_distance(at, into.point) < least_m; })) return points;
+  const auto turn_of = [&](const Vec3d& at) { return std::atan2(at.y - into.point.y, at.x - into.point.x); };
+  const double begins_m = flat_distance(points.front(), into.point);
+  const double ends_m = flat_distance(points.back(), into.point);
+  const double begins_rad = turn_of(points.front());
+  const double turns_rad = std::remainder(turn_of(points.back()) - begins_rad, 2.0 * std::numbers::pi);
+  for (std::size_t i = 1; i + 1 < points.size(); ++i) {
+    const double t = static_cast<double>(i) / static_cast<double>(points.size() - 1);
+    const double off_m = std::max(std::lerp(begins_m, ends_m, t), least_m);
+    const double at_rad = begins_rad + turns_rad * t;
+    points[i] = {into.point.x + off_m * std::cos(at_rad), into.point.y + off_m * std::sin(at_rad), points[i].z};
+  }
+  return points;
+}
+
 /** The power line, how it leaves the span or the pole, and how it goes into the house. The same for the telephone. */
 void dress(ServicePlan& plan, const ServiceTarget& target, const Option& best, std::uint32_t draw) {
   const auto share_at = [draw](int shift) { return share_of(draw, shift); };
@@ -288,21 +319,22 @@ void dress(ServicePlan& plan, const ServiceTarget& target, const Option& best, s
     plan.parts.push_back({target.key, kind, at, unit(along), up});
   };
   const ServiceEntry& into = target.entries[best.entry];
-  const Wall wall = wall_of(into);
+  const bool own_pole = on_own_pole(into);
+  const Wall wall = own_pole ? side_of(into, best.end) : wall_of(into);
   const double shrink = std::min(1.0, wall.room_m / kBoxesWideM);
   const double z = into.point.z;
 
   // Nothing is measured where these are tied up, so no two hang alike.
   const auto cores = [&](const auto& from, const auto& to, double least_m, double most_m, int shift) {
     for (int i = 0; i < kCores; ++i)
-      line(ServiceLineKind::kPowerLead, bent(from(i), to(i), std::lerp(least_m, most_m, share_at(shift + 5 * i))));
+      line(ServiceLineKind::kPowerLead, round_pole(bent(from(i), to(i), std::lerp(least_m, most_m, share_at(shift + 5 * i))), into));
   };
   // Whatever comes straight at the wall is turned along it.
   const auto by_wall = [&](const Vec3d& way) {
     return unit(way + ScaleVec(wall.out, std::max(0.0, -Dot(way, wall.out))) + ScaleVec(wall.sideways, 0.25) - ScaleVec(kUp, 0.35));
   };
 
-  const std::vector<Vec3d> power = line(ServiceLineKind::kPower, spanning(best.start, into.point, share_at(3)));
+  const std::vector<Vec3d> power = line(ServiceLineKind::kPower, spanning(best.start, best.end, share_at(3)));
   struct Meeting {
     Vec3d at{};
     Vec3d along{};
@@ -333,25 +365,25 @@ void dress(ServicePlan& plan, const ServiceTarget& target, const Option& best, s
     }
   }
 
-  const Vec3d onto{into.point.x - wall.corner.x, into.point.y - wall.corner.y, 0.0};
+  const Vec3d onto{best.end.x - wall.corner.x, best.end.y - wall.corner.y, 0.0};
   const double begins_m = Dot(onto, wall.sideways);
   const double off_wall_m = Dot(onto, wall.out);
-  part(ServicePartKind::kLineHook, into.point, onto);
+  part(ServicePartKind::kLineHook, best.end, onto);
   const double pipe_m = std::max(0.0, begins_m) + kPipeAsideM * shrink;
   std::vector<Vec3d> pipe{};
   for (std::size_t i = 1; i < into.run.size(); ++i)
     if (!pipe.empty() || flat_distance(into.run[i - 1], into.run[i]) >= kWallLegM) pipe.push_back(into.run[i]);
-  const bool piped = !pipe.empty() && wall.room_m > pipe_m;
-  const Vec3d mouth = wall.at(pipe_m, piped ? kPipeOffM : off_wall_m * 0.5, z);
+  const bool piped = !own_pole && !pipe.empty() && wall.room_m > pipe_m;
+  const Vec3d mouth = own_pole && !into.run.empty() ? into.run.front() : wall.at(pipe_m, piped ? kPipeOffM : off_wall_m * 0.5, z);
   const Vec3d arrives = by_wall(power.back() - power[power.size() - 2]);
-  const Vec3d into_pipe = ScaleVec(wall.sideways, -1.0);
-  cores([&](int) { return Tied{into.point, arrives}; }, [&](int) { return Tied{mouth, into_pipe}; }, 0.06, 0.2, 9);
+  const Vec3d into_pipe = own_pole ? kUp : ScaleVec(wall.sideways, -1.0);
+  cores([&](int) { return Tied{best.end, arrives}; }, [&](int) { return Tied{mouth, into_pipe}; }, 0.06, 0.2, 9);
   for (int i = 0; i < kCores; ++i) {
     const std::vector<Vec3d>& loop = plan.lines[plan.lines.size() - static_cast<std::size_t>(kCores - i)].points;
     const std::size_t middle = loop.size() / 2;
     part(ServicePartKind::kSleeve, loop[middle], loop[middle + 1] - loop[middle - 1]);
   }
-  part(ServicePartKind::kConduitCap, mouth, wall.sideways);
+  part(ServicePartKind::kConduitCap, mouth, ScaleVec(into_pipe, -1.0), own_pole ? wall.out : kUp);
   if (piped) {
     double along_m = -pipe_m;
     for (std::size_t i = 0; i < pipe.size(); ++i) along_m += flat_distance(i == 0 ? wall.corner : pipe[i - 1], pipe[i]);
@@ -401,12 +433,17 @@ void dress(ServicePlan& plan, const ServiceTarget& target, const Option& best, s
 
     part(ServicePartKind::kWallEye, eye, wall.out);
     part(ServicePartKind::kCableAnchor, eye, drop[drop.size() - 2] - drop.back());
+    const Tied arrived{along(drop, true, kAnchorM), by_wall(drop.back() - drop[drop.size() - 2])};
+    if (own_pole) {
+      line(ServiceLineKind::kCommunicationLead, round_pole(bent(arrived, {mouth, kUp}, std::lerp(0.0, 0.05, share_at(4 + phone))), into));
+      continue;
+    }
     const bool first = phone == 0;
     const double box_m = std::max(0.0, begins_m) + (first ? 0.2 : 0.42) * shrink;
     const double box_z = z - (first ? 0.69 : 0.61) - 0.08 * share_at(17);
     part(first ? ServicePartKind::kCabinet : ServicePartKind::kProtector, wall.at(box_m, 0.0, box_z), wall.out);
     line(ServiceLineKind::kCommunicationLead,
-         bent({along(drop, true, kAnchorM), by_wall(drop.back() - drop[drop.size() - 2])}, {wall.at(box_m, 0.03, box_z), ScaleVec(kUp, -1.0)},
+         bent(arrived, {wall.at(box_m, 0.03, box_z), ScaleVec(kUp, -1.0)},
               std::lerp(0.03, 0.1, share_at(4 + phone))));
   }
 }
@@ -450,9 +487,8 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
               [&](const Cell& cell) { targets_in[cell].push_back(i); });
   }
 
-  for (std::size_t index = 0; index < targets.size(); ++index) {
+  const auto best_of = [&](std::size_t index, bool own_poles) {
     const ServiceTarget& target = targets[index];
-    if (target.entries.empty()) continue;
     const std::uint32_t draw = drawn_from(target.key);
     const double power_slack = share_of(draw, 3);
     const auto kept = before.find(target.key);
@@ -462,9 +498,10 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
       const Source& source = sources[at];
       double least_m = std::numeric_limits<double>::infinity();
       for (const ServiceEntry& into : target.entries) {
-        least_m = std::min(least_m, flat_distance(source.axis, into.point) - source.off_axis_m - kPoleWorthM);
+        if (on_own_pole(into) != own_poles) continue;
+        least_m = std::min(least_m, flat_distance(source.axis, into.point) - source.off_axis_m - off_point_m(into) - kPoleWorthM);
         for (const std::vector<Tap>& taps : source.taps)
-          least_m = std::min(least_m, to_segment(into.point, taps.front().at, taps.back().at));
+          least_m = std::min(least_m, to_segment(into.point, taps.front().at, taps.back().at) - off_point_m(into));
       }
       const bool stays = kept != before.end() && kept->second.pole_id == source.pole->id;
       if (least_m <= rules.longest_m) poles.emplace_back(least_m - (stays ? rules.stay_m : 0.0), &source);
@@ -482,6 +519,7 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
       options.clear();
       for (std::size_t entry = 0; entry < target.entries.size(); ++entry) {
         const ServiceEntry& into = target.entries[entry];
+        if (on_own_pole(into) != own_poles) continue;
         const double heading_x = std::cos(into.heading_rad);
         const double heading_y = std::sin(into.heading_rad);
         const double half_arc_rad = std::min(into.arc_rad * 0.5 - kInsideArcRad, std::numbers::pi);
@@ -490,17 +528,18 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
         const bool stays = kept != before.end() && kept->second == ServiceChoice{source.pole->id, entry};
         const double worth_m = stays ? rules.stay_m : 0.0;
         const auto offer = [&](const Vec3d& start, const Tap* tap) {
-          const double length_m = flat_distance(start, into.point);
+          const Vec3d end = own_poles ? held_at(into.point, off_point_m(into), start) : into.point;
+          const double length_m = flat_distance(start, end);
           if (length_m > rules.longest_m || length_m - worth_m - kPoleWorthM >= best_cost) return;
-          if ((start.x - into.point.x) * heading_x + (start.y - into.point.y) * heading_y < least_cos * length_m) return;
+          if ((start.x - into.point.x) * heading_x + (start.y - into.point.y) * heading_y < least_cos * flat_distance(start, into.point)) return;
           // One that falls almost straight down the wall is worse than one a few metres longer.
           const double cost = std::max(length_m, 2.0 * (start.z - into.point.z) - length_m);
           options.push_back({cost - worth_m - (tap == nullptr ? kPoleWorthM : 0.0), length_m, &source,
-                             entry, start, tap});
+                             entry, start, end, tap});
         };
-        offer(held_at(source, into.point), nullptr);
+        offer(held_at(source.axis, source.off_axis_m, into.point), nullptr);
         for (const std::vector<Tap>& taps : source.taps) {
-          if (to_segment(into.point, taps.front().at, taps.back().at) - worth_m >= best_cost) continue;
+          if (to_segment(into.point, taps.front().at, taps.back().at) - off_point_m(into) - worth_m >= best_cost) continue;
           const std::ptrdiff_t nearest = tap_beside(taps, into.point);
           const std::ptrdiff_t last = std::min(nearest + kTapsBeside, std::ssize(taps) - 1);
           for (std::ptrdiff_t i = std::max<std::ptrdiff_t>(nearest - kTapsBeside, 0); i <= last; ++i) offer(taps[i].at, &taps[i]);
@@ -515,7 +554,7 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
       });
       for (const Option& option : options) {
         if (option.least_cost >= best_cost) break;
-        const Vec3d& end = target.entries[option.entry].point;
+        const Vec3d& end = option.end;
         if (to_outline(option.start, end, target.obstacle) < kClearOfOwnM) continue;
         const std::vector<Vec3d> points = spanning(option.start, end, power_slack);
         close.clear();
@@ -564,13 +603,21 @@ ServicePlan plan_service_lines(const CoreView& view, const std::vector<ServiceTa
         }
       }
     }
+    return best;
+  };
+
+  for (std::size_t index = 0; index < targets.size(); ++index) {
+    const ServiceTarget& target = targets[index];
+    if (target.entries.empty()) continue;
+    std::optional<Option> best = best_of(index, false);
+    if (!best.has_value() && std::ranges::any_of(target.entries, on_own_pole)) best = best_of(index, true);
     if (!best.has_value()) {
       plan.without.push_back(target.key);
       continue;
     }
 
     plan.choices.emplace(target.key, ServiceChoice{best->source->pole->id, best->entry});
-    dress(plan, target, *best, draw);
+    dress(plan, target, *best, drawn_from(target.key));
   }
   return plan;
 }

@@ -27,7 +27,8 @@ import {
 } from "./modelAssets";
 import { materializeWirePattern } from "./wirePatternAssets";
 import type { HouseLot, HouseView } from "../houses";
-import { Houses } from "./houses";
+import { Houses, fetchHouse } from "./houses";
+import { OwnPoles } from "./ownPoles";
 import { ServiceLines } from "./serviceLines";
 import { tanToEdge, toDrawn, toSeen } from "./panini";
 import { readStayBead, StayWires } from "./stayWires";
@@ -555,6 +556,7 @@ export class WireScene {
   private translated: Promise<void> = Promise.resolve();
   private signModels: SignModels = new Map();
   private services = new ServiceLines();
+  private readonly ownPoles = new OwnPoles(this.houses.solid, fetchHouse);
   private stays = new StayWires(null);
   private drawnStays: ViewerSnapshot["stays"] | null = null;
   private drawnServices: ViewerSnapshot["services"] | null = null;
@@ -643,7 +645,7 @@ export class WireScene {
     this.scene.add(this.road);
     this.road.add(this.roadWear);
     this.stock = this.makeStock();
-    this.scene.add(this.litter.group, this.houses.group, this.services.group, this.stays.group);
+    this.scene.add(this.litter.group, this.houses.group, this.ownPoles.group, this.services.group, this.stays.group);
     this.scene.add(this.roadPreview);
     this.scene.add(this.roadEditHandles);
     this.snapPreview.add(this.snapPreviewRing);
@@ -958,6 +960,7 @@ export class WireScene {
     this.disposeGroup(this.groundRing);
     for (const material of this.roadMaterials.values()) material.dispose();
     this.litter.dispose();
+    this.ownPoles.dispose();
     this.houses.dispose();
     this.services.dispose();
     this.stays.dispose();
@@ -1498,6 +1501,7 @@ export class WireScene {
     if (this.drawnServices !== snapshot.services) {
       this.drawnServices = snapshot.services;
       this.services.sync(snapshot.services);
+      this.ownPoles.sync(snapshot.services.poles);
     }
     if (this.drawnStays !== snapshot.stays) {
       this.drawnStays = snapshot.stays;

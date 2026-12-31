@@ -19,7 +19,7 @@ const SETTLE_MS = 200;
 
 export type FetchHouse = (mesh: string, part: "mesh" | "near" | "plant") => Promise<ArrayBuffer>;
 
-const fetchHouse: FetchHouse = async (mesh, part) => {
+export const fetchHouse: FetchHouse = async (mesh, part) => {
   const response = await fetch(meshAddress(mesh, part));
   if (!response.ok) throw new Error(`house ${mesh}: ${response.status}`);
   return response.arrayBuffer();

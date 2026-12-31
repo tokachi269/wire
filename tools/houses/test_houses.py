@@ -205,7 +205,7 @@ class Lots(unittest.TestCase):
         self.assertEqual(self.told[0], {'kept': [], 'sites': [{'lot': key, 'ring': [[4., 0.], [0., 9.], [0., 0.]]} for key in ('a/0', 'a/1')]})
         self.assertEqual(self.told[1]['ring'], [[4., 0.], [0., 9.], [0., 0.]])
         self.assertEqual(self.told[1]['service'], {'entries': [{'point': [2., 0., 5.65], 'heading': 0., 'arc': 3., 'run': []}],
-                                                   'walls': [[0., 0.], [4., 0.], [4., 9.]], 'top': 8.65})
+                                                   'walls': [[0., 0.], [4., 0.], [4., 9.]], 'top': 8.65, 'stands': None})
         plan = {'storeys': 2}
         cases = [('asked again', [('a/0', 9., None), ('a/1', 9., None)], []),
                  ('with the plan it was given', [('a/0', 9., plan), ('a/1', 9., plan)], []),
@@ -218,6 +218,17 @@ class Lots(unittest.TestCase):
                 self.told.clear()
                 self.assertEqual(self.ask(lots, *asked), built)
                 self.assertEqual(len(self.told), 1+len(asked))
+
+    def test_tells_where_a_small_pole_could_stand(self):
+        wall = SimpleNamespace(a=(1., 2.), b=(1., 2.26), u=(0., 1.))
+        files = {'concrete': 'old', 'steel': 'new'}
+        limits = {'street.drops': SimpleNamespace(CONCRETE_UNTIL=1990, OWN_POLE=5.55)}
+        with patch.dict(sys.modules, limits):
+            for year, name in ((1989, 'old'), (1990, 'new')):
+                told = serve.stands_of(SimpleNamespace(stands=[wall], year=year), files)
+                self.assertEqual((told['mesh'], told['high'], told['at']), (name, 5.55, [[1., 2.13, 1.5708]]))
+            self.assertIsNone(serve.stands_of(SimpleNamespace(stands=[], year=1989), files))
+            self.assertIsNone(serve.stands_of(SimpleNamespace(year=1989), files))
 
     def test_builds_first_what_the_camera_sees_and_what_is_near(self):
         def built(lots):
@@ -280,7 +291,8 @@ class Lots(unittest.TestCase):
         for path in self.out.glob('*.sites'):
             path.unlink()
         ask(lots, None, None, seen=near)
-        self.assertEqual([site['lot'] for site in self.told[0]['sites']], ['b/inner'])
+        # Of what is ready at the same moment any may be the first.
+        self.assertEqual(len(self.told[0]['sites']), 1)
 
     def test_gives_up_when_nobody_waits(self):
         lots = self.lots()

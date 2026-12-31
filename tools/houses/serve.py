@@ -35,6 +35,10 @@ import plants
 
 # The shape of a roof is not kept; no roof of a house rises higher than this over the place for a line.
 ROOF_ABOVE_ENTRY = 3.
+# Of the small poles that ``street.equipment.own_pole`` makes: the radius where a line is held, and
+# where the pipe opens, along the front of the lot and above the ground. Steel is its own pipe, and
+# is entered from the side.
+OWN_POLES = {'concrete': (.061, (.095, 5.35)), 'steel': (.057, (.068, 5.35))}
 # No car gets down a road narrower than this.
 CAR_ROAD = 2.4
 # What is this near counts as seen, and what is not seen as this many times as far off.
@@ -92,7 +96,36 @@ def ring_of(lot):
     return [[round(q, 3) for q in p[:2]] for p in place.points[place.front:]+place.points[:place.front]]
 
 
-def service_of(house):
+def own_poles(out, version):
+    """The files with the small poles, by what they are made of. Each stands at 0 along the x axis, its box towards y."""
+    from street.equipment import own_pole
+    from street.drops import OWN_POLE
+    from street.parts import Parts
+    ends = (-.13, 0.), (.13, 0.)
+    files = {}
+    for of in OWN_POLES:
+        parts, name = Parts(), name_of(version, ['own pole', of])
+        own_pole(parts, *ends, OWN_POLE, of)
+        whole, near = mesh.pack(parts, [], ends)
+        write(out/f'{name}.near', near)
+        write(out/f'{name}.mesh', whole)
+        files[of] = name
+    return files
+
+
+def stands_of(house, files):
+    """Where the house could have a small pole of its own for a line that reaches none of its walls."""
+    stands = getattr(house, 'stands', None)
+    if not stands or not files:
+        return None
+    from street.drops import CONCRETE_UNTIL, OWN_POLE
+    of = 'concrete' if house.year < CONCRETE_UNTIL else 'steel'
+    radius, mouth = OWN_POLES[of]
+    return {'mesh': files[of], 'high': OWN_POLE, 'radius': radius, 'mouth': mouth,
+            'at': [[*(round((p+q)/2, 3) for p, q in zip(w.a, w.b)), round(math.atan2(w.u[1], w.u[0]), 4)] for w in stands]}
+
+
+def service_of(house, files):
     """Where lines from a pole may arrive, what they must keep clear of, and their way from there to the meter."""
     from street.drops import _run
     if not getattr(house, 'attachments', None):
@@ -101,7 +134,7 @@ def service_of(house):
     return {
         'entries': [{'point': [round(q, 3) for q in a.point], 'heading': round(a.heading, 4), 'arc': round(a.arc, 4),
                      'run': [[round(q, 3) for q in p] for p in _run(house, a.point)]} for a in house.attachments],
-        'walls': flat(house.storeys[-1]), 'top': round(house.attachments[0].point[2]+ROOF_ABOVE_ENTRY, 3)}
+        'walls': flat(house.storeys[-1]), 'top': round(house.attachments[0].point[2]+ROOF_ABOVE_ENTRY, 3), 'stands': stands_of(house, files)}
 
 
 def far_from(seen):
@@ -133,8 +166,9 @@ class Gone(Exception):
 
 class Lots:
     """Runs what a town is made of; a lot that was built before is not built again."""
-    def __init__(self, pool, out, version, tell, ahead=8):
+    def __init__(self, pool, out, version, tell, ahead=8, poles=None):
         self.pool, self.out, self.version, self.tell, self.ahead = pool, out, version, tell, ahead
+        self.poles = poles
         self.built = {}
         self.seen = None
         self.gone = False
@@ -244,7 +278,7 @@ class Lots:
             write(self.out/f'{key}.lot', pickle.dumps(self.built[key]))
 
     def report(self, args, name, built, why):
-        self.shown[args[1].key] = {'lot': args[1].key, 'mesh': name, 'ring': ring_of(args[1]), 'service': service_of(built)}
+        self.shown[args[1].key] = {'lot': args[1].key, 'mesh': name, 'ring': ring_of(args[1]), 'service': service_of(built, self.poles)}
         self.tell(self.shown[args[1].key])
         return built, why
 
@@ -377,7 +411,7 @@ def main():
     version = code_version()
     with ProcessPoolExecutor(options.jobs, initializer=end_with_parent) as pool:
         # Each worker finds the next lot at hand; more would be built where the camera no longer is.
-        lots = Lots(pool, options.out, version, tell, options.jobs+2)
+        lots = Lots(pool, options.out, version, tell, options.jobs+2, own_poles(options.out, version))
         asked = queue.SimpleQueue()
         threading.Thread(target=listen, args=(own_stdin(), asked, lots), daemon=True).start()
         while (request := asked.get()) is not None:

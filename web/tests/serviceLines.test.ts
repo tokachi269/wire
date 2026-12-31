@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
 import type { HouseLot } from "../src/houses";
+import { readHouseFile } from "../src/render/houseMesh";
+import { OwnPoles } from "../src/render/ownPoles";
 import { ServiceLines } from "../src/render/serviceLines";
 import { THIN_LAYER } from "../src/render/thinWire";
 import { SERVICE_RULES } from "../src/service_lines";
@@ -66,7 +68,7 @@ describe("lines from the poles to the houses", () => {
     expect(now().services.without).toEqual([]);
     expect(kinds("a/0")).toEqual(expect.arrayContaining(["power", "lead", "communication", "communication_lead", "conduit"]));
     stand();
-    expect(now().services).toEqual({ lines: [], parts: [], without: [] });
+    expect(now().services).toEqual({ lines: [], parts: [], poles: [], without: [] });
     stand(house("a/1", 15, 14));
     expect(kinds("a/1")).toContain("power");
   });
@@ -130,6 +132,57 @@ describe("lines from the poles to the houses", () => {
     expect(parts()).toBeDefined();
     drawing.sync({ lines: [], parts: [] });
     expect(meshes()).toBe(0);
+    drawing.dispose();
+  });
+
+  /** Too low for a line over the road, with places for a small pole beside its door. */
+  const low = (key: string, x: number): HouseLot => {
+    const lot = house(key, x, 14, 1);
+    const service = lot.service!;
+    service.entries.forEach((entry) => { entry.point[2] = 2.8; });
+    return { ...lot, service: { ...service, top: 5.8, stands: {
+      mesh: "small", high: 5.55, radius: 0.06, mouth: [0.1, 5.35], at: [[x - 5, 8.4, 0], [x + 5, 8.4, Math.PI / 2]]
+    } } };
+  };
+
+  it("come to a small pole on the lot where they reach no wall", () => {
+    lay([0, 0], [30, 0]);
+    stand(low("a/0", 10), house("a/1", 24, 14, 1));
+    const { poles, lines, without } = now().services;
+    expect(without).toEqual([]);
+    expect(poles).toHaveLength(1);
+    expect(poles[0]).toMatchObject({ key: "a/0", mesh: "small" });
+    const [x, y, z] = poles[0].at;
+    expect([[5, 8.4, 1], [15, 8.4, 1]]).toContainEqual([x, y, z]);
+    const power = lines.find(({ key, kind }) => key === "a/0" && kind === "power")!.points;
+    expect(Math.hypot(power.at(-3)! - x, power.at(-2)! - y)).toBeCloseTo(0.11, 6);
+    expect(power.at(-1)).toBeCloseTo(6.55, 6);
+    actions.undoActiveTool();
+    settle();
+    expect(now().services).toMatchObject({ poles: [], without: ["a/0", "a/1"] });
+  });
+
+  it("have their small poles drawn where they stand", async () => {
+    vi.useRealTimers();
+    // One face of three corners, on the way to x.
+    const head = JSON.stringify({ origin: [0, 0], scale: 0.001, kinds: ["metal"], groups: { big: [3, 3] } }).padEnd(120);
+    const data = new ArrayBuffer(4 + head.length + 3 * 24 + 12);
+    new DataView(data).setUint32(0, head.length, true);
+    new Uint8Array(data, 4).set(new TextEncoder().encode(head));
+    new Int16Array(data, 4 + head.length, 12).set([1000, 0, 0, 0, 1000, 0, 5000, 0, 2000, 0, 0, 0]);
+    new Uint32Array(data, 4 + head.length + 3 * 24, 3).set([0, 1, 2]);
+    expect(readHouseFile(data, 0).groups.big.positions[0]).toBeCloseTo(1, 6);
+    const drawing = new OwnPoles(new THREE.MeshStandardMaterial(), () => Promise.resolve(data));
+    const pole = { key: "a/0", mesh: "small", at: [10, 20, 3] as [number, number, number], turn: Math.PI / 2 };
+    drawing.sync([pole, { ...pole, key: "b/0", at: [50, 20, 3] }]);
+    await vi.waitFor(() => expect(drawing.group.children).toHaveLength(2));
+    const box = new THREE.Box3().setFromObject(drawing.group.children[0]);
+    expect(box.min.toArray().map((value) => Math.round(value * 10))).toEqual([100, 210, 30]);
+    const [, kept] = drawing.group.children;
+    drawing.sync([{ ...pole, key: "b/0", at: [50, 20, 3] }]);
+    expect(drawing.group.children).toEqual([kept]);
+    drawing.sync([]);
+    expect(drawing.group.children).toEqual([]);
     drawing.dispose();
   });
 

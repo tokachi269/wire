@@ -267,7 +267,7 @@ export function createViewerSnapshot(): ViewerSnapshot {
     ground: createGroundToolState(),
     roadside: createRoadsideState(),
     houses: createHousesState(),
-    services: { lines: [], parts: [], without: [] },
+    services: { lines: [], parts: [], poles: [], without: [] },
     stays: []
   };
 }

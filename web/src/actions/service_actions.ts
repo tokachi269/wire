@@ -41,8 +41,8 @@ export class ServiceActions {
     const { services, houses } = this.ctx.readSnapshot();
     const lots = houses.lots.filter(({ service }) => service != null);
     if (lots.length === 0 && services.lines.length === 0) return;
-    const { chosen, lines, parts, without } = readServices(lots, bridge.serviceLines(serviceNumbers(lots, this.chosen), SERVICE_RULES));
+    const { chosen, lines, parts, poles, without } = readServices(lots, bridge.serviceLines(serviceNumbers(lots, this.chosen), SERVICE_RULES));
     this.chosen = chosen;
-    store.update((current) => ({ ...current, services: { lines: keepLines(current.services.lines, lines), parts, without } }));
+    store.update((current) => ({ ...current, services: { lines: keepLines(current.services.lines, lines), parts, poles, without } }));
   }
 }

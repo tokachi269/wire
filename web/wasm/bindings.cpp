@@ -1261,7 +1261,7 @@ public:
       target.ground_m = next();
       for (double left = next(); left > 0.0; left -= 1.0) {
         city::wire::ServiceEntry& into = target.entries.emplace_back();
-        for (double* value : {&into.point.x, &into.point.y, &into.point.z, &into.heading_rad, &into.arc_rad}) *value = next();
+        for (double* value : {&into.point.x, &into.point.y, &into.point.z, &into.heading_rad, &into.arc_rad, &into.pole_radius_m}) *value = next();
         for (double points = next(); points > 0.0; points -= 1.0) {
           city::wire::Vec3d& along = into.run.emplace_back();
           for (double* value : {&along.x, &along.y, &along.z}) *value = next();

@@ -71,7 +71,7 @@ def pack(parts, props, outline, plants=None):
         counts.append(count)
         water.append(source)
         about.append((len(faces), (*rgb, round(255*min(grime, 1.))), kinds.setdefault(name, len(kinds)),
-                      key[0] in CLEAR and key != ('glass', 'dark'), key[0] in ROUND, key[0] in COURSES, key == BELOW, at, key[0] in PATTERNED, key[0] in RUSTY))
+                      key[0] in CLEAR and key != ('glass', 'dark'), key[0] in ROUND, of_courses(key), key == BELOW, at, key[0] in PATTERNED, key[0] in RUSTY))
         start += len(own)
     if not start:
         points, corners, counts, water, about = [np.zeros((0, 3))], [np.zeros(0, np.int64)], [np.zeros(0, np.int64)], [np.zeros(0)], [(0, (0,)*4, 0, *(False,)*4, 0, False, False)]
@@ -217,9 +217,14 @@ def vertices(points, corner, normal, fall, laid, rise, face, index, paint, kind,
     return place, turned, paint[face].reshape(count, 4).astype('u1'), about, laid.astype('<i2').reshape(count, 2), index.astype('<u4')
 
 
+def of_courses(key):
+    """Not what lies along the edges of a slope, which no face stands for."""
+    return key[0] in COURSES and 'edge' not in key
+
+
 def seen_from_afar(parts):
     """One face for the many pieces on a slope, a little below them: {key: (points, faces)}."""
-    over = next((key for key in parts.faces if key[0] in COURSES), None)
+    over = next((key for key in parts.faces if of_courses(key)), None)
     points, faces = parts.faces.get(BELOW, ([], []))
     found = [], []
     for f in faces if over else ():

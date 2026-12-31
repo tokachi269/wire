@@ -107,6 +107,10 @@ class Pack(unittest.TestCase):
                 self.assertEqual(kinds, {'big': {pattern, 'paint'}, 'wide': set(), 'clear': set(), 'narrow': {pieces, 'paint'}})
                 self.assertEqual({name: len(g['indices']) for name, g in groups.items()}, {'big': 12, 'wide': 0, 'clear': 0, 'narrow': 12})
                 self.assertLess(min(groups['big']['points'][2::4])*head['scale'], 3.)
+        # What lies along the edges of a slope has no other face in its place.
+        head, groups = self.packed((mesh.BELOW, slope), (('kawara', '#805040', .5, 'edge'), piece), (('kawara', '#805040', .5), piece))
+        kinds = {name: {head['kinds'][k] for k in g['surfaces'][::4]} for name, g in groups.items()}
+        self.assertEqual(kinds, {'big': {'tile'}, 'wide': {'kawara edge'}, 'clear': set(), 'narrow': {'kawara', 'paint'}})
         _, groups = self.packed((('kawara', '#805040', .5), piece))
         self.assertEqual(sum(len(groups[name]['indices']) for name in ('big', 'wide')), 6)
 

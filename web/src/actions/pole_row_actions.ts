@@ -11,10 +11,12 @@ import { newRouteSeed } from "./draw_defaults";
 const USUAL_SPACING_M = 30;
 const MARK_M = 11;
 const SHOW_EVERY_MS = 1000;
+const SUPPORT_POLE = 0;
 
 type Lines = {
   templates: number[];
-  put: (points: WorldPoint[], specs: Array<PathPointSpec | null>) => EditResult;
+  /** All of them, or `only` one kind. */
+  put: (points: WorldPoint[], specs: Array<PathPointSpec | null>, only?: number) => EditResult;
 };
 
 /** Lines of poles laid along one side of a road at a time. */
@@ -89,18 +91,20 @@ export class PoleRowActions {
 
     bridge.pushUndoSnapshot();
     const lines = this.lines(row);
+    const grounded = bridge.bundleTemplates()
+      .filter(({ id, allowMidairBranch }) => !allowMidairBranch && lines.templates.includes(id)).map(({ id }) => id);
     const fresh: string[] = [];
     let failed: EditResult | null = null;
-    const put = (points: WorldPoint[], specs: Array<PathPointSpec | null>): void => {
-      const made = lines.put(points, specs);
+    const put = (points: WorldPoint[], specs: Array<PathPointSpec | null>, only?: number): void => {
+      const made = lines.put(points, specs, only);
       if (made.ok) fresh.push(...(made.generatedNodeIds ?? []));
       else failed = made;
     };
     for (const part of row.parts) {
       const points = worldPoints(part.points);
       const specs: Array<PathPointSpec | null> = points.map(() => null);
-      const before = this.join(points[0], part.before, lines.templates);
-      const after = this.join(points[points.length - 1], part.after, lines.templates);
+      const before = this.join(points[0], part.before, lines.templates, fresh);
+      const after = this.join(points[points.length - 1], part.after, lines.templates, fresh);
       if (before !== null) {
         points.unshift(before.point);
         specs.unshift(before.spec);
@@ -111,12 +115,20 @@ export class PoleRowActions {
       }
       if (points.length > 1) put(points, specs);
       if (failed !== null) break;
+      // What cannot leave a line in the air comes from the pole beside the crossing.
+      if ([before, after].every((end) => end === null || end.spec.supportKind === SUPPORT_POLE)) continue;
+      for (const kind of grounded) {
+        const trunk = bridge.poleRowTrunk(part, kind);
+        if (trunk === null) continue;
+        put(worldPoints(trunk.points), trunk.nodeIds.map((nodeId) => ({ supportKind: SUPPORT_POLE, nodeId })), kind);
+      }
+      if (failed !== null) break;
     }
     const laid = fresh.length > 0;
     if (failed === null && laid) {
       for (const tail of bridge.poleRowTails([...fresh])) {
         const from = worldPoints(tail.from)[0];
-        const end = this.join(from, tail.toward, lines.templates);
+        const end = this.join(from, tail.toward, lines.templates, []);
         if (end !== null) put([from, end.point], [{ supportKind: 0, nodeId: tail.nodeId }, end.spec]);
         if (failed !== null) break;
       }
@@ -152,10 +164,11 @@ export class PoleRowActions {
   private join(
     from: WorldPoint,
     toward: Float64Array | null,
-    templates: number[]
+    templates: number[],
+    own: string[]
   ): { point: WorldPoint; spec: PathPointSpec } | null {
     if (toward === null) return null;
-    const pick: PathPickInfo | null = this.ctx.bridge.poleRowJoin(from, worldPoints(toward)[0]);
+    const pick: PathPickInfo | null = this.ctx.bridge.poleRowJoin(from, worldPoints(toward)[0], own);
     if (pick === null) return null;
     const resolved = this.ctx.bridge.resolveBranchPick(pick, templates);
     return resolved.ok
@@ -178,8 +191,8 @@ export class PoleRowActions {
       const placements = current.drawBundlePlacements.map(({ generatedBundleId: _id, ...placement }) => placement);
       return {
         templates: [...new Set(placements.map((placement) => placement.bundleTemplateId))],
-        put: (points, specs) => bridge.generate(
-          flat(points), placements, 0, poleType, current.directionMode, current.maxTiltDeg, nodes(specs))
+        put: (points, specs, only) => bridge.generate(
+          flat(points), placements.filter(({ bundleTemplateId }) => only === undefined || bundleTemplateId === only), 0, poleType, current.directionMode, current.maxTiltDeg, nodes(specs))
       };
     }
     const rules = rowBundleRules(current.routeVariation, row);
@@ -190,8 +203,8 @@ export class PoleRowActions {
     const resolved = bridge.resolveRouteBundleVariation(rules, seed, side, poleType);
     return {
       templates: [...new Set(resolved.placements.map((placement) => placement.bundleTemplateId))],
-      put: (points, specs) => bridge.generateBundleVariation(
-        flat(points), rules, seed, side, 0, poleType, current.directionMode, current.maxTiltDeg, nodes(specs))
+      put: (points, specs, only) => bridge.generateBundleVariation(
+        flat(points), rules.filter(({ bundleTemplateId }) => only === undefined || bundleTemplateId === only), seed, side, 0, poleType, current.directionMode, current.maxTiltDeg, nodes(specs))
     };
   }
 }

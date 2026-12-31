@@ -2270,6 +2270,7 @@ public:
   }
 
   [[nodiscard]] CoreState& core() { return *state_; }
+  [[nodiscard]] const CoreState& core() const { return *state_; }
   [[nodiscard]] std::vector<city::wire::SupportNode> nodes() const { return state_->SavedBackboneResult().nodes; }
   [[nodiscard]] std::vector<city::wire::BackboneEdge> edges() const { return state_->SavedBackboneEdges(); }
 
@@ -3166,21 +3167,84 @@ public:
     return result;
   }
 
-  // What the end of a row would be joined to, as a pick on the wires.
-  val pole_row_join(const val& from, const val& toward, const WireState& wire) const {
+  // What the end of a row would be joined to, as a pick on the wires. `own` are
+  // the supports of the row itself, which its other part joins only for want of
+  // a line between them.
+  val pole_row_join(const val& from, const val& toward, const val& own, const WireState& wire) const {
     const auto point = [](const val& value) {
       return city::roadside::Point{value[0].as<double>(), value[1].as<double>(), value[2].as<double>()};
     };
     const std::vector<city::roadside::Line> lines = lines_of(wire);
-    const auto join = city::roadside::join_ahead(point(from), point(toward), lines, holders_of(wire), land_edges_of(), kPoleJoin);
+    std::vector<city::roadside::Post> holders = holders_of(wire);
+    std::vector<city::roadside::Post> others = holders;
+    const auto row = node_ids(own);
+    std::erase_if(others, [&row](const auto& holder) { return row.contains(holder.object); });
+    const auto land_edges = land_edges_of();
+    auto join = city::roadside::join_ahead(point(from), point(toward), lines, others, land_edges, kPoleJoin);
+    if (!join.has_value()) join = city::roadside::join_ahead(point(from), point(toward), lines, holders, land_edges, kPoleJoin);
     return join.has_value() ? join_value(*join, lines) : val::null();
+  }
+
+  // The way of a line that cannot leave another in the air: along the posts, and
+  // from a pole ahead of either end that carries its kind. Null without one.
+  val pole_row_trunk(const val& posts, const val& before, const val& after, int bundle_template_id, const WireState& wire) const {
+    const city::wire::CoreView view(wire.core());
+    std::vector<city::roadside::Post> carriers{};
+    std::vector<city::roadside::Post> poles{};
+    for (const auto& node : wire.nodes()) {
+      if (node.pole_id == 0) continue;
+      const city::roadside::Post post{node.node_id, {node.position.x, node.position.y, node.position.z}};
+      poles.push_back(post);
+      const auto edges = view.backbone_index().node_edges.find(node.node_id);
+      if (edges == view.backbone_index().node_edges.end()) continue;
+      const bool carries = std::ranges::any_of(edges->second, [&](const auto edge) {
+        const auto held = view.backbone_index().edge_bundles.find(edge);
+        return held != view.backbone_index().edge_bundles.end() && std::ranges::any_of(held->second, [&](const auto id) {
+          const auto* bundle = view.bundles().find(view.backbone_edge_bundle(id)->bundle_id);
+          return bundle != nullptr && static_cast<int>(bundle->bundle_template_id) == bundle_template_id;
+        });
+      });
+      if (carries) carriers.push_back(post);
+    }
+    std::vector<city::roadside::Post> way{};
+    const auto numbers = emscripten::convertJSArrayToNumberVector<double>(posts);
+    for (std::size_t at = 0; at + 2 < numbers.size(); at += 3) {
+      const auto found = std::ranges::find_if(poles, [&](const auto& pole) {
+        return std::hypot(pole.at.x - numbers[at], pole.at.y - numbers[at + 1]) < 0.05;
+      });
+      if (found == poles.end()) return val::null();
+      way.push_back(*found);
+    }
+    if (way.empty()) return val::null();
+    std::erase_if(carriers, [&way](const auto& post) { return std::ranges::find(way, post) != way.end(); });
+    const auto land_edges = land_edges_of();
+    const auto feeder = [&](const city::roadside::Post& end, const val& toward) -> std::optional<city::roadside::Post> {
+      if (toward.isNull()) return std::nullopt;
+      const city::roadside::Point ahead{toward[0].as<double>(), toward[1].as<double>(), toward[2].as<double>()};
+      const auto join = city::roadside::join_ahead(end.at, ahead, {}, carriers, land_edges, kPoleJoin);
+      if (!join.has_value()) return std::nullopt;
+      return *std::ranges::find(carriers, *join->object, &city::roadside::Post::object);
+    };
+    const auto first = feeder(way.front(), before);
+    const auto last = feeder(way.back(), after);
+    if (!first.has_value() && !last.has_value()) return val::null();
+    if (first.has_value()) way.insert(way.begin(), *first);
+    if (last.has_value() && last != first) way.push_back(*last);
+    std::vector<city::roadside::Point> points{};
+    val nodes = val::array();
+    for (const auto& post : way) {
+      points.push_back(post.at);
+      nodes.call<void>("push", std::to_string(post.object));
+    }
+    val result = val::object();
+    result.set("points", road_point_array(points));
+    result.set("nodeIds", nodes);
+    return result;
   }
 
   // The lines that used to end at a mouth and can now reach the row just put up.
   val pole_row_tails(const val& new_nodes, const WireState& wire) const {
-    std::unordered_set<std::uint64_t> fresh{};
-    for (std::size_t index = 0; index < new_nodes["length"].as<std::size_t>(); ++index)
-      fresh.insert(std::stoull(new_nodes[index].as<std::string>()));
+    const auto fresh = node_ids(new_nodes);
     const std::vector<city::roadside::Line> lines = lines_of(wire);
     std::vector<city::roadside::Line> row{};
     std::unordered_map<std::uint64_t, std::vector<const city::roadside::Line*>> held{};
@@ -4410,6 +4474,13 @@ private:
     bool forward = true;
   };
 
+  static std::unordered_set<std::uint64_t> node_ids(const val& list) {
+    std::unordered_set<std::uint64_t> ids{};
+    for (std::size_t index = 0; index < list["length"].as<std::size_t>(); ++index)
+      ids.insert(std::stoull(list[index].as<std::string>()));
+    return ids;
+  }
+
   static std::vector<city::roadside::Post> holders_of(const WireState& wire) {
     std::vector<city::roadside::Post> holders{};
     for (const auto& node : wire.nodes())
@@ -4835,6 +4906,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("blockLines", &RoadStateBinding::block_lines)
       .function("setHouseOpenings", &RoadStateBinding::set_house_openings)
       .function("poleRowJoin", &RoadStateBinding::pole_row_join)
+      .function("poleRowTrunk", &RoadStateBinding::pole_row_trunk)
       .function("poleRowTails", &RoadStateBinding::pole_row_tails)
       .function("layStreets", &RoadStateBinding::lay_streets)
       .function("setArea", &RoadStateBinding::set_area)

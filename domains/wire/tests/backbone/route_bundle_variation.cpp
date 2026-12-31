@@ -1032,6 +1032,45 @@ bool C926_restyling_a_midair_route_leaves_out_what_never_came() {
   return true;
 }
 
+bool C957_a_route_runs_beside_a_midair_branch() {
+  using namespace city::wire;
+  CoreState state;
+  const auto first = state.GenerateBackboneBundleVariation(
+      request_with(state, {}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}),
+      counted_input(0x11223344, 4, 4, 1));
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  const RouteBundleVariationInput descriptor = counted_input(0x55667788, 2, 2, 1);
+  ResolveBranchPickOptions options{};
+  for (const auto& rule : descriptor.rules) options.selected_bundle_template_ids.push_back(rule.bundle_template_id);
+  ObjectId source = first.value.generation.generated_span_ids.front();
+  ObjectId tip = kInvalidObjectId;
+  // A branch, and a branch of the branch: neither has a high voltage line.
+  for (const auto& [from, to] : {std::pair{Vec3d{15.0, 0.0, 0.0}, Vec3d{15.0, 40.0, 0.0}},
+                                 std::pair{Vec3d{15.0, 20.0, 0.0}, Vec3d{45.0, 20.0, 0.0}}}) {
+    PickResult pick = midspan_pick(source);
+    pick.hit_pos_world = from;
+    const auto picked = state.ResolveBranchPick(pick, options);
+    WIRE_TEST_EXPECT(picked.ok, picked.error);
+    BackboneSpec branch = request_with(state, {}, {picked.value.position, to});
+    branch.path.node_specs = {midair_spec(0, picked.value.resolved_node_id)};
+    const auto laid = state.GenerateBackboneBundleVariation(branch, descriptor);
+    WIRE_TEST_EXPECT(laid.ok, laid.error);
+    source = laid.value.generation.generated_span_ids.front();
+    tip = laid.value.generation.generated_pole_ids.back();
+    WIRE_TEST_EXPECT_PRESENCE(!kinds_at_pole(state, tip).contains(kDefaultHighVoltageBundleTemplateId),
+                              "a branch lacks no kind of line");
+  }
+
+  BackboneSpec beside = request_with(state, {}, {{45.0, 20.0, 0.0}, {-5.0, 18.0, 0.0}, {-35.0, 17.0, 0.0}});
+  beside.path.node_specs = {pole_spec(0, tip)};
+  const auto third = state.GenerateBackboneBundleVariation(beside, descriptor);
+  WIRE_TEST_EXPECT_DIFFERENTIAL(third.ok, "a line the branch lacks refused the route beside it: " + third.error);
+  WIRE_TEST_EXPECT_ORACLE(kinds_at_pole(state, third.value.generation.generated_pole_ids.back())
+                              .contains(kDefaultHighVoltageBundleTemplateId),
+                          "the route lost a line for what is beside it");
+  return valid_and_drawn(state, {});
+}
+
 bool C856_route_bundle_variation_is_seed_stable_and_seed_sensitive() {
   city::wire::CoreState state;
   const auto first = state.ResolveRouteBundleVariation(variation_input(0x10203040));

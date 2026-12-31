@@ -48,7 +48,9 @@ import {
   type FenceChoice,
   type FenceData,
   type PoleRow,
+  type PoleRowPart,
   type PoleRowTail,
+  type PoleRowTrunk,
   type SignData
 } from "../roadside";
 import type { PackedChanges, PackedList, RoadIntervalPreview, TerrainStateHandle } from "./wasm";
@@ -887,8 +889,12 @@ export class WireBridge {
     return this.roadState.poleRow(x, y, spacingM, this.state);
   }
 
-  poleRowJoin(from: ArrayLike<number>, toward: ArrayLike<number>): PathPickInfo | null {
-    return this.roadState.poleRowJoin(from, toward, this.state);
+  poleRowJoin(from: ArrayLike<number>, toward: ArrayLike<number>, ownNodeIds: string[]): PathPickInfo | null {
+    return this.roadState.poleRowJoin(from, toward, ownNodeIds, this.state);
+  }
+
+  poleRowTrunk(part: PoleRowPart, bundleTemplateId: number): PoleRowTrunk | null {
+    return this.roadState.poleRowTrunk(part.points, part.before, part.after, bundleTemplateId, this.state);
   }
 
   poleRowTails(newNodeIds: string[]): PoleRowTail[] {

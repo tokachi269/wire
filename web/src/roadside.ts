@@ -47,6 +47,12 @@ export interface PoleRowTail {
   toward: Float64Array;
 }
 
+/** Where a kind of line that cannot leave another in the air runs, from a pole that has it. */
+export interface PoleRowTrunk {
+  points: Float64Array;
+  nodeIds: string[];
+}
+
 export function signsFrom(values: Float64Array): SignData[] {
   return Array.from({ length: values.length / 9 }, (_, index) => {
     const [x, y, z, towardX, towardY, outwardX, outwardY, poleRadiusM, seed] = values.subarray(index * 9);

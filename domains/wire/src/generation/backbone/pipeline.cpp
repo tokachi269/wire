@@ -3849,7 +3849,8 @@ EditResult<bool> pipeline::emit_ports(topo* made, const pairs& ps,
           if (g_.nodes[r.node].has_source_edge) {
             const SourceEdgeProjectionRef ref = source_projection_for(
                 state_, g_.nodes[r.node], {{drawn_line(bundle_spec)}, 0}, static_cast<std::size_t>(lane));
-            if (source_span_binding_for(state_, ref) == nullptr) {
+            // A branch beside the route is only looked at.
+            if (row_active && source_span_binding_for(state_, ref) == nullptr) {
               out.error = "backbone unsupported: the line branched from does not carry " +
                           bundle_label(state_, bundle_spec.bundle_template_id);
               return out;

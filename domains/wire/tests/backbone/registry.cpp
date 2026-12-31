@@ -1602,6 +1602,10 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "Restyling a midair route leaves out what never came",
                          "Invariant", false,
                          C926_restyling_a_midair_route_leaves_out_what_never_came);
+  test_registry::AddTest(tests, "C957_a_route_runs_beside_a_midair_branch",
+                         "A route runs beside a midair branch",
+                         "Invariant", false,
+                         C957_a_route_runs_beside_a_midair_branch);
   test_registry::AddTest(tests, "C939_a_lead_is_the_cable_the_device_brings",
                          "A lead has the gauge and colour of the device cable it joins",
                          "Invariant", false,

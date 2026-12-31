@@ -36,6 +36,7 @@
 #include "city/roadside/roadside.hpp"
 #include "city/terrain/earthwork.hpp"
 #include "city/wire/coord_utils.hpp"
+#include "pole_surroundings.hpp"
 #include "sign_places.hpp"
 
 namespace {
@@ -3395,8 +3396,35 @@ public:
     return tails;
   }
 
-  // Sets new poles beside the roads and takes along those whose road has moved.
-  // Whether any pole moved.
+  std::vector<city::wire::PoleSurroundings> pole_surroundings(const WireState& wire) const {
+    constexpr double kByMouthM = 8.0;
+    std::unordered_set<std::uint64_t> signed_poles{};
+    for (const auto& sign : signs_standing()) signed_poles.insert(sign.object);
+    std::set<std::pair<std::uint64_t, city::roadside::End>> mouths{};
+    for (const auto& connection : state_->derived().connections)
+      if (connection.approaches.size() > 2)
+        for (const auto& approach : connection.approaches) mouths.emplace(approach.key.segment_id, end_of(approach.key));
+    const city::wire::CoreView view(wire.core());
+    using Known = std::tuple<city::road::RoadClass, double, bool, bool>;
+    std::map<Known, std::map<city::wire::ModelAssemblyTemplateId, double>> known{};
+    std::vector<city::wire::PoleSurroundings> all{};
+    for (const auto& standing : roadside_.standings()) {
+      const auto* segment = state_->graph().segments.find(standing.edge.road);
+      const auto* section = segment == nullptr ? nullptr : state_->graph().layout_templates.find(segment->layout_template);
+      if (section == nullptr) continue;
+      city::web::PolePlace place{section->road_class};
+      for (const auto& strip : section->strips) place.road_width_m += strip.width_m;
+      place.by_a_mouth = standing.at.value_m < kByMouthM && mouths.contains({standing.edge.road, standing.at.from});
+      place.carries_a_sign = signed_poles.contains(standing.object);
+      const auto [shares, fresh] = known.try_emplace({place.road, place.road_width_m, place.by_a_mouth, place.carries_a_sign});
+      if (fresh) shares->second = city::web::device_shares_at(place, view);
+      all.push_back({standing.object, shares->second});
+    }
+    return all;
+  }
+
+  // Sets new poles beside the roads, takes along those whose road has moved, and
+  // hangs on them what suits the street. Whether any pole changed.
   bool settle_poles(WireState& wire) {
     if (wire.core().previewing()) return false;
     const auto standing = [&wire] {
@@ -3412,7 +3440,8 @@ public:
       moves.push_back({post.object, {post.at.x, post.at.y, post.at.z}});
     const bool moved = !moves.empty() && !wire.core().CarryPoles(moves).value.empty();
     posts_.Keep(roadside_, standing());
-    return moved;
+    const auto dressed = wire.core().SetPoleSurroundings(pole_surroundings(wire));
+    return moved || !dressed.value.empty();
   }
 
   void use_ground(const TerrainStateBinding& terrain) {

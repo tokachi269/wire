@@ -49,6 +49,8 @@ struct CoreStateRuntimeStorage {
   BackboneIndex backbone_index{};
   ObjectStore<SpanRuntimeState> span_runtime_states{};
   CacheState cache_state{};
+  // Told anew by whoever knows the surroundings, so never saved.
+  std::shared_ptr<const PoleShareFactors> pole_share_factors = std::make_shared<PoleShareFactors>();
   VisualPartUpdate visual_part_update{};
   // Which spans this edit drew again. A route that finishes an edit only has to
   // draw those of its own once more, not every span it owns.

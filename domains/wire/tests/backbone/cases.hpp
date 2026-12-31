@@ -465,6 +465,7 @@ bool C958_an_arm_across_the_pole_holds_one_line_whichever_side_it_leans_to();
 bool C935_devices_face_the_side_the_lines_are_on();
 bool C939_a_lead_is_the_cable_the_device_brings();
 bool C940_some_poles_are_crowded_and_some_are_bare();
+bool C962_surroundings_weigh_what_a_pole_carries();
 bool C948_lines_lie_apart_as_seen_from_the_road();
 bool C955_communication_lines_trade_places_along_a_route();
 bool C950_a_cable_leaves_its_messenger_without_a_kink();

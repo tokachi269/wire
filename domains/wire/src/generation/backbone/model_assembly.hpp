@@ -139,6 +139,9 @@ using FixturePlacementPlanByPort = std::unordered_map<ObjectId, FixturePlacement
 [[nodiscard]] ModelPoleScope model_pole_scope(const CoreState& state,
                                               const std::vector<ObjectId>& span_ids);
 
+// Those of the poles that would carry other devices than they do.
+[[nodiscard]] std::vector<ObjectId> poles_to_dress_again(const CoreState& state, const std::vector<ObjectId>& pole_ids);
+
 // Produces generic model instances from Pole, saved row, and Port ownership.
 // The result is derived runtime output and never creates topology objects.
 [[nodiscard]] EditResult<VisualModelInstanceCache> materialize_model_assemblies(

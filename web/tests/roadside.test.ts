@@ -6,6 +6,7 @@ import { ViewerActionContext } from "../src/actions/context";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
 import { DRIVEWAY, seedRoadSections } from "../src/road_templates";
+import type { ModelAssemblyBootstrapInput } from "../src/model";
 import type { FenceData } from "../src/roadside";
 import { ViewerStore } from "../src/store/viewer";
 
@@ -207,6 +208,33 @@ describe("stop signs", () => {
     expect(off(moved.at)).toBeLessThan(5);
     bridge.setHouseOpenings([], DRIVEWAY);
     expect(bridge.signs()).toEqual(signs());
+  });
+
+  it("take the place of what else hangs at their height on a pole", () => {
+    const poster = (id: number, modelKey: string, poleSpace: string): ModelAssemblyBootstrapInput["assemblies"][number] => ({
+      id, poleSpace, poleShare: 1, wireSocket: null,
+      parts: [{ partId: 1, modelKey, descriptorName: modelKey, descriptorVersion: 1, fitMode: 0, sockets: [],
+        localTransform: { positionX: 0, positionY: 0, positionZ: 0, rotationX: 0, rotationY: 0, rotationZ: 0, scaleX: 1, scaleY: 1, scaleZ: 1 } }]
+    });
+    expect(bridge.configureModelAssemblies({
+      assemblies: [poster(9950, "wrap_ad_01", "low"), poster(9951, "number_plate_01", "number")],
+      poleAssignments: [], bundleAssignments: []
+    } as unknown as ModelAssemblyBootstrapInput)).toMatchObject({ ok: true });
+    const sign = stops().find((item) => {
+      actions.setActiveTool("wire");
+      actions.addViewportPoint([item.at[0], item.at[1], 0]);
+      actions.addViewportPoint([item.at[0] + item.toward[0] * 20, item.at[1] + item.toward[1] * 20, 0]);
+      actions.cancelDrawSession();
+      if (stops().find(({ seed }) => seed === item.seed)!.poleRadiusM > 0) return true;
+      actions.undoActiveTool();
+      return false;
+    })!;
+    const nearSign = (modelKey: string) => bridge.scene().models.filter((model) => model.modelKey === modelKey &&
+      Math.hypot(model.positionX - sign.at[0], model.positionY - sign.at[1]) < 1).length;
+    expect([nearSign("number_plate_01"), nearSign("wrap_ad_01")]).toEqual([1, 0]);
+    actions.setActiveTool("road");
+    click("sign", ...(stops().find(({ seed }) => seed === sign.seed)!.at.slice(0, 2) as [number, number]));
+    expect([nearSign("number_plate_01"), nearSign("wrap_ad_01")]).toEqual([1, 1]);
   });
 
   it("hang on a pole that comes to stand there, or keep a post just beside it, and get their place back without it", () => {

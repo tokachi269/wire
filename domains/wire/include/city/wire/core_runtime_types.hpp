@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -282,6 +283,16 @@ struct PoleDecorationPlacement {
   // Faces the other way, so it meets the lanes of a row in reverse.
   bool turned = false;
 };
+
+// How many times its own share a device gets on a pole, for what stands round
+// the pole. A device not named keeps its share, and so does one that lines run
+// to: those are chosen by the lines.
+struct PoleSurroundings {
+  ObjectId pole_id = kInvalidObjectId;
+  std::map<ModelAssemblyTemplateId, double> times_share{};
+};
+
+using PoleShareFactors = std::unordered_map<ObjectId, std::map<ModelAssemblyTemplateId, double>>;
 
 struct VisualModelInstanceCache {
   // An edit appends what it placed and leaves the order to whoever reads the

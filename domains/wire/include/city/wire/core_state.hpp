@@ -76,6 +76,9 @@ public:
   // making one, so an undo never leaves them behind. Those that cannot stand at
   // their new place stay, and the value lists the ones that moved.
   EditResult<std::vector<ObjectId>> CarryPoles(const std::vector<PoleMove>& moves);
+  // The surroundings of every pole that has any. Joins the last step as
+  // CarryPoles does, and the value lists the poles whose devices changed.
+  EditResult<std::vector<ObjectId>> SetPoleSurroundings(const std::vector<PoleSurroundings>& surroundings);
   // Pole tilt is instance-owned. This command updates explicit target poles without touching templates.
   EditResult<bool> ApplyPoleTilt(const std::vector<ObjectId>& pole_ids, double max_tilt_deg);
   EditResult<ObjectId> SetPoleTilt(ObjectId pole_id, double max_tilt_deg);

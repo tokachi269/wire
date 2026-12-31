@@ -1286,6 +1286,75 @@ bool C939_a_lead_is_the_cable_the_device_brings() {
   return true;
 }
 
+// The table in docs/wire/pole_fittings.md.
+bool C962_surroundings_weigh_what_a_pole_carries() {
+  CoreState state;
+  state.EnableHistory();
+  constexpr ModelAssemblyTemplateId kLamp = 8100;
+  constexpr ModelAssemblyTemplateId kRack = 8101;
+  constexpr ModelAssemblyTemplateId kPoster = 8102;
+  for (const auto& device : {pole_device("side", 0.2, rigid_part(kLamp, "lamp", {})),
+                             pole_device("side", 0.3, rigid_part(kRack, "rack", {{"connect_hv_0", {0.4, 0.0, 8.0}}})),
+                             pole_device("low", 0.5, rigid_part(kPoster, "poster", {}))}) {
+    WIRE_TEST_EXPECT(state.RegisterModelAssemblyTemplate(device).ok, "register a device");
+  }
+  auto spec = hv_poly3_req(state);
+  spec.path.polyline.clear();
+  for (int i = 0; i < 120; ++i) spec.path.polyline.push_back({30.0 * i, 0.0, 0.0});
+  const auto generated = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(generated.ok, generated.error);
+  const std::vector<ObjectId> poles = generated.value.generated_pole_ids;
+  const auto carried = [&] {
+    std::map<std::string, std::set<ObjectId>> out{{"lamp", {}}, {"rack", {}}, {"poster", {}}};
+    for (const auto& instance : state.view().visual_model_instances().instances)
+      if (const auto found = out.find(instance.model_key); found != out.end()) found->second.insert(instance.owner_pole_id);
+    return out;
+  };
+  const auto around = [&](double lamp, double poster, std::size_t from, std::size_t to) {
+    std::vector<PoleSurroundings> all{};
+    for (std::size_t at = from; at < to; ++at) all.push_back({poles[at], {{kLamp, lamp}, {kRack, 0.0}, {kPoster, poster}}});
+    return all;
+  };
+  const auto before = carried();
+  const std::size_t depth = state.undo_depth();
+  std::string why{};
+
+  (void)state.take_visual_part_update();
+  const auto bare = state.SetPoleSurroundings(around(1.0, 0.0, 0, 60));
+  WIRE_TEST_EXPECT(bare.ok, bare.error);
+  auto now = carried();
+  WIRE_TEST_EXPECT_ORACLE(now["lamp"] == before.at("lamp") && now["rack"] == before.at("rack"),
+                          "taking the posters down changed something else");
+  std::set<ObjectId> left_up = before.at("poster");
+  for (std::size_t at = 0; at < 60; ++at) left_up.erase(poles[at]);
+  WIRE_TEST_EXPECT_ORACLE(now["poster"] == left_up, "a poster stays where there is none, or went elsewhere");
+  WIRE_TEST_EXPECT_ORACLE(bare.value.size() == before.at("poster").size() - left_up.size(), "it does not tell which poles changed");
+  const auto told = state.take_visual_part_update();
+  WIRE_TEST_EXPECT_ORACLE(!told.whole_models && told.models_removed.size() >= bare.value.size(), "the viewer reads every model again");
+  WIRE_TEST_EXPECT_ORACLE(state.SetPoleSurroundings(around(1.0, 0.0, 0, 60)).value.empty(), "the same again changed a pole");
+
+  WIRE_TEST_EXPECT(state.SetPoleSurroundings(around(3.0, 1.0, 0, poles.size())).ok, "light the street");
+  now = carried();
+  WIRE_TEST_EXPECT_ORACLE(now["rack"] == before.at("rack") && now["poster"] == before.at("poster"), "the lamps moved something else");
+  WIRE_TEST_EXPECT_ORACLE(std::ranges::includes(now["lamp"], before.at("lamp")), "a lamp went out where there should be more");
+  WIRE_TEST_EXPECT_ORACLE(std::abs(static_cast<double>(now["lamp"].size()) / static_cast<double>(poles.size()) - 0.6) < 0.12,
+                          "the lamps are not three times as many");
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+
+  WIRE_TEST_EXPECT_ORACLE(state.undo_depth() == depth, "the surroundings made a step of their own");
+  WIRE_TEST_EXPECT(state.SetPoleTilt(poles[1], 3.0).ok, "tilt a pole");
+  WIRE_TEST_EXPECT(state.SetPoleSurroundings({}).ok, "forget the surroundings");
+  WIRE_TEST_EXPECT_ORACLE(carried() == before, "a pole did not go back to its own share");
+  WIRE_TEST_EXPECT(state.UndoLastEdit().ok, "undo the tilt");
+  WIRE_TEST_EXPECT_DERIVED_EQUALITY(models_match_full_rebuild(state, &why), why);
+  WIRE_TEST_EXPECT(state.SetPoleSurroundings({}).ok, "forget them again");
+  WIRE_TEST_EXPECT_ORACLE(carried() == before, "an undo keeps surroundings that are gone");
+  WIRE_TEST_EXPECT(state.RedoLastEdit().ok, "redo the tilt");
+  WIRE_TEST_EXPECT_ORACLE(state.take_visual_part_update().whole_models, "the viewer keeps models of another time");
+  WIRE_TEST_EXPECT(!state.SetPoleSurroundings({{poles[0], {{kLamp, -1.0}}}}).ok, "less than none of a device was taken");
+  return true;
+}
+
 bool C940_some_poles_are_crowded_and_some_are_bare() {
   CoreState state;
   constexpr int kSpaces = 5;

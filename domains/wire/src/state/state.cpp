@@ -7,6 +7,7 @@
 #include "port_placement.hpp"
 #include "../generation/support_policy.hpp"
 #include "../generation/backbone/emit_shared.hpp"
+#include "../generation/backbone/model_assembly.hpp"
 #include "../generation/backbone/row_representation.hpp"
 
 #include <algorithm>
@@ -598,6 +599,53 @@ EditResult<std::vector<ObjectId>> CoreState::CarryPoles(const std::vector<PoleMo
     }
   }
   publish_trial_state(trial);
+  return result;
+}
+
+EditResult<std::vector<ObjectId>> CoreState::SetPoleSurroundings(const std::vector<PoleSurroundings>& surroundings) {
+  EditResult<std::vector<ObjectId>> result{};
+  auto now = std::make_shared<PoleShareFactors>();
+  for (const PoleSurroundings& around : surroundings) {
+    for (const auto& [device, times] : around.times_share) {
+      if (std::isfinite(times) && times >= 0.0) continue;
+      result.error = "core invalid input: a device takes no such share of a pole";
+      return result;
+    }
+    if (!around.times_share.empty()) now->insert_or_assign(around.pole_id, around.times_share);
+  }
+  result.ok = true;
+  const PoleShareFactors& before = *runtime_.pole_share_factors;
+  if (*now == before) return result;
+  std::vector<ObjectId> other{};
+  for (const auto& [id, shares] : *now) {
+    const auto was = before.find(id);
+    if (was == before.end() || was->second != shares) other.push_back(id);
+  }
+  for (const auto& [id, shares] : before)
+    if (!now->contains(id)) other.push_back(id);
+  std::ranges::sort(other);
+
+  VisualPartUpdate waiting = std::exchange(runtime_.visual_part_update, {});
+  const auto held = std::exchange(runtime_.pole_share_factors, std::move(now));
+  result.value = generation::backbone::poles_to_dress_again(*this, other);
+  const EditResult<bool> drawn = refresh_model_instances_for_poles(result.value);
+  if (!drawn.ok) {
+    runtime_.pole_share_factors = held;
+    runtime_.visual_part_update = std::move(waiting);
+    return {.ok = false, .error = drawn.error};
+  }
+  if (!history_.preview && !result.value.empty()) {
+    if (!history_.undo.empty()) {
+      add_visual_part_update(&history_.undo.back().runtime_.visual_part_update, runtime_.visual_part_update);
+    }
+    if (!history_.redo.empty()) {
+      auto& forward = history_.redo.back().runtime_.visual_part_update;
+      forward = {};
+      forward.whole_cache = forward.whole_models = true;
+    }
+  }
+  add_visual_part_update(&waiting, std::move(runtime_.visual_part_update));
+  runtime_.visual_part_update = std::move(waiting);
   return result;
 }
 

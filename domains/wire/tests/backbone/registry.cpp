@@ -1641,6 +1641,10 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "Some poles are crowded with devices and some are bare",
                          "Invariant", false,
                          C940_some_poles_are_crowded_and_some_are_bare);
+  test_registry::AddTest(tests, "C962_surroundings_weigh_what_a_pole_carries",
+                         "The surroundings of a pole weigh what ties to no line there, and touch nothing else",
+                         "Invariant", false,
+                         C962_surroundings_weigh_what_a_pole_carries);
   test_registry::AddTest(tests, "C953_a_sign_faces_along_the_street",
                          "What ties to no line stands square to a street, also at a corner",
                          "Invariant", false,

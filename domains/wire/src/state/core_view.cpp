@@ -300,6 +300,7 @@ std::optional<Vec3d> CoreView::source_edge_projection_world(
 const GeometrySettings& CoreView::geometry_settings() const { return state_.authoritative_.geometry_settings; }
 const VisualSettings& CoreView::visual_settings() const { return state_.authoritative_.visual_settings; }
 const VariationSettings& CoreView::variation_settings() const { return state_.authoritative_.variation_settings; }
+const PoleShareFactors& CoreView::pole_share_factors() const { return *state_.runtime_.pole_share_factors; }
 const ContextProfile& CoreView::context_profile() const { return state_.authoritative_.context_profile; }
 const LayoutSettings& CoreView::layout_settings() const { return state_.authoritative_.layout_settings; }
 const PathDirectionEvaluationDebug& CoreView::last_path_direction_debug() const { return state_.debug_.last_path_direction_debug; }

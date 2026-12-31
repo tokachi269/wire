@@ -768,7 +768,13 @@ static PoleDevices pole_devices(const CoreView& view) {
   for (const auto& [id, assembly] : view.model_assembly_templates()) {
     if (!assembly.pole_space.empty()) out[assembly.pole_space].push_back(&assembly);
   }
-  for (auto& [space, devices] : out) std::ranges::sort(devices, {}, &ModelAssemblyTemplate::id);
+  // Those that lines run to come first in the draw, so that the surroundings of
+  // a pole never change which of them it carries.
+  for (auto& [space, devices] : out) {
+    std::ranges::sort(devices, {}, [](const ModelAssemblyTemplate* device) {
+      return std::pair{connect_socket_categories(*device).empty(), device->id};
+    });
+  }
   return out;
 }
 
@@ -801,6 +807,12 @@ static std::vector<PoleDecorationPlacement> pole_decorations_for(const CoreView&
   // Work gathers on some poles and passes others by. One draw shared by every
   // space of a pole leans them all the same way, about the share each was given.
   const double crowding = DrawAt(settings, pole.world_transform.position, 0x63726F7764ull);
+  const auto around = view.pole_share_factors().find(pole.id);
+  const auto share_of = [&](const ModelAssemblyTemplate& device) {
+    if (around == view.pole_share_factors().end() || !connect_socket_categories(device).empty()) return device.pole_share;
+    const auto times = around->second.find(device.id);
+    return times == around->second.end() ? device.pole_share : device.pole_share * times->second;
+  };
   for (const auto& [space, devices] : spaces) {
     std::uint64_t key = 1469598103934665603ull;
     hash_bytes(&key, space.data(), space.size());
@@ -808,10 +820,9 @@ static std::vector<PoleDecorationPlacement> pole_decorations_for(const CoreView&
     for (const ModelAssemblyTemplate* device : devices) share += device->pole_share;
     const double taken = share + std::max(0.0, std::min(share, 1.0 - share)) * crowding;
     double left = 0.5 + 0.5 * DrawAt(settings, pole.world_transform.position, key);
-    if (left >= taken) continue;
-    left *= share / taken;
+    left = left < taken || taken >= 1.0 ? left * share / taken : share + (left - taken) * (1.0 - share) / (1.0 - taken);
     for (const ModelAssemblyTemplate* device : devices) {
-      left -= device->pole_share;
+      left -= share_of(*device);
       if (left >= 0.0) continue;
       if (const auto yaw_deg = decoration_target_yaw_deg(view, pole, *device)) {
         chosen.push_back(place_device(settings, pole, *device, *yaw_deg,
@@ -821,6 +832,24 @@ static std::vector<PoleDecorationPlacement> pole_decorations_for(const CoreView&
     }
   }
   return chosen;
+}
+
+std::vector<ObjectId> poles_to_dress_again(const CoreState& state, const std::vector<ObjectId>& pole_ids) {
+  const CoreView view = state.view();
+  const PoleDevices spaces = pole_devices(view);
+  const auto& worn = view.visual_model_instances().pole_decorations;
+  static const std::vector<PoleDecorationPlacement> bare{};
+  std::vector<ObjectId> changed{};
+  for (const ObjectId id : pole_ids) {
+    const Pole* pole = view.poles().find(id);
+    if (pole == nullptr) continue;
+    const auto held = worn.find(id);
+    if (!std::ranges::equal(pole_decorations_for(view, spaces, *pole), held == worn.end() ? bare : held->second, {},
+                            &PoleDecorationPlacement::assembly_id, &PoleDecorationPlacement::assembly_id)) {
+      changed.push_back(id);
+    }
+  }
+  return changed;
 }
 
 namespace {

@@ -40,7 +40,7 @@ std::vector<Room> rooms_of(const std::vector<RowEdge>& edges, const RowRules& ru
     double open_m = line.along_m.front() + rules.off_corner_m;
     const double end_m = line.along_m.back() - rules.off_corner_m;
     const double inset_m = post_insets(item.edge.walkway_m, item.edge.gutter_m, rules.clearance).back();
-    std::vector<std::pair<double, double>> clear = item.kept_clear;
+    std::vector<std::pair<double, double>> clear = item.edge.kept_clear;
     for (auto& [from_m, to_m] : clear) {
       from_m -= rules.clearance.radius_m;
       to_m += rules.clearance.radius_m;

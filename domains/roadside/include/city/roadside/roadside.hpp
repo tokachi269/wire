@@ -236,10 +236,15 @@ struct SignRules {
   double reach_m = 0.0;
   // Two signs this close stand on one post.
   double share_m = 0.0;
+  // Left free on either side of where nothing may stand, and how far a post of
+  // its own goes along the edge to find such a place.
+  double off_way_m = 0.0;
+  double shift_m = 0.0;
 };
 
 struct RoadSign {
   SignKey key{};
+  EdgeKey edge{};
   // The foot of what carries it.
   Point at{};
   // The way the traffic it speaks to comes, level.
@@ -267,6 +272,10 @@ struct PostEdge {
   double walkway_m = 0.0;
   // 0 where there is none, or no room to stand beyond it.
   double gutter_m = 0.0;
+  // How far below the edge the paving meets it.
+  double gutter_low_m = 0.0;
+  // Along the road, where nothing may stand.
+  std::vector<std::pair<double, double>> kept_clear{};
 };
 
 struct PostRules {
@@ -319,8 +328,6 @@ struct RowEdge {
   PostEdge edge{};
   // Whether the row walks the way the road runs.
   bool forward = true;
-  // Along the road, where nothing may stand.
-  std::vector<std::pair<double, double>> kept_clear{};
   // Whether other roads join where the row walks off this edge.
   bool roads_join_after = false;
 };

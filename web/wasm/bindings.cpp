@@ -2812,7 +2812,7 @@ public:
     for (const auto& sign : signs_standing()) {
       if (sign.object != 0 || sign.on_plot) continue;
       const std::uint64_t mouth = sign.key.mouth.road * 2 + (sign.key.mouth.end == city::roadside::End::kEnd ? 1 : 0);
-      put(sign.key.mouth.road, sign.at, kSignRules.clearance.radius_m, mouth, 0.7);
+      put(sign.edge.road, sign.at, kSignRules.clearance.radius_m, mouth, 0.7);
     }
     val list = val::array();
     decltype(patched_) kept{};
@@ -3159,13 +3159,8 @@ public:
 
     std::vector<city::roadside::RowEdge> edges{};
     for (const Walked& step : row) {
-      city::roadside::RowEdge edge{{edge_line(*step.edge), walkway_m(*step.edge), gutter_m(*step.edge)}, step.forward, {}};
-      if (const auto* segment = city::road::FindDerivedSegment(state_->derived(), step.edge->segment_id)) {
-        for (const auto& opening : segment->side_overrides)
-          if (opening.drawn && opening.side == step.edge->side) edge.kept_clear.emplace_back(opening.from_m, opening.to_m);
-      }
-      if (const auto ways = ways_in_.find({step.edge->segment_id, step.edge->side}); ways != ways_in_.end())
-        edge.kept_clear.insert(edge.kept_clear.end(), ways->second.begin(), ways->second.end());
+      city::roadside::RowEdge edge{{edge_line(*step.edge), walkway_m(*step.edge), gutter_of(*step.edge, kRoomForPoleM).width_m, 0.0,
+                                    ways_in(*step.edge)}, step.forward};
       const auto* here = connection_after(step);
       edge.roads_join_after = here != nullptr && here->approaches.size() > 2;
       edges.push_back(std::move(edge));
@@ -3413,7 +3408,7 @@ public:
       return posts;
     };
     std::vector<city::wire::PoleMove> moves{};
-    for (const auto& post : posts_.Settle(roadside_, wire.step(), standing(), post_edges(), kPoleRules))
+    for (const auto& post : posts_.Settle(roadside_, wire.step(), standing(), post_edges(kRoomForPoleM), kPoleRules))
       moves.push_back({post.object, {post.at.x, post.at.y, post.at.z}});
     const bool moved = !moves.empty() && !wire.core().CarryPoles(moves).value.empty();
     posts_.Keep(roadside_, standing());
@@ -4594,7 +4589,9 @@ private:
   }
 
   // docs/roadside/architecture.md says where the numbers come from.
-  static constexpr city::roadside::SignRules kSignRules{{0.03025, 0.2, 0.25, 3.0}, 3.0, 0.6};
+  static constexpr city::roadside::SignRules kSignRules{{0.03025, 0.2, 0.25, 3.0}, 3.0, 0.6, 0.3, 5.0};
+  // A pole past the gutter leaves room for a car on a road this wide.
+  static constexpr double kRoomForPoleM = 3.5;
   static constexpr city::roadside::PostRules kPoleRules{{0.19, 0.2, 0.25, 3.0}, 0.6, 0.5};
   static constexpr city::roadside::JoinRules kPoleJoin{30.0, 3.0};
   // docs/roadside/architecture.md: a trunk turns no more than 20 degrees off its road.
@@ -4808,14 +4805,26 @@ private:
     });
   }
 
-  std::vector<city::roadside::PostEdge> post_edges(const std::vector<std::uint64_t>* roads = nullptr) const {
+  // Where a road lets cars or people through its edge.
+  std::vector<std::pair<double, double>> ways_in(const city::road::RoadEdge& edge) const {
+    std::vector<std::pair<double, double>> ways{};
+    if (const auto* segment = city::road::FindDerivedSegment(state_->derived(), edge.segment_id))
+      for (const auto& opening : segment->side_overrides)
+        if (opening.drawn && opening.side == edge.side) ways.emplace_back(opening.from_m, opening.to_m);
+    if (const auto house = ways_in_.find({edge.segment_id, edge.side}); house != ways_in_.end())
+      ways.insert(ways.end(), house->second.begin(), house->second.end());
+    return ways;
+  }
+
+  std::vector<city::roadside::PostEdge> post_edges(double least_road_m, const std::vector<std::uint64_t>* roads = nullptr) const {
     std::vector<city::roadside::PostEdge> edges{};
     for (const auto& edge : state_->derived().edges) {
       if (roads != nullptr && std::ranges::find(*roads, edge.segment_id) == roads->end()) continue;
       city::roadside::EdgeLine line{edge_key(edge.segment_id, edge.side), {}, edge.segment_distances_m,
                                     edge.segment_length_m};
       for (const auto& point : edge.points) line.points.push_back({point.x, point.y, point.z});
-      edges.push_back({std::move(line), walkway_m(edge), gutter_m(edge)});
+      const auto gutter = gutter_of(edge, least_road_m);
+      edges.push_back({std::move(line), walkway_m(edge), gutter.width_m, gutter.low_m, ways_in(edge)});
     }
     return edges;
   }
@@ -4839,7 +4848,7 @@ private:
   }
 
   std::vector<city::roadside::RoadSign> signs_standing() const {
-    return city::roadside::derive_signs(roadside_, sign_places(state_->derived().connections), post_edges(), kSignRules);
+    return city::roadside::derive_signs(roadside_, sign_places(state_->derived().connections), post_edges(0.0), kSignRules);
   }
 
   // Taken down or not.
@@ -4863,7 +4872,7 @@ private:
     }
     std::optional<city::roadside::RoadSign> nearest{};
     double nearest_m = kReachM;
-    for (const auto& sign : city::roadside::derive_signs(all_shown, places, post_edges(&roads), kSignRules)) {
+    for (const auto& sign : city::roadside::derive_signs(all_shown, places, post_edges(0.0, &roads), kSignRules)) {
       const double off_m = std::hypot(sign.at.x - x, sign.at.y - y);
       if (off_m >= nearest_m) continue;
       nearest_m = off_m;
@@ -5027,21 +5036,24 @@ private:
     return width_m;
   }
 
-  // The gutter at the outer end of a road, where a pole beside it leaves room
-  // for a car.
-  double gutter_m(const city::road::RoadEdge& edge) const {
-    constexpr double kLeastRoadM = 3.5;
+  struct Gutter {
+    double width_m = 0.0;
+    double low_m = 0.0;
+  };
+
+  // The gutter at the outer end of a road at least this wide.
+  Gutter gutter_of(const city::road::RoadEdge& edge, double least_road_m) const {
     const auto& graph = state_->graph();
     const auto* segment = graph.segments.find(edge.segment_id);
     const auto* section = segment == nullptr ? nullptr : graph.layout_templates.find(segment->layout_template);
-    if (section == nullptr || section->boundaries.empty()) return 0.0;
+    if (section == nullptr || section->boundaries.empty()) return {};
     double width_m = 0.0;
     for (const auto& strip : section->strips) width_m += strip.width_m;
     const auto& end = edge.side == city::road::RoadSide::kRight ? section->boundaries.front() : section->boundaries.back();
-    if (width_m < kLeastRoadM || end.role != city::road::BoundaryRole::kCurb) return 0.0;
-    double inward_m = 0.0;
-    for (const auto& point : end.contour) inward_m = std::max(inward_m, std::abs(point.lateral_m));
-    return inward_m;
+    if (width_m < least_road_m || end.role != city::road::BoundaryRole::kCurb || end.contour.empty()) return {};
+    const auto by_reach = [](const auto& a, const auto& b) { return std::abs(a.lateral_m) < std::abs(b.lateral_m); };
+    const auto [outer, inner] = std::ranges::minmax_element(end.contour, by_reach);
+    return {std::abs(inner->lateral_m), outer->height_m - inner->height_m};
   }
 
   // As it was before an edit, and what stood right after it.

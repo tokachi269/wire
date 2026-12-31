@@ -293,7 +293,7 @@ bool a_pole_stands_against_the_kerb_or_the_plot(std::string& failure) {
   return true;
 }
 
-constexpr SignRules kSignRules{{0.03025, 0.2, 0.25, 3.0}, 3.0, 0.6};
+constexpr SignRules kSignRules{{0.03025, 0.2, 0.25, 3.0}, 3.0, 0.6, 0.3, 5.0};
 
 SignPlace sign_place(std::uint64_t road, End end, Side side, double at_m) {
   return {{{road, end}}, {road, side}, at_m};
@@ -379,6 +379,52 @@ bool a_stop_sign_takes_the_pole_beside_it(std::string& failure) {
   ROADSIDE_EXPECT(pole(37.0), "the pole was refused");
   state.Leave(9);
   ROADSIDE_EXPECT(sign(state) == alone, "it went with the pole");
+  return true;
+}
+
+bool a_sign_stands_where_the_gutter_meets_the_paving(std::string& failure) {
+  for (const Side side : {Side::kLeft, Side::kRight}) {
+    const double out = side == Side::kLeft ? 1.0 : -1.0;
+    const auto sign = [&](double walkway_m, double gutter_m) {
+      return derive_signs({}, {sign_place(1, End::kEnd, side, 37.0)},
+                          {{straight(40.0, 0.0, side), walkway_m, gutter_m, 0.07}}, kSignRules).front();
+    };
+    const RoadSign street = sign(0.0, 0.45);
+    ROADSIDE_EXPECT(near(street.at.y, out * 1.55) && near(street.at.z, -0.07) && !street.on_plot,
+                    "it stands on the raised back of the gutter");
+    ROADSIDE_EXPECT(near(sign(0.0, 0.0).at.z, 0.0) && sign(0.0, 0.0).on_plot, "it sinks where there is no gutter");
+    ROADSIDE_EXPECT(near(sign(2.0, 0.45).at.z, 0.0) && sign(2.0, 0.45) == sign(2.0, 0.0), "the gutter past a walkway moved it");
+  }
+  return true;
+}
+
+// The table in docs/roadside/architecture.md.
+bool a_sign_keeps_off_the_way_into_a_house(std::string& failure) {
+  const double room = kSignRules.clearance.radius_m + kSignRules.off_way_m;
+  struct Case { double wanted_m; std::vector<std::pair<double, double>> clear; std::optional<double> at_m; };
+  for (const auto& [wanted_m, clear, at_m] : std::vector<Case>{
+           {37.0, {{30.0, 33.0}}, 37.0},
+           {37.0, {{34.0, 37.5}}, 37.5 + room},
+           {37.0, {{36.5, 39.0}}, 36.5 - room},
+           {37.0, {{36.8, 39.9}, {34.0, 36.6}}, 34.0 - room},
+           {38.0, {{36.0, 40.0}}, 36.0 - room},
+           {37.0, {{20.0, 40.0}}, std::nullopt}}) {
+    const std::vector<PostEdge> edges{{straight(40.0), 0.0, 0.45, 0.07, clear}};
+    const auto signs = derive_signs({}, {sign_place(1, End::kEnd, Side::kRight, wanted_m)}, edges, kSignRules);
+    ROADSIDE_EXPECT(signs.size() == (at_m ? 1U : 0U), "it stands where there is no room, or not where there is");
+    if (at_m) ROADSIDE_EXPECT(near(signs.front().at.x, *at_m), "it stands at " + std::to_string(signs.front().at.x));
+  }
+
+  RoadsideState state{};
+  ROADSIDE_EXPECT(state.Stand(9, {1, Side::kRight}, {36.0, 0.45}, 40.0).ok, "the pole was refused");
+  const auto beside = [&](double beside_m, std::vector<std::pair<double, double>> clear) {
+    SignPlace place = sign_place(1, End::kEnd, Side::kRight, 37.0);
+    place.beside_m = beside_m;
+    return derive_signs(state, {place}, {{straight(40.0), 0.0, 0.45, 0.07, std::move(clear)}}, kSignRules).front();
+  };
+  ROADSIDE_EXPECT(beside(0.0, {{36.3, 39.9}}).object == 9, "it leaves the pole for a house");
+  ROADSIDE_EXPECT(near(beside(0.4, {{36.3, 39.9}}).at.x, 35.6), "it does not go to the other side of the pole");
+  ROADSIDE_EXPECT(beside(0.4, {{36.3, 39.9}, {33.0, 35.7}}).object == 9, "it does not hang on the pole between two houses");
   return true;
 }
 
@@ -869,11 +915,11 @@ bool a_row_of_posts_keeps_to_a_bend_and_off_a_driveway(std::string& failure) {
   auto edges = roads_in_line({200.0}, 0.0, false);
   const auto free = plan_row(edges, kRow);
   for (std::size_t index = 1; index + 1 < free.size(); ++index)
-    edges.front().kept_clear.emplace_back(free[index].x - 2.0, free[index].x + 2.0);
+    edges.front().edge.kept_clear.emplace_back(free[index].x - 2.0, free[index].x + 2.0);
   const auto moved = plan_row(edges, kRow);
   ROADSIDE_EXPECT(moved.size() == free.size(), "a driveway takes a post away");
   for (const Point& post : moved)
-    for (const auto& [from, to] : edges.front().kept_clear)
+    for (const auto& [from, to] : edges.front().edge.kept_clear)
       ROADSIDE_EXPECT(post.x <= from - kRow.clearance.radius_m + 1e-6 || post.x >= to + kRow.clearance.radius_m - 1e-6,
                       "a post stands in a driveway");
   return true;
@@ -955,7 +1001,7 @@ bool a_row_of_posts_has_one_ready_at_every_corner(std::string& failure) {
     }
     for (std::size_t index = 1; index < posts.size(); ++index)
       ROADSIDE_EXPECT(std::abs(posts[index].x - posts[index - 1].x) >= 8.0, "posts crowd at a corner");
-    edges.front().kept_clear = {{35.0, 55.0}};
+    edges.front().edge.kept_clear = {{35.0, 55.0}};
     const auto moved = plan_row(edges, kRow);
     ROADSIDE_EXPECT(std::ranges::none_of(moved, [&](const Point& post) {
                       const double along = post.x - edges.front().edge.line.points.front().x;
@@ -1096,6 +1142,8 @@ int main() {
       {"a_sign_is_read_from_where_it_should_be", a_sign_is_read_from_where_it_should_be},
       {"signs_at_one_place_share_a_post", signs_at_one_place_share_a_post},
       {"a_stop_sign_takes_the_pole_beside_it", a_stop_sign_takes_the_pole_beside_it},
+      {"a_sign_stands_where_the_gutter_meets_the_paving", a_sign_stands_where_the_gutter_meets_the_paving},
+      {"a_sign_keeps_off_the_way_into_a_house", a_sign_keeps_off_the_way_into_a_house},
       {"a_stop_sign_taken_down_stays_down", a_stop_sign_taken_down_stays_down},
       {"a_click_sets_one_stretch", a_click_sets_one_stretch},
       {"fence_stands_on_the_wall_that_holds_the_plot", fence_stands_on_the_wall_that_holds_the_plot},

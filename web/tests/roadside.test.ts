@@ -5,7 +5,7 @@ import { RoadActions } from "../src/actions/road_actions";
 import { ViewerActionContext } from "../src/actions/context";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
-import { seedRoadSections } from "../src/road_templates";
+import { DRIVEWAY, seedRoadSections } from "../src/road_templates";
 import type { FenceData } from "../src/roadside";
 import { ViewerStore } from "../src/store/viewer";
 
@@ -190,6 +190,23 @@ describe("stop signs", () => {
     expect(bridge.signs()).toEqual(before.slice(1));
     click("sign", 5, 0);
     expect(snapshot().lastCommitFailure).not.toBeNull();
+  });
+
+  it("go aside while a way into a house needs their place", () => {
+    const own = stops()[0];
+    const off = ([x, y]: readonly number[]) => Math.hypot(x - own.at[0], y - own.at[1]);
+    const { edges } = JSON.parse(bridge.blockLines()) as {
+      edges: Array<{ segment: number; side: "left" | "right"; points: number[][]; along: number[] }>;
+    };
+    const [{ segment, side, at }] = edges.flatMap(({ segment, side, points, along }) =>
+      points.map((point, index) => ({ segment, side, at: along[index], offM: off(point) }))).sort((a, b) => a.offM - b.offM);
+    expect(own.onPlot).toBe(false);
+    bridge.setHouseOpenings([[segment, side, at - 1, at + 1, "car"]], DRIVEWAY);
+    const moved = bridge.signs().find(({ seed, use }) => seed === own.seed && use === "stop")!;
+    expect(off(moved.at)).toBeGreaterThan(0.3);
+    expect(off(moved.at)).toBeLessThan(5);
+    bridge.setHouseOpenings([], DRIVEWAY);
+    expect(bridge.signs()).toEqual(signs());
   });
 
   it("hang on a pole that comes to stand there, or keep a post just beside it, and get their place back without it", () => {

@@ -20,7 +20,8 @@ namespace {
 
 // A saved state is a stream of values in visit order: the field names stay in
 // the code, so reading one depends on reading it in the order it was written.
-constexpr std::string_view kStateHeader = "wire_state_b2\n";
+constexpr std::string_view kStateHeader = "wire_state_b3\n";
+constexpr std::string_view kStateHeaderWithoutSocketCables = "wire_state_b2\n";
 constexpr std::string_view kStateHeaderWithoutPoleSpaces = "wire_state_b1\n";
 
 class StateWriter {
@@ -96,8 +97,10 @@ private:
 class StateReader {
 public:
   bool parse(const std::string& text) {
-    static_assert(kStateHeader.size() == kStateHeaderWithoutPoleSpaces.size());
-    has_pole_spaces_ = text.starts_with(kStateHeader);
+    static_assert(kStateHeader.size() == kStateHeaderWithoutPoleSpaces.size() &&
+                  kStateHeader.size() == kStateHeaderWithoutSocketCables.size());
+    has_socket_cables_ = text.starts_with(kStateHeader);
+    has_pole_spaces_ = has_socket_cables_ || text.starts_with(kStateHeaderWithoutSocketCables);
     if (!has_pole_spaces_ && !text.starts_with(kStateHeaderWithoutPoleSpaces)) {
       error_ = "authoritative deserialization: unsupported or missing version";
       return false;
@@ -176,6 +179,7 @@ public:
 
   [[nodiscard]] const std::string& error() const { return error_; }
   [[nodiscard]] bool has_pole_spaces() const { return has_pole_spaces_; }
+  [[nodiscard]] bool has_socket_cables() const { return has_socket_cables_; }
 
 private:
   bool read_byte(std::uint8_t* out) {
@@ -230,6 +234,7 @@ private:
   std::size_t cursor_ = 0;
   std::string error_{};
   bool has_pole_spaces_ = true;
+  bool has_socket_cables_ = true;
 };
 
 // Writing never puts a key in the stream: it is the reader's error text. The
@@ -252,6 +257,7 @@ public:
   static constexpr bool loading = false;
   explicit WriteFieldArchive(StateWriter& writer) : writer_(writer) {}
   [[nodiscard]] bool has_pole_spaces() const { return true; }
+  [[nodiscard]] bool has_socket_cables() const { return true; }
 
   template <typename T> bool value(const std::string& key, const T& input) {
     writer_.value(key, input);
@@ -286,6 +292,7 @@ public:
   static constexpr bool loading = true;
   explicit ReadFieldArchive(StateReader& reader) : reader_(reader) {}
   [[nodiscard]] bool has_pole_spaces() const { return reader_.has_pole_spaces(); }
+  [[nodiscard]] bool has_socket_cables() const { return reader_.has_socket_cables(); }
 
   template <typename T> bool value(const std::string& key, T& output) {
     return reader_.value(key, &output);
@@ -958,7 +965,9 @@ template <typename Archive, typename Value>
 bool archive_model_assembly_socket(Archive& archive, const std::string& prefix, Value& value) {
   return archive.string_value(child(prefix, "name"), value.name) &&
          archive_vec3(archive, child(prefix, "local_position"), value.local_position) &&
-         archive_vec3(archive, child(prefix, "local_direction"), value.local_direction);
+         archive_vec3(archive, child(prefix, "local_direction"), value.local_direction) &&
+         (!archive.has_socket_cables() || (archive.field(prefix, "cable_radius_m", value.cable_radius_m) &&
+                                           archive.field(prefix, "cable_rgba", value.cable_rgba)));
 }
 
 template <typename Archive, typename Value>
@@ -1127,6 +1136,7 @@ class Comparer {
 public:
   static constexpr bool loading = false;
   [[nodiscard]] bool has_pole_spaces() const { return true; }
+  [[nodiscard]] bool has_socket_cables() const { return true; }
   explicit Comparer(StateWriter& fields) : fields_(fields) {}
 
   template <typename T> bool value(const std::string& key, const T& input) {

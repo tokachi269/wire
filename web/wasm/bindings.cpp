@@ -540,6 +540,7 @@ enum class ModelBootstrap { Configure, Restore };
   CoreState trial = state;
   const val assemblies = input["assemblies"];
   const std::size_t assembly_count = assemblies["length"].as<std::size_t>();
+  std::vector<city::wire::ModelAssemblyTemplate> changed{};
   for (std::size_t assembly_index = 0; assembly_index < assembly_count; ++assembly_index) {
     const val assembly_input = assemblies[assembly_index];
     city::wire::ModelAssemblyTemplate assembly{};
@@ -606,19 +607,20 @@ enum class ModelBootstrap { Configure, Restore };
     }
     const auto existing = CoreView(trial).model_assembly_templates().find(assembly.id);
     if (existing != CoreView(trial).model_assembly_templates().end()) {
-      if (!(existing->second == assembly)) {
-        const auto updated = trial.UpdateModelAssemblyTemplate(assembly);
-        if (!updated.ok) {
-          result.error = updated.error;
-          return result;
-        }
-      }
+      if (!(existing->second == assembly)) changed.push_back(assembly);
     } else {
       const auto registered = trial.RegisterModelAssemblyTemplate(assembly);
       if (!registered.ok) {
         result.error = registered.error;
         return result;
       }
+    }
+  }
+  if (!changed.empty()) {
+    const auto updated = trial.UpdateModelAssemblyTemplates(changed);
+    if (!updated.ok) {
+      result.error = updated.error;
+      return result;
     }
   }
 

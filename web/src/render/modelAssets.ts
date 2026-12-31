@@ -222,6 +222,8 @@ function extractSockets(source: THREE.Group): ModelSocketInput[] {
     if (out.some((socket) => socket.name === name)) throw new Error(`Duplicate model socket: ${name}`);
     position.setFromMatrixPosition(node.matrixWorld);
     direction.set(1, 0, 0).applyMatrix4(rotation.extractRotation(node.matrixWorld)).normalize();
+    // Browsers differ in the last digits of a sine, and a saved fitting would count as changed.
+    direction.set(...(direction.toArray().map((value) => Math.round(value * 1e9) / 1e9) as [number, number, number]));
     out.push({
       name,
       positionX: position.x, positionY: position.y, positionZ: position.z,

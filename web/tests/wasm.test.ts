@@ -2786,7 +2786,7 @@ describe("wire wasm smoke", () => {
     }));
 
     const text = savedBytes(savedState);
-    expect(savedText(text).startsWith("wire_state_b2\n")).toBe(true);
+    expect(savedText(text).startsWith("wire_state_b3\n")).toBe(true);
     const loadedState = createState();
     const loaded = loadedState.loadStateBytes(text);
     expect(loaded.ok, loaded.error).toBe(true);

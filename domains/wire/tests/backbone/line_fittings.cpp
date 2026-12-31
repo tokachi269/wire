@@ -552,6 +552,20 @@ bool C900_backbone_device_leads_follow_bound_members_and_authored_outlets() {
   invalid.parts.front().sockets.front().name = "connect_hv_bad";
   WIRE_TEST_EXPECT_ORACLE(!state.UpdateModelAssemblyTemplate(invalid).ok && verify(2),
                           "an invalid connect name must not silently disconnect a placed transformer");
+  auto raised = eye;
+  raised.parts.front().sockets.front().local_position.z += 0.05;
+  auto fewer = device;
+  fewer.parts.front().sockets.pop_back();
+  CoreState together = state;
+  CoreState one_by_one = state;
+  WIRE_TEST_EXPECT(one_by_one.UpdateModelAssemblyTemplate(raised).ok && one_by_one.UpdateModelAssemblyTemplate(fewer).ok,
+                   "reload two definitions in turn");
+  WIRE_TEST_EXPECT(together.UpdateModelAssemblyTemplates({raised, fewer}).ok, "reload two definitions at once");
+  WIRE_TEST_EXPECT_DIFFERENTIAL(same_routes(together.view().visual_curve_parts().parts, one_by_one.view().visual_curve_parts().parts) &&
+                                    !same_routes(together.view().visual_curve_parts().parts, state.view().visual_curve_parts().parts),
+                                "definitions reloaded at once draw other lines than in turn");
+  WIRE_TEST_EXPECT_ORACLE(!state.UpdateModelAssemblyTemplates({raised, invalid}).ok && verify(2),
+                          "one bad definition must leave the good one beside it out too");
   const auto main = select(state.view().visual_curve_parts().parts, Kind::kEdgeBody);
   device.parts.front().sockets.pop_back();
   const auto updated = state.UpdateModelAssemblyTemplate(device);

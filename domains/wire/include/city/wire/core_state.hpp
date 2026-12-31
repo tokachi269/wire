@@ -150,6 +150,8 @@ public:
   // Existing ids are rejected; an adapter reload uses UpdateModelAssemblyTemplate.
   EditResult<bool> RegisterModelAssemblyTemplate(const ModelAssemblyTemplate& model_assembly_template);
   EditResult<bool> UpdateModelAssemblyTemplate(const ModelAssemblyTemplate& model_assembly_template);
+  // All at once, as each update draws every line that hangs on it again.
+  EditResult<bool> UpdateModelAssemblyTemplates(const std::vector<ModelAssemblyTemplate>& model_assembly_templates);
   EditResult<bool> ApplyBundleRelatedPoleTypeToExistingPoles(BundleTemplateId bundle_template_id);
   EditResult<bool> UpdateAttachmentTemplate(const AttachmentTemplate& attachment_template,
                                             bool mark_dependent_spans_dirty = true);

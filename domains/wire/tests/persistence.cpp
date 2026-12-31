@@ -28,7 +28,7 @@ bool C750_authoritative_save_is_deterministic_and_changes_after_edit() {
   std::string repeated_save{};
   if (!make_roundtrip_source(&state, &first_save, nullptr)) return false;
   const auto saved = state.SerializeAuthoritative(&repeated_save);
-  if (!saved.ok || first_save.empty() || first_save.rfind("wire_state_b2\n", 0) != 0 ||
+  if (!saved.ok || first_save.empty() || first_save.rfind("wire_state_b3\n", 0) != 0 ||
       first_save != repeated_save) {
     return false;
   }
@@ -620,7 +620,7 @@ bool C763_model_assembly_registration_is_transactional_and_persistent() {
   part.model_key = "hv_phase_1_disc_3";
   part.descriptor_version = 11;
   part.local_transform.position = {0.1, -0.2, 0.3};
-  part.sockets.push_back({"wire", {0.35, 0.0, 0.0}, {1.0, 0.0, 0.0}});
+  part.sockets.push_back({"wire", {0.35, 0.0, 0.0}, {1.0, 0.0, 0.0}, 0.006, 0x202020ffu});
   part.sockets.push_back({"mount", {0.0, 0.0, 0.1}, {0.0, 0.0, 1.0}});
   assembly.parts.push_back(part);
   assembly.wire_socket = city::wire::AssemblySocketRef{7, "wire"};

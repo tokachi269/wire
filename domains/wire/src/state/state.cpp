@@ -2421,19 +2421,26 @@ EditResult<bool> CoreState::RegisterModelAssemblyTemplate(
 
 EditResult<bool> CoreState::UpdateModelAssemblyTemplate(
     const ModelAssemblyTemplate& model_assembly_template) {
+  return UpdateModelAssemblyTemplates({model_assembly_template});
+}
+
+EditResult<bool> CoreState::UpdateModelAssemblyTemplates(
+    const std::vector<ModelAssemblyTemplate>& model_assembly_templates) {
   if (history_.enabled && !history_.preview) {
-    return commit_edit([&](CoreState& trial) { return trial.UpdateModelAssemblyTemplate(model_assembly_template); });
+    return commit_edit([&](CoreState& trial) { return trial.UpdateModelAssemblyTemplates(model_assembly_templates); });
   }
   EditResult<bool> result{};
-  const auto existing = authoritative_.model_assembly_templates.find(model_assembly_template.id);
-  if (existing == authoritative_.model_assembly_templates.end()) {
-    result.error = "model assembly invalid input: model assembly template not found";
-    return result;
-  }
-
   CoreState trial = *this;
-  trial.authoritative_.model_assembly_templates[model_assembly_template.id] =
-      model_assembly_template;
+  std::unordered_set<ModelAssemblyTemplateId> updated_templates{};
+  for (const ModelAssemblyTemplate& model_assembly_template : model_assembly_templates) {
+    const auto existing = trial.authoritative_.model_assembly_templates.find(model_assembly_template.id);
+    if (existing == trial.authoritative_.model_assembly_templates.end()) {
+      result.error = "model assembly invalid input: model assembly template not found";
+      return result;
+    }
+    existing->second = model_assembly_template;
+    updated_templates.insert(model_assembly_template.id);
+  }
   const ValidationResult validation = trial.Validate();
   for (const ValidationIssue& issue : validation.issues) {
     if (issue.severity == ValidationSeverity::kError) {
@@ -2449,10 +2456,10 @@ EditResult<bool> CoreState::UpdateModelAssemblyTemplate(
   for (const Bundle& bundle : trial.authoritative_.edit_state.bundles.items()) {
     const auto* tpl = trial.find_bundle_template(bundle.bundle_template_id);
     if (!tpl) continue;
-    const auto id = model_assembly_template.id;
-    const bool fixture = tpl->row_fixture_assembly_id == id || tpl->endpoint_fixture_assembly_id == id;
-    if (!fixture && tpl->inline_assembly_id != id && tpl->support_branch_assembly_id != id &&
-        tpl->tap_assembly_id != id && tpl->outlet_binding_assembly_id != id) continue;
+    const auto updated = [&](ModelAssemblyTemplateId id) { return updated_templates.contains(id); };
+    const bool fixture = updated(tpl->row_fixture_assembly_id) || updated(tpl->endpoint_fixture_assembly_id);
+    if (!fixture && !updated(tpl->inline_assembly_id) && !updated(tpl->support_branch_assembly_id) &&
+        !updated(tpl->tap_assembly_id) && !updated(tpl->outlet_binding_assembly_id)) continue;
     const auto& index = trial.runtime_.relation_index.spans_by_bundle;
     const auto spans = index.find(bundle.id);
     if (spans == index.end()) continue;

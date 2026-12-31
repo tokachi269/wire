@@ -462,7 +462,7 @@ struct PaintBounds {
   }
 };
 
-bool stop_is_written_before_most_stop_lines(std::string& failure) {
+bool stop_is_written_before_every_stop_line_with_room(std::string& failure) {
   constexpr std::size_t kCount = 40;
   const auto street = road_fixture::LocalStreetLayout(0);
   const auto collector = road_fixture::BidirectionalLayout(0);
@@ -471,12 +471,11 @@ bool stop_is_written_before_most_stop_lines(std::string& failure) {
     city::road::RoadLayoutTemplate through;
     double side_m;
     double scale;
-    double least;
-    double most;
-  } scenarios[] = {{"onto a collector", collector, 40.0, 1.0, 0.6, 0.95},
-                   {"between streets", street, 40.0, 1.0, 0.35, 0.75},
-                   {"on a short street", collector, 13.5, 0.7, 0.3, 0.95},
-                   {"on a very short street", collector, 9.0, 0.0, 0.0, 0.0}};
+    std::size_t written;
+  } scenarios[] = {{"onto a collector", collector, 40.0, 1.0, kCount},
+                   {"between streets", street, 40.0, 1.0, 0},
+                   {"on a short street", collector, 13.5, 0.7, kCount},
+                   {"on a very short street", collector, 9.0, 0.0, 0}};
   for (const auto& scenario : scenarios) {
     const std::string where = std::string(scenario.name) + ": ";
     const PaintedJunctions made{{{{-60.0, 0.0}, scenario.through}, {{60.0, 0.0}, scenario.through}, {{0.0, scenario.side_m}, street}}, kCount};
@@ -509,8 +508,7 @@ bool stop_is_written_before_most_stop_lines(std::string& failure) {
       ROAD_TEST_EXPECT(all.area_m2 > 2.6 * scenario.scale * scenario.scale && all.area_m2 < 3.6 * scenario.scale * scenario.scale,
                        where + std::to_string(all.area_m2) + " m2 of paint");
     }
-    const double share = static_cast<double>(written) / kCount;
-    ROAD_TEST_EXPECT(share >= scenario.least && share <= scenario.most, where + "written at " + std::to_string(share) + " of the lines");
+    ROAD_TEST_EXPECT(written == scenario.written, where + "written at " + std::to_string(written) + " junctions");
   }
   const PaintedJunctions lights{{{{-60.0, 0.0}, collector}, {{60.0, 0.0}, collector}, {{0.0, 60.0}, collector}}, 8};
   for (std::size_t junction = 0; junction < 8; ++junction)
@@ -518,7 +516,7 @@ bool stop_is_written_before_most_stop_lines(std::string& failure) {
   return true;
 }
 
-bool some_crosswalks_have_no_lights_and_are_warned_of(std::string& failure) {
+bool crosswalks_without_lights_are_warned_of(std::string& failure) {
   constexpr std::size_t kCount = 32;
   const auto street = road_fixture::LocalStreetLayout(0);
   const auto collector = road_fixture::BidirectionalLayout(0);
@@ -565,8 +563,61 @@ bool some_crosswalks_have_no_lights_and_are_warned_of(std::string& failure) {
         ROAD_TEST_EXPECT(main_m < 100.0 || std::abs(most - 47.5) < 0.05, "the furthest diamond is " + std::to_string(most) + " m from the crosswalk");
       }
     }
-    ROAD_TEST_EXPECT(crossed > kCount / 5 && crossed < kCount * 2 / 3 && sides.size() == 2,
+    ROAD_TEST_EXPECT(crossed == kCount && sides.size() == 2,
                      std::to_string(crossed) + " junctions are crossed");
+  }
+  const auto narrow = road_fixture::LocalStreetLayout(0, 3.6);
+  const auto alley = road_fixture::LocalStreetLayout(0, 2.7);
+  const Vec2d west{-60.0, 0.0}, east{60.0, 0.0}, north{0.0, 40.0}, south{0.0, -40.0};
+  const struct {
+    const char* name;
+    std::vector<std::pair<Vec2d, city::road::RoadLayoutTemplate>> arms;
+    bool crossed;
+  } scenarios[] = {{"a narrow street comes out", {{west, collector}, {east, collector}, {north, narrow}}, false},
+                   {"an alley comes out", {{west, collector}, {east, collector}, {north, alley}}, false},
+                   {"alleys lie across", {{west, collector}, {north, alley}, {east, collector}, {south, alley}}, false},
+                   {"an alley faces a street", {{west, collector}, {north, narrow}, {east, collector}, {south, alley}}, false},
+                   {"a narrow street goes across", {{west, collector}, {north, narrow}, {east, collector}, {south, narrow}}, true}};
+  for (const auto& scenario : scenarios) {
+    const PaintedJunctions made{scenario.arms, 4};
+    ROAD_TEST_EXPECT(made.error.empty(), std::string(scenario.name) + ": " + made.error);
+    for (std::size_t junction = 0; junction < 4; ++junction)
+      ROAD_TEST_EXPECT(made.painted(junction, MarkingRole::kCrosswalk).empty() != scenario.crossed,
+                       std::string(scenario.name) + ": wrong crosswalk");
+  }
+  return true;
+}
+
+bool a_road_gives_way_with_or_without_paint(std::string& failure) {
+  const auto wide = road_fixture::LocalStreetLayout(0, 5.0);
+  const auto alley = road_fixture::LocalStreetLayout(0, 2.7);
+  const auto collector = road_fixture::BidirectionalLayout(0);
+  const Vec2d west{-40.0, 0.0}, east{40.0, 0.0}, north{0.0, 40.0}, south{0.0, -40.0};
+  const struct {
+    const char* name;
+    std::vector<std::pair<Vec2d, city::road::RoadLayoutTemplate>> arms;
+    std::vector<bool> gives_way;
+  } scenarios[] = {{"T", {{west, alley}, {east, alley}, {north, alley}}, {false, false, true}},
+                   {"Y", {{{-34.64, -20.0}, alley}, {{34.64, -20.0}, alley}, {north, alley}}, {false, false, false}},
+                   {"alley across a wide street", {{west, wide}, {north, alley}, {east, wide}, {south, alley}}, {false, true, false, true}},
+                   {"equal cross", {{west, alley}, {north, alley}, {east, alley}, {south, alley}}, {false, false, false, false}},
+                   {"onto a collector", {{west, collector}, {east, collector}, {north, alley}}, {false, false, true}},
+                   {"lights", {{west, collector}, {east, collector}, {north, collector}}, {false, false, false}}};
+  for (const auto& scenario : scenarios) {
+    const PaintedJunctions made{scenario.arms, 1};
+    ROAD_TEST_EXPECT(made.error.empty(), std::string(scenario.name) + ": " + made.error);
+    for (const auto& approach : road_test_view::junctions(made.state.derived()).front()->approaches) {
+      std::size_t arm = 0;
+      for (std::size_t index = 1; index < scenario.arms.size(); ++index) {
+        const auto along = [&](std::size_t which) {
+          const Vec2d end = scenario.arms[which].first;
+          return approach.gate.position.x * end.x + approach.gate.position.y * end.y;
+        };
+        if (along(index) > along(arm)) arm = index;
+      }
+      ROAD_TEST_EXPECT(approach.gives_way == scenario.gives_way[arm],
+                       std::string(scenario.name) + ": arm " + std::to_string(arm) + " is wrong");
+    }
   }
   return true;
 }
@@ -575,6 +626,8 @@ bool narrow_roads_show_where_they_cross(std::string& failure) {
   constexpr std::size_t kCount = 32;
   const auto street = road_fixture::LocalStreetLayout(0);
   const auto collector = road_fixture::BidirectionalLayout(0);
+  const auto narrow = road_fixture::LocalStreetLayout(0, 3.6);
+  const auto alley = road_fixture::LocalStreetLayout(0, 2.7);
   const struct {
     const char* name;
     std::vector<std::pair<Vec2d, city::road::RoadLayoutTemplate>> arms;
@@ -583,6 +636,10 @@ bool narrow_roads_show_where_they_cross(std::string& failure) {
       {"T", {{{-40.0, 0.0}, street}, {{40.0, 0.0}, street}, {{0.0, 40.0}, street}}, true},
       {"cross", {{{-40.0, 0.0}, street}, {{0.0, 40.0}, street}, {{40.0, 0.0}, street}, {{0.0, -40.0}, street}}, true},
       {"Y", {{{-34.64, -20.0}, street}, {{34.64, -20.0}, street}, {{0.0, 40.0}, street}}, false},
+      {"T of narrow streets", {{{-40.0, 0.0}, narrow}, {{40.0, 0.0}, narrow}, {{0.0, 40.0}, narrow}}, false},
+      {"alley onto a street", {{{-40.0, 0.0}, street}, {{40.0, 0.0}, street}, {{0.0, 40.0}, alley}}, false},
+      {"cross where one stops", {{{-40.0, 0.0}, street}, {{0.0, 40.0}, narrow}, {{40.0, 0.0}, street}, {{0.0, -40.0}, narrow}}, false},
+      {"cross of alleys", {{{-40.0, 0.0}, alley}, {{0.0, 40.0}, alley}, {{40.0, 0.0}, alley}, {{0.0, -40.0}, alley}}, false},
       {"onto a collector", {{{-60.0, 0.0}, collector}, {{60.0, 0.0}, collector}, {{0.0, 40.0}, street}}, false},
   };
   for (const auto& scenario : scenarios) {
@@ -607,7 +664,7 @@ bool narrow_roads_show_where_they_cross(std::string& failure) {
       const double stem_m = all.high.y - all.low.y - 0.3;
       ROAD_TEST_EXPECT(std::abs(all.area_m2 - 0.3 * (long_m + stem_m)) < 0.02, where + "the pieces lie over each other");
     }
-    ROAD_TEST_EXPECT(scenario.marked ? marked > kCount / 4 && marked < kCount * 3 / 4 : marked == 0,
+    ROAD_TEST_EXPECT(marked == (scenario.marked ? kCount : 0),
                      where + std::to_string(marked) + " are marked");
   }
   return true;
@@ -4224,6 +4281,10 @@ bool a_stop_line_without_a_centre_line_is_as_long_as_a_car_is_wide(std::string& 
     const auto branch = state.AddSegmentConnectedToSegment(city::road::AddSegmentConnectedToSegmentRequest{
         MakePath({MakeLine({0.0, 0.0}, {0.0, 60.0})}), layout, base.value, 60.0});
     ROAD_TEST_EXPECT(branch.ok, where + branch.error);
+    // Some of these are too narrow to be told to stop unless somebody asks for it.
+    ROAD_TEST_EXPECT(state.SetJunctionPriority({state.graph().segments.find(branch.value)->node_a,
+                                                city::road::JunctionPriority::kOneRoadPasses}).ok,
+                     where + "no road was let pass");
     double edge_m = 0.0;
     for (const auto& boundary : city::road::FindDerivedSegment(state.derived(), branch.value)->sections.front().boundaries) {
       if (boundary.carriageway_side != 0.0) edge_m = std::max(edge_m, std::abs(boundary.lateral_m));
@@ -9507,13 +9568,15 @@ struct JunctionArm {
 bool road_class_decides_junction_stop_lines_and_crosswalks(std::string& failure) {
   const auto street = road_fixture::LocalStreetLayout(0);
   const auto wide_street = road_fixture::LocalStreetLayout(0, 5.0);
+  const auto narrow = road_fixture::LocalStreetLayout(0, 3.6);
+  const auto alley = road_fixture::LocalStreetLayout(0, 2.7);
   const auto collector = road_fixture::BidirectionalLayout(0);
   const Vec2d west{-40.0, 0.0}, east{40.0, 0.0}, north{0.0, 40.0}, south{0.0, -40.0};
   const struct {
     const char* name;
     std::vector<JunctionArm> arms;
   } scenarios[] = {
-      {"street T", {{west, street}, {east, street}, {north, street, true}}},
+      {"street T", {{west, street}, {east, street}, {north, street}}},
       {"street Y",
        {{{-34.64, -20.0}, street}, {{34.64, -20.0}, street}, {north, street}}},
       {"street fork",
@@ -9523,8 +9586,16 @@ bool road_class_decides_junction_stop_lines_and_crosswalks(std::string& failure)
       {"narrow street across a wide one",
        {{west, wide_street}, {north, street, true}, {east, wide_street},
         {south, street, true}}},
-      {"street onto a collector",
-       {{west, collector}, {east, collector}, {north, street, true}}},
+      {"alley across a wide one",
+       {{west, wide_street}, {north, alley}, {east, wide_street}, {south, alley}}},
+      {"alley across a narrow one",
+       {{west, narrow}, {north, alley}, {east, narrow}, {south, alley}}},
+      {"narrow street onto a collector",
+       {{west, collector}, {east, collector}, {north, narrow, true}}},
+      {"alley onto a collector",
+       {{west, collector}, {east, collector}, {north, alley}}},
+      {"alley across a collector",
+       {{west, collector}, {north, alley}, {east, collector}, {south, alley}}},
       {"collector T",
        {{west, collector, true, true}, {east, collector, true, true},
         {north, collector, true, true}}},
@@ -10126,9 +10197,10 @@ int main(int argc, char** argv) {
       {"a_road_class_is_required_and_saved", a_road_class_is_required_and_saved},
       {"lights_stand_where_larger_roads_meet", lights_stand_where_larger_roads_meet},
       {"road_class_decides_junction_stop_lines_and_crosswalks", road_class_decides_junction_stop_lines_and_crosswalks},
-      {"stop_is_written_before_most_stop_lines", stop_is_written_before_most_stop_lines},
-      {"some_crosswalks_have_no_lights_and_are_warned_of", some_crosswalks_have_no_lights_and_are_warned_of},
+      {"stop_is_written_before_every_stop_line_with_room", stop_is_written_before_every_stop_line_with_room},
+      {"crosswalks_without_lights_are_warned_of", crosswalks_without_lights_are_warned_of},
       {"narrow_roads_show_where_they_cross", narrow_roads_show_where_they_cross},
+      {"a_road_gives_way_with_or_without_paint", a_road_gives_way_with_or_without_paint},
       {"paint_across_a_lane_knows_where_wheels_run", paint_across_a_lane_knows_where_wheels_run},
       {"stop_lines_stand_back_from_the_crosswalk", stop_lines_stand_back_from_the_crosswalk},
       {"edge_lines_leave_the_crosswalk_clear", edge_lines_leave_the_crosswalk_clear},

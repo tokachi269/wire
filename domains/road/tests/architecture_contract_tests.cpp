@@ -2819,7 +2819,7 @@ bool a_road_passes_the_streets_that_give_way(std::string& failure) {
               }
               for (const ResolvedApproach& approach : junction.approaches) {
                 if (approach.runs_through)
-                  ROAD_CONTRACT_EXPECT(!approach.stop_line_distance_m && !approach.crosswalk_distance_m,
+                  ROAD_CONTRACT_EXPECT(approach.stop_line_distance_m.has_value() == approach.crosswalk_distance_m.has_value(),
                                        where + "the road that passes has to stop");
               }
               for (const Mesh& mesh : state.derived().junction_meshes) {
@@ -2876,14 +2876,16 @@ bool the_choice_at_a_junction_decides_who_stops(std::string& failure) {
     bool passes;
   };
   for (const bool divided : {false, true}) {
+    // A crosswalk without lights takes a stop line with it, and no road with an island has one.
+    const std::pair<int, int> passed = divided ? std::pair{1, 0} : std::pair{2, 1};
     for (const Expected& row :
          {Expected{"roads", JunctionPriority::kAuto, {3, 3}, false},
-          {"roads", JunctionPriority::kOneRoadPasses, {1, 0}, true},
+          {"roads", JunctionPriority::kOneRoadPasses, passed, true},
           {"roads", JunctionPriority::kAllStop, {3, 3}, false},
-          {"street", JunctionPriority::kAuto, {1, 0}, true},
-          {"street", JunctionPriority::kOneRoadPasses, {1, 0}, true},
+          {"street", JunctionPriority::kAuto, passed, true},
+          {"street", JunctionPriority::kOneRoadPasses, passed, true},
           {"street", JunctionPriority::kAllStop, {3, 2}, false},
-          {"streets", JunctionPriority::kAuto, {1, 0}, false},
+          {"streets", JunctionPriority::kAuto, {0, 0}, false},
           {"streets", JunctionPriority::kOneRoadPasses, {1, 0}, true},
           {"streets", JunctionPriority::kAllStop, {3, 3}, false}}) {
       const std::string where = std::string(divided ? "divided " : "") + std::string(row.kind) + ", choice " +

@@ -37,17 +37,15 @@ constexpr double kStraighterByRad = std::numbers::pi / 36.0;
 // No boundary line is emitted where an adjacent strip is at most this wide.
 // This is the single decision value for degenerate runs.
 constexpr double kDegenerateStripWidthM = 0.05;
-// docs/road/architecture.md has the table of what is painted, and how often.
-constexpr double kStopLettersByMainRoad = 0.8;
-constexpr double kStopLettersInside = 0.55;
+// docs/road/architecture.md says how much traffic each width stands for.
+constexpr double kStreetWithTrafficM = 3.0;
+constexpr double kCarsPassEachOtherM = 4.0;
 constexpr double kSmallLetters = 0.7;
-constexpr double kCrosswalkWithoutLights = 0.4;
 constexpr double kFirstDiamondM = 30.0;
 constexpr double kSecondDiamondM = 45.0;
-constexpr double kCrossingMarks = 0.5;
 constexpr double kLargestPaintM = 0.4;
 
-enum class Painted : std::uint64_t { kStopLetters = 1, kLettersFrom, kCrosswalk, kWhichSide, kCrossing, kCrossingSize };
+enum class Painted : std::uint64_t { kLettersFrom = 2, kWhichSide = 4, kCrossingSize = 6 };
 
 double painted_chance(std::uint64_t id, Painted what, std::uint64_t which = 0) {
   return chance_of(id, {static_cast<std::uint64_t>(what), which});
@@ -219,7 +217,15 @@ struct approach_marks {
   bool stop_line = false;
   bool crosswalk = false;
   bool signalled = false;
+  bool gives_way = false;
 };
+
+double carriageway_width_m(const RoadLayoutTemplate &layout) {
+  double width_m = 0.0;
+  for (const RoadLayoutStrip &strip : layout.strips)
+    width_m += strip.function == StripFunction::kCarriageway ? strip.width_m : 0.0;
+  return width_m;
+}
 
 // The bend a vehicle takes going straight on from one approach to the other.
 double through_bend_rad(const ResolvedApproach &a, const ResolvedApproach &b) {
@@ -232,11 +238,15 @@ double through_bend_rad(const ResolvedApproach &a, const ResolvedApproach &b) {
 std::vector<approach_marks>
 decide_approach_marks(const std::vector<const ResolvedApproach *> &approaches,
                       const std::vector<const RoadLayoutTemplate *> &sections,
-                      RoadNodeId node, bool all_stop) {
+                      RoadNodeId node, std::optional<NodeConnectionPolicy> asked) {
   std::vector<approach_marks> marks(approaches.size());
   const auto local = [&sections](std::size_t index) {
     return sections[index]->road_class == RoadClass::kLocal;
   };
+  const auto at_least = [&sections](std::size_t index, double width_m) {
+    return carriageway_width_m(*sections[index]) >= width_m - distance_epsilon;
+  };
+  const bool all_stop = asked == NodeConnectionPolicy::kAllStop && approaches.size() >= 3;
   std::size_t local_count = 0;
   for (std::size_t index = 0; index < approaches.size(); ++index)
     local_count += local(index) ? 1 : 0;
@@ -246,13 +256,22 @@ decide_approach_marks(const std::vector<const ResolvedApproach *> &approaches,
     return marks;
   }
   if (std::ranges::any_of(approaches, &ResolvedApproach::runs_through)) {
-    for (std::size_t index = 0; index < approaches.size(); ++index)
-      marks[index].stop_line = !approaches[index]->runs_through;
+    std::size_t streets = 0;
+    bool wide_street = false;
+    for (std::size_t index = 0; index < approaches.size(); ++index) {
+      marks[index].gives_way = !approaches[index]->runs_through;
+      marks[index].stop_line = marks[index].gives_way &&
+                               (asked == NodeConnectionPolicy::kOneRoadPasses || !local(index) || at_least(index, kStreetWithTrafficM));
+      if (!marks[index].gives_way)
+        continue;
+      streets += at_least(index, kStreetWithTrafficM) ? 1 : 0;
+      wide_street |= at_least(index, kCarsPassEachOtherM);
+    }
     const auto takes_one = [&](std::size_t index) {
       return approaches[index]->runs_through && sections[index]->road_class == RoadClass::kCollector &&
              !has_median(*sections[index]);
     };
-    if (painted_chance(node, Painted::kCrosswalk) < kCrosswalkWithoutLights) {
+    if (streets >= 2 || wide_street) {
       std::size_t skipped = painted_chance(node, Painted::kWhichSide) < 0.5 ? 0 : 1;
       for (std::size_t index = 0; index < approaches.size(); ++index) {
         if (!takes_one(index) || skipped-- > 0)
@@ -267,7 +286,8 @@ decide_approach_marks(const std::vector<const ResolvedApproach *> &approaches,
     const bool signalled =
         approaches.size() - local_count >= kSignalledApproaches;
     for (std::size_t index = 0; index < approaches.size(); ++index) {
-      marks[index].stop_line = signalled || local(index);
+      marks[index].gives_way = !signalled && local(index);
+      marks[index].stop_line = signalled || (local(index) && at_least(index, kStreetWithTrafficM));
       marks[index].crosswalk = signalled && !local(index);
       marks[index].signalled = signalled;
     }
@@ -288,7 +308,7 @@ decide_approach_marks(const std::vector<const ResolvedApproach *> &approaches,
         next_straightest = std::min(next_straightest, bend);
       }
     }
-    marks[stem].stop_line = straightest <= kThroughRoadBendRad &&
+    marks[stem].gives_way = straightest <= kThroughRoadBendRad &&
                             next_straightest - straightest >= kStraighterByRad;
   } else if (approaches.size() == 4) {
     const auto road_width = [&sections](std::size_t index) {
@@ -298,8 +318,12 @@ decide_approach_marks(const std::vector<const ResolvedApproach *> &approaches,
     const double difference = road_width(0) - road_width(1);
     if (std::abs(difference) > distance_epsilon) {
       const std::size_t narrow = difference < 0.0 ? 0 : 1;
-      marks[narrow].stop_line = true;
-      marks[narrow + 2].stop_line = true;
+      const std::size_t wide = 1 - narrow;
+      const bool busy = at_least(wide, kCarsPassEachOtherM) || at_least(wide + 2, kCarsPassEachOtherM);
+      for (const std::size_t index : {narrow, narrow + 2}) {
+        marks[index].gives_way = true;
+        marks[index].stop_line = busy && at_least(index, kStreetWithTrafficM);
+      }
     }
   }
   return marks;
@@ -1301,7 +1325,6 @@ resolve_approach_marks(const SavedRoadGraph &graph,
     ResolvedApproach *approach = nullptr;
     approach_marks marks{};
     const RoadLayoutTemplate *layout = nullptr;
-    bool by_main_road = false;
   };
   std::vector<marked_approach> marked{};
   std::unordered_map<RoadSegmentId, std::pair<double, double>> surfaces{};
@@ -1342,8 +1365,7 @@ resolve_approach_marks(const SavedRoadGraph &graph,
         internal::find_policy_override(graph, connection.node_id);
     const std::vector<approach_marks> decided = decide_approach_marks(
         approaches, layouts, connection.node_id,
-        asked != nullptr && asked->policy == NodeConnectionPolicy::kAllStop &&
-            approaches.size() >= 3);
+        asked == nullptr ? std::nullopt : std::optional{asked->policy});
     const MarkingOwner owner{MarkingOwner::Kind::kJunction, 0,
                              connection.node_id, 0};
     for (std::size_t index = 0; index < approaches.size(); ++index) {
@@ -1363,12 +1385,10 @@ resolve_approach_marks(const SavedRoadGraph &graph,
                                         return approach.key == key;
                                       });
       found->signalled = marks.signalled;
+      found->gives_way = marks.gives_way;
       if (!marks.stop_line && !marks.crosswalk)
         continue;
-      marked.push_back({&*found, marks, layouts[index],
-                        std::ranges::any_of(layouts, [](const RoadLayoutTemplate *layout) {
-                          return layout->road_class != RoadClass::kLocal;
-                        })});
+      marked.push_back({&*found, marks, layouts[index]});
     }
   }
   for (const auto &[id, ends] : mouths) {
@@ -1430,9 +1450,6 @@ resolve_approach_marks(const SavedRoadGraph &graph,
       if (approach.signalled || approach.runs_through)
         continue;
       const std::uint64_t mouth = 2 * id + (approach.key.endpoint_role == EndpointRole::kEnd ? 1 : 0);
-      if (painted_chance(mouth, Painted::kStopLetters) >=
-          (item.by_main_road ? kStopLettersByMainRoad : kStopLettersInside))
-        continue;
       const double least_from_m = stop_m + stop_half_m + 1.0;
       const double wanted_m = least_from_m + painted_chance(mouth, Painted::kLettersFrom);
       for (const double scale : {1.0, kSmallLetters}) {
@@ -1576,11 +1593,12 @@ Result<bool> derive_crossing_mark(const SavedRoadGraph &graph, const ResolvedCon
   const std::size_t count = connection.ordered_approaches.size();
   const MarkingOwner owner{MarkingOwner::Kind::kJunction, 0, connection.node_id, 0};
   if (connection.kind != NodeConnectionKind::kJunction || (count != 3 && count != 4) ||
-      painted_chance(connection.node_id, Painted::kCrossing) >= kCrossingMarks ||
+      std::ranges::any_of(connection.approaches, [](const ResolvedApproach &approach) { return approach.stop_line_distance_m.has_value(); }) ||
       suppressed(graph, AutoMarkingKey{owner, MarkingRole::kCrossingMark, std::nullopt, std::nullopt}))
     return Result<bool>::Ok(true);
   std::vector<const ResolvedApproach *> mouths{};
   std::vector<Vec2d> middles{};
+  std::vector<double> widths_m{};
   MarkingStyleId style{};
   for (const ApproachKey &key : connection.ordered_approaches) {
     const ResolvedApproach *approach = find_connection_approach(connection, key);
@@ -1599,6 +1617,7 @@ Result<bool> derive_crossing_mark(const SavedRoadGraph &graph, const ResolvedCon
       return Result<bool>::Fail(middle.failure_category, middle.error);
     mouths.push_back(approach);
     middles.push_back({middle.value.x, middle.value.y});
+    widths_m.push_back(carriageway_width_m(*layout));
     style = layout->junction_paint.stop_line_style;
   }
   // The road the mark lies across, and the one its stem comes from.
@@ -1615,6 +1634,11 @@ Result<bool> derive_crossing_mark(const SavedRoadGraph &graph, const ResolvedCon
   }
   if (stem == count)
     return Result<bool>::Ok(true);
+  for (std::size_t index = 0; index < count; ++index) {
+    const double least_m = count == 3 && index != stem ? kCarsPassEachOtherM : kStreetWithTrafficM;
+    if (widths_m[index] < least_m - distance_epsilon)
+      return Result<bool>::Ok(true);
+  }
   const Vec2d from = middles[(stem + 1) % count];
   const Vec2d to = middles[(stem + count - 1) % count];
   const Vec2d across = internal::normalize({to.x - from.x, to.y - from.y});

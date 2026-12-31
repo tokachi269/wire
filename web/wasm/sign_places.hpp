@@ -142,7 +142,7 @@ inline void add_sign_places(const road::ResolvedConnection& connection, const Si
       if (auto* place = put(mouth, SignUse::kMainRoad, mouth, leaving, 6.0, 0.3)) place->leaving = true;
     }
 
-    if (!stops || !local_road) continue;
+    if (!mouth.gives_way || mouth.nearly_touches_next || !local_road) continue;
     // Of the roads it comes out on, the one whose kerb the driver looks at.
     const ResolvedApproach* facing = nullptr;
     double straightest = 0.25;

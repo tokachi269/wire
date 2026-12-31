@@ -66,7 +66,7 @@ describe("the lines of a town with poles", { timeout: 60_000 }, () => {
   it("show a crosswalk without lights to both ways, and say where wheels wear the paint", () => {
     const { signs } = ctx.readSnapshot().roadside;
     const [near, beyond] = (["crosswalk", "crosswalk_beyond"] as const).map((use) => signs.filter((sign) => sign.use === use));
-    expect(near.length).toBeGreaterThan(3);
+    expect(near.length).toBeGreaterThan(2);
     expect(beyond.length).toBe(near.length);
     const apart = (a: { at: number[] }, b: { at: number[] }) => Math.hypot(a.at[0] - b.at[0], a.at[1] - b.at[1]);
     for (const one of near) {

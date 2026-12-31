@@ -615,6 +615,18 @@ nodeを動かしても、保存した高さと「通す道」の指定は残り�
 
 菱形は、横断歩道又は自転車横断帯あり(210)の幅1.5 m、長さ5 m、線幅0.20から0.30 mにより、線幅を0.25 mとする。
 
+#### 一時停止を置く所
+
+警察の資料は、どこに置くかを次のように書いている。どれも車の数の境目は示していない。
+
+| 資料 | 内容 |
+|---|---|
+| [安城警察署 規制のチェック事項(2024年)](https://www.city.anjo.aichi.jp/anshin/documents/cyuuijikou.pdf) | 道の幅、見通し、交通の流れで決める。T字の突き当たる側には原則置かず、全方向の一時停止も原則行わない |
+| [島根県警 持続可能な交通規制の推進(2024年)](https://www1.pref.shimane.lg.jp/police/06_information_disclosure/kunrei_tsuutatsu/koutsuu/koutsuu.data/koutsuukisei30.pdf) | 住宅街などの車が少ない道で、優先関係が明らかな交差点は、見通しが悪くても外すことを検討する。渡る距離が短い横断歩道も同じ |
+| [諫早警察署の撤去の知らせ(2021年)](https://www.police.pref.nagasaki.jp/police/wp-content/uploads/2015/03/5b71f24444065580c08614ab1f9d89da2.pdf) | 住宅地の7か所で、標識と路面の字を外した。理由は、住民の通行が主で、優先関係が明白なこと |
+
+街では、[生活道路の幅と、出る先の道の格](architecture.md#derive_markings)でこれを写す。補助や幹線へ出るT字には置く。原則から外れるが、出る先の車が多い口まで消すと、実際の街より少なくなるためである。
+
 3車線の道の中央線は、規格では破線でもよい。片側が2車線になるので実線にした。横断歩道の奥行きは4車線以上で4 m、それより狭い道で3 mとする。口は角の丸みの終わりなので、そこから0.6 m離せば、交差する道路の縁から3 m以上下がる。停止線との空きは2 m。根拠は[埼玉県 道路設計の手引](https://www.pref.saitama.lg.jp/documents/175249/dourosekkei_3.pdf)と[茨城県 道路計画・設計マニュアル](https://www.pref.ibaraki.jp/doboku/doken/manual/documents/dorokeikaku_sekkei_manual5.pdf)で、奥行きは4 mが標準、3 mまで縮めてよく、停止線は手前1 mから5 mに置く。
 
 ### 縁石

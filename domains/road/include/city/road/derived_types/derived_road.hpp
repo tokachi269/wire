@@ -426,6 +426,8 @@ struct ResolvedApproach {
   RoadSide stop_side = RoadSide::kLeft;
   // Lights rather than a sign tell the traffic to stop.
   bool signalled = false;
+  // Whoever comes out here waits for the other road, painted or not.
+  bool gives_way = false;
   std::optional<double> crosswalk_distance_m{};
   double crosswalk_half_length_m = 0.0;
   // Along the segment, at the end of the letters next to the stop line.

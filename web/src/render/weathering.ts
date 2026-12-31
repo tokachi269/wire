@@ -117,7 +117,8 @@ float jointLine(float at, float every, float halfWidth) {
   float width = max(fwidth(at), 1e-5);
   float off = abs(fract(at / every + 0.5) - 0.5) * every;
   float line = 1.0 - smoothstep(halfWidth - 0.5 * width, halfWidth + 0.5 * width, off);
-  return line * min(1.0, 2.0 * halfWidth / width);
+  // Lines closer than the pixels are wide would beat against them, so only their share is left.
+  return mix(line * min(1.0, 2.0 * halfWidth / width), 2.0 * halfWidth / every, smoothstep(0.35, 0.8, width / every));
 }
 // Dirt lies on the street, not on what the street is made of, so it runs
 // unbroken from one material into the next.

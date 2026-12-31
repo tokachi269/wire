@@ -114,6 +114,14 @@ class Pack(unittest.TestCase):
         _, groups = self.packed((('kawara', '#805040', .5), piece))
         self.assertEqual(sum(len(groups[name]['indices']) for name in ('big', 'wide')), 6)
 
+    def test_keeps_a_small_cut_piece_as_long_as_the_slope_below(self):
+        slope = [(100., 50., 3.), (104., 50., 3.), (104., 52., 4.), (100., 52., 4.)]
+        cut = [(103., 50., 3.02), (103.03, 50., 3.02), (103.03, 50.03, 3.035)]
+        for pieces in ('kawara', 'slabs'):
+            with self.subTest(pieces):
+                _, groups = self.packed((mesh.BELOW, slope), ((pieces, '#805040', .5), cut))
+                self.assertEqual(len(set(groups['narrow']['surfaces'][3::4])), 1)
+
     def test_keeps_place_colour_and_dirt(self):
         head, groups = self.packed((('siding', 'tile', '#102030', .5), wall(3.)), props=[('ball', 1., 2., .12, 1., 0.)])
         points = groups['big']['points']

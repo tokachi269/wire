@@ -295,7 +295,7 @@ export class Daylight {
         uHaze: { value: this.fog.color },
         uClear: { value: clear },
         uSun: { value: new THREE.Vector3(...air.sun) },
-        uGround: { value: new THREE.Color(0.13, 0.135, 0.11).multiplyScalar(level / CLOUDED_LEVEL) },
+        uGround: { value: new THREE.Color(0.145, 0.139, 0.127).multiplyScalar(level / CLOUDED_LEVEL) },
         uCloud: { value: weather.cloud },
         uVeiled: { value: veiled },
         uCloudLight: { value: level / Math.PI },

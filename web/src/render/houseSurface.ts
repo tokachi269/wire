@@ -29,6 +29,34 @@ varying vec4 vMade;
 varying vec3 vLaid;
 uniform float uPixelM;
 float houseRelief = 0.0;
+// How the fine skin of a surface leans along its pattern, and in the world. Differences between
+// neighbouring pixels are the same for each square of four, which shows as a maze.
+vec2 houseLean = vec2(0.0);
+vec3 houseSlope = vec3(0.0);
+void uneven(vec2 at, float scale, float high) {
+  vec2 p = at * scale;
+  float width = max(length(dFdx(p)), length(dFdy(p)));
+  mat2 turned = mat2(0.8, 0.6, -0.6, 0.8);
+  p = turned * p;
+  vec2 cell = floor(p);
+  vec2 t = fract(p);
+  vec2 s = t * t * (3.0 - 2.0 * t);
+  float a = hash21(cell);
+  float b = hash21(cell + vec2(1.0, 0.0));
+  float c = hash21(cell + vec2(0.0, 1.0));
+  float d = hash21(cell + 1.0);
+  vec2 grown = 6.0 * t * (1.0 - t) * vec2(mix(b - a, d - c, s.y), mix(c - a, d - b, s.x));
+  houseLean += high * scale * (1.0 - smoothstep(0.25, 0.8, width)) * (grown * turned);
+}
+float ribAt(float at, float every, float halfWidth, float flank) {
+  return clamp((halfWidth + flank - abs(fract(at / every + 0.5) - 0.5) * every) / flank, 0.0, 1.0);
+}
+// How ribs lean along the pattern, over the width of a pixel.
+float ribbed(float at, float every, float halfWidth, float flank, float high) {
+  float width = max(fwidth(at), 1e-5);
+  float rise = ribAt(at + 0.5 * width, every, halfWidth, flank) - ribAt(at - 0.5 * width, every, halfWidth, flank);
+  return high * rise / width * (1.0 - smoothstep(0.35, 0.8, width / every));
+}
 float houseRough = 0.6;
 float houseMetal = 0.0;
 float houseDirt = 0.0;
@@ -145,6 +173,8 @@ export const HOUSE_SURFACE = /* glsl */ `
   vec3 paint = fromScreen(vPaint.rgb);
   float grime = vPaint.a;
   float grain = fineNoise(at * 150.0);
+  // An edge narrower than a pixel only sparkles.
+  float crisp = 1.0 - smoothstep(0.002, 0.006, max(length(dFdx(at)), length(dFdy(at))));
   vec3 tone = paint;
   float film = 0.0;
   bool roof = false;
@@ -152,17 +182,20 @@ export const HOUSE_SURFACE = /* glsl */ `
   float cover = 1.0;
   if (kind == HOUSE_MORTAR) {
     tone = paint * mix(0.80, 1.06, grain);
-    houseRelief = 0.0045 * fineNoise(at * 120.0) + 0.003 * fineNoise(at * 45.0);
+    uneven(at, 120.0, 0.0045);
+    uneven(at, 45.0, 0.003);
     houseRough = 0.93;
   } else if (kind == HOUSE_STUCCO) {
     // Thrown on in lumps and pressed a little: dust stays between them.
-    float lumps = smoothstep(0.36, 0.62, fineNoise(at * 62.0));
+    float thrown = clamp((fineNoise(at * 62.0) - 0.36) / 0.26, 0.0, 1.0);
+    float lumps = thrown * thrown * (3.0 - 2.0 * thrown);
     tone = mix(paint, paint * 0.45, (1.0 - lumps) * (0.3 + 0.35 * grime));
-    houseRelief = 0.005 * lumps + 0.0015 * grain;
+    uneven(at, 62.0, 0.005 * 6.0 * thrown * (1.0 - thrown) / 0.26);
+    uneven(at, 150.0, 0.0015);
     houseRough = 0.93;
   } else if (kind == HOUSE_STONE) {
     tone = paint * mix(0.80, 1.12, fineNoise(at * 24.0)) * mix(0.9, 1.06, grain);
-    houseRelief = 0.003 * fineNoise(at * 60.0);
+    uneven(at, 60.0, 0.003);
     houseRough = 0.88;
   } else if (kind >= HOUSE_SIDING_PLAIN && kind <= HOUSE_SIDING_PANEL) {
     vec2 piece = vec2(3.03, 0.455);
@@ -189,21 +222,21 @@ export const HOUSE_SURFACE = /* glsl */ `
     tone *= 1.0 - 0.5 * laid.y;
     tone = mix(tone, paint * 0.45, 0.8 * lap);
     tone = mix(tone, paint * 0.72, seal);
-    houseRelief -= 0.0035 * max(laid.y, lap);
+    uneven(at, 55.0, 0.0016);
+    houseRelief = crisp * (houseRelief - 0.0035 * max(laid.y, lap));
     houseRough = 0.62;
   } else if (kind == HOUSE_FACING_BRICK || kind == HOUSE_FACING_SQUARE) {
     bool brick = kind == HOUSE_FACING_BRICK;
     vec2 laid = brick ? bond(at, vec2(0.237, 0.07), 0.007, 0.5) : bond(at, vec2(0.0975, 0.0475), 0.004, 0.0);
     tone = paint * (brick ? mix(0.7, 1.25, laid.x) : mix(0.86, 1.1, laid.x)) * mix(0.94, 1.06, grain);
     tone = mix(tone, vec3(0.366, 0.337, 0.287), laid.y);
-    houseRelief = -0.004 * laid.y + 0.0015 * laid.x;
+    houseRelief = crisp * (-0.004 * laid.y + 0.0015 * laid.x);
     houseRough = mix(0.4, 0.85, laid.y);
   } else if (kind == HOUSE_BOARDS) {
     vec2 laid = bond(at, vec2(1.82, 0.18), 0.002, 0.37);
-    float lap = fract(at.y / 0.18);
     tone = paint * mix(0.7, 1.25, laid.x) * mix(0.6, 1.4, fineNoise(at * vec2(2.0, 70.0)));
     tone = mix(tone, paint * 0.25, jointLine(at.y, 0.18, 0.006));
-    houseRelief = 0.010 * (1.0 - lap);
+    houseLean.y -= 0.010 / 0.18 * crisp;
     houseRough = 0.9;
   } else if (kind == HOUSE_TIN || kind == HOUSE_RIBS || kind == HOUSE_SEAM) {
     // The seams of a roof have their shape.
@@ -213,7 +246,7 @@ export const HOUSE_SURFACE = /* glsl */ `
     tone = rusted(tone, at, kind == HOUSE_SEAM ? grime - 0.1 : grime, kind == HOUSE_RIBS ? 0.12 : 0.0);
     washed = true;
     tone *= 1.0 - 0.42 * line;
-    houseRelief = 0.010 * line;
+    if (kind == HOUSE_RIBS) houseLean.x += ribbed(at.x, 0.06, 0.005, 0.006, 0.006);
     houseRough = 0.45 + 0.3 * grime;
     houseMetal = 0.2 * (1.0 - grime);
   } else if (kind == HOUSE_DECK) {
@@ -237,16 +270,15 @@ export const HOUSE_SURFACE = /* glsl */ `
     vec2 piece = kind == HOUSE_SLATE ? vec2(0.455, 0.182) : vec2(0.3, 0.28);
     vec2 laid = bond(at, piece, 0.003, kind == HOUSE_SLATE ? 0.5 : 0.0);
     float seen = 1.0 - smoothstep(0.02, 0.10, fwidth(at.y));
-    float up = fract(at.y / piece.y);
     tone = paint * mix(0.82, 1.15, laid.x) * mix(0.9, 1.08, grain);
     tone = roofed(tone, at, grime);
     tone *= 1.0 - 0.30 * laid.y - 0.55 * jointLine(at.y, piece.y, 0.006);
     if (kind == HOUSE_TILE) {
       float wave = sin(at.x * 20.94);
       tone *= mix(1.0, 0.80 + 0.20 * wave, seen);
-      houseRelief = seen * 0.014 * wave;
+      houseLean.x += seen * 0.014 * 20.94 * cos(at.x * 20.94);
     }
-    houseRelief += seen * (kind == HOUSE_TILE ? 0.014 : 0.006) * (1.0 - up);
+    houseLean.y -= seen * (kind == HOUSE_TILE ? 0.014 : 0.006) / piece.y;
     houseRough = kind == HOUSE_SLATE ? 0.8 : 0.65;
   } else if (kind == HOUSE_SLABS || kind == HOUSE_KAWARA) {
     // Each piece has its shape, so only its skin is drawn.
@@ -256,13 +288,13 @@ export const HOUSE_SURFACE = /* glsl */ `
   } else if (kind == HOUSE_METAL) {
     houseRough = 0.38 + 0.25 * grime;
     houseMetal = 0.35 - 0.25 * grime;
-    tone = rusted(housed(tone, at, p, 0.8 * grime, 0.0), at, grime, 0.0);
+    tone = housed(tone, at, p, 0.8 * grime, 0.0);
     washed = true;
   } else if (kind == HOUSE_CONCRETE) {
     tone = paint * mix(0.80, 1.05, grain) * (1.0 - 0.35 * smoothstep(0.80, 0.92, fineNoise(at * 60.0)));
     grime = min(1.0, grime + 0.15);
     film = level ? 0.35 : 0.7;
-    houseRelief = 0.002 * grain;
+    uneven(at, 150.0, 0.002);
     houseRough = 0.9;
   } else if (kind == HOUSE_BLOCK) {
     vec2 laid = bond(at - vec2(0.0, 0.07), vec2(0.4, 0.2), 0.008, 0.0);
@@ -270,7 +302,8 @@ export const HOUSE_SURFACE = /* glsl */ `
     tone *= 1.0 - 0.42 * laid.y;
     grime = min(1.0, grime + 0.25);
     film = 1.0;
-    houseRelief = 0.0035 * fineNoise(at * 110.0) - 0.006 * laid.y + 0.003 * laid.x;
+    uneven(at, 110.0, 0.0035);
+    houseRelief = crisp * (-0.006 * laid.y + 0.003 * laid.x);
     houseRough = 0.95;
   } else if (kind == HOUSE_ASPHALT) {
     tone = laidStones(asphaltTone(0.45), p.xy, 0.45);
@@ -304,7 +337,7 @@ export const HOUSE_SURFACE = /* glsl */ `
     vec2 laid = bond(at, vec2(0.3), 0.005, 0.0);
     // What is swept into the joints stays there.
     tone = paint * mix(0.88, 1.05, laid.x) * mix(0.94, 1.04, grain) * mix(1.0, 0.45, laid.y);
-    houseRelief = -0.003 * laid.y;
+    houseRelief = -0.003 * crisp * laid.y;
   } else if (kind == HOUSE_PANEL) {
     tone = mix(paint * 1.05, vec3(0.093, 0.104, 0.124), bond(at, vec2(0.16), 0.003, 0.0).y);
     houseRough = 0.12;
@@ -375,11 +408,12 @@ export const HOUSE_SURFACE = /* glsl */ `
   }
   if (!roof && !washed && cover == 1.0 && grime > 0.0) tone = housed(tone, at, p, grime, film);
   // Thin sheets are never quite flat, which shows when they shine.
-  if (kind == HOUSE_METAL || kind == HOUSE_TIN || kind == HOUSE_SEAM) houseRelief += 0.004 * valueNoise(at * 2.0);
+  if (kind == HOUSE_METAL || kind == HOUSE_TIN || kind == HOUSE_SEAM) uneven(at, 2.0, 0.004);
   if (cover == 1.0) {
-    houseRough *= mix(0.82, 1.2, valueNoise(at * 2.3)) * mix(0.9, 1.1, fineNoise(at * 85.0));
+    houseRough *= mix(0.9, 1.1, fineNoise(at * 85.0));
     houseRough = clamp(houseRough + houseDirt * (0.95 - houseRough), 0.04, 1.0);
   }
+  houseSlope = houseLean.x * across + houseLean.y * cross(n, across);
   diffuseColor = vec4(tone, cover);
 `;
 
@@ -396,5 +430,6 @@ export const HOUSE_RELIEF = /* glsl */ `
     float size = dot(px, a);
     vec2 rise = clamp(vec2(dFdx(houseRelief), dFdy(houseRelief)) * near, -0.01, 0.01);
     normal = normalize(abs(size) * normal + sign(size) * (rise.x * a + rise.y * b));
+    normal = normalize(normal - near * (viewMatrix * vec4(houseSlope, 0.0)).xyz);
   }
 `;

@@ -29,7 +29,7 @@ UNWASHED = 255
 PATTERNED = {'siding', 'facing', 'tiles', 'block', 'boards', 'deck', 'tin', 'ribs', 'seam', 'slate', 'tile', 'panel', 'iron', 'net'}
 LEVEL = .985
 UNLAID = -32768
-RUSTY = {'tin', 'ribs', 'seam', 'metal'}
+RUSTY = {'tin', 'ribs', 'seam'}
 # Sizes are written as steps of a twentieth of an octave from here.
 LEAST = .0005
 # What lies on a roof piece by piece, and the same as a pattern on one face.
@@ -87,6 +87,9 @@ def pack(parts, props, outline, plants=None):
     rise = np.clip(np.rint(100*(height-low[faces.of])), 0, 254)
     rise = np.where((rusty & (np.abs(faces.unit[:, 2]) < LEVEL))[faces.of], rise, 255).astype(np.int64)
     size[whole] = BIG
+    # Pieces cut small at a hip are part of the slope, and stay as long as the dark face below them.
+    slope = course | below & (faces.normal[:, 2] > STANDS*faces.size)
+    size[slope] = BIG
     groups = surfaces(faces, water, clear, size, course, below, laid(faces, patterned, walls, origin), rise)
     size = np.clip(np.rint(20*np.log2(np.maximum(size, LEAST)/LEAST)), 0, 255)
 

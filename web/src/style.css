@@ -102,7 +102,7 @@ button:hover {
   position: absolute;
   z-index: 17;
   left: 50%;
-  bottom: 98px;
+  bottom: max(98px, calc(var(--footer-height) + var(--controls-height) + 20px));
   display: grid;
   gap: 6px;
   width: 260px;
@@ -393,7 +393,7 @@ h1 {
   position: absolute;
   z-index: 17;
   left: 50%;
-  bottom: 48px;
+  bottom: max(48px, calc(var(--footer-height) + 14px));
   display: flex;
   gap: 4px;
   padding: 4px;

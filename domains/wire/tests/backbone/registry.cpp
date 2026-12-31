@@ -1590,6 +1590,18 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "A route can end on another route's line",
                          "Invariant", false,
                          C923_a_route_can_end_on_another_routes_line);
+  test_registry::AddTest(tests, "C960_a_line_runs_on_past_where_another_kind_turns_off",
+                         "A line runs on past where another kind turns off",
+                         "Invariant", false,
+                         C960_a_line_runs_on_past_where_another_kind_turns_off);
+  test_registry::AddTest(tests, "C959_edits_kept_as_one_step_are_undone_at_once",
+                         "Edits kept as one step are undone at once",
+                         "Invariant", false,
+                         C959_edits_kept_as_one_step_are_undone_at_once);
+  test_registry::AddTest(tests, "C958_an_arm_across_the_pole_holds_one_line_whichever_side_it_leans_to",
+                         "An arm across the pole holds one line, whichever side it leans to",
+                         "Invariant", false,
+                         C958_an_arm_across_the_pole_holds_one_line_whichever_side_it_leans_to);
   test_registry::AddTest(tests, "C924_a_route_that_only_joins_goes_on_as_the_route_it_joined",
                          "A route that only joins goes on as the route it joined",
                          "Invariant", false,

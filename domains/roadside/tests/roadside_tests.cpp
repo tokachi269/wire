@@ -885,6 +885,22 @@ bool a_row_of_posts_stands_clear_of_those_across_the_road(std::string& failure) 
   return true;
 }
 
+bool a_row_of_posts_has_one_where_a_line_comes_in(std::string& failure) {
+  const auto edges = roads_in_line({150.0}, 0.0, false);
+  for (const double at_m : {6.0, 22.0, 47.0, 75.0, 131.0}) {
+    const Point awaited{at_m, 0.0, 0.0};
+    const auto posts = plan_row(edges, kRow, {}, {}, awaited);
+    ROADSIDE_EXPECT(std::ranges::any_of(posts, [&](const Point& post) { return std::abs(post.x - at_m) < 0.3; }),
+                    "no post holds the line that comes in at " + std::to_string(at_m));
+    for (std::size_t index = 1; index < posts.size(); ++index)
+      ROADSIDE_EXPECT(std::abs(posts[index].x - posts[index - 1].x) >= 8.0, "posts crowd where a line comes in");
+    const auto crowded = plan_row(edges, kRow, {}, {Point{at_m + 3.0, 0.0, 0.0}}, awaited);
+    ROADSIDE_EXPECT(std::ranges::none_of(crowded, [&](const Point& post) { return std::abs(post.x - at_m) < 0.3; }),
+                    "a post crowds another to hold a line at " + std::to_string(at_m));
+  }
+  return true;
+}
+
 bool a_row_of_posts_has_one_ready_at_every_corner(std::string& failure) {
   for (const bool backward : {false, true}) {
     auto edges = roads_in_line({55.0, 70.0, 6.0, 90.0}, 8.0, backward);
@@ -1047,6 +1063,7 @@ int main() {
       {"a_row_of_posts_keeps_to_a_bend_and_off_a_driveway", a_row_of_posts_keeps_to_a_bend_and_off_a_driveway},
       {"a_row_of_posts_turns_a_sharp_corner_on_one_post", a_row_of_posts_turns_a_sharp_corner_on_one_post},
       {"a_row_of_posts_stands_clear_of_those_across_the_road", a_row_of_posts_stands_clear_of_those_across_the_road},
+      {"a_row_of_posts_has_one_where_a_line_comes_in", a_row_of_posts_has_one_where_a_line_comes_in},
       {"a_row_of_posts_has_one_ready_at_every_corner", a_row_of_posts_has_one_ready_at_every_corner},
       {"a_row_of_posts_shares_the_post_at_a_corner", a_row_of_posts_shares_the_post_at_a_corner},
       {"a_row_of_posts_keeps_its_wires_off_the_lots", a_row_of_posts_keeps_its_wires_off_the_lots},

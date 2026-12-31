@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -651,23 +652,29 @@ struct port_scope {
 };
 
 // How far a bundle already up sits from where the spec asks for one.
-double anchor_gap_m(const Bundle& bundle, const BackboneBundleSpec& spec) {
-  return spec.placement_explicit
-             ? std::max(std::abs(bundle.height_m - spec.height_m), std::abs(bundle.lateral_m - spec.lateral_m))
-             : 0.0;
+double anchor_gap_m(const CoreState& state, const Bundle& bundle, const BackboneBundleSpec& spec) {
+  if (!spec.placement_explicit) return 0.0;
+  const double height_m = std::abs(bundle.height_m - spec.height_m);
+  const double lateral_m = std::abs(bundle.lateral_m - spec.lateral_m);
+  const auto tmpl = state.view().bundle_templates().find(spec.bundle_template_id);
+  // Rows that stack and would overlap on one arm are in one place, whichever way they lean.
+  const double row_m = bundle.phase_spacing_m * std::max(0, bundle.conductor_count - 1);
+  if (tmpl != state.view().bundle_templates().end() && tmpl->second.enable_branch_down_offset && lateral_m < row_m)
+    return height_m;
+  return std::max(height_m, lateral_m);
 }
 
 // 同じnodeで共有rowへ合流できるのは、同じテンプレートの同じ名目取付位置とlane構成だけとする。
 // 1本の腕金に収まる近さは同じ取付位置とみなす。
-bool bundle_shares_physical_anchor(const Bundle& bundle, const BackboneBundleSpec& spec) {
+bool bundle_shares_physical_anchor(const CoreState& state, const Bundle& bundle, const BackboneBundleSpec& spec) {
   return bundle.bundle_template_id == spec.bundle_template_id &&
          bundle.placement_explicit == spec.placement_explicit &&
-         anchor_gap_m(bundle, spec) <= route_support::kRowMergeDistanceM;
+         anchor_gap_m(state, bundle, spec) <= route_support::kRowMergeDistanceM;
 }
 
-bool bundle_merges_into_spec_row(const Bundle& bundle, const BackboneBundleSpec& spec, int count,
+bool bundle_merges_into_spec_row(const CoreState& state, const Bundle& bundle, const BackboneBundleSpec& spec, int count,
                                  double spacing_m) {
-  return bundle_shares_physical_anchor(bundle, spec) && bundle.conductor_count == count &&
+  return bundle_shares_physical_anchor(state, bundle, spec) && bundle.conductor_count == count &&
          bundle.phase_spacing_m == spacing_m;
 }
 
@@ -923,7 +930,21 @@ ObjectId resolve_existing_bundle(const CoreState& state, const graph& made, cons
   return saw_existing_edge ? resolved : kInvalidObjectId;
 }
 
-bool has_saved_open_row_for_edge(const CoreState& state, ObjectId node_id, ObjectId edge_id);
+// Lines of different kinds part at a pole, so how one goes on says nothing of another.
+struct line_kinds {
+  explicit line_kinds(const BackboneSpec& spec) {
+    for (const BackboneBundleSpec& bundle : spec.bundles) ids.insert(bundle.bundle_template_id);
+  }
+  [[nodiscard]] bool has(BundleTemplateId id) const { return ids.contains(id); }
+  [[nodiscard]] bool has(const CoreState& state, const SavedBackboneRowContinuity& continuity) const {
+    const SavedBackboneEdgeBundle* carried = state.view().backbone_edge_bundle(continuity.a.edge_bundle_id);
+    const Bundle* bundle = carried == nullptr ? nullptr : state.view().bundles().find(carried->bundle_id);
+    return bundle != nullptr && has(bundle->bundle_template_id);
+  }
+
+  std::set<BundleTemplateId> ids{};
+};
+bool has_saved_open_row_for_edge(const CoreState& state, const line_kinds& of, ObjectId node_id, ObjectId edge_id);
 
 SavedBackboneRowKey key_for_link(
     const trow& row, std::size_t link_id,
@@ -1141,12 +1162,12 @@ bool binding_is_connected(const CoreState& state,
       });
 }
 
-bool has_saved_open_row_for_edge(const CoreState& state, ObjectId node_id, ObjectId edge_id) {
+bool has_saved_open_row_for_edge(const CoreState& state, const line_kinds& of, ObjectId node_id, ObjectId edge_id) {
   if (node_id == kInvalidObjectId || edge_id == kInvalidObjectId) {
     return false;
   }
   for (const SavedBackbonePortBinding* binding : state.view().backbone_port_bindings_for_node(node_id)) {
-    if (is_open_row_for_edge(binding->row_key, node_id, edge_id) &&
+    if (of.has(binding->bundle_template_id) && is_open_row_for_edge(binding->row_key, node_id, edge_id) &&
         !binding_is_connected(state, *binding)) {
       return true;
     }
@@ -1154,24 +1175,25 @@ bool has_saved_open_row_for_edge(const CoreState& state, ObjectId node_id, Objec
   return false;
 }
 
-bool has_saved_open_row_at_node(const CoreState& state, ObjectId node_id) {
+bool has_saved_open_row_at_node(const CoreState& state, const line_kinds& of, ObjectId node_id) {
   if (node_id == kInvalidObjectId) {
     return false;
   }
   for (const SavedBackbonePortBinding* binding : state.view().backbone_port_bindings_for_node(node_id)) {
-    if (!binding_is_connected(state, *binding)) {
+    if (of.has(binding->bundle_template_id) && !binding_is_connected(state, *binding)) {
       return true;
     }
   }
   return false;
 }
 
-bool has_saved_pair_row_for_edge(const CoreState& state, ObjectId node_id, ObjectId edge_id) {
+bool has_saved_pair_row_for_edge(const CoreState& state, const line_kinds& of, ObjectId node_id, ObjectId edge_id) {
   if (node_id == kInvalidObjectId || edge_id == kInvalidObjectId) {
     return false;
   }
   for (const SavedBackboneRowContinuity* continuity :
        state.view().backbone_row_continuities_for_node(node_id)) {
+    if (!of.has(state, *continuity)) continue;
     if (edge_for_bundle(state, continuity->a.edge_bundle_id) == edge_id ||
         edge_for_bundle(state, continuity->b.edge_bundle_id) == edge_id) {
       return true;
@@ -1180,12 +1202,14 @@ bool has_saved_pair_row_for_edge(const CoreState& state, ObjectId node_id, Objec
   return false;
 }
 
-bool has_saved_pair_row_for_edges(const CoreState& state, ObjectId node_id, ObjectId edge_a, ObjectId edge_b) {
+bool has_saved_pair_row_for_edges(const CoreState& state, const line_kinds& of, ObjectId node_id, ObjectId edge_a,
+                                  ObjectId edge_b) {
   if (node_id == kInvalidObjectId || edge_a == kInvalidObjectId || edge_b == kInvalidObjectId) {
     return false;
   }
   for (const SavedBackboneRowContinuity* continuity :
        state.view().backbone_row_continuities_for_node(node_id)) {
+    if (!of.has(state, *continuity)) continue;
     const ObjectId a = edge_for_bundle(state, continuity->a.edge_bundle_id);
     const ObjectId b = edge_for_bundle(state, continuity->b.edge_bundle_id);
     if ((a == edge_a && b == edge_b) || (a == edge_b && b == edge_a)) {
@@ -1195,11 +1219,12 @@ bool has_saved_pair_row_for_edges(const CoreState& state, ObjectId node_id, Obje
   return false;
 }
 
-bool has_saved_pair_row_at_node(const CoreState& state, ObjectId node_id) {
+bool has_saved_pair_row_at_node(const CoreState& state, const line_kinds& of, ObjectId node_id) {
   if (node_id == kInvalidObjectId) {
     return false;
   }
-  return !state.view().backbone_row_continuities_for_node(node_id).empty();
+  return std::ranges::any_of(state.view().backbone_row_continuities_for_node(node_id),
+                             [&](const SavedBackboneRowContinuity* continuity) { return of.has(state, *continuity); });
 }
 
 bool makes_pole(const node& item) {
@@ -1614,20 +1639,22 @@ Vec3d canonical_pair_axis(const link& a, const link& b, std::size_t node_id) {
   return high - low;
 }
 
-bool is_promoted_open_continuation(const CoreState& state, const node& n, const link& a, const link& b) {
+bool is_promoted_open_continuation(const CoreState& state, const line_kinds& of, const node& n, const link& a,
+                                   const link& b) {
   if (!n.on_route || a.is_new == b.is_new) {
     return false;
   }
   const link& context = a.is_new ? b : a;
   return context.saved != kInvalidObjectId && n.saved != kInvalidObjectId &&
-         !has_saved_pair_row_for_edge(state, n.saved, context.saved) &&
-         has_saved_open_row_for_edge(state, n.saved, context.saved) &&
+         !has_saved_pair_row_for_edge(state, of, n.saved, context.saved) &&
+         has_saved_open_row_for_edge(state, of, n.saved, context.saved) &&
          interior_angle_deg(a, b) > kAngleToleranceDeg;
 }
 
-bool is_saved_pair_continuation(const CoreState& state, const node& n, const link& a, const link& b) {
+bool is_saved_pair_continuation(const CoreState& state, const line_kinds& of, const node& n, const link& a,
+                                const link& b) {
   return n.saved != kInvalidObjectId && a.saved != kInvalidObjectId && b.saved != kInvalidObjectId &&
-         has_saved_pair_row_for_edges(state, n.saved, a.saved, b.saved);
+         has_saved_pair_row_for_edges(state, of, n.saved, a.saved, b.saved);
 }
 
 bool is_sharp_corner_continuation(const link& incoming, const link& outgoing) {
@@ -2166,6 +2193,7 @@ EditResult<bool> pipeline::prepare() {
     edge.is_new = true;
     g_.links.push_back(edge);
   }
+  const line_kinds of(spec_);
   std::unordered_map<ObjectId, std::size_t> local_by_saved{};
   for (const node& n : g_.nodes) {
     if (n.saved != kInvalidObjectId) {
@@ -2248,9 +2276,9 @@ EditResult<bool> pipeline::prepare() {
       }
       bool reversed_context = false;
       const bool has_open_and_pair =
-          has_saved_open_row_at_node(state_, n.saved) && has_saved_pair_row_at_node(state_, n.saved);
+          has_saved_open_row_at_node(state_, of, n.saved) && has_saved_pair_row_at_node(state_, of, n.saved);
       const bool preserve_open_direction =
-          has_open_and_pair && has_saved_pair_row_for_edge(state_, n.saved, saved->edge_id);
+          has_open_and_pair && has_saved_pair_row_for_edge(state_, of, n.saved, saved->edge_id);
       // A route endpoint with exactly one saved incident edge is a continuation candidate.
       // Orient that context edge toward the route start or away from the route end so pairs
       // can decide continuity without changing saved edge direction or identity.
@@ -2509,7 +2537,7 @@ namespace {
 
 // 既に繋がっている線どうしを柱で通すと輪になり、一本の路として保存できない。
 std::optional<std::pair<std::size_t, std::size_t>> ring_closing_joint(
-    const CoreState& state, const graph& made, const pairs& planned) {
+    const CoreState& state, const line_kinds& of, const graph& made, const pairs& planned) {
   std::vector<std::size_t> parent(planned.links.size());
   for (std::size_t i = 0; i < parent.size(); ++i) {
     parent[i] = i;
@@ -2558,7 +2586,7 @@ std::optional<std::pair<std::size_t, std::size_t>> ring_closing_joint(
                                  ? made.nodes[joined.node].saved
                                  : kInvalidObjectId;
     // 既に通っている柱をそのまま作り直すだけなら、新しく輪を閉じてはいない。
-    if (has_saved_pair_row_for_edges(state, node_id,
+    if (has_saved_pair_row_for_edges(state, of, node_id,
                                      planned.links[joined.left].saved,
                                      planned.links[joined.right].saved)) {
       continue;
@@ -2573,7 +2601,7 @@ std::optional<std::pair<std::size_t, std::size_t>> ring_closing_joint(
                                  ? made.nodes[connected.node].saved
                                  : kInvalidObjectId;
     if (left == bad || right == bad ||
-        has_saved_pair_row_for_edges(state, node_id, planned.links[left].saved,
+        has_saved_pair_row_for_edges(state, of, node_id, planned.links[left].saved,
                                      planned.links[right].saved)) {
       continue;
     }
@@ -2603,6 +2631,7 @@ std::optional<std::pair<std::size_t, std::size_t>> ring_closing_joint(
 
 EditResult<pairs> pipeline::make(const graph& made) const {
   instrumentation::count_pair_build();
+  const line_kinds of(spec_);
   auto plan = [&](const std::vector<std::pair<std::size_t, std::size_t>>& tied_off) {
   if (made.nodes.size() < 2 || made.links.empty()) {
     return unsupported_pairs("path needs at least two points");
@@ -2653,22 +2682,22 @@ EditResult<pairs> pipeline::make(const graph& made) const {
         return has_explicit_continuity_pair(row_continuity_input_, n.saved,
                                             a.saved, b.saved);
       }
-      if (is_saved_pair_continuation(state_, n, a, b)) {
+      if (is_saved_pair_continuation(state_, of, n, a, b)) {
         return true;
       }
       const bool a_connected =
           a.saved != kInvalidObjectId && n.saved != kInvalidObjectId &&
-          has_saved_pair_row_for_edge(state_, n.saved, a.saved);
+          has_saved_pair_row_for_edge(state_, of, n.saved, a.saved);
       const bool b_connected =
           b.saved != kInvalidObjectId && n.saved != kInvalidObjectId &&
-          has_saved_pair_row_for_edge(state_, n.saved, b.saved);
+          has_saved_pair_row_for_edge(state_, of, n.saved, b.saved);
       if (a_connected || b_connected) {
         return false;
       }
       if (a.is_new && b.is_new) {
         return true;
       }
-      return is_promoted_open_continuation(state_, n, a, b);
+      return is_promoted_open_continuation(state_, of, n, a, b);
     };
 
     for (std::size_t left : incoming) {
@@ -2737,8 +2766,8 @@ EditResult<pairs> pipeline::make(const graph& made) const {
         out.value.jumpers.push_back(jumper{n.id, left_row, right_row, interior_angle, node_forward});
         continue;
       }
-      const bool promoted_pair = is_promoted_open_continuation(state_, n, a, b);
-      const bool canonical_saved_pair = is_saved_pair_continuation(state_, n, a, b) || promoted_pair;
+      const bool promoted_pair = is_promoted_open_continuation(state_, of, n, a, b);
+      const bool canonical_saved_pair = is_saved_pair_continuation(state_, of, n, a, b) || promoted_pair;
       const Vec3d pair_axis = canonical_saved_pair
                                   ? canonical_pair_axis(out.value.links[left], out.value.links[matched], n.id)
                                   : out.value.links[left].dir + out.value.links[matched].dir;
@@ -2798,7 +2827,7 @@ EditResult<pairs> pipeline::make(const graph& made) const {
     if (!planned.ok || row_continuity_input_.has_value()) {
       return planned;
     }
-    const auto closing = ring_closing_joint(state_, made, planned.value);
+    const auto closing = ring_closing_joint(state_, of, made, planned.value);
     if (!closing.has_value()) {
       return planned;
     }
@@ -2940,9 +2969,9 @@ EditResult<std::vector<pipeline::PromotionPlanEntry>> pipeline::plan_promotions(
       }
       if (spec.placement_key != 0 && bundle->placement_key != spec.placement_key) {
         // 同じ名目取付位置の別ルートは共有rowへ合流できるが、同じkeyの相手を優先する。
-        if (bundle_merges_into_spec_row(*bundle, spec, merge_count, merge_spacing_m) &&
-            anchor_gap_m(*bundle, spec) < merged_gap_m) {
-          merged_gap_m = anchor_gap_m(*bundle, spec);
+        if (bundle_merges_into_spec_row(state_, *bundle, spec, merge_count, merge_spacing_m) &&
+            anchor_gap_m(state_, *bundle, spec) < merged_gap_m) {
+          merged_gap_m = anchor_gap_m(state_, *bundle, spec);
           merged_edge_bundle = edge_bundle_id;
           merged_bundle = bundle->id;
         }
@@ -2997,7 +3026,7 @@ EditResult<std::vector<pipeline::PromotionPlanEntry>> pipeline::plan_promotions(
     const row& r = ps.rows[row_id];
     if (r.node >= node_id_by_local.size() ||
         existing.saved == kInvalidObjectId ||
-        !has_saved_open_row_for_edge(state_, node_id_by_local[r.node],
+        !has_saved_open_row_for_edge(state_, line_kinds(spec_), node_id_by_local[r.node],
                                      existing.saved)) {
       return true;
     }
@@ -3312,7 +3341,7 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
                                   bundle->placement_key == placement_key;
       if (bundle == nullptr ||
           (!same_scope_key &&
-           !bundle_merges_into_spec_row(*bundle, bundle_spec, count, spacing_m))) {
+           !bundle_merges_into_spec_row(state_, *bundle, bundle_spec, count, spacing_m))) {
         continue;
       }
       if (binding.support_level < 0) {
@@ -3461,7 +3490,7 @@ EditResult<intent> pipeline::make(const pairs& ps) const {
         const Bundle* saved_bundle = edge_bundle == nullptr
             ? nullptr : state_.view().bundles().find(edge_bundle->bundle_id);
         if (saved_bundle == nullptr ||
-            !bundle_shares_physical_anchor(*saved_bundle, bundle_spec)) {
+            !bundle_shares_physical_anchor(state_, *saved_bundle, bundle_spec)) {
           continue;
         }
         if (binding.support_level < 0) {
@@ -5219,7 +5248,7 @@ void pipeline::save(geom made) {
   }
   state_.merge_visual_curve_parts(made.visual_scope.changed_spans,
                                   made.visual_scope.affected_nodes,
-                                  std::move(made.visual_curves));
+                                  std::move(made.visual_curves), made.visual_scope.met_spans);
 }
 
 void pipeline::save(draw made) {

@@ -319,10 +319,12 @@ struct RowRules {
 };
 
 // Where a row of posts stands, in the order walked. `facing` are posts of these
-// same roads, and `others` all there are.
+// same roads, and `others` all there are. One post stands as near as it can to
+// `awaited`, where a line comes in that only a post can hold.
 [[nodiscard]] std::vector<Point> plan_row(const std::vector<RowEdge>& edges, const RowRules& rules,
                                           const std::vector<Point>& facing = {},
-                                          const std::vector<Point>& others = {});
+                                          const std::vector<Point>& others = {},
+                                          const std::optional<Point>& awaited = std::nullopt);
 
 // A wire between two things that hold it.
 struct Line {

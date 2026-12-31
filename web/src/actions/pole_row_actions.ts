@@ -13,11 +13,13 @@ const USUAL_SPACING_M = 30;
 const MARK_M = 11;
 const SHOW_EVERY_MS = 1000;
 const SUPPORT_POLE = 0;
+// Farther than any end looks for a line, and the spacing of the poles beyond it.
+const FEED_REACH_M = 60;
 
 type Lines = {
   templates: number[];
-  /** All of them, or `only` one kind. */
-  put: (points: WorldPoint[], specs: Array<PathPointSpec | null>, only?: number) => EditResult;
+  /** All of them, or `only` some kinds. */
+  put: (points: WorldPoint[], specs: Array<PathPointSpec | null>, only?: number[]) => EditResult;
 };
 
 interface Road {
@@ -31,6 +33,8 @@ const ALL_KNOWN: HouseEntrances = { known: () => true, lower: () => undefined, m
 /** Lines of poles laid along one side of a road at a time. */
 export class PoleRowActions {
   private view: () => HouseView | null = () => null;
+  /** Parts laid without what only a pole can hold, for want of a pole that has it. */
+  private unfed: Array<{ part: PoleRowPart; kind: number; lines: Lines }> = [];
 
   constructor(private readonly ctx: ViewerActionContext) {}
 
@@ -61,6 +65,7 @@ export class PoleRowActions {
   async layAlongAll(entrances: HouseEntrances = ALL_KNOWN): Promise<void> {
     const { store } = this.ctx;
     const settled = new Set<number>();
+    this.unfed = [];
     let shownAt = performance.now();
     let unseen = false;
     const show = (): void => {
@@ -92,6 +97,7 @@ export class PoleRowActions {
       // Reading what is to be drawn takes several times as long as laying a row.
       if (unseen && performance.now() - shownAt > SHOW_EVERY_MS) show();
     }
+    this.unfed = [];
     if (unseen && !entrances.gone()) show();
     store.update((current) => ({ ...current, laying: null }));
   }
@@ -126,7 +132,7 @@ export class PoleRowActions {
       }
       const [first, ...others] = [rows[id % rows.length], ...rows]
         .flatMap(({ at, row }) => row.ok ? [{ at, ...row, ready: row.along.every((edge) => entrances.known(edge)) }] : []);
-      const best = others.reduce((least, row) => row.faults < least.faults ? row : least, first);
+      const best = others.reduce((least, row) => row.faults < least.faults || (row.faults === least.faults && row.fed && !least.fed) ? row : least, first);
       // A side at fault waits to be compared with the other.
       const row = [best, ...others].find(({ ready, faults }) => ready && faults <= best.faults);
       if (row !== undefined) return { along: row.along, at: row.at };
@@ -135,6 +141,10 @@ export class PoleRowActions {
   }
 
   lay(point: WorldPoint, show = true): DrawActionResult {
+    return this.ctx.bridge.asOneStep(() => this.layRow(point, show));
+  }
+
+  private layRow(point: WorldPoint, show: boolean): DrawActionResult {
     const { bridge, store } = this.ctx;
     const refuse = (error: string, reasonCode: string, failureCategory: CommitFailureCategory): DrawActionResult => {
       store.setCommitFailure({ ok: false, error, failureCategory, reasonCode }, "poles along a road", point);
@@ -149,16 +159,18 @@ export class PoleRowActions {
       .filter(({ id, allowMidairBranch }) => !allowMidairBranch && lines.templates.includes(id)).map(({ id }) => id);
     const fresh: string[] = [];
     let failed: EditResult | null = null;
-    const put = (points: WorldPoint[], specs: Array<PathPointSpec | null>, only?: number): void => {
+    const put = (points: WorldPoint[], specs: Array<PathPointSpec | null>, only?: number[]): void => {
       const made = lines.put(points, specs, only);
       if (made.ok) fresh.push(...(made.generatedNodeIds ?? []));
       else failed = made;
     };
+    const unfed: typeof this.unfed = [];
     const trunks = (part: PoleRowPart, wanted: (trunk: PoleRowTrunk) => boolean = () => true): void => {
       for (const kind of grounded) {
         const trunk = bridge.poleRowTrunk(part, kind);
+        if (trunk === null) unfed.push({ part, kind, lines });
         if (trunk === null || !wanted(trunk)) continue;
-        put(worldPoints(trunk.points), trunk.nodeIds.map((nodeId) => ({ supportKind: SUPPORT_POLE, nodeId })), kind);
+        put(worldPoints(trunk.points), trunk.nodeIds.map((nodeId) => ({ supportKind: SUPPORT_POLE, nodeId })), [kind]);
       }
     };
     for (const part of row.parts) {
@@ -174,26 +186,32 @@ export class PoleRowActions {
         points.push(after.point);
         specs.push(after.spec);
       }
-      if (points.length > 1) put(points, specs);
+      const others = lines.templates.filter((kind) => !grounded.includes(kind));
+      if (points.length > 1) put(points, specs, others.length > 0 ? others : undefined);
       if (failed !== null) break;
-      // What cannot leave a line in the air comes from the pole beside the crossing.
-      if ([before, after].every((end) => end === null || end.spec.supportKind === SUPPORT_POLE)) continue;
-      trunks(part);
+      if (others.length === 0) continue;
+      // A main road that leads out of town brings its own from there.
+      trunks({ ...part, awaits: part.awaits || (row.blind && row.roadClass !== "local") });
       if (failed !== null) break;
     }
+    this.unfed.push(...unfed.splice(0));
     const laid = fresh.length > 0;
     if (failed === null && laid) {
       for (const tail of bridge.poleRowTails([...fresh])) {
         const from = worldPoints(tail.from)[0];
-        const end = this.join(from, tail.toward, lines.templates, []);
+        const own = this.linesOf(tail.bundleIds) ?? lines;
+        const end = this.join(from, tail.toward, own.templates, []);
         if (end === null) continue;
-        put([from, end.point], [{ supportKind: SUPPORT_POLE, nodeId: tail.nodeId }, end.spec]);
+        const run = own.put([from, end.point], [{ supportKind: SUPPORT_POLE, nodeId: tail.nodeId }, end.spec]);
+        if (run.ok) fresh.push(...(run.generatedNodeIds ?? []));
+        else failed = run;
         if (failed === null && end.spec.supportKind !== SUPPORT_POLE) {
-          trunks({ points: tail.from, before: null, after: tail.toward }, ({ carried }) => carried);
+          trunks({ points: tail.from, before: null, after: tail.toward, awaits: false }, ({ carried }) => carried);
         }
         if (failed !== null) break;
       }
     }
+    if (failed === null && laid) failed = this.feed(row.parts);
     bridge.clearPendingSupportNodes();
     if (failed !== null || !laid) {
       if (laid) bridge.undoLastEdit();
@@ -213,6 +231,36 @@ export class PoleRowActions {
       lastCommitFailure: null
     }));
     return { kind: "operation-applied" };
+  }
+
+  /** Runs what could not reach the parts near these before, now that it may. */
+  private feed(near: PoleRowPart[]): EditResult | null {
+    const posts = near.flatMap(({ points }) => worldPoints(points));
+    let close = posts;
+    while (close.length > 0) {
+      const reached: WorldPoint[] = [];
+      const waiting = this.unfed;
+      this.unfed = [];
+      for (const [index, one] of waiting.entries()) {
+        const ends = worldPoints(one.part.points);
+        const within = [ends[0], ends[ends.length - 1]].some(([x, y]) =>
+          close.some((at) => Math.hypot(at[0] - x, at[1] - y) < FEED_REACH_M));
+        const trunk = within ? this.ctx.bridge.poleRowTrunk(one.part, one.kind) : null;
+        if (trunk === null) {
+          this.unfed.push(one);
+          continue;
+        }
+        const made = one.lines.put(
+          worldPoints(trunk.points), trunk.nodeIds.map((nodeId) => ({ supportKind: SUPPORT_POLE, nodeId })), [one.kind]);
+        if (!made.ok) {
+          this.unfed.push(...waiting.slice(index));
+          return made;
+        }
+        reached.push(...ends);
+      }
+      close = reached;
+    }
+    return null;
   }
 
   private spacing(): number {
@@ -242,20 +290,31 @@ export class PoleRowActions {
       : null;
   }
 
+  /** The lines of the route that has these, to run it on. */
+  private linesOf(bundleIds: string[]): Lines | null {
+    const { bridge } = this.ctx;
+    const route = bundleIds.map((id) => bridge.backboneBundleVariationForBundle(id)).find(({ found }) => found);
+    if (route?.variationId === undefined) return null;
+    const { variationId, rules = [], poleTypeId = 0 } = route;
+    const { directionMode, maxTiltDeg } = this.ctx.readSnapshot();
+    return {
+      templates: [...new Set(rules.map(({ bundleTemplateId }) => bundleTemplateId))],
+      put: (points, specs) => bridge.extendBundleVariation(
+        variationId, flat(points), poleTypeId, directionMode, maxTiltDeg, nodesOf(specs))
+    };
+  }
+
   // One set of lines for the whole road, even where it is parted.
   private lines(row: Extract<PoleRow, { ok: true }>): Lines {
     const { bridge } = this.ctx;
     const current = this.ctx.readSnapshot();
     const poleType = current.selectedPoleTemplateId ?? 1;
-    const flat = (points: WorldPoint[]) => Float64Array.from(points.flat());
-    const nodes = (specs: Array<PathPointSpec | null>) => specs.flatMap((spec, pointIndex) =>
-      spec === null ? [] : [{ pointIndex, supportKind: spec.supportKind, nodeId: spec.nodeId }]);
     if (current.drawBundleSource !== "variation" && current.drawBundlePlacements.length > 0) {
       const placements = current.drawBundlePlacements.map(({ generatedBundleId: _id, ...placement }) => placement);
       return {
         templates: [...new Set(placements.map((placement) => placement.bundleTemplateId))],
         put: (points, specs, only) => bridge.generate(
-          flat(points), placements.filter(({ bundleTemplateId }) => only === undefined || bundleTemplateId === only), 0, poleType, current.directionMode, current.maxTiltDeg, nodes(specs))
+          flat(points), placements.filter(({ bundleTemplateId }) => only?.includes(bundleTemplateId) ?? true), 0, poleType, current.directionMode, current.maxTiltDeg, nodesOf(specs))
       };
     }
     const rules = rowBundleRules(current.routeVariation, row);
@@ -267,10 +326,15 @@ export class PoleRowActions {
     return {
       templates: [...new Set(resolved.placements.map((placement) => placement.bundleTemplateId))],
       put: (points, specs, only) => bridge.generateBundleVariation(
-        flat(points), rules.filter(({ bundleTemplateId }) => only === undefined || bundleTemplateId === only), seed, side, 0, poleType, current.directionMode, current.maxTiltDeg, nodes(specs))
+        flat(points), rules.filter(({ bundleTemplateId }) => only?.includes(bundleTemplateId) ?? true), seed, side, 0, poleType, current.directionMode, current.maxTiltDeg, nodesOf(specs))
     };
   }
 }
+
+const flat = (points: WorldPoint[]) => Float64Array.from(points.flat());
+
+const nodesOf = (specs: Array<PathPointSpec | null>) => specs.flatMap((spec, pointIndex) =>
+  spec === null ? [] : [{ pointIndex, supportKind: spec.supportKind, nodeId: spec.nodeId }]);
 
 function worldPoints(values: Float64Array): WorldPoint[] {
   return Array.from({ length: values.length / 3 }, (_, index) =>

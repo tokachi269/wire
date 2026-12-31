@@ -175,7 +175,8 @@ std::optional<Meeting> meeting(const Point& a, const Point& b, const Point& c, c
 } // namespace
 
 std::vector<Point> plan_row(const std::vector<RowEdge>& edges, const RowRules& rules,
-                            const std::vector<Point>& facing, const std::vector<Point>& others) {
+                            const std::vector<Point>& facing, const std::vector<Point>& others,
+                            const std::optional<Point>& awaited) {
   const std::vector<Room> rooms = rooms_of(edges, rules);
   if (rooms.empty()) return {};
   const double length_m = rooms.back().begins_m + rooms.back().length_m();
@@ -201,6 +202,15 @@ std::vector<Point> plan_row(const std::vector<RowEdge>& edges, const RowRules& r
   if (length_m < rules.closest_m) return lone_post();
   std::vector<double> bends = bends_of(rooms, length_m);
   for (double& bend_m : bends) bend_m = clear_of_others(bend_m, {1.0, -1.0});
+  if (awaited.has_value()) {
+    double nearest_m = 0.0;
+    for (double at_m = 0.0; at_m <= length_m; at_m += 0.25)
+      if (apart(place_at(rooms, at_m), *awaited) < apart(place_at(rooms, nearest_m), *awaited)) nearest_m = at_m;
+    if (!crowded(nearest_m) && std::ranges::none_of(bends, [&](double bend_m) {
+          return std::abs(bend_m - nearest_m) < rules.closest_m;
+        }))
+      bends.push_back(nearest_m);
+  }
   std::vector<double> places = corners_of(edges, rooms);
   std::erase_if(places, crowded);
   places.push_back(clear_of_others(0.0, {1.0}));

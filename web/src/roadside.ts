@@ -24,6 +24,8 @@ export interface SignData {
 
 /** Poles in a row, as triples. What an end looks towards is null where the row simply ends. */
 export interface PoleRowPart {
+  /** A line that only a pole can hold comes in from the side. */
+  awaits: boolean;
   points: Float64Array;
   before: Float64Array | null;
   after: Float64Array | null;
@@ -39,6 +41,8 @@ export type PoleRow =
       along: RoadEdge[];
       /** Wires that leave the road, and posts too near another. */
       faults: number;
+      /** Whether what only a pole can hold reaches it straight from another. */
+      fed: boolean;
       roadClass: RoadClass;
       /** The road leads nowhere at one end. */
       blind: boolean;
@@ -51,6 +55,7 @@ export interface PoleRowTail {
   nodeId: string;
   from: Float64Array;
   toward: Float64Array;
+  bundleIds: string[];
 }
 
 /** Where a kind of line that cannot leave another in the air runs, from a pole that has it. */

@@ -107,6 +107,12 @@ describe("poles along a road", () => {
     expect(bridge.undoLastEdit().ok).toBe(true);
     ctx.refreshScene();
     expect(poles()).toHaveLength(count);
+    expect(bridge.undoLastEdit().ok).toBe(true);
+    ctx.refreshScene();
+    expect(poles()).toHaveLength(0);
+    expect(bridge.redoLastEdit().ok).toBe(true);
+    ctx.refreshScene();
+    expect(poles()).toHaveLength(count);
   });
 
   // Where the side street comes in, and which road is given its poles first.

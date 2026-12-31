@@ -244,6 +244,8 @@ export interface WireStateHandle {
   undoLastEdit(): OperationResult;
   dropUndoSnapshot(): void;
   undoDepth(): number;
+  beginUndoStep(): void;
+  endUndoStep(): void;
   delete(): void;
 }
 
@@ -474,7 +476,7 @@ export interface RoadStateHandle {
   setHouseOpenings(openings: HouseOpening[], shape: RoadEdgeOpening): OperationResult & { leftOut?: number };
   poleRowJoin(from: ArrayLike<number>, toward: ArrayLike<number>, ownNodeIds: string[], bundleTemplateIds: number[], wire: WireStateHandle): PathPickInfo | null;
   poleRowTrunk(
-    posts: Float64Array, before: Float64Array | null, after: Float64Array | null, bundleTemplateId: number, wire: WireStateHandle
+    posts: Float64Array, before: Float64Array | null, after: Float64Array | null, awaits: boolean, bundleTemplateId: number, wire: WireStateHandle
   ): PoleRowTrunk | null;
   poleRowTails(newNodeIds: string[], wire: WireStateHandle): PoleRowTail[];
   setArea(area: RoadAreaData): OperationResult & { areaId?: number };

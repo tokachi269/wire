@@ -5891,7 +5891,7 @@ bool C809_backbone_incremental_rows_use_one_support_level_per_pair() {
   // Placement keys identify route instances, not exclusive physical support space.
   // Equal anchors from independent routes must reserve the same set of levels.
   for (const auto [branch_height, branch_lateral] :
-       {std::pair{9.2, -0.2}, std::pair{8.0, -0.2}, std::pair{9.2, 0.4}}) {
+       {std::pair{9.2, -0.2}, std::pair{8.0, -0.2}, std::pair{9.2, 0.9}}) {
     city::wire::CoreState independent;
     city::wire::BackboneSpec route = hv_poly3_req(independent);
     WIRE_TEST_EXPECT(use_explicit_hv_placement(&route), "independent base placement failed");

@@ -1758,6 +1758,7 @@ EditResult<bool> CoreState::navigate_history(std::deque<EditVersion>& from, std:
     out.classify_error();
     return out;
   }
+  EndUndoStep();
   // Keep the forward delta with the version even after the viewer consumes it.
   const bool unread = !runtime_.visual_part_update.empty();
   runtime_.visual_part_update = from.back().runtime_.visual_part_update;

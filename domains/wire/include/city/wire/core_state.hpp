@@ -157,6 +157,12 @@ public:
   EditResult<bool> UndoLastEdit();
   EditResult<bool> RedoLastEdit();
   void EnableHistory() { history_.enabled = true; }
+  // Keeps every edit from here to EndUndoStep as one step of the history.
+  void BeginUndoStep() {
+    history_.joining = true;
+    history_.joined = false;
+  }
+  void EndUndoStep() { history_.joining = history_.joined = false; }
   void BeginPreview();
   void CancelPreview();
   // Cancel a pending checkpoint after a rejected edit.
@@ -237,7 +243,8 @@ private:
   // leaving the rest of the world's standing.
   void merge_visual_curve_parts(const std::unordered_set<ObjectId>& changed_spans,
                                 const std::unordered_set<ObjectId>& affected_nodes,
-                                VisualCurvePartCache parts);
+                                VisualCurvePartCache parts,
+                                const std::unordered_set<ObjectId>& met_spans = {});
   // Replaces only the named poles' share of the model instances. Each instance
   // belongs to one Pole, so the rest of the world's are left standing.
   void cache_visual_model_instances_for_poles(const std::unordered_set<ObjectId>& pole_ids,
@@ -396,8 +403,15 @@ private:
     trial.runtime_.redrawn_spans.clear();
     auto result = apply(trial);
     if (!result.ok) return result;
-    keep_version(std::move(*this));
-    history_.undo.back().runtime_.visual_part_update = trial.runtime_.visual_part_update;
+    if (history_.joined) {
+      auto& update = history_.undo.back().runtime_.visual_part_update;
+      update = {};
+      update.whole_cache = update.whole_models = true;
+    } else {
+      keep_version(std::move(*this));
+      history_.undo.back().runtime_.visual_part_update = trial.runtime_.visual_part_update;
+      history_.joined = history_.joining;
+    }
     history_.pending = false;
     history_.redo.clear();
     if (unread) trial.runtime_.visual_part_update.whole_cache = true;

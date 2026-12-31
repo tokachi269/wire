@@ -50,6 +50,8 @@ pole表面へ直接取り付けるportや部品は、中心軸原点を変えず
 
 jumperのpeer portはcontinuityから導出し、layout ruleやPortへ接続正本として保存しない。jumperはlogical spanや`SavedBackboneGraph` edgeを増やさない。この判定はbundleテンプレートを読まず、connectivity段の局所幾何だけで決める。
 
+柱で続く相手は、引く線と同じ種類の保存済みrowだけから決める。低圧が交差点の空中分岐へ、高圧が正面の柱へと別れる柱でも、どちらの線も続きとして通す。
+
 pole facingはこのcorner decisionの`node_forward`を消費し、角度や二等分線を再計算しない。旧angle correctionは緩角向けの補助に限定し、倍率上限は`kMaxCornerSideScale` (1.7)とする。
 
 ### Row conflict and endpoint offset
@@ -60,7 +62,7 @@ pole facingはこのcorner decisionの`node_forward`を消費し、角度や二�
 
 この多段配置は`BundleTemplate::enable_branch_down_offset`が有効なbundle placementだけに適用し、無効なplacementはrow数に関係なくlevel 0を維持する。`SavedBackbonePortBinding`はrowごとの`support_level`と`support_group_id`を保存し、save/loadやincremental generationで同じ配置判断を再利用する。
 
-段の予約は既存のrow placementで行う。同じnode・bundleテンプレート・名目取付位置を使う保存済みrowは、別ルートの`placement_key`であっても占有済みとして扱う。明示配置では高さと横位置、band配置では同じテンプレートのbandを名目取付位置とする。この照合は空き段の選択にだけ使い、Bundleの識別情報、接続、既存rowの再利用条件を変更しない。異なる取付位置の間の一般的な衝突回避は、この予約規則では保証しない。合流した共有rowは既存段を引き継ぐため、段の予約はこの合流が成立しない場合にだけ働く。
+段の予約は既存のrow placementで行う。同じnode・bundleテンプレート・名目取付位置を使う保存済みrowは、別ルートの`placement_key`であっても占有済みとして扱う。明示配置では高さと横位置、band配置では同じテンプレートのbandを名目取付位置とする。この多段配置を使う種類は、柱をまたぐ1本の腕金に載る。横にずれていても、線の並ぶ幅どうしが重なる限り、同じ名目取付位置とする。ずれの向きだけで分けると、直線の線が2段に分かれ、T字の腕金が同じ高さで交差する。並ぶ幅が重ならない2回線は、1本の長い腕金に並ぶので別の位置とする。この照合は空き段の選択にだけ使い、Bundleの識別情報、接続、既存rowの再利用条件を変更しない。異なる取付位置の間の一般的な衝突回避は、この予約規則では保証しない。合流した共有rowは既存段を引き継ぐため、段の予約はこの合流が成立しない場合にだけ働く。
 
 Port生成はpole bandまたはexplicit placementの論理anchorだけを使い、row数や保存済みPort高さから別のZ slotを決めない。support level/groupを確定するrow placementが唯一の段差decisionであり、Span layoutはそのdecisionから解決済みのbranch endpoint offsetを読む。
 
@@ -70,7 +72,7 @@ Port生成はpole bandまたはexplicit placementの論理anchorだけを使い�
 
 ルートの密度設定にある最小本数は、端から端まで続く線の数である。最小を超えて最大までの線は、径間ごとに来たり来なかったりする。最小と最大が同じ種類（既定の高圧）は途切れない。
 
-ある線がその径間に来るかは、`LineRunsAt`が径間の中央の位置と線の`placement_key`だけから決める。近い径間は同じ結果になりやすく、線は数径間続いてから終わる。線ごとの値に全線共通の値を足すので、多くの線が来る区間とほとんど来ない区間ができる。引いた順序に依存しないので、一度に引いても1径間ずつ延ばしても結果は同じである。
+ある線がその径間に来るかは、`LineRunsAt`が径間の中央の位置と線の`placement_key`だけから決める。近い径間は同じ結果になりやすく、線は数径間続いてから終わる。線ごとの値に全線共通の値を0.35倍して足すので、多い区間と少ない区間がゆるくできる。共通の値を強くすると、多くの線が1本の柱で同時に終わり、急に減って見える。0.35は、1本の柱で4本以上が変わる所が1割を切るように決めた値である。引いた順序に依存しないので、一度に引いても1径間ずつ延ばしても結果は同じである。
 
 判定は径間を新しく作るときだけ行い、来ない径間にはPortもSpanも作らない。来た径間の正本は`SavedBackboneEdgeBundle`なので、柱の移動や再構築では変わらない。途中で切れて再び始まる線は同じBundleのままである。1径間にも来なかった線はBundleを作らず、延長で初めて来たときに作る。
 

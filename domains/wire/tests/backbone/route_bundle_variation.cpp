@@ -582,6 +582,139 @@ bool C923_a_route_can_end_on_another_routes_line() {
   return valid_and_drawn(state, extended.value.generated_span_ids);
 }
 
+bool C960_a_line_runs_on_past_where_another_kind_turns_off() {
+  using namespace city::wire;
+  const auto line = [](BundleTemplateId kind, double height_m, int count) {
+    BackboneBundleSpec bundle{};
+    bundle.bundle_template_id = kind;
+    bundle.placement_key = 1;
+    bundle.count = count;
+    bundle.placement_explicit = true;
+    bundle.height_m = height_m;
+    bundle.lateral_m = 0.2;
+    return bundle;
+  };
+  const BackboneBundleSpec high = line(kDefaultHighVoltageBundleTemplateId, 9.2, 3);
+  const BackboneBundleSpec low = line(kDefaultLowVoltageBundleTemplateId, 7.4, 1);
+  for (const bool high_first : {false, true}) {
+    CoreState state;
+    const auto first = state.GenerateFromBackboneSpec(
+        request_with(state, {high, low}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}}));
+    WIRE_TEST_EXPECT(first.ok, first.error);
+    const ObjectId end = first.value.generated_pole_ids.back();
+    const auto run_on = [&](const BackboneBundleSpec& kind, const Vec3d& to) {
+      BackboneSpec request = request_with(
+          state, {kind}, {state.view().poles().find(end)->world_transform.position, to});
+      request.path.node_specs = {pole_spec(0, end)};
+      return state.GenerateFromBackboneSpec(request);
+    };
+    for (const bool is_high : {high_first, !high_first}) {
+      const auto on = is_high ? run_on(high, {60.0, 5.0, 0.0}) : run_on(low, {40.0, 0.0, 0.0});
+      WIRE_TEST_EXPECT(on.ok, on.error);
+      std::string why{};
+      WIRE_TEST_EXPECT_DIFFERENTIAL(visual_parts_match_full_rebuild(state, &why), why);
+    }
+    const ObjectId node = state.view().backbone_node_for_pole(end)->node_id;
+    std::map<BundleTemplateId, std::set<int>> levels{};
+    std::map<BundleTemplateId, std::set<ObjectId>> edges{};
+    for (const SavedBackbonePortBinding* binding : state.view().backbone_port_bindings_for_node(node)) {
+      levels[binding->bundle_template_id].insert(binding->support_level);
+      edges[binding->bundle_template_id].insert(state.view().backbone_edge_bundle(binding->edge_bundle_id)->edge_id);
+    }
+    WIRE_TEST_EXPECT_ORACLE(edges[high.bundle_template_id].size() == 2 && edges[low.bundle_template_id].size() == 2,
+                            "a line is missing from the pole where the two part");
+    WIRE_TEST_EXPECT_ORACLE(state.view().backbone_row_continuities_for_node(node).size() == 4,
+                            "a line was let go where the other kind turned off");
+    WIRE_TEST_EXPECT_ORACLE(levels[high.bundle_template_id] == std::set<int>{0},
+                            "the high voltage changed its height where it runs on");
+  }
+  return true;
+}
+
+bool C959_edits_kept_as_one_step_are_undone_at_once() {
+  using namespace city::wire;
+  CoreState state;
+  const auto put_up = [&](double y, std::uint64_t seed) {
+    return state.GenerateBackboneBundleVariation(
+        request_with(state, {}, {{0.0, y, 0.0}, {30.0, y, 0.0}}), variation_input(seed)).ok;
+  };
+  const auto saved = [&] {
+    std::string text{};
+    state.SerializeAuthoritative(&text);
+    return text;
+  };
+  state.EnableHistory();
+  WIRE_TEST_EXPECT(put_up(0.0, 1), "the first route was refused");
+  const std::string before = saved();
+  const std::size_t depth = state.undo_depth();
+  state.BeginUndoStep();
+  WIRE_TEST_EXPECT(put_up(60.0, 2) && put_up(120.0, 3) && put_up(180.0, 4), "a route of the step was refused");
+  state.EndUndoStep();
+  const std::string after = saved();
+  WIRE_TEST_EXPECT_ORACLE(state.undo_depth() == depth + 1, "the edits took more than one step");
+  WIRE_TEST_EXPECT(put_up(240.0, 5), "the route after the step was refused");
+  WIRE_TEST_EXPECT_ORACLE(state.undo_depth() == depth + 2, "an edit after the step was kept with it");
+  WIRE_TEST_EXPECT(state.UndoLastEdit().ok && saved() == after, "the later edit was not undone by itself");
+  WIRE_TEST_EXPECT_ORACLE(state.UndoLastEdit().ok && saved() == before, "undoing left part of the step");
+  std::string why{};
+  WIRE_TEST_EXPECT_DIFFERENTIAL(visual_parts_match_full_rebuild(state, &why), why);
+  WIRE_TEST_EXPECT_ORACLE(state.RedoLastEdit().ok && saved() == after, "redoing left part of the step");
+  WIRE_TEST_EXPECT_DIFFERENTIAL(visual_parts_match_full_rebuild(state, &why), why);
+  return true;
+}
+
+bool C958_an_arm_across_the_pole_holds_one_line_whichever_side_it_leans_to() {
+  using namespace city::wire;
+  const auto high_voltage = [](std::uint64_t key, double lateral_m) {
+    BackboneBundleSpec bundle{};
+    bundle.bundle_template_id = kDefaultHighVoltageBundleTemplateId;
+    bundle.placement_key = key;
+    bundle.count = 3;
+    bundle.placement_explicit = true;
+    bundle.height_m = 9.2;
+    bundle.lateral_m = lateral_m;
+    return bundle;
+  };
+  for (const double lateral_m : {0.2, -0.2}) {
+    for (const bool side_first : {false, true}) {
+      CoreState state;
+      const auto first = state.GenerateFromBackboneSpec(
+          request_with(state, {high_voltage(1, 0.2)}, {{0.0, 0.0, 0.0}, {30.0, 0.0, 0.0}, {60.0, 0.0, 0.0}}));
+      WIRE_TEST_EXPECT(first.ok, first.error);
+      const auto from_pole = [&](std::size_t index, std::uint64_t key, const Vec3d& to) {
+        const ObjectId pole = first.value.generated_pole_ids[index];
+        BackboneSpec request = request_with(
+            state, {high_voltage(key, lateral_m)},
+            {state.view().poles().find(pole)->world_transform.position, to});
+        request.path.node_specs = {pole_spec(0, pole)};
+        return state.GenerateFromBackboneSpec(request);
+      };
+      const auto levels_at = [&](std::size_t index) {
+        std::map<int, std::set<ObjectId>> edges{};
+        const auto* node = state.view().backbone_node_for_pole(first.value.generated_pole_ids[index]);
+        for (const SavedBackbonePortBinding* binding : state.view().backbone_port_bindings_for_node(node->node_id))
+          edges[binding->support_level].insert(binding->row_key.edge_id);
+        std::vector<std::size_t> counts{};
+        for (const auto& [level, on_level] : edges) counts.push_back(on_level.size());
+        return counts;
+      };
+      const auto side = side_first ? from_pole(1, 2, {30.0, 30.0, 0.0}) : from_pole(2, 2, {90.0, 0.0, 0.0});
+      WIRE_TEST_EXPECT(side.ok, side.error);
+      const auto on = side_first ? from_pole(2, 3, {90.0, 0.0, 0.0}) : from_pole(1, 3, {30.0, 30.0, 0.0});
+      WIRE_TEST_EXPECT(on.ok, on.error);
+      WIRE_TEST_EXPECT_ORACLE((levels_at(1) == std::vector<std::size_t>{2, 1}),
+                              "a line to the side shares the arm of the one that passes");
+      const auto& continued = state.view().backbone().row_continuities;
+      const ObjectId end = state.view().backbone_node_for_pole(first.value.generated_pole_ids[2])->node_id;
+      WIRE_TEST_EXPECT_ORACLE(
+          std::ranges::count_if(continued, [end](const auto& item) { return item.node_id == end; }) == 3 &&
+              levels_at(2).size() == 1,
+          "a line that runs straight on is let go at the pole");
+    }
+  }
+  return true;
+}
+
 bool C924_a_route_that_only_joins_goes_on_as_the_route_it_joined() {
   using namespace city::wire;
   // Pinned to one seat each, the second route's lines land where the first's are.

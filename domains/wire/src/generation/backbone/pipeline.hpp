@@ -199,6 +199,8 @@ struct bounds {
 struct VisualCurvePartScope {
   std::unordered_set<ObjectId> changed_spans{};
   std::unordered_set<ObjectId> affected_nodes{};
+  // Of those changed, the ones drawn again only where the edit runs on from them.
+  std::unordered_set<ObjectId> met_spans{};
 };
 
 struct geom {

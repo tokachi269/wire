@@ -1236,14 +1236,20 @@ line_pull line_of(const branch_paths& paths) {
   return {line->samples.front(), line->samples.back()};
 }
 
-void add_tap(const VariationSettings& settings, const source_lead_spec& spec, const line_pull& branch,
-             line_pull& carrier) {
+// The support a branch leads to, as what is drawn of it stops short of there once it runs on.
+Vec3d far_support(const CoreState& state, const curve_endpoint_ref& from) {
+  const SavedBackboneNode* near = state.view().backbone_node(from.node_id);
+  const SavedBackboneEdge* edge = state.view().backbone_edge(from.edge_id);
+  return near == nullptr || edge == nullptr ? from.point : near->position + run_between(state, *edge, from.node_id);
+}
+
+void add_tap(const VariationSettings& settings, const source_lead_spec& spec, const Vec3d& far, line_pull& carrier) {
   constexpr double kPullPerLength = 0.06;
   constexpr double kPullSpread = 0.7;
   const double at = carrier.at(spec.source_point);
   const Vec3d chord = carrier.end - carrier.start;
   Vec3d axis = chord;
-  Vec3d toward = (spec.endpoint.is_start ? branch.end : branch.start) - spec.source_point;
+  Vec3d toward = far - spec.source_point;
   if (at <= 0.0 || at >= 1.0 || !Normalize(&axis) || !Normalize(&toward)) return;
   toward = toward - ScaleVec(axis, Dot(toward, axis));
   toward.z = 0.0;
@@ -1272,7 +1278,7 @@ public:
     for (auto& spec : specs) {
       const ObjectId span_id = spec.endpoint.section_key.logical_span_id;
       if (!spec.endpoint.section_key.is_base() || !paths.contains(span_id) || !paths.contains(spec.source_span_id)) continue;
-      add_tap(state.view().variation_settings(), spec, pulls_.at(span_id), pulls_.at(spec.source_span_id));
+      add_tap(state.view().variation_settings(), spec, far_support(state, spec.endpoint), pulls_.at(spec.source_span_id));
       taps_of_[span_id].push_back(&spec);
     }
     for (const auto& [span_id, held] : paths) settle(span_id);
@@ -1304,10 +1310,10 @@ private:
     if (line == nullptr) return 0.0;
     const double aimed = distance_on_path(line->samples, spec.source_point);
     const double room = std::min(aimed, PolylineLength(line->samples) - aimed);
-    const Bundle* bundle = state_.view().bundles().find(spec.endpoint.bundle_id);
     const bool start = spec.endpoint.is_start;
     const double along_m = std::min(0.45, room * 0.25) *
-        DrawAt(state_.view().variation_settings(), start ? pull.end : pull.start, bundle ? bundle->placement_key : 0);
+        DrawAt(state_.view().variation_settings(), far_support(state_, spec.endpoint),
+               cable_key(state_, spec.endpoint.bundle_id, spec.endpoint.lane_index) + spec.endpoint.bundle_template_id);
     const Vec3d by =
         moved_tap(line->samples, pulls_.at(spec.source_span_id), spec.source_point, along_m).point - spec.source_point;
     (start ? pull.start_shift : pull.end_shift) = by;
@@ -2139,6 +2145,28 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
     }
   }
   const auto affected_nodes = saved_nodes_for_spans(state, changed_spans);
+  std::unordered_set<ObjectId> met_spans{};
+  // What a new line runs on from is now cut short of the pole it was drawn right up to.
+  for (const ObjectId span_id : scope_span_ids) {
+    const SavedBackboneSpanBinding* own = span_binding_for(state, span_id);
+    if (own == nullptr || state.find_curve_cache(span_id) != nullptr) continue;
+    for (const ObjectId node_id : saved_nodes_for_spans(state, {span_id})) {
+      for (const SavedBackboneRowContinuity* held : state.view().backbone_row_continuities_for_node(node_id)) {
+        const auto& other = held->a.edge_bundle_id == own->edge_bundle_id && held->a.lane_index == own->lane_index
+                                ? held->b : held->a;
+        const auto& mine = &other == &held->a ? held->b : held->a;
+        if (mine.edge_bundle_id != own->edge_bundle_id || mine.lane_index != own->lane_index) continue;
+        const auto spans = state.view().backbone_index().edge_bundle_spans.find(other.edge_bundle_id);
+        if (spans == state.view().backbone_index().edge_bundle_spans.end()) continue;
+        for (const ObjectId joined : spans->second) {
+          const SavedBackboneSpanBinding* binding = span_binding_for(state, joined);
+          if (binding != nullptr && binding->lane_index == other.lane_index && changed_spans.insert(joined).second)
+            met_spans.insert(joined);
+        }
+      }
+    }
+  }
+  const auto read_nodes = saved_nodes_for_spans(state, changed_spans);
   auto context_spans = visual_context_spans(state, changed_spans);
   if (!context_spans.empty()) {
     // Where a carrier stands depends on everything that taps it.
@@ -2363,7 +2391,7 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
       drawn_continuities.push_back(&held);
     }
   } else {
-    for (ObjectId node_id : affected_nodes) {
+    for (ObjectId node_id : read_nodes) {
       const auto held = state.view().backbone_row_continuities_for_node(node_id);
       drawn_continuities.insert(drawn_continuities.end(), held.begin(), held.end());
     }
@@ -2866,6 +2894,7 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
       // The caller puts this share into the cache, so nothing re-sorts the world.
       scope->changed_spans = changed_spans;
       scope->affected_nodes = affected_nodes;
+      scope->met_spans = met_spans;
       result.value = affected_visual_parts(std::move(out), changed_spans, affected_nodes);
       result.ok = true;
       return result;

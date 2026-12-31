@@ -85,6 +85,9 @@ struct EditHistory {
   std::size_t dropped = 0;
   bool enabled = false;
   bool pending = false;
+  // Set while several edits are kept as one step, and once that step is in `undo`.
+  bool joining = false;
+  bool joined = false;
 };
 
 } // namespace city::wire

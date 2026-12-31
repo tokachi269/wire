@@ -260,6 +260,18 @@ export class WireBridge {
     );
   }
 
+  /** Runs the lines of a route on, the same number in the same places. */
+  extendBundleVariation(
+    variationId: string,
+    points: Float64Array,
+    poleTypeId: number,
+    directionMode: number,
+    maxTiltDeg: number,
+    nodeSpecs: Array<{ pointIndex: number; supportKind: number; nodeId: string }>
+  ): EditResult {
+    return this.state.extendBundleVariation(variationId, points, 0, poleTypeId, directionMode, maxTiltDeg, nodeSpecs);
+  }
+
   backboneBundleVariationForBundle(bundleId: string): BackboneBundleVariationInfo {
     return this.state.backboneBundleVariationForBundle(bundleId);
   }
@@ -525,6 +537,16 @@ export class WireBridge {
 
   dropUndoSnapshot(): void {
     this.state.dropUndoSnapshot();
+  }
+
+  /** Makes one step of whatever `edits` does, to be undone at once. */
+  asOneStep<T>(edits: () => T): T {
+    this.state.beginUndoStep();
+    try {
+      return edits();
+    } finally {
+      this.state.endUndoStep();
+    }
   }
 
   undoDepth(): number {
@@ -894,7 +916,7 @@ export class WireBridge {
   }
 
   poleRowTrunk(part: PoleRowPart, bundleTemplateId: number): PoleRowTrunk | null {
-    return this.roadState.poleRowTrunk(part.points, part.before, part.after, bundleTemplateId, this.state);
+    return this.roadState.poleRowTrunk(part.points, part.before, part.after, part.awaits, bundleTemplateId, this.state);
   }
 
   poleRowTails(newNodeIds: string[]): PoleRowTail[] {

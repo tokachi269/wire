@@ -462,8 +462,11 @@ void CoreState::cache_visual_model_instances(VisualModelInstanceCache model_inst
 
 void CoreState::merge_visual_curve_parts(const std::unordered_set<ObjectId>& changed_spans,
                                          const std::unordered_set<ObjectId>& affected_nodes,
-                                         VisualCurvePartCache parts) {
-  runtime_.redrawn_spans.insert(changed_spans.begin(), changed_spans.end());
+                                         VisualCurvePartCache parts,
+                                         const std::unordered_set<ObjectId>& met_spans) {
+  for (const ObjectId span_id : changed_spans) {
+    if (!met_spans.contains(span_id)) runtime_.redrawn_spans.insert(span_id);
+  }
   generation::backbone::replace_affected_visual_parts(
       &runtime_.cache_state.visual_curve_part_cache, changed_spans, affected_nodes,
       std::move(parts), &runtime_.visual_part_update);

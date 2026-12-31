@@ -108,7 +108,9 @@ bool LineRunsAt(const VariationSettings& settings, const Vec3d& place, std::uint
   };
   // Lines crowd the same stretches: drawn apart, one kind fills in where another
   // thins out and every span looks as full as the next.
-  return noise(settings.global_seed) + noise(hash_combine(settings.global_seed, line)) >= 0.0;
+  // So little that no more than a few of them end at one pole.
+  constexpr double kShared = 0.35;
+  return kShared * noise(settings.global_seed) + noise(hash_combine(settings.global_seed, line)) >= 0.0;
 }
 
 double ScaleFromDraw(double draw, double spread) {

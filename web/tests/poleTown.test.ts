@@ -204,7 +204,6 @@ describe.each([
         from.set(id, [...(from.get(id) ?? []), { way, kinds }]);
       }
     }
-    // High voltage comes at a slant from the pole beside a crossing.
     const same = (kind: number) => kind === HIGH_VOLTAGE ? 0.996 : 0.985;
     const twice = [...from].flatMap(([id, ways]) => ways.some((a, index) => ways.slice(index + 1).some((b) =>
       [...a.kinds].some((kind) => b.kinds.has(kind) && a.way[0] * b.way[0] + a.way[1] * b.way[1] > same(kind)))) ? [say(at.get(id)!)] : []);
@@ -212,7 +211,97 @@ describe.each([
     expect(twice).toEqual([]);
   });
 
-  it("carry high voltage along nearly every road, all of it from one place", () => {
+  it("run their lines straight on through a pole, few of them ending at one", () => {
+    const { supportNodes, backboneEdges } = ctx.readSnapshot();
+    const nodes = new Map(supportNodes.map((node) => [node.id, node]));
+    const ports = new Map(ctx.bridge.allPorts().map((port) => [port.id, port]));
+    const spans = new Map<string, string[][]>();
+    for (const { bundleId, portAId, portBId } of ctx.bridge.allSpans()) {
+      spans.set(bundleId, [...(spans.get(bundleId) ?? []), [portAId, portBId]]);
+    }
+    const letGo: string[] = [];
+    let straight = 0;
+    let thinned = 0;
+    for (const node of supportNodes) {
+      if (node.poleId === "0") continue;
+      const here: Place = [node.x, node.y];
+      const ways = backboneEdges.filter(({ nodeAId, nodeBId }) => nodeAId === node.id || nodeBId === node.id).map((edge) => {
+        const other = nodes.get(edge.nodeAId === node.id ? edge.nodeBId : edge.nodeAId)!;
+        const there: Place = [other.x, other.y];
+        const long = apart(here, there);
+        const held = edge.bundleIds.flatMap((id) => (spans.get(id) ?? []).flatMap((ends) => {
+          const [near, far] = ends.map((end) => ports.get(end)!).sort((a, b) => apart(here, [a.x, a.y]) - apart(here, [b.x, b.y]));
+          return apart(here, [near.x, near.y]) < 3 && apart(there, [far.x, far.y]) < 3 ? [near] : [];
+        }));
+        return { way: [(there[0] - here[0]) / long, (there[1] - here[1]) / long], held, inAir: other.poleId === "0" };
+      });
+      ways.forEach((a, index) => ways.slice(index + 1).forEach((b) => {
+        if (a.way[0] * b.way[0] + a.way[1] * b.way[1] > -0.95) return;
+        const kinds = [...new Set(a.held.map(({ category }) => category))].filter((kind) => b.held.some(({ category }) => category === kind));
+        for (const kind of kinds) {
+          const through = a.held.some((one) => one.category === kind && b.held.some((other) =>
+            Math.hypot(one.x - other.x, one.y - other.y, one.z - other.z) < 0.12));
+          if (!through) letGo.push(`${say(here)} ${kind}`);
+        }
+        if (a.inAir || b.inAir) return;
+        const count = ({ held }: typeof a) => held.filter(({ category }) => category !== HIGH_VOLTAGE).length;
+        if (count(a) === 0 || count(b) === 0) return;
+        straight += 1;
+        if (Math.abs(count(a) - count(b)) > 3) thinned += 1;
+      }));
+    }
+    expect(straight).toBeGreaterThan(50);
+    // A route round a block is let go where it would close on itself.
+    expect(new Set(letGo.map((at) => at.slice(0, at.lastIndexOf(" ")))).size, letGo.join()).toBeLessThan(2);
+    expect(thinned / straight).toBeLessThan(0.1);
+  });
+
+  it("keep high voltage at one height where it runs straight through a pole", () => {
+    const { supportNodes, backboneEdges, parts } = ctx.readSnapshot();
+    const nodes = new Map(supportNodes.map((node) => [node.id, node]));
+    const ports = new Map(ctx.bridge.allPorts().map((port) => [port.id, port]));
+    // Where the wire is drawn: what stacks a line below another leaves its port as it was.
+    const drawn = new Map<string, [number, number, number][]>();
+    for (const { info, samples } of parts) {
+      if (info.kind !== 0) continue;
+      const ends = [samples.slice(0, 3), samples.slice(-3)].map((at) => [...at] as [number, number, number]);
+      drawn.set(info.sourceSpanId, [...(drawn.get(info.sourceSpanId) ?? []), ...ends]);
+    }
+    const spans = new Map<string, Array<{ a: Place; b: Place; ends: [number, number, number][] }>>();
+    for (const { id, bundleId, portAId, portBId } of ctx.bridge.allSpans()) {
+      const [a, b] = [ports.get(portAId)!, ports.get(portBId)!];
+      if (a.category !== HIGH_VOLTAGE) continue;
+      spans.set(bundleId, [...(spans.get(bundleId) ?? []), { a: [a.x, a.y], b: [b.x, b.y], ends: drawn.get(id) ?? [] }]);
+    }
+    let through = 0;
+    const stepped: string[] = [];
+    for (const node of supportNodes) {
+      if (node.poleId === "0") continue;
+      const here: Place = [node.x, node.y];
+      const ways = backboneEdges.filter(({ nodeAId, nodeBId }) => nodeAId === node.id || nodeBId === node.id).flatMap((edge) => {
+        const other = nodes.get(edge.nodeAId === node.id ? edge.nodeBId : edge.nodeAId)!;
+        const there: Place = [other.x, other.y];
+        const heights = edge.bundleIds.flatMap((id) => (spans.get(id) ?? [])
+          .filter(({ a, b }) => (apart(a, here) < 3 && apart(b, there) < 3) || (apart(b, here) < 3 && apart(a, there) < 3))
+          .flatMap(({ ends }) => ends.filter((at) => apart([at[0], at[1]], here) < 3).map((at) => at[2])));
+        const long = apart(here, there);
+        return heights.length === 0 ? [] : [{
+          way: [(there[0] - here[0]) / long, (there[1] - here[1]) / long],
+          at: heights.reduce((sum, z) => sum + z, 0) / heights.length
+        }];
+      });
+      // Where a third one leaves, it hangs below the two that pass.
+      if (ways.length !== 2) continue;
+      const [a, b] = ways;
+      if (a.way[0] * b.way[0] + a.way[1] * b.way[1] > -0.94) continue;
+      through += 1;
+      if (Math.abs(a.at - b.at) > 0.3) stepped.push(`${say(here)} ${a.at.toFixed(2)} ${b.at.toFixed(2)}`);
+    }
+    expect(through).toBeGreaterThan(40);
+    expect(stepped).toEqual([]);
+  });
+
+  it("carry high voltage along most roads, none of it from nowhere", () => {
     const ports = new Map(ctx.bridge.allPorts().map((port) => [port.id, port]));
     const pole = ({ x, y }: { x: number; y: number }) => poles.findIndex((at) => apart(at, [x, y]) < 3);
     const next = new Map<number, number[]>();
@@ -238,8 +327,19 @@ describe.each([
       if (net.length > 0) nets.push(net);
     }
     expect(next.has(-1)).toBe(false);
-    expect(next.size / poles.length).toBeGreaterThan(0.8);
-    expect(nets.slice().sort((a, b) => b.length - a.length).slice(1).map((net) => net.map((index) => say(poles[index])))).toEqual([]);
+    // The roads it cannot reach without crossing a junction at a slant live on low voltage.
+    expect(next.size / poles.length).toBeGreaterThan(0.6);
+    // Past the end of a road that leads out of town its line runs on.
+    const MAIN_M = 6;
+    const { segments } = JSON.parse(ctx.bridge.blockLines()) as { segments: Array<{ id: number; nodes: number[]; width: number }> };
+    const joined = segments.flatMap((segment) => segment.nodes);
+    const ends = segments.filter(({ width }) => width > MAIN_M).flatMap(({ id, nodes }) =>
+      edges.filter(({ segment }) => segment === id).flatMap(({ points }) => [points[0], points[points.length - 1]]
+        .filter((_at, index) => joined.filter((node) => node === nodes[index]).length === 1)));
+    expect(ends.length).toBeGreaterThan(0);
+    const alone = nets.sort((a, b) => b.length - a.length).slice(1)
+      .filter((net) => !net.some((index) => ends.some((at) => apart(at, poles[index]) < 15)));
+    expect(alone.map((net) => net.map((index) => say(poles[index])))).toEqual([]);
   });
 
   it("branch their lines off in the air at most junctions", () => {

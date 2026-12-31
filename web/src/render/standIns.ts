@@ -42,12 +42,22 @@ function plainOf(material: THREE.MeshStandardMaterial): THREE.Material {
   return plain;
 }
 
+function materialsOf(things: THREE.Object3D): THREE.Material[] {
+  const materials: THREE.Material[] = [];
+  things.traverse((thing) => {
+    const { material } = thing as THREE.Mesh;
+    if (material !== undefined) materials.push(...[material].flat());
+  });
+  return materials;
+}
+
 /**
  * Draws things plainly while the shaders of their own materials are made, which takes
  * seconds on a first visit and would stop the view.
  */
 export class StandIns {
   private readonly ready = new WeakSet<THREE.Material>();
+  private readonly late = new Set<THREE.Material>();
   private readonly swapped: Array<[THREE.Mesh, THREE.Material | THREE.Material[]]> = [];
   private needed = true;
 
@@ -56,16 +66,22 @@ export class StandIns {
   }
 
   setReady(things: THREE.Object3D): void {
-    things.traverse((thing) => {
-      const { material } = thing as THREE.Mesh;
-      if (material !== undefined) for (const each of [material].flat()) this.ready.add(each);
-    });
+    for (const material of materialsOf(things)) {
+      this.ready.add(material);
+      this.late.delete(material);
+    }
+  }
+
+  /** For things that may come long after all others are ready. */
+  setLate(things: THREE.Object3D): void {
+    for (const material of materialsOf(things)) this.late.add(material);
   }
 
   during<T>(things: THREE.Object3D, act: () => T): T {
-    if (!this.needed) return act();
+    if (!this.needed && this.late.size === 0) return act();
     const own = (material: THREE.Material) =>
-      this.ready.has(material) || !(material instanceof THREE.MeshStandardMaterial) ? material : plainOf(material);
+      material instanceof THREE.MeshStandardMaterial && (this.late.has(material) || (this.needed && !this.ready.has(material)))
+        ? plainOf(material) : material;
     things.traverse((thing) => {
       const mesh = thing as THREE.Mesh;
       if (!mesh.isMesh) return;

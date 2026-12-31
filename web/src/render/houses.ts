@@ -1,7 +1,9 @@
 import * as THREE from "three";
 import { blockOf, meshAddress, type HouseLot } from "../houses";
 import { joinFaces, readHouseFile, type HouseFaces, type HouseFile } from "./houseMesh";
+import { unpackHouse } from "./housePack";
 import { PlainHouses } from "./plainHouses";
+import { drawnFirstAs } from "./standIns";
 import { Plants, standing, type Standing } from "./plants";
 import { weathered } from "./weathering";
 
@@ -16,14 +18,24 @@ const LEAVE_M = 65;
 const WIDE_M = 170;
 // Lots of a block come one after the other while it is being built.
 const SETTLE_MS = 200;
+const FILES_AT_ONCE = 8;
+/** A phone has neither the memory nor the line for a whole town. */
+export const PHONE_REACH_M = 40;
+// Further than the reach, or a step back and forth would load and drop the same block.
+const LET_GO = 1.4;
 
 export type FetchHouse = (mesh: string, part: "mesh" | "near" | "plant") => Promise<ArrayBuffer>;
 
 export const fetchHouse: FetchHouse = async (mesh, part) => {
   const response = await fetch(meshAddress(mesh, part));
   if (!response.ok) throw new Error(`house ${mesh}: ${response.status}`);
-  return response.arrayBuffer();
+  return import.meta.env.PROD ? openHouseFile(await response.blob(), part) : response.arrayBuffer();
 };
+
+export async function openHouseFile(packed: Blob, part: Parameters<FetchHouse>[1]): Promise<ArrayBuffer> {
+  const data = await new Response(packed.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+  return part === "plant" ? data : unpackHouse(new Uint8Array(data)).buffer;
+}
 
 interface Lot {
   source: HouseLot;
@@ -45,6 +57,8 @@ interface Block {
   settling: boolean;
   /** Which of several loads of this block is the last. */
   turn: number;
+  /** Whether it is near enough to be drawn as built. */
+  within: boolean;
 }
 
 export function houseGeometry(faces: HouseFaces): THREE.BufferGeometry {
@@ -70,13 +84,30 @@ const SHEET = {
   side: THREE.DoubleSide, shadowSide: THREE.BackSide
 };
 
+const PANE = { side: THREE.DoubleSide, transparent: true, depthWrite: false };
+
+/** In the colours of its paint alone, which takes a shader a small part of what the surfaces do. */
+function painted(material: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute vec4 paint;\nvarying vec3 vPainted;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvPainted = paint.rgb;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vPainted;")
+      .replace("#include <color_fragment>", "diffuseColor.rgb = sRGBTransferEOTF(vec4(vPainted, 1.0)).rgb;");
+  };
+  material.customProgramCacheKey = () => "painted";
+  return material;
+}
+
 /** The houses of the town: whole blocks from afar, the fine parts of a lot only close by. */
 export class Houses {
   readonly group = new THREE.Group();
-  readonly solid = weathered(new THREE.MeshStandardMaterial(SHEET), "house");
+  readonly solid = drawnFirstAs(weathered(new THREE.MeshStandardMaterial(SHEET), "house"), painted(new THREE.MeshLambertMaterial(SHEET)));
   /** What dissolves before it is thinner than a point of the picture. */
   readonly fine = weathered(new THREE.MeshStandardMaterial(SHEET), "house");
-  readonly clear = weathered(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, transparent: true, depthWrite: false }), "house");
+  readonly clear = drawnFirstAs(
+    weathered(new THREE.MeshStandardMaterial(PANE), "house"), painted(new THREE.MeshLambertMaterial({ ...PANE, opacity: 0.35 })));
   readonly plants: Plants;
   readonly plain = new PlainHouses();
   private covered: ReadonlySet<string> = new Set();
@@ -84,8 +115,11 @@ export class Houses {
   private readonly seenFrom = new THREE.Vector3(Infinity, 0, 0);
   private readonly seenTowards = new THREE.Vector3();
   private disposed = false;
+  private eye: THREE.Vector3 | null = null;
+  private busy = 0;
+  private readonly waiting: Array<{ block: Block; start: () => void }> = [];
 
-  constructor(private readonly load: FetchHouse = fetchHouse) {
+  constructor(private readonly load: FetchHouse = fetchHouse, private readonly reachM = Infinity) {
     Object.assign(this.fine, { defines: { STANDARD: "", HOUSE_FINE: "", FINE_M: FINE_M.toFixed(1) } });
     this.plants = new Plants((file) => this.load(file, "plant"), () => this.seenFrom.setX(Infinity));
     this.group.add(this.plain.group, this.plants.group);
@@ -96,8 +130,9 @@ export class Houses {
     this.covered = covered;
     const wanted = new Map<string, HouseLot[]>();
     for (const lot of lots) {
-      const block = wanted.get(blockOf(lot.key));
-      if (block === undefined) wanted.set(blockOf(lot.key), [lot]);
+      const name = this.reachM === Infinity ? blockOf(lot.key) : lot.key;
+      const block = wanted.get(name);
+      if (block === undefined) wanted.set(name, [lot]);
       else block.push(lot);
     }
     for (const [key, block] of this.blocks) {
@@ -111,8 +146,9 @@ export class Houses {
     for (const [key, next] of wanted) {
       const block = this.blocks.get(key);
       if (block !== undefined && sameLots(block.wanted, next)) continue;
-      const kept = block ?? { wanted: [], drawn: [], lots: [], loading: new Set(), settling: false, turn: 0 };
+      const kept = block ?? { wanted: [], drawn: [], lots: [], loading: new Set(), settling: false, turn: 0, within: false };
       kept.wanted = next;
+      kept.within = this.reaches(kept);
       this.blocks.set(key, kept);
       void this.settle(kept);
     }
@@ -162,7 +198,7 @@ export class Houses {
     block.settling = true;
     await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
     block.settling = false;
-    if (this.disposed) return;
+    if (this.disposed || !block.within) return;
     if (block.wanted.every(({ mesh }) => mesh !== null)) return this.loadBlock(block);
     for (const source of block.wanted) {
       if (source.mesh === null || block.loading.has(source.mesh) || block.lots.some((lot) => sameLot(lot.source, source))) continue;
@@ -172,10 +208,10 @@ export class Houses {
 
   private async loadLot(block: Block, source: HouseLot): Promise<void> {
     block.loading.add(source.mesh!);
-    const [file] = await this.read([source]);
+    const [file] = await this.read(block, [source]);
     block.loading.delete(source.mesh!);
     const stands = block.lots.find((lot) => lot.source.key === source.key);
-    if (file === undefined || this.disposed || !block.wanted.some((lot) => sameLot(lot, source)) ||
+    if (file === undefined || this.disposed || !block.within || !block.wanted.some((lot) => sameLot(lot, source)) ||
       (stands !== undefined && sameLot(stands.source, source))) return;
     if (stands !== undefined) {
       this.hide(stands, true);
@@ -188,20 +224,66 @@ export class Houses {
   private async loadBlock(block: Block): Promise<void> {
     const turn = ++block.turn;
     const wanted = block.wanted;
-    const files = await this.read(wanted);
+    const files = await this.read(block, wanted);
     if (files.length < wanted.length || this.disposed || block.turn !== turn) return;
     this.clearBlock(block);
     this.draw(block, wanted, files);
   }
 
-  /** None where one of them cannot be had. */
-  private async read(lots: readonly HouseLot[]): Promise<HouseFile[]> {
+  /** None where one of them cannot be had, or the block is left behind on the way. */
+  private async read(block: Block, lots: readonly HouseLot[]): Promise<HouseFile[]> {
     try {
-      return await Promise.all(lots.map(async ({ mesh, groundM }) => readHouseFile(await this.load(mesh!, "mesh"), groundM)));
+      const files = await Promise.all(lots.map(({ mesh, groundM }) => this.inTurn(block, async () =>
+        block.within ? readHouseFile(await this.load(mesh!, "mesh"), groundM) : null)));
+      return files.filter((file) => file !== null);
     } catch (error) {
       console.warn("[houses]", error);
       return [];
     }
+  }
+
+  /** The nearest block first, whatever was asked for before it. */
+  private async inTurn<T>(block: Block, load: () => Promise<T>): Promise<T> {
+    if (this.busy < FILES_AT_ONCE) this.busy += 1;
+    else await new Promise<void>((start) => this.waiting.push({ block, start }));
+    try {
+      return await load();
+    } finally {
+      const away = new Map([...new Set(this.waiting.map((item) => item.block))].map((item) => [item, this.awayM(item)]));
+      const next = this.waiting.reduce((best, item, index) =>
+        best < 0 || away.get(item.block)! < away.get(this.waiting[best].block)! ? index : best, -1);
+      if (next < 0) this.busy -= 1;
+      else this.waiting.splice(next, 1)[0].start();
+    }
+  }
+
+  private awayM({ wanted }: Block): number {
+    const { eye } = this;
+    if (eye === null) return Infinity;
+    return Math.min(...wanted.map(({ ring, groundM }) =>
+      Math.hypot(Math.min(...ring.map(([x, y]) => Math.hypot(x - eye.x, y - eye.y))), groundM - eye.z)));
+  }
+
+  private reaches(block: Block): boolean {
+    return this.reachM === Infinity || this.awayM(block) < this.reachM * (block.within ? LET_GO : 1);
+  }
+
+  private follow(camera: THREE.Vector3): void {
+    this.eye = (this.eye ?? new THREE.Vector3()).copy(camera);
+    let left = false;
+    for (const block of this.blocks.values()) {
+      const within = this.reaches(block);
+      if (within === block.within) continue;
+      block.within = within;
+      if (within) {
+        void this.settle(block);
+        continue;
+      }
+      block.turn += 1;
+      this.clearBlock(block);
+      left = true;
+    }
+    if (left) this.show();
   }
 
   private draw(block: Block, sources: readonly HouseLot[], files: readonly HouseFile[]): void {
@@ -237,6 +319,7 @@ export class Houses {
     this.plants.see(camera);
     const turned = view !== undefined && this.seenTowards.angleTo(view.towards) > TURN_RAD;
     if (this.seenFrom.distanceTo(camera) < STEP_M && !turned) return;
+    this.follow(camera);
     this.seenFrom.copy(camera);
     if (view !== undefined) this.seenTowards.copy(view.towards);
     const grown: Array<{ plants: readonly Standing[]; awayM: number; seen: boolean }> = [];

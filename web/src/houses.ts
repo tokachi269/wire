@@ -1,3 +1,4 @@
+import { buildInfo } from "./buildInfo";
 import type { RoadEdge } from "./roadside";
 import type { HouseService } from "./service_lines";
 
@@ -318,8 +319,11 @@ export interface HouseRequest {
 export type HouseMaker = (request: HouseRequest, hear: (answer: HouseAnswer) => void) => Promise<void>;
 
 const SERVICE = "/__wire_houses";
+/** Beside the published page, as tests/townLots.test.ts puts them there while it is built. */
+export const PUBLISHED_HOUSES = "houses";
 
-export const meshAddress = (mesh: string, part: "mesh" | "near" | "plant") => `${SERVICE}/${mesh}.${part}`;
+export const meshAddress = (mesh: string, part: "mesh" | "near" | "plant") =>
+  `${import.meta.env.PROD ? `${import.meta.env.BASE_URL}${PUBLISHED_HOUSES}` : SERVICE}/${mesh}.${part}`;
 
 const LOOK_EVERY_MS = 1000;
 const MOVED_M = 5;
@@ -330,6 +334,7 @@ const post = (address: string, body: string) =>
 
 export const askHouses: HouseMaker = async (request, hear) => {
   const { roads, view, ...rest } = request;
+  if (import.meta.env.PROD) return hearSaved(roads, hear);
   let seen = view();
   const looking = setInterval(() => {
     const now = view();
@@ -339,7 +344,6 @@ export const askHouses: HouseMaker = async (request, hear) => {
   }, LOOK_EVERY_MS);
   try {
     const response = await post(SERVICE, `{"roads":${roads},${JSON.stringify({ ...rest, seen }).slice(1)}`);
-    // Where no one is there to build them, a static host may refuse the asking itself.
     if ([404, 405, 501].includes(response.status)) await hearSaved(roads, hear);
     else await hearAll(response, hear);
   } finally {
@@ -356,7 +360,7 @@ function sameView(a: HouseView, b: HouseView): boolean {
 export interface SavedLots {
   /** Before the edges step down for these houses, and after. */
   roads: string[];
-  sites: Array<{ lot: string; ring: LotRing }>;
+  sites: Array<{ lot: string; ring: LotRing; mesh?: string | null; service?: HouseService | null }>;
   openings: HouseOpening[];
 }
 
@@ -366,8 +370,18 @@ export function markOf(text: string): string {
   return `${text.length}-${(mark >>> 0).toString(16)}`;
 }
 
+async function savedLots(): Promise<SavedLots> {
+  if (import.meta.env.PROD) {
+    try {
+      const answer = await fetch(`${import.meta.env.BASE_URL}${PUBLISHED_HOUSES}/town.json?${encodeURIComponent(buildInfo.builtAt)}`);
+      if (answer.ok) return await answer.json() as SavedLots;
+    } catch { /* The lots alone are part of the page. */ }
+  }
+  return (await import("./assets/town_lots.json")).default as unknown as SavedLots;
+}
+
 async function hearSaved(roads: string, hear: (answer: HouseAnswer) => void): Promise<void> {
-  const saved = (await import("./assets/town_lots.json")).default as unknown as SavedLots;
+  const saved = await savedLots();
   if (!saved.roads.includes(markOf(roads))) {
     hear({ failed: "公開したページでは家を作れません" });
     return;
@@ -375,7 +389,7 @@ async function hearSaved(roads: string, hear: (answer: HouseAnswer) => void): Pr
   hear({ kept: [], sites: saved.sites });
   hear({
     done: true, number: "", kept: [], plan: {}, refused: [], openings: saved.openings,
-    lots: saved.sites.map((site) => ({ ...site, mesh: null }))
+    lots: saved.sites.map((site) => ({ ...site, mesh: site.mesh ?? null }))
   });
 }
 

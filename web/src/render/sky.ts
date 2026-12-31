@@ -340,8 +340,11 @@ export class Daylight {
     this.renderer.setRenderTarget(this.composer.readBuffer);
     const ready = this.renderer.compileAsync(things, this.camera, litBy);
     this.renderer.setRenderTarget(null);
-    await ready;
-    this.standIns.setReady(things);
+    try {
+      await ready;
+    } finally {
+      this.standIns.setReady(things);
+    }
   }
 
   /** Has what these things are drawn with until their own shaders are ready. */
@@ -350,6 +353,12 @@ export class Daylight {
     const ready = this.standIns.during(things, () => this.renderer.compileAsync(things, this.camera, this.scene));
     this.renderer.setRenderTarget(null);
     await ready;
+  }
+
+  /** As above, for what comes after the rest of the view. */
+  translateLatePlainly(things: THREE.Object3D): Promise<void> {
+    this.standIns.setLate(things);
+    return this.translatePlainly(things);
   }
 
   allTranslated(): void {

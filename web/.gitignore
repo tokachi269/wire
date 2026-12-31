@@ -5,3 +5,4 @@ wasm/build-*/
 src/wasm-generated/
 web-dev.log
 public/town.bin
+public/houses/

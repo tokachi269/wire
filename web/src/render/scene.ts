@@ -27,7 +27,7 @@ import {
 } from "./modelAssets";
 import { materializeWirePattern } from "./wirePatternAssets";
 import type { HouseLot, HouseView } from "../houses";
-import { Houses, fetchHouse, type FetchHouse } from "./houses";
+import { Houses, PHONE_REACH_M, fetchHouse, type FetchHouse } from "./houses";
 import { OwnPoles } from "./ownPoles";
 import { ServiceLines } from "./serviceLines";
 import { tanToEdge, toDrawn, toSeen } from "./panini";
@@ -532,7 +532,7 @@ export class WireScene {
   private readonly roadMaterials = new Map<string, THREE.Material>();
   private readonly stock: THREE.Group;
   private modelsReady = false;
-  private houseShaders: Promise<void> | null = null;
+  private houseShaders: { plain: Promise<void>; own: Promise<void> } | null = null;
   private readonly roadPreview = new THREE.Group();
   private readonly roadEditHandles = new THREE.Group();
   private readonly snapPreviewRing = guideDots([0, 0, 0], {
@@ -569,7 +569,8 @@ export class WireScene {
   private bareGrid: THREE.LineSegments | null = null;
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
   private readonly litter = new Litter();
-  private readonly houses = new Houses((file, level) => this.loadHouse(file, level));
+  private readonly houses = new Houses((file, level) => this.loadHouse(file, level),
+    window.matchMedia("(pointer: coarse)").matches ? PHONE_REACH_M : Infinity);
   private plainly: Promise<void> = Promise.resolve();
   private refined: Promise<void> = Promise.resolve();
   private modelStock = new THREE.Group();
@@ -982,19 +983,19 @@ export class WireScene {
   /** The shaders of built houses take many times as long as all others, and many a page shows none. */
   private loadHouse: FetchHouse = async (file, level) => {
     this.houseShaders ??= this.translateHouses();
-    const [house] = await Promise.all([fetchHouse(file, level), this.houseShaders]);
+    const [house] = await Promise.all([fetchHouse(file, level), level === "mesh" ? this.houseShaders.plain : this.houseShaders.own]);
     return house;
   };
 
-  private async translateHouses(): Promise<void> {
-    await this.refined;
-    if (this.disposed) return;
+  private translateHouses(): { plain: Promise<void>; own: Promise<void> } {
     const { solid, fine, clear, plants } = this.houses;
-    const stock = new THREE.Group();
     const shape = new THREE.PlaneGeometry();
-    for (const material of [solid, fine, clear]) stock.add(new THREE.Mesh(shape, material));
-    stock.add(new THREE.InstancedMesh(shape, plants.material, 1));
-    await this.daylight.translate(stock).catch(() => undefined);
+    const large = new THREE.Group().add(...[solid, clear].map((material) => new THREE.Mesh(shape, material)));
+    const all = new THREE.Group().add(large, new THREE.Mesh(shape, fine), new THREE.InstancedMesh(shape, plants.material, 1));
+    const plain = this.plainly.then(() => this.disposed ? undefined : this.daylight.translateLatePlainly(large)).catch(() => undefined);
+    const own = Promise.all([plain, this.refined])
+      .then(() => this.disposed ? undefined : this.daylight.translate(all)).catch(() => undefined);
+    return { plain, own };
   }
 
   private makeModelStock(signModels: SignModels): THREE.Group {

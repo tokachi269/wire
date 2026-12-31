@@ -1,32 +1,60 @@
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { get } from "svelte/store";
 import { expect, it, vi } from "vitest";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
-import { markOf, type HouseAnswer, type SavedLots } from "../src/houses";
+import { PUBLISHED_HOUSES, markOf, type HouseAnswer, type SavedLots } from "../src/houses";
+import { readHouseFile } from "../src/render/houseMesh";
+import { packHouse } from "../src/render/housePack";
 import { DRIVEWAY } from "../src/road_templates";
 import { ViewerStore } from "../src/store/viewer";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const FILE = path.join(root, "web/src/assets/town_lots.json");
+const BUILT = path.join(root, "out/houses");
+const PUBLISHED = path.join(root, "web/public", PUBLISHED_HOUSES);
 
-async function build(body: string): Promise<Omit<SavedLots, "roads">> {
-  const maker = spawn(process.env.PYTHON ?? "python", [path.join(root, "tools/houses/serve.py"), "--out", path.join(root, "out/houses")]);
+/** Null where the generator is not there. */
+async function build(body: string): Promise<Omit<SavedLots, "roads"> | null> {
+  const maker = spawn(process.env.PYTHON ?? "python", [path.join(root, "tools/houses/serve.py"), "--out", BUILT]);
   maker.stdin.write(`${body}\n`);
   try {
     for await (const line of createInterface({ input: maker.stdout })) {
       const answer = JSON.parse(line) as HouseAnswer;
-      if ("failed" in answer || "missing" in answer) throw new Error(line);
-      if ("done" in answer) return { sites: answer.lots.map(({ lot, ring }) => ({ lot, ring })), openings: answer.openings };
+      if ("missing" in answer) return null;
+      if ("failed" in answer) throw new Error(line);
+      if ("done" in answer) return { sites: answer.lots, openings: answer.openings };
     }
     throw new Error("the house generator stopped");
   } finally {
     maker.kill();
   }
+}
+
+function publish(saved: SavedLots): void {
+  const plants = new Set<string>();
+  let bytes = 0;
+  const put = (name: string, data: Uint8Array) => {
+    const packed = gzipSync(data, { level: 9 });
+    bytes += packed.length;
+    writeFileSync(path.join(PUBLISHED, name), packed);
+  };
+  const shapes = new Set(saved.sites.flatMap(({ mesh, service }) => [mesh, service?.stands?.mesh]).filter((mesh) => mesh != null));
+  for (const mesh of shapes) {
+    for (const part of ["mesh", "near"]) {
+      const data = new Uint8Array(readFileSync(path.join(BUILT, `${mesh}.${part}`)));
+      for (const plant of Object.values(readHouseFile(data.buffer, 0).plants)) plants.add(plant);
+      put(`${mesh}.${part}`, packHouse(data));
+    }
+  }
+  for (const plant of plants) put(`${plant}.plant`, readFileSync(path.join(BUILT, `${plant}.plant`)));
+  writeFileSync(path.join(PUBLISHED, "town.json"), JSON.stringify(saved));
+  console.info(`published ${shapes.size} houses and ${plants.size} plants, ${(bytes / 1e6).toFixed(0)} MB`);
 }
 
 // The dev server says 404 where no one builds houses, GitHub Pages 405.
@@ -52,7 +80,18 @@ it.each([404, 405, 501])("has the lots of the sample town as its streets are now
   };
   if (process.env.SAVE_LOTS !== undefined) {
     const built = await build(asked);
-    writeFileSync(FILE, JSON.stringify({ roads: [markOf(roads), lowered(built.openings)], ...built }));
+    if (built === null) throw new Error("no house generator");
+    const sites = built.sites.map(({ lot, ring }) => ({ lot, ring }));
+    writeFileSync(FILE, JSON.stringify({ roads: [markOf(roads), lowered(built.openings)], sites, openings: built.openings }));
+    return;
+  }
+  if (process.env.PUBLISH_HOUSES !== undefined) {
+    // Nothing of an earlier build may stay.
+    rmSync(PUBLISHED, { recursive: true, force: true });
+    const built = await build(asked);
+    if (built === null) return console.warn("no house generator: the published page will show plain houses");
+    mkdirSync(PUBLISHED, { recursive: true });
+    publish({ roads: [markOf(roads), lowered(built.openings)], ...built });
     return;
   }
   const saved = JSON.parse(readFileSync(FILE, "utf8")) as SavedLots;

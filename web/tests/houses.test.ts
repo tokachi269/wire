@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
@@ -16,14 +17,15 @@ import { SampleActions, sampleIn } from "../src/actions/sample_actions";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
 import {
-  askHouses, depthIn, lotLevels, lotsUnder, townAreas,
+  askHouses, depthIn, lotLevels, lotsUnder, markOf, meshAddress, townAreas,
   type District, type HouseAnswer, type HouseOpening, type HouseRequest, type HouseView, type LotRing, type TownArea
 } from "../src/houses";
 import { joinFaces, readHouseFile } from "../src/render/houseMesh";
 import { HOUSE_KINDS, houseKind } from "../src/render/houseSurface";
-import { Houses } from "../src/render/houses";
+import { packHouse } from "../src/render/housePack";
+import { Houses, openHouseFile } from "../src/render/houses";
 import { plainPlace } from "../src/render/plainHouses";
-import { readPlant, shareAt, standing } from "../src/render/plants";
+import { PLANT_LEVELS, readPlant, shareAt, standing } from "../src/render/plants";
 import { DRIVEWAY, ROAD_TEMPLATE_PRESETS } from "../src/road_templates";
 import { RESIDENTIAL_STREETS } from "../src/street_kinds";
 import { ViewerStore } from "../src/store/viewer";
@@ -811,7 +813,9 @@ describe("the shapes of houses", () => {
   });
 
   it("have plants that lose leaves with the distance and never their trunk", () => {
-    const { levels, leafM } = readPlant(plantFile());
+    const { level: shapeAt, leafM } = readPlant(plantFile());
+    const levels = Array.from({ length: PLANT_LEVELS }, (_, at) => shapeAt(at));
+    expect(shapeAt(0)).toBe(levels[0]);
     expect(leafM).toBeCloseTo(0.01);
     const trunk = 4 * 2;
     const drawn = levels.map(({ index, drawRange }) =>
@@ -963,6 +967,54 @@ describe("the shapes of houses", () => {
       expect(plants()).toBe(1);
     });
 
+    it("are drawn on a phone only near the eye, and are plain again once it has gone", async () => {
+      shown.dispose();
+      const files: string[] = [];
+      shown = new Houses(async (mesh, part) => {
+        if (part === "mesh") files.push(mesh);
+        return part === "plant" ? plantFile() : houseFile([Number(mesh.split("@")[1]), 0], part === "near" ? "narrow" : "wide", "tile", []);
+      }, 40);
+      const lots = [lot("a@0/0", 0, "a@0"), lot("a@0/1", 60, "a@60"), lot("b@200/0", 200, "b@200")];
+      shown.sync(lots);
+      await load();
+      expect([files, plain()]).toEqual([[], 3]);
+      await from(20);
+      expect([files, plain()]).toEqual([["a@0"], 2]);
+      await from(25);
+      expect([files, plain()]).toEqual([["a@0", "a@60"], 1]);
+      await from(60);
+      expect([files.length, plain()]).toEqual([2, 1]);
+      await from(170);
+      expect([files.at(-1), plain()]).toEqual(["b@200", 2]);
+      await from(25);
+      expect([files.length, plain()]).toEqual([5, 1]);
+    });
+
+    it("come a few at a time, those of the nearest block first", async () => {
+      shown.dispose();
+      const files: string[] = [];
+      const ready: Array<() => void> = [];
+      shown = new Houses(async (mesh, part) => {
+        if (part !== "mesh") return part === "plant" ? plantFile() : houseFile([0, 0], "narrow", "tile", []);
+        files.push(mesh);
+        await new Promise<void>((resolve) => ready.push(resolve));
+        return houseFile([0, 0], "wide", "tile", []);
+      });
+      const block = (name: string, x: number) => Array.from({ length: 10 }, (_, index) => lot(`${name}/${index}`, x + index * 5, `${name}${index}`));
+      shown.update(new THREE.Vector3(1000, 0, 2));
+      shown.sync([...block("far", 0), ...block("mid", 500), ...block("near", 1000)]);
+      await load();
+      expect(files.length).toBe(8);
+      while (ready.length > 0) {
+        ready.shift()!();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(files.length).toBe(30);
+      expect(files.slice(8, 18).every((name) => name.startsWith("near"))).toBe(true);
+      expect(files.slice(18, 28).every((name) => name.startsWith("mid"))).toBe(true);
+      expect(plain()).toBe(0);
+    });
+
     it("give way to a plain one when a file is gone", async () => {
       const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       shown.sync([lot("a/0", 0)]);
@@ -973,6 +1025,58 @@ describe("the shapes of houses", () => {
       expect(warned).toHaveBeenCalled();
       warned.mockRestore();
     });
+  });
+});
+
+describe("the files of the published page", () => {
+  const pack = async (data: Uint8Array) => openHouseFile(new Blob([new Uint8Array(gzipSync(data))]), "mesh");
+
+  it("come out as they went in", async () => {
+    for (const group of ["wide", "narrow"] as const) {
+      const file = new Uint8Array(houseFile([3, -4], group, "tile", [["azalea 1", 1, 2, 0, 1, 0, 0]]));
+      const packed = packHouse(file);
+      expect(packed).not.toEqual(file);
+      expect(new Uint8Array(await pack(packed))).toEqual(file);
+    }
+  });
+
+  it("keep numbers that jump over their whole range", async () => {
+    const file = new Uint8Array(houseFile([0, 0], "wide", "tile", []));
+    const from = 4 + new DataView(file.buffer).getUint32(0, true);
+    for (let at = from; at < file.length; at += 1) file[at] = (at * 151 + (at % 3 === 0 ? 255 : 0)) & 255;
+    expect(new Uint8Array(await pack(packHouse(file)))).toEqual(file);
+  });
+
+  it("are not read where they are of another make", () => {
+    const file = new Uint8Array(houseFile([0, 0], "wide", "tile", []));
+    expect(() => packHouse(file.slice(0, -1))).toThrow();
+  });
+
+  it("are asked for beside the page, and nobody is asked to build", async () => {
+    const roads = "{}";
+    const site = { lot: "a/0", ring: [[0, 0], [1, 0], [1, 1]], mesh: "0".repeat(32), service: null };
+    const asked: string[] = [];
+    vi.stubEnv("PROD", true);
+    vi.stubGlobal("fetch", async (address: string) => {
+      asked.push(address);
+      return new Response(JSON.stringify({ roads: [markOf(roads)], sites: [site], openings: [] }));
+    });
+    try {
+      const heard: HouseAnswer[] = [];
+      await askHouses({ roads, seed: 1, district: "suburb", areas: [], plan: null, after: null, view: () => null }, (answer) => heard.push(answer));
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain("houses/town.json?");
+      expect(heard.at(-1)).toMatchObject({ done: true, lots: [site] });
+      expect(meshAddress(site.mesh, "near")).toMatch(/\/houses\/0{32}\.near$/);
+      expect(meshAddress(site.mesh, "near")).not.toContain("__wire");
+      vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
+      heard.length = 0;
+      await askHouses({ roads, seed: 1, district: "suburb", areas: [], plan: null, after: null, view: () => null }, (answer) => heard.push(answer));
+      expect(heard).toMatchObject([{ failed: expect.any(String) }]);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });
 

@@ -18,6 +18,8 @@ const SHADED_SHARE = 0.25;
 const SHADED_AWAY_M = 60;
 // The parts of the leaves that are given to the graphics card; the shader takes them away one by one.
 const PARTS = [1, 0.4, 0.16, 0.064, 0.026, 0.01];
+/** The leaves with their outlines, then each of the parts. */
+export const PLANT_LEVELS = PARTS.length + 1;
 
 type Point = [number, number, number];
 
@@ -38,13 +40,14 @@ export interface Standing {
   matrix: THREE.Matrix4;
 }
 
-/** Its shape for each part of its leaves, the first one with their outlines. */
 export interface PlantShape {
   height: number;
   leafM: number;
-  levels: THREE.BufferGeometry[];
-  /** Where its leaves begin in the index of each of these. */
-  leavesFrom: number[];
+  /** The outlines take twice the room of all the rest, and few plants are ever that near. */
+  level(at: number): THREE.BufferGeometry;
+  /** Where its leaves begin in the index of any of these. */
+  leavesFrom: number;
+  dispose(): void;
 }
 
 export function standing([name, x, y, z, size, turn, lean]: HouseProp): Standing {
@@ -136,24 +139,31 @@ export function readPlant(data: ArrayBuffer): PlantShape {
     return { surface, trunks, leaves, end: (part: number) => ends[Math.ceil(part * count) - 1] ?? leaves };
   };
 
-  const near = build(true);
-  const far = build(false);
-  const whole = far.surface.geometry(0, far.end(1));
+  // What near() below can see stays in memory as long as the plant, so the lists behind these stay out of its sight.
+  const inParts = ({ surface, trunks, leaves, end }: ReturnType<typeof build>) => {
+    const whole = surface.geometry(0, end(1));
+    const parts = PARTS.map((part, level) => {
+      const first = level === 0 ? 0 : trunks;
+      const geometry = new THREE.BufferGeometry();
+      for (const [name, attribute] of Object.entries(whole.attributes)) geometry.setAttribute(name, attribute);
+      geometry.setIndex(whole.index);
+      geometry.setDrawRange(first, end(part) - first);
+      return geometry;
+    });
+    return { parts, leavesFrom: leaves };
+  };
+  const { parts, leavesFrom } = inParts(build(false));
+  let outlined: THREE.BufferGeometry | undefined;
+  const near = () => {
+    const made = build(true);
+    return made.surface.geometry(0, made.end(1));
+  };
   return {
     height: head.height,
     leafM: long * head.unit,
-    leavesFrom: [near.leaves, ...PARTS.map(() => far.leaves)],
-    levels: [
-      near.surface.geometry(0, near.end(1)),
-      ...PARTS.map((part, level) => {
-        const first = level === 0 ? 0 : far.trunks;
-        const geometry = new THREE.BufferGeometry();
-        for (const [name, attribute] of Object.entries(whole.attributes)) geometry.setAttribute(name, attribute);
-        geometry.setIndex(whole.index);
-        geometry.setDrawRange(first, far.end(part) - first);
-        return geometry;
-      })
-    ]
+    leavesFrom,
+    level: (at) => at === 0 ? outlined ??= near() : parts[at - 1],
+    dispose: () => [outlined, ...parts].forEach((geometry) => geometry?.dispose())
   };
 }
 
@@ -298,7 +308,7 @@ export class Plants {
     }
     for (const shape of new Set([...this.drawn.keys(), ...found.keys()])) {
       const levels = found.get(shape);
-      for (let level = 0; level < shape.levels.length; level += 1) {
+      for (let level = 0; level < PLANT_LEVELS; level += 1) {
         const same = levels?.[level];
         if (same !== undefined || this.drawn.get(shape)?.[level] !== undefined) this.draw(shape, level, same?.seen ?? [], same?.shading ?? []);
       }
@@ -313,14 +323,14 @@ export class Plants {
   private draw(shape: PlantShape, level: number, seen: readonly Standing[], shading: readonly Standing[]): void {
     let meshes = this.drawn.get(shape);
     if (meshes === undefined) this.drawn.set(shape, meshes = []);
-    const shades = shape.height > SHADED_M && level < shape.levels.length - 1;
+    const shades = shape.height > SHADED_M && level < PLANT_LEVELS - 1;
     const total = seen.length + (shades ? shading.length : 0);
     let mesh = meshes[level];
     if (mesh === undefined || mesh.instanceMatrix.count < total) {
       if (total === 0) return;
       mesh?.removeFromParent();
       mesh?.dispose();
-      mesh = new THREE.InstancedMesh(shape.levels[level], this.material, Math.max(8, Math.ceil(total * 1.5)));
+      mesh = new THREE.InstancedMesh(shape.level(level), this.material, Math.max(8, Math.ceil(total * 1.5)));
       mesh.customDepthMaterial = this.shadow;
       mesh.castShadow = shades;
       mesh.receiveShadow = true;
@@ -335,7 +345,7 @@ export class Plants {
     mesh.visible = total > 0;
     mesh.instanceMatrix.needsUpdate = true;
     const { start, count } = mesh.geometry.drawRange;
-    const stems = shape.leavesFrom[level] - start;
+    const stems = shape.leavesFrom - start;
     const shaded = stems + Math.ceil(((count - stems) * SHADED_SHARE) / 3) * 3;
     mesh.onBeforeShadow = () => {
       mesh.count = total;
@@ -350,7 +360,7 @@ export class Plants {
   dispose(): void {
     this.disposed = true;
     for (const meshes of this.drawn.values()) for (const mesh of meshes) mesh?.dispose();
-    for (const shape of this.shapes.values()) if (shape !== "loading") shape.levels.forEach((level) => level.dispose());
+    for (const shape of this.shapes.values()) if (shape !== "loading") shape.dispose();
     this.material.dispose();
     this.shadow.dispose();
   }

@@ -112,7 +112,8 @@ export function readPlant(data: ArrayBuffer): PlantShape {
     const trunks = surface.corners.length;
     for (const stem of thick) tube(surface, stem, head.unit);
     const leaves = surface.corners.length;
-    const outlines = head.blades.map((blade) => outlined ? blade : diamond(blade));
+    const rings = head.blades.map((blade) => outlined ? blade : diamond(blade))
+      .map((outline) => [...outline, ...outline.slice(1, -1).reverse().map(([side, up]) => [-side, up])]);
     const ends: number[] = [];
     const normal = new THREE.Vector3();
     const along = new THREE.Vector3();
@@ -127,13 +128,18 @@ export function readPlant(data: ArrayBuffer): PlantShape {
       normal.crossVectors(across, along).normalize();
       if (normal.dot(out) < 0) normal.negate();
       normal.multiplyScalar(0.7).add(out).normalize().multiplyScalar(127);
-      const place = [row[0], row[1], row[2]];
+      const facing = normal.toArray();
+      const tone = tones.subarray(leaf * 3, leaf * 3 + 3);
+      const corner = [0, 0, 0];
       const order = Math.floor((leaf / count) * 32767);
-      const outline = outlines[row[9]];
-      const ring = [...outline, ...outline.slice(1, -1).reverse().map(([side, up]) => [-side, up])].map(([side, up]) =>
-        surface.add([0, 1, 2].map((axis) => Math.round(side * across.getComponent(axis) + up * along.getComponent(axis))), place, order, long,
-          normal.toArray(), tones.subarray(leaf * 3, leaf * 3 + 3)));
-      for (let at = 1; at + 1 < ring.length; at += 1) surface.corners.push(ring[0], ring[at], ring[at + 1]);
+      const ring = rings[row[9]];
+      let last = 0;
+      for (const [side, up] of ring) {
+        for (let axis = 0; axis < 3; axis += 1) corner[axis] = Math.round(side * row[6 + axis] + up * row[3 + axis]);
+        last = surface.add(corner, row, order, long, facing, tone);
+      }
+      const first = last + 1 - ring.length;
+      for (let at = 1; at + 1 < ring.length; at += 1) surface.corners.push(first, first + at, first + at + 1);
       ends.push(surface.corners.length);
     }
     return { surface, trunks, leaves, end: (part: number) => ends[Math.ceil(part * count) - 1] ?? leaves };
@@ -267,15 +273,23 @@ export class Plants {
   private readonly shapes = new Map<string, PlantShape | "loading">();
   private readonly drawn = new Map<PlantShape, Array<THREE.InstancedMesh | undefined>>();
   private disposed = false;
+  private lastRead: Promise<void> = Promise.resolve();
 
   constructor(private readonly load: (file: string) => Promise<ArrayBuffer>, private readonly grew: () => void) {}
+
+  /** Many come at the same moment, and read in one go they would stop the view. */
+  private myTurn(): Promise<void> {
+    this.lastRead = this.lastRead.then(() => new Promise((resolve) => setTimeout(resolve)));
+    return this.lastRead;
+  }
 
   /** Asks for the shapes that are not here yet. */
   want(files: Record<string, string>): void {
     for (const [name, file] of Object.entries(files)) {
       if (this.shapes.has(name)) continue;
       this.shapes.set(name, "loading");
-      this.load(file).then((data) => {
+      this.load(file).then(async (data) => {
+        await this.myTurn();
         if (this.disposed) return;
         this.shapes.set(name, readPlant(data));
         this.grew();

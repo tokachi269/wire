@@ -340,7 +340,7 @@ export const askHouses: HouseMaker = async (request, hear) => {
   try {
     const response = await post(SERVICE, `{"roads":${roads},${JSON.stringify({ ...rest, seen }).slice(1)}`);
     // Where no one is there to build them, a static host may refuse the asking itself.
-    if (response.status === 404 || response.status === 405) await hearSaved(roads, hear);
+    if ([404, 405, 501].includes(response.status)) await hearSaved(roads, hear);
     else await hearAll(response, hear);
   } finally {
     clearInterval(looking);

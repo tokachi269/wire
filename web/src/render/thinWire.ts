@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { SHADOW_MAP_PX } from "./shadowMap";
 
 /** Drawn, but left out of the corner darkening, which turns lines this thin into dots. */
 export const THIN_LAYER = 1;
@@ -10,16 +11,17 @@ export function setViewScale(camera: THREE.PerspectiveCamera, heightPx: number):
     2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / Math.max(1, heightPx);
 }
 
-/** Casts a shadow as wide as the shadow map can hold, as one thinner breaks up. */
-export function thinWireShadow(texelM: number): THREE.MeshDepthMaterial {
+/** Casts a shadow as wide as the shadow map can hold, as one thinner breaks up. A coarse map gets none. */
+export function thinWireShadow(): THREE.MeshDepthMaterial {
   const material = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nattribute float wireRadiusM;")
       .replace("#include <begin_vertex>", `#include <begin_vertex>
-        transformed += normalize(normal) * max(0.0, ${(0.5 * texelM).toFixed(5)} - wireRadiusM);`);
+        float halfTexel = 1.0 / (projectionMatrix[0][0] * ${SHADOW_MAP_PX.toFixed(1)});
+        transformed = halfTexel > 0.05 ? vec3(0.0) : transformed + normalize(normal) * max(0.0, halfTexel - wireRadiusM);`);
   };
-  material.customProgramCacheKey = () => `thin-wire-shadow ${texelM}`;
+  material.customProgramCacheKey = () => "thin-wire-shadow";
   return material;
 }
 

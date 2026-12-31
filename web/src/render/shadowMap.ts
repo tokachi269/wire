@@ -1,4 +1,62 @@
-/** Half the width of the ground round the view that has shadows. */
-export const SHADOW_HALF_M = 48;
+import * as THREE from "three";
+
 export const SHADOW_MAP_PX = 2048;
-export const SHADOW_TEXEL_M = (2 * SHADOW_HALF_M) / SHADOW_MAP_PX;
+const LEAST_HALF_M = 48;
+// How much further the coarse map reaches than the fine one.
+const FURTHER = 4;
+
+/** A square of ground, seen along the light, that one shadow map covers. */
+export interface ShadowSquare {
+  centre: THREE.Vector3;
+  halfM: number;
+}
+
+/**
+ * The squares for the fine and the coarse shadow map. Both begin at the nearest
+ * ground in view, wherever the middle of the view is, and grow with its
+ * distance: a texel stays as large on the screen.
+ */
+export function shadowSquares(camera: THREE.PerspectiveCamera, groundZ: number): [ShadowSquare, ShadowSquare] {
+  const eye = camera.getWorldPosition(new THREE.Vector3());
+  const ahead = camera.getWorldDirection(new THREE.Vector3());
+  const up = new THREE.Vector3(0, 1, 0).transformDirection(camera.matrixWorld);
+  const heading = new THREE.Vector3(ahead.x + up.x * Math.max(-ahead.z, 0), ahead.y + up.y * Math.max(-ahead.z, 0), 0);
+  if (heading.lengthSq() > 0) heading.normalize();
+  const heightM = Math.max(eye.z - groundZ, 1);
+  const lowest = Math.asin(THREE.MathUtils.clamp(-ahead.z, -1, 1)) + THREE.MathUtils.degToRad(camera.fov) / 2;
+  const nearestM = lowest > 0.05 ? heightM / Math.tan(Math.min(lowest, Math.PI - 0.05)) : 0;
+  // In steps, or every shadow would shimmer while the view zooms.
+  const times = Math.max(1, 1.2 * Math.hypot(nearestM, heightM) / LEAST_HALF_M);
+  const halfM = LEAST_HALF_M * 2 ** (Math.ceil(2 * Math.log2(times)) / 2);
+  const square = (size: number): ShadowSquare => {
+    const step = 2 * size / SHADOW_MAP_PX * 16;
+    const at = eye.clone().setZ(groundZ).addScaledVector(heading, nearestM + 0.7 * size);
+    // Whole texels only, or the edges of shadows crawl while the view moves.
+    return { centre: at.divideScalar(step).round().multiplyScalar(step), halfM: size };
+  };
+  return [square(halfM), square(FURTHER * halfM)];
+}
+
+// The second light only carries the coarse map of the first.
+THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
+  .replace("directionalLight = directionalLights[ i ];", `
+    #if UNROLLED_LOOP_INDEX == 0
+    directionalLight = directionalLights[ i ];`)
+  .replace(/directLight\.color \*= \( directLight\.visible && receiveShadow \) \? getShadow\( directionalShadowMap[^;]*;/, `
+    #if NUM_DIR_LIGHT_SHADOWS > 1
+    if (directLight.visible && receiveShadow) {
+      vec2 fineAt = abs(vDirectionalShadowCoord[0].xy - 0.5) * 2.0;
+      vec2 coarseAt = abs(vDirectionalShadowCoord[1].xy - 0.5) * 2.0;
+      float further = smoothstep(0.86, 0.98, max(fineAt.x, fineAt.y));
+      float beyond = smoothstep(0.80, 0.98, max(coarseAt.x, coarseAt.y));
+      float lit = 1.0;
+      if (further < 1.0) lit = getShadow(directionalShadowMap[0], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[0]);
+      if (further > 0.0) {
+        DirectionalLightShadow coarse = directionalLightShadows[1];
+        float lies = getShadow(directionalShadowMap[1], coarse.shadowMapSize, coarse.shadowIntensity, coarse.shadowBias, coarse.shadowRadius, vDirectionalShadowCoord[1]);
+        lit = mix(lit, mix(lies, 1.0, beyond), further);
+      }
+      directLight.color *= lit;
+    }
+    #endif`)
+  .replace(/\}\s*#pragma unroll_loop_end\s*#endif\s*#if \( NUM_RECT/, "#endif\n$&");

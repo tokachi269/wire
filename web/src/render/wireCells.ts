@@ -1,6 +1,5 @@
 import * as THREE from "three";
 import { tubeFaces } from "./sampledTube";
-import { SHADOW_TEXEL_M } from "./shadowMap";
 import { THIN_LAYER, thinWire, thinWireShadow } from "./thinWire";
 
 const CELL_M = 32;
@@ -40,7 +39,7 @@ export class WireCells {
     side: THREE.DoubleSide, shadowSide: THREE.BackSide, forceSinglePass: true
   }));
 
-  private readonly shadow = thinWireShadow(SHADOW_TEXEL_M);
+  private readonly shadow = thinWireShadow();
 
   put(key: string, wire: HeldWire): void {
     const at = wire.geometry.getAttribute("position");

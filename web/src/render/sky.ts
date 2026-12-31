@@ -6,7 +6,7 @@ import { PaniniPass } from "./panini";
 import { FullScreenQuad, Pass } from "three/examples/jsm/postprocessing/Pass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { clearSky, CLOUDY_DAY, dustPerKm, type Light, type Weather } from "../daylight";
-import { SHADOW_HALF_M, SHADOW_MAP_PX, SHADOW_TEXEL_M } from "./shadowMap";
+import { SHADOW_MAP_PX, shadowSquares, type ShadowSquare } from "./shadowMap";
 import { THIN_LAYER } from "./thinWire";
 import { NOISE_GLSL, NOISE_LAYERS } from "./weathering";
 
@@ -39,8 +39,8 @@ THREE.ShaderChunk.fog_fragment = /* glsl */ `
   gl_FragColor.rgb = mix(fogColor, gl_FragColor.rgb, throughAir);
 #endif`;
 const SKY_CUBE_PX = 1024;
-const SUN_FROM_M = 65;
-const SHADOWS_LAST_MS = 250;
+// Of the fine map and of the coarse one.
+const SHADOWS_LAST_MS = [250, 1000];
 
 const skyVertex = /* glsl */ `
 varying vec3 vDirection;
@@ -198,6 +198,8 @@ class ThinPass extends Pass {
 /** The light of one day: a sky, its light on things, and the dark it leaves in corners. */
 export class Daylight {
   private readonly sun = new THREE.DirectionalLight();
+  // Lights nothing: it carries the coarse shadow map of the sun.
+  private readonly farSun = new THREE.DirectionalLight(0xffffff, 0);
   private readonly sunFrom = new THREE.Vector3();
   private readonly fog = new THREE.FogExp2(0xffffff, 0);
   private readonly skyTarget = new THREE.WebGLCubeRenderTarget(SKY_CUBE_PX, {
@@ -207,8 +209,7 @@ export class Daylight {
   private readonly composer: EffectComposer;
   private readonly corners: GTAOPass;
   private readonly panini: PaniniPass;
-  private readonly shadedAt = new THREE.Vector3(Infinity, 0, 0);
-  private shadedMs = 0;
+  private readonly shaded = [0, 1].map(() => ({ from: new THREE.Vector3(Infinity, 0, 0), ms: 0 }));
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
@@ -227,23 +228,20 @@ export class Daylight {
     scene.fog = this.fog;
     this.setWeather(CLOUDY_DAY);
 
-    this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(SHADOW_MAP_PX, SHADOW_MAP_PX);
-    this.sun.shadow.normalBias = 0.09;
-    this.sun.shadow.bias = -0.0004;
-    const reach = this.sun.shadow.camera;
-    reach.near = 1;
-    reach.far = 160;
-    reach.left = reach.bottom = -SHADOW_HALF_M;
-    reach.right = reach.top = SHADOW_HALF_M;
-    scene.add(this.sun, this.sun.target);
-    // A shadow is cast by what the camera sees, and this camera sees thin things only in their own pass.
-    const { shadow } = this.sun;
-    const place = shadow.updateMatrices.bind(shadow);
-    shadow.updateMatrices = (light) => {
-      place(light);
-      camera.layers.enable(THIN_LAYER);
-    };
+    for (const light of [this.sun, this.farSun]) {
+      light.castShadow = true;
+      light.shadow.mapSize.set(SHADOW_MAP_PX, SHADOW_MAP_PX);
+      light.shadow.autoUpdate = false;
+      light.layers.enable(THIN_LAYER);
+      scene.add(light, light.target);
+      // A shadow is cast by what the camera sees, and this camera sees thin things only in their own pass.
+      const { shadow } = light;
+      const place = shadow.updateMatrices.bind(shadow);
+      shadow.updateMatrices = (of) => {
+        place(of);
+        camera.layers.enable(THIN_LAYER);
+      };
+    }
     scene.onAfterRender = () => camera.layers.disable(THIN_LAYER);
 
     this.composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, {
@@ -253,7 +251,6 @@ export class Daylight {
     this.corners.setGBuffer(this.composer.readBuffer.depthTexture!);
     this.corners.updateGtaoMaterial({ radius: 1.1, distanceExponent: 1.4, thickness: 1.2, scale: 1.25, samples: 16 });
     this.corners.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });
-    this.sun.layers.enable(THIN_LAYER);
     this.composer.addPass(new RenderPass(scene, camera));
     this.composer.addPass(new DepthPass(this.corners));
     this.composer.addPass(this.corners);
@@ -278,6 +275,7 @@ export class Daylight {
     this.sun.color.copy(beam).multiplyScalar(1 / this.sun.intensity);
     this.sunFrom.set(...air.sun).lerp(CLOUDED_SUN_FROM, veiled).normalize();
     this.sun.shadow.radius = THREE.MathUtils.lerp(1.5, 7, veiled);
+    this.farSun.shadow.radius = THREE.MathUtils.lerp(1, 2, veiled);
 
     this.fog.color.setRGB(...air.horizon).multiply(scale).lerp(CLOUDED_HAZE, veiled);
     const clearPerM = dustPerKm(weather.humidity)[1] / 1000;
@@ -350,22 +348,38 @@ export class Daylight {
   }
 
   render(lookingAt: THREE.Vector3): void {
-    // Whole texels only, or the edges of shadows crawl while the view moves.
-    const step = SHADOW_TEXEL_M * 16;
-    this.sun.target.position.set(
-      Math.round(lookingAt.x / step) * step,
-      Math.round(lookingAt.y / step) * step,
-      Math.round(lookingAt.z / step) * step
-    );
-    this.sun.position.copy(this.sun.target.position).addScaledVector(this.sunFrom, SUN_FROM_M);
+    this.camera.updateMatrixWorld();
+    const [fine, coarse] = shadowSquares(this.camera, lookingAt.z);
+    this.shade(this.sun, fine, 0);
+    this.shade(this.farSun, coarse, 1);
+    this.composer.render();
+  }
+
+  private shade(light: THREE.DirectionalLight, { centre, halfM }: ShadowSquare, which: 0 | 1): void {
+    const fromM = 40 + 1.5 * halfM;
+    light.target.position.copy(centre);
+    light.position.copy(centre).addScaledVector(this.sunFrom, fromM);
+    light.target.updateMatrixWorld();
+    const { shadow } = light;
+    const reach = shadow.camera;
+    if (reach.right !== halfM) {
+      reach.near = 1;
+      reach.far = 2.5 * fromM;
+      reach.left = reach.bottom = -halfM;
+      reach.right = reach.top = halfM;
+      reach.updateProjectionMatrix();
+      const texelM = 2 * halfM / SHADOW_MAP_PX;
+      shadow.normalBias = Math.min(1.9 * texelM, 0.3);
+      shadow.bias = -1.3 * texelM / reach.far;
+    }
     // Nothing tells when a thing moves or comes, so the shadows of those follow a moment later.
     const now = performance.now();
-    if (now - this.shadedMs > SHADOWS_LAST_MS || !this.shadedAt.equals(this.sun.position)) {
-      this.renderer.shadowMap.needsUpdate = true;
-      this.shadedMs = now;
-      this.shadedAt.copy(this.sun.position);
-    }
-    this.composer.render();
+    const last = this.shaded[which];
+    if (now - last.ms <= SHADOWS_LAST_MS[which] && last.from.equals(light.position)) return;
+    shadow.needsUpdate = true;
+    this.renderer.shadowMap.needsUpdate = true;
+    last.ms = now;
+    last.from.copy(light.position);
   }
 
   dispose(): void {
@@ -374,5 +388,6 @@ export class Daylight {
     this.skyTarget.dispose();
     this.environment?.dispose();
     this.sun.dispose();
+    this.farSun.dispose();
   }
 }

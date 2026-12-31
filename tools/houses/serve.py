@@ -98,8 +98,8 @@ def ring_of(lot):
 
 def front_of(lot):
     """The side of a road that the lot is entered from; None at the corner of two."""
-    from street.plan import place_of
-    name = lot.ring[place_of(lot).front].name
+    from street.plan import front_side
+    name = front_side(lot).name
     return [name[1], name[2]] if name[0] == 'road' else None
 
 

@@ -190,6 +190,7 @@ class Lots(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         plan = SimpleNamespace(place_of=lambda lot: SimpleNamespace(points=[(0., 0.), (4., 0.), (0., 9.)], front=1, roads={1: getattr(lot, 'road', 4.)}),
+                               front_side=lambda lot: next(side for side in lot.ring if side.name[0] == 'road'),
                                openings=lambda house, lot: [(('road', 7, 'left'), 1., 2.5, 'car'), (('cut',), 0., 1., 'people')])
         drops = SimpleNamespace(_run=lambda house, start: [])
         modules = patch.dict(sys.modules, {'street': SimpleNamespace(plan=plan, drops=drops), 'street.plan': plan, 'street.drops': drops})
@@ -228,6 +229,13 @@ class Lots(unittest.TestCase):
                 self.told.clear()
                 self.assertEqual(self.ask(lots, *asked), built)
                 self.assertEqual(len(self.told), 1+len(asked))
+
+    def test_names_the_road_of_a_front_that_takes_several_sides_together(self):
+        # The front of the place is then not the side of that number.
+        cut, bent, corner = (SimpleNamespace(name=name) for name in (('cut', 'a', 'b'), ('road', 3, 'right', 0), ('corner', 5)))
+        self.assertEqual(serve.front_of(SimpleNamespace(ring=[bent, cut, bent])), [3, 'right'])
+        with patch.object(sys.modules['street.plan'], 'front_side', lambda lot: corner):
+            self.assertIsNone(serve.front_of(SimpleNamespace(ring=[corner, cut])))
 
     def test_tells_where_a_small_pole_could_stand(self):
         wall = SimpleNamespace(a=(1., 2.), b=(1., 2.26), u=(0., 1.))

@@ -587,6 +587,7 @@ export class WireScene {
   private contentSolidSupportRender: boolean | null = null;
   private roadSurfaceMeshes: ViewerSnapshot["road"]["scene"]["surfaceMeshes"] | null = null;
   private roadMarkingMeshes: ViewerSnapshot["road"]["scene"]["markingMeshes"] | null = null;
+  private brokenLines: ViewerSnapshot["roadside"]["brokenLines"] | null = null;
   private roadDrawn = new Map<RoadMeshData | RoadWearData, THREE.Mesh>();
   private roadPiers: RoadPierData[] | null = null;
   private piersDrawn = new Map<RoadPierData, { feet: string; mesh: THREE.Mesh }>();
@@ -1541,7 +1542,9 @@ export class WireScene {
 
   private roadContentSourcesChanged(snapshot: ViewerSnapshot): boolean {
     const changed = this.roadSurfaceMeshes !== snapshot.road.scene.surfaceMeshes ||
-      this.roadMarkingMeshes !== snapshot.road.scene.markingMeshes;
+      this.roadMarkingMeshes !== snapshot.road.scene.markingMeshes ||
+      this.brokenLines !== snapshot.roadside.brokenLines;
+    this.brokenLines = snapshot.roadside.brokenLines;
     this.roadSurfaceMeshes = snapshot.road.scene.surfaceMeshes;
     this.roadMarkingMeshes = snapshot.road.scene.markingMeshes;
     return changed;
@@ -1689,7 +1692,9 @@ export class WireScene {
         return mesh;
       });
     }
-    for (const data of snapshot.road.scene.markingMeshes) {
+    const instead = new Map(snapshot.roadside.brokenLines.flatMap(({ whole, broken }) =>
+      whole.map((data, index) => [data, index === 0 ? broken : []] as const)));
+    for (const data of snapshot.road.scene.markingMeshes.flatMap((whole) => instead.get(whole) ?? [whole])) {
       draw(data, () => {
         return new THREE.Mesh(makeRoadMeshGeometry(data), this.roadMaterial(data.material, true));
       });

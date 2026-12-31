@@ -2639,6 +2639,11 @@ public:
       to.call<void>("push", values);
     }
   }
+  // What was read of a part, or null.
+  [[nodiscard]] const val* of(const void* items) const {
+    const auto held = held_.find(items);
+    return held == held_.end() ? nullptr : &held->second.second;
+  }
   void keep_only_used() {
     held_ = std::move(next_);
     next_.clear();
@@ -2740,6 +2745,40 @@ public:
                      static_cast<double>(sign.mouth.road * 2 + (sign.mouth.end == city::roadside::End::kEnd ? 1 : 0))});
     }
     return road_number_array(values.data(), values.size());
+  }
+
+  // The lines something stands on: the meshes of the last scene that show them
+  // whole, and those to draw instead. docs/road/operation_semantics.md has the table.
+  val broken_lines(WireState& wire) {
+    std::vector<city::road::RoundThing> things{};
+    const city::wire::CoreView view(wire.core());
+    for (const auto& pole : view.poles().items()) {
+      const auto& at = pole.world_transform.position;
+      things.push_back({{at.x, at.y, at.z}, view.pole_radius_at_height_m(pole, 0.0)});
+    }
+    for (const auto& sign : city::roadside::derive_stop_signs(roadside_, stop_places(state_->derived().connections),
+                                                              post_edges(), kSignRules))
+      if (sign.object == 0) things.push_back({{sign.at.x, sign.at.y, sign.at.z}, kSignRules.clearance.radius_m});
+    val list = val::array();
+    const auto broken = city::road::BreakLinesAround(state_->derived(), std::move(things));
+    if (!broken.ok) return list;
+    std::map<city::road::PartOwner, std::pair<std::vector<city::road::Mesh>, val>> kept{};
+    for (const auto& lines : broken.value) {
+      const auto* whole = state_->derived().marking_meshes.of(lines.owner);
+      const val* shown = whole == nullptr ? nullptr : values_.of(whole->items.get());
+      if (shown == nullptr) continue;
+      const auto before = broken_.find(lines.owner);
+      val now = val::array();
+      if (before != broken_.end() && before->second.first == lines.meshes) now = before->second.second;
+      else for (const auto& mesh : lines.meshes) now.call<void>("push", road_mesh_value(mesh));
+      kept.emplace(lines.owner, std::pair{lines.meshes, now});
+      val item = val::object();
+      item.set("whole", *shown);
+      item.set("broken", now);
+      list.call<void>("push", item);
+    }
+    broken_ = std::move(kept);
+    return list;
   }
 
   // From the foot to the top of the sign a click would take down or put back.
@@ -4743,6 +4782,7 @@ private:
   city::roadside::RoadsideState roadside_{};
   city::roadside::PostHistory posts_{};
   std::vector<DrawnFence> drawn_fences_{};
+  std::map<city::road::PartOwner, std::pair<std::vector<city::road::Mesh>, val>> broken_{};
   std::shared_ptr<const city::terrain::HeightField> ground_{};
   std::vector<StyledRunShape> run_shapes_{};
   RoadPieceValues values_{};
@@ -4780,6 +4820,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("fenceStretch", &RoadStateBinding::fence_stretch)
       .function("setFence", &RoadStateBinding::set_fence)
       .function("signs", &RoadStateBinding::signs)
+      .function("brokenLines", &RoadStateBinding::broken_lines)
       .function("signOutline", &RoadStateBinding::sign_outline)
       .function("toggleSign", &RoadStateBinding::toggle_sign)
       .function("edgeOpening", &RoadStateBinding::edge_opening)

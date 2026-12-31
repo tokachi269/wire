@@ -459,6 +459,7 @@ export interface RoadStateHandle {
   fences(terrain: TerrainStateHandle): FenceData[];
   fenceStretch(x: number, y: number): Float64Array | null;
   signs(wire: WireStateHandle): Float64Array;
+  brokenLines(wire: WireStateHandle): Array<{ whole: RoadMeshPayload[]; broken: RoadMeshPayload[] }>;
   signOutline(x: number, y: number): Float64Array | null;
   toggleSign(x: number, y: number): OperationResult;
   setFence(x: number, y: number, kind: FenceChoice): OperationResult;

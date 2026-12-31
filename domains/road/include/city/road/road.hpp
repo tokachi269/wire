@@ -99,6 +99,22 @@ private:
   Ground ground_{};
 };
 
+// Something round that stands on the ground, whoever owns it.
+struct RoundThing {
+  Vec3d at{};
+  double radius_m = 0.0;
+};
+
+// The lines of one part, drawn again with room left round what stands on them.
+struct BrokenLines {
+  PartOwner owner{};
+  std::vector<Mesh> meshes{};
+};
+
+// Only the parts whose lines something stands on. The road itself stays as it is.
+[[nodiscard]] Result<std::vector<BrokenLines>> BreakLinesAround(const DerivedRoad& derived,
+                                                                std::vector<RoundThing> things);
+
 [[nodiscard]] Result<bool> ValidateGraphInvariants(const SavedRoadGraph& graph, const DerivedRoad& derived);
 [[nodiscard]] Result<SegmentShape> SegmentShapeFromPath(const Path& path);
 [[nodiscard]] Result<Path> DeriveCanonicalAlignment(Vec2d start, Vec2d end, const SegmentShape& shape);

@@ -3676,6 +3676,108 @@ bool broken_lines_run_on_past_side_streets(std::string& failure) {
   return true;
 }
 
+bool lines_stop_short_of_what_stands_on_them(std::string& failure) {
+  using city::road::LinePaint;
+  using city::road::RoundThing;
+  const auto touches = [](const std::vector<city::road::Mesh>& meshes, const RoundThing& thing, double reach_m) {
+    for (const auto& mesh : meshes) {
+      for (std::size_t at = 0; at + 2 < mesh.indices.size(); at += 3) {
+        const auto& a = mesh.vertices[mesh.indices[at]];
+        const auto& b = mesh.vertices[mesh.indices[at + 1]];
+        const auto& c = mesh.vertices[mesh.indices[at + 2]];
+        for (int i = 0; i <= 40; ++i) {
+          for (int j = 0; i + j <= 40; ++j) {
+            const double u = i / 40.0, v = j / 40.0;
+            if (std::hypot(a.x + (b.x - a.x) * u + (c.x - a.x) * v - thing.at.x,
+                           a.y + (b.y - a.y) * u + (c.y - a.y) * v - thing.at.y) < reach_m)
+              return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+  const auto area = [](const auto& meshes) {
+    double sum = 0.0;
+    for (const auto& mesh : meshes)
+      for (std::size_t at = 0; at + 2 < mesh.indices.size(); at += 3) {
+        const auto& a = mesh.vertices[mesh.indices[at]];
+        const auto& b = mesh.vertices[mesh.indices[at + 1]];
+        const auto& c = mesh.vertices[mesh.indices[at + 2]];
+        sum += 0.5 * std::abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
+      }
+    return sum;
+  };
+  struct kind {
+    std::string name;
+    LinePaint paint;
+  };
+  for (const kind& line : {kind{"one line", {0.15}}, kind{"two lines", {0.15, 0.0, 0.0, 0.15}}, kind{"broken line", {0.15, 6.0, 9.0}}}) {
+    RoadState state{};
+    auto section = road_fixture::BidirectionalLayout(0);
+    for (auto& boundary : section.boundaries)
+      if (boundary.role == BoundaryRole::kLaneDivider)
+        boundary.marking = AutoMarkingPolicy{true, MarkingRole::kCenterLine, builtin_marking_styles::kWhiteSolid,
+                                             MarkingPlacement::kCenter, line.paint};
+    const auto added = state.AddSegment(city::road::AddSegmentRequest{
+        MakePath({MakeLine({0.0, 0.0}, {60.0, 0.0})}), road_fixture::AddLayout(state, section)});
+    ROAD_TEST_EXPECT(added.ok, line.name + ": " + added.error);
+    const auto& derived = state.derived();
+    const auto* part = derived.marking_meshes.of({city::road::PartOwner::Kind::kSegment, added.value});
+    ROAD_TEST_EXPECT(part != nullptr, line.name + ": the road has no lines");
+    const double whole = area(*part);
+    const auto centre = std::ranges::find(derived.markings, MarkingRole::kCenterLine, &city::road::DerivedMarking::role);
+    const auto painted = painted_line(*centre);
+    ROAD_TEST_EXPECT(painted.has_value() && !painted->along.empty(), line.name + ": nothing is painted");
+    const auto [from, to] = painted->along[painted->along.size() / 2];
+    const Vec3d start = centre->points.front();
+    const double ahead = centre->points.back().x > start.x ? 1.0 : -1.0;
+    const Vec3d on{start.x + ahead * (from + to) * 0.5, start.y, start.z};
+
+    const auto broken = [&](std::vector<RoundThing> things) {
+      return city::road::BreakLinesAround(derived, std::move(things));
+    };
+    const RoundThing pole{on, 0.19};
+    ROAD_TEST_EXPECT(touches({part->begin(), part->end()}, pole, 0.19) || line.name == "two lines",
+                     line.name + ": the line does not pass under the pole to begin with");
+    const auto cut = broken({pole});
+    ROAD_TEST_EXPECT(cut.ok && cut.value.size() == 1, line.name + ": the line under a pole goes on");
+    ROAD_TEST_EXPECT(cut.value.front().owner == part->key, line.name + ": the lines of another part are broken");
+    ROAD_TEST_EXPECT(!touches(cut.value.front().meshes, pole, 0.28), line.name + ": paint is left at the pole");
+    const double strips = line.paint.pair_gap_m > 0.0 ? 2.0 : 1.0;
+    const double gone = whole - area(cut.value.front().meshes);
+    ROAD_TEST_EXPECT(gone > 0.15 * strips * 0.5 && gone < 0.15 * strips * 1.1,
+                     line.name + ": " + std::to_string(gone) + " m2 of paint went for one pole");
+
+    ROAD_TEST_EXPECT(broken({}).value.empty(), line.name + ": lines are broken by nothing");
+    ROAD_TEST_EXPECT(broken({{{on.x, on.y + 0.7, on.z}, 0.19}}).value.empty(), line.name + ": a pole beside the line breaks it");
+    ROAD_TEST_EXPECT(broken({{{on.x, on.y, on.z + 5.0}, 0.19}}).value.empty(), line.name + ": a thing above the road breaks its line");
+    const auto two = broken({{{on.x + 0.42, on.y, on.z}, 0.19}, {{on.x - 0.42, on.y, on.z}, 0.19}});
+    ROAD_TEST_EXPECT(two.ok && two.value.size() == 1 && !touches(two.value.front().meshes, pole, 0.4),
+                     line.name + ": a scrap of paint is left between two poles");
+    ROAD_TEST_EXPECT(area(*part) == whole, line.name + ": the road itself changed");
+  }
+
+  // The bend of a line round a corner belongs to the junction.
+  RoadState state{};
+  const auto section = road_fixture::AddLayout(state, road_fixture::BidirectionalLayout(0));
+  const auto base = state.AddSegment(city::road::AddSegmentRequest{MakePath({MakeLine({0.0, 0.0}, {80.0, 0.0})}), section});
+  const auto side = state.AddSegmentConnectedToSegment(city::road::AddSegmentConnectedToSegmentRequest{
+      MakePath({MakeLine({40.0, 0.0}, {40.0, 40.0})}), section, base.value, 40.0});
+  ROAD_TEST_EXPECT(base.ok && side.ok, side.error);
+  for (const auto& part : state.derived().markings.parts()) {
+    if (part.key.kind != city::road::PartOwner::Kind::kConnection) continue;
+    const auto bend = std::ranges::find(part, MarkingRole::kCarriagewayEdge, &city::road::DerivedMarking::role);
+    if (bend == part.end()) continue;
+    const auto cut = city::road::BreakLinesAround(state.derived(), {{bend->points[bend->points.size() / 2], 0.19}});
+    ROAD_TEST_EXPECT(cut.ok && cut.value.size() == 1 && cut.value.front().owner == part.key,
+                     "the line round a corner goes on under a pole");
+    return true;
+  }
+  failure = "no line goes round the corner";
+  return false;
+}
+
 bool broken_lines_of_a_road_keep_one_rhythm(std::string& failure) {
   for (const bool drawn_back : {false, true}) {
     RoadState state{};
@@ -9497,6 +9599,7 @@ int main(int argc, char** argv) {
       {"a_rounded_kerb_keeps_its_rounding_at_every_height", a_rounded_kerb_keeps_its_rounding_at_every_height},
       {"every_line_state_is_painted", every_line_state_is_painted},
       {"broken_lines_run_on_past_side_streets", broken_lines_run_on_past_side_streets},
+      {"lines_stop_short_of_what_stands_on_them", lines_stop_short_of_what_stands_on_them},
       {"broken_lines_of_a_road_keep_one_rhythm", broken_lines_of_a_road_keep_one_rhythm},
       {"a_stop_line_without_a_centre_line_is_as_long_as_a_car_is_wide",
        a_stop_line_without_a_centre_line_is_as_long_as_a_car_is_wide},

@@ -86,6 +86,12 @@ export interface RoadLowPlaceData {
   wantedM: number;
 }
 
+/** Lines that something stands on: the meshes that show them whole, and those to draw instead. */
+export interface BrokenLines {
+  whole: readonly RoadMeshData[];
+  broken: readonly RoadMeshData[];
+}
+
 export interface RoadSceneData {
   segmentCount: number;
   roadLayoutTemplateCount: number;

@@ -1,3 +1,4 @@
+import type { BrokenLines } from "./road";
 import type { RoadClass } from "./road_templates";
 import type { GroundMeshData } from "./ground";
 
@@ -57,10 +58,11 @@ export interface RoadsideState {
   fence: FenceChoice;
   fences: FenceData[];
   signs: SignData[];
+  brokenLines: readonly BrokenLines[];
   /** The stretch of road edge a click would change. */
   stretch: Float64Array | null;
 }
 
 export function createRoadsideState(): RoadsideState {
-  return { fence: "block", fences: [], signs: [], stretch: null };
+  return { fence: "block", fences: [], signs: [], brokenLines: [], stretch: null };
 }

@@ -37,7 +37,7 @@ import type {
   WireIntervalRequest,
   WireIntervalResult
 } from "../model";
-import type { CornerCut, JunctionPriority, RoadCondition, RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
+import type { BrokenLines, CornerCut, JunctionPriority, RoadCondition, RoadMeshData, RoadSceneData, RoadSegmentInput } from "../road";
 import type { GroundEditInput, GroundTileData } from "../ground";
 import type { RoadStructureInput } from "../road_structures";
 import type { PlannedQuarter, RefusedStreet, StreetPlanInput } from "../street_kinds";
@@ -903,6 +903,11 @@ export class WireBridge {
       this.heldSigns = signsFrom(values);
     }
     return this.heldSigns;
+  }
+
+  /** The lines of the scene last read that something stands on, and what to draw instead. */
+  brokenLines(): BrokenLines[] {
+    return this.roadState.brokenLines(this.state);
   }
 
   signOutline(x: number, y: number): Float64Array | null {

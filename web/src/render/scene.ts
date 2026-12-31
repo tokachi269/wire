@@ -538,6 +538,7 @@ export class WireScene {
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
   private readonly litter = new Litter();
   private readonly houses = new Houses();
+  private translated: Promise<void> = Promise.resolve();
   private signModels: SignModels = new Map();
   private services = new ServiceLines();
   private stays = new StayWires(null);
@@ -862,7 +863,10 @@ export class WireScene {
   }
 
   /** The models come after the view, and what was already laid without them is drawn again. */
-  useModels(signModels: SignModels, serviceModels: ServiceModels): void {
+  async useModels(signModels: SignModels, serviceModels: ServiceModels): Promise<void> {
+    // The renderer waits for ever on the shader of a material disposed of meanwhile.
+    await this.translated;
+    if (this.disposed) return;
     this.services.dispose();
     this.stays.dispose();
     this.services.group.removeFromParent();
@@ -881,8 +885,9 @@ export class WireScene {
     // The shader of what lies on the road takes several times as long as any other.
     this.road.remove(this.roadWear);
     const first = Promise.all([this.daylight.translate(this.scene), this.daylight.translatePasses()]);
+    this.translated = first.then(() => undefined, () => undefined);
     const rest = this.daylight.translate(this.stock);
-    await first.catch(() => undefined);
+    await this.translated;
     if (this.disposed) return;
     this.frame = requestAnimationFrame(this.animate);
     await rest.catch(() => undefined);

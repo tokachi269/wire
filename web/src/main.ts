@@ -112,10 +112,10 @@ async function main(): Promise<void> {
     bridge.dispose();
   });
 
-  await actions.open(sample, models.then(([bootstrap, wirePatternFailures, roadSigns, serviceModels]) => {
+  await actions.open(sample, models.then(async ([bootstrap, wirePatternFailures, roadSigns, serviceModels]) => {
     const configured = bridge.configureModelAssemblies(bootstrap);
     if (!configured.ok) throw new Error(`Model bootstrap failed: ${configured.error}`);
-    scene.useModels(roadSigns, serviceModels);
+    await scene.useModels(roadSigns, serviceModels);
     if (wirePatternFailures.length > 0) {
       store.setError(`Wire pattern asset load failed: ${wirePatternFailures.join("; ")}`);
     }

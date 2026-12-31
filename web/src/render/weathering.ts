@@ -58,6 +58,12 @@ float layeredNoise(vec2 p) {
 
 const SURFACE_GLSL = /* glsl */ `
 ${NOISE_GLSL}
+// Which length of kerb a place belongs to: squares of the world, cut askew so
+// that hardly any street runs along them. The two sides of a street differ.
+vec2 stretchOf(vec2 at, float size, float side) {
+  return floor(mat2(0.83, 0.56, -0.56, 0.83) * at / size + side * 31.7);
+}
+
 // Detail finer than a pixel settles to its average instead of shimmering.
 float fineNoise(vec2 p) {
   float width = max(length(dFdx(p)), length(dFdy(p)));
@@ -503,16 +509,33 @@ const SURFACES = {
     float stood = clamp(max(uNow - uDeveloped, 0.0) / 40.0, 0.0, 1.0);
     float dirty = stood * mix(1.0, 0.45, uUpkeep);
     vec2 at = vSurfaceUv;
+    // Joints lie on whole blocks, so a block is numbered from the joint before it.
     float one = floor(at.x / 0.6);
     float self = hash21(vec2(one, 3.0) + floor(vSurfaceAt.xy * 0.02));
-    float renewed = step(0.97, hash21(vec2(one, 8.0))) * stood;
-    dirty *= mix(mix(0.6, 1.1, self), 0.2, renewed);
     float from = (fract(at.x / 0.6 + 0.5) - 0.5) * 0.6;
+    vec3 px = dFdx(vSurfaceAt);
+    vec3 py = dFdy(vSurfaceAt);
+    vec2 ux = dFdx(at);
+    vec2 uy = dFdy(at);
+    float turned = ux.x * uy.y - uy.x * ux.y;
+    vec3 way = abs(turned) < 1e-14 ? vec3(0.0) : (px * uy.y - py * ux.y) / turned;
+    // A whole block is laid at once, so it asks where its middle is.
+    vec2 middle = vSurfaceAt.xy - way.xy * (at.x - (one + 0.5) * 0.6);
+    float side = step(0.0, turned * dot(cross(px, py), vSurfaceNormal));
+    float lot = hash21(stretchOf(middle, 38.0, side) + 5.0);
+    float again = hash21(stretchOf(middle, 9.0, side) + 17.0);
+    float single = step(0.985, hash21(vec2(one, 8.0)));
+    float own = again < 0.30 ? again * 1.8 : single > 0.5 ? 0.15 : mix(0.7, 1.0, lot);
+    float renewed = 1.0 - own;
+    stood *= own;
+    dirty *= own * mix(0.75, 1.1, self) * mix(0.8, 1.2, lot);
     float joint_m = abs(from);
     float joint = groove(from, mix(0.0025, 0.0065, layeredNoise(at * vec2(3.0, 9.0) + 15.0)), 0.02, sightAcross(at).x, max(fwidth(at.x), 1e-5));
     bool upright = abs(vSurfaceNormal.z) < 0.6;
-    vec3 tone = mix(vec3(0.40, 0.39, 0.36), vec3(0.345, 0.318, 0.268), stood * (1.0 - 0.3 * renewed));
-    tone *= mix(0.84, 1.12, self) * mix(0.78, 1.16, layeredNoise(at * 3.2 + self * 50.0)) * mix(0.88, 1.10, layeredNoise(at * 19.0)) * (1.0 - 0.14 * exp(-joint_m * 28.0)) * mix(0.95, 1.05, fineNoise(at * 85.0)) * mix(0.88, 1.12, fineNoise(at * 420.0));
+    // Some mixes go brown with age and others grey.
+    vec3 aged = mix(vec3(0.285, 0.252, 0.198), vec3(0.232, 0.227, 0.210), step(0.55, fract(lot * 7.3))) * mix(0.88, 1.16, fract(lot * 3.7));
+    vec3 tone = mix(vec3(0.455, 0.450, 0.430), aged, smoothstep(0.0, 0.85, stood));
+    tone *= mix(0.90, 1.08, self) * mix(0.78, 1.16, layeredNoise(at * 3.2 + self * 50.0)) * mix(0.88, 1.10, layeredNoise(at * 19.0)) * (1.0 - 0.14 * exp(-joint_m * 28.0)) * mix(0.95, 1.05, fineNoise(at * 85.0)) * mix(0.88, 1.12, fineNoise(at * 420.0));
     tone *= 1.0 - 0.35 * stood * smoothstep(0.80, 0.92, fineNoise(at * 240.0 + 9.0));
     // Moss lives in the pores: a brown cast near the damp joints, never a patch.
     float moss = dirty * mix(0.10, 0.45, exp(-joint_m * 14.0)) * mix(0.5, 1.2, fineNoise(at * 60.0));

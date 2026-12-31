@@ -187,8 +187,11 @@ describe("model asset cache", () => {
     expect(communication.wireSocket).toEqual({ partId: 1, socketName: "wire" });
     const highVoltage = bootstrap.assemblies.find((assembly) => assembly.id === 9202)!;
     const highVoltageArm = highVoltage.parts.find((part) => part.modelKey === "hv_crossarm")!;
+    expect(highVoltage.parts.map((part) => [part.modelKey, part.fitMode])).toEqual([
+      ["hv_crossarm", 3], ["arm_ties", 2], ["lead_support_h_01", 0]
+    ]);
     expect(highVoltageArm.fitMode).toBe(3);
-    expect(highVoltageArm.localTransform.positionX).toBeCloseTo(0, 12);
+    expect(highVoltageArm.localTransform.positionX).toBeCloseTo(0.14, 12);
     expect(highVoltage.endpointMountSocket).toEqual({ partId: 1, socketName: "endpoint_mount" });
     expect(highVoltageArm.sockets[0].positionZ).toBeCloseTo(crossarm.size.y * 0.5, 12);
     // The lead support hangs off the row, not the pole, so its height comes

@@ -264,6 +264,17 @@ const GLAZE = /* glsl */ `
     vec3 glaze = mix(vec3(0.66, 0.65, 0.60), vec3(0.34, 0.325, 0.29), mix(0.15, 0.65, old) * grime);
 `;
 
+// Zinc dulls unevenly, and rust starts from the old cut edges.
+const ZINC = /* glsl */ `
+    float old = smoothstep(10.0, 45.0, yearsStanding(vOrigin.xy, 7.0));
+    vec3 at = vSurfaceAt * vec3(1.0, 1.0, 0.6);
+    float cloud = layeredNoise(at.xy * 5.0 + at.z * 4.0);
+    float spot = layeredNoise(at.xy * 19.0 + at.z * 17.0 + 40.0);
+    diffuseColor.rgb = mix(vec3(0.40, 0.415, 0.42), vec3(0.235, 0.24, 0.235), old) * mix(0.82, 1.12, cloud);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.17, 0.085, 0.042),
+      old * 0.75 * smoothstep(0.60, 0.78, spot * 0.65 + cloud * 0.35));
+  `;
+
 const SURFACES = {
   house: HOUSE_SURFACE,
   asphalt: /* glsl */ `
@@ -317,15 +328,26 @@ const SURFACES = {
     tone *= mix(vec3(mix(0.93, 1.07, fineNoise(at * 290.0))), mix(vec3(1.0), diffuseColor.rgb / SAND_MEAN, 0.6), bare);
     if (isShaft()) diffuseColor.rgb = tone;
   `,
-  // Zinc dulls unevenly, and rust starts from the old cut edges.
-  galvanized: /* glsl */ `
-    float old = smoothstep(10.0, 45.0, yearsStanding(vOrigin.xy, 7.0));
-    vec3 at = vSurfaceAt * vec3(1.0, 1.0, 0.6);
-    float cloud = layeredNoise(at.xy * 5.0 + at.z * 4.0);
-    float spot = layeredNoise(at.xy * 19.0 + at.z * 17.0 + 40.0);
-    diffuseColor.rgb = mix(vec3(0.40, 0.415, 0.42), vec3(0.235, 0.24, 0.235), old) * mix(0.82, 1.12, cloud);
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.17, 0.085, 0.042),
-      old * 0.75 * smoothstep(0.60, 0.78, spot * 0.65 + cloud * 0.35));
+  galvanized: ZINC,
+  // Square steel tube: open at the ends, with a row of holes for whatever is bolted to it.
+  arm: /* glsl */ `
+    ${ZINC}
+    vec3 cut = abs(vLocal);
+    float grain = max(length(fwidth(vLocal)), 1e-4);
+    if (cut.x > 0.8495 && max(cut.y, cut.z) < 0.0399) {
+      diffuseColor.rgb *= mix(1.0, 0.10, smoothstep(0.0, grain, 0.0365 - max(cut.y, cut.z)));
+    } else {
+      bool beside = cut.z > cut.y;
+      vec2 from = vec2(mod(vLocal.x + 0.05, 0.1) - 0.05, beside ? vLocal.y : vLocal.z);
+      bool drilled = beside ? cut.x < 0.82 : mod(floor((vLocal.x + 0.05) / 0.1), 3.0) == 0.0;
+      float apart = length(from);
+      float hole = drilled ? 1.0 - smoothstep(0.009 - grain * 0.5, 0.009 + grain * 0.5, apart) : 0.0;
+      // What washes out of a hole stains the face below it.
+      float run = drilled && beside && from.y < 0.0 ? old * exp(-pow(from.x / 0.007, 2.0)) * exp(from.y * 40.0) : 0.0;
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.17, 0.095, 0.05), 0.5 * run);
+      // Too far off to tell, a hole only darkens the row.
+      diffuseColor.rgb *= 1.0 - 0.88 * hole * min(1.0, 0.018 / grain);
+    }
   `,
   porcelain: /* glsl */ `
     ${GLAZE}

@@ -16,6 +16,7 @@ import messengerClampUrl from "../assets/messenger_clamp.glb?url";
 import shaftBracketUrl from "../assets/shaft_bracket.glb?url";
 import lowVoltageTapUrl from "../assets/low_voltage_tap.glb?url";
 import cableLashingUrl from "../assets/cable_lashing.glb?url";
+import armTiesUrl from "../assets/arm_ties.glb?url";
 import crossarmHvUrl from "../assets/crossarm_hv_1p7m.glb?url";
 import hvInsulatorUrl from "../assets/hv_phase_1_disc_3.glb?url";
 import poleBodyUrl from "../assets/pole_body_tapered_12m_visible10m.glb?url";
@@ -86,6 +87,11 @@ export const poleRadiusAtDistanceFromTop = (distanceM: number): number =>
 // device hangs is decided in Blender.
 const POLE_PATTERN_HEIGHT_M = 7.17;
 
+// How far beside the pole an arm is bolted, and the pole its ties are drawn for:
+// both as in tools/blender/arm_ties.py.
+const ARM_OUT_M = 0.14;
+const TIES_RADIUS_M = 0.1;
+
 export const modelAssetAdapters = {
   strainBead: { modelKey: "strain_bead", url: beadUrl, mountRule: "origin" },
   groundPeak: { modelKey: "ground_peak", url: peakUrl, mountRule: "origin" },
@@ -103,6 +109,7 @@ export const modelAssetAdapters = {
   shaftBracket: { modelKey: "shaft_bracket", url: shaftBracketUrl, mountRule: "origin" },
   lowVoltageTap: { modelKey: "low_voltage_tap", url: lowVoltageTapUrl, mountRule: "origin" },
   cableLashing: { modelKey: "cable_lashing", url: cableLashingUrl, mountRule: "origin" },
+  armTies: { modelKey: "arm_ties", url: armTiesUrl, mountRule: "origin" },
   crossarmHv: {
     modelKey: "hv_crossarm",
     url: crossarmHvUrl,
@@ -642,6 +649,11 @@ export function buildDefaultModelBootstrap(
   beltTransform.scaleY = 1 / beltInnerRadius;
   const crossarmTransform = identityTransform();
   crossarmTransform.rotationZ = 90;
+  crossarmTransform.positionX = ARM_OUT_M;
+  const tiesTransform = identityTransform();
+  tiesTransform.scaleX = tiesTransform.scaleY = 1 / TIES_RADIUS_M;
+  const leadSupportTransform = identityTransform();
+  leadSupportTransform.positionX = ARM_OUT_M;
   const endpointMountSocket: ModelSocketInput = {
     name: "endpoint_mount",
     positionX: 0,
@@ -723,8 +735,8 @@ export function buildDefaultModelBootstrap(
         id: hvRowAssemblyId,
         parts: [
           part(crossarm, 1, 3, crossarmTransform, endpointMountSocket),
-          part(belt, 2, 2, beltTransform),
-          part(leadSupport, 3, 0, identityTransform(), leadSupport.sockets)
+          part(assets.armTies, 2, 2, tiesTransform),
+          part(leadSupport, 3, 0, leadSupportTransform, leadSupport.sockets)
         ],
         wireSocket: null,
         endpointMountSocket: { partId: 1, socketName: "endpoint_mount" }
@@ -828,6 +840,8 @@ const AGEING: ReadonlyArray<[RegExp, Surface]> = [
   [/^(paint|変圧器|箱|クロージャ|スピーカー)/, "painted"]
 ];
 
+const ARM_MATERIAL = "mat_concrete_warm_gray";
+
 const FINISH: Partial<Record<Surface, { roughness: number; metalness: number }>> = {
   pole: { roughness: 0.9, metalness: 0 },
   galvanized: { roughness: 0.45, metalness: 0.25 },
@@ -835,9 +849,17 @@ const FINISH: Partial<Record<Surface, { roughness: number; metalness: number }>>
   capped_porcelain: { roughness: 0.3, metalness: 0 }
 };
 
+// The square steel every arm is cut from.
+function isArm(geometry: THREE.BufferGeometry): boolean {
+  geometry.computeBoundingBox();
+  const { min, max } = geometry.boundingBox!;
+  return max.x - min.x > 0.8 && [max.y, -min.y, max.z, -min.z].every((half) => Math.abs(half - 0.04) < 0.001);
+}
+
 function ageParts(scene: THREE.Group, url: string): void {
   const whole: Surface | undefined = url === poleBodyUrl ? "pole" : url === hvInsulatorUrl ? "capped_porcelain" : undefined;
   const seen = new Set<THREE.Material>();
+  let arm: THREE.MeshStandardMaterial | undefined;
   scene.traverse((node) => {
     if (!(node instanceof THREE.Mesh)) return;
     if (whole === "pole") {
@@ -845,6 +867,10 @@ function ageParts(scene: THREE.Group, url: string): void {
       node.updateMatrix();
       node.geometry.applyMatrix4(node.matrix);
       node.matrix.identity().decompose(node.position, node.quaternion, node.scale);
+    }
+    if (node.material instanceof THREE.MeshStandardMaterial && node.material.name === ARM_MATERIAL && isArm(node.geometry)) {
+      node.material = arm ??= Object.assign(weathered(node.material.clone(), "arm"), { map: null }, FINISH.galvanized);
+      return;
     }
     for (const material of [node.material].flat() as THREE.Material[]) {
       if (seen.has(material) || !(material instanceof THREE.MeshStandardMaterial)) continue;

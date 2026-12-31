@@ -107,7 +107,7 @@ beltは円環1つなので配置高さの`pole_radius_at_height_m`へradial scal
 |---|---|
 | 電柱本体、碍子、変圧器、端子函、広告板 | 自作mesh |
 | ベルト・バンド類(狭い円形断面用v1) | 自作mesh + 配置高さの径方向scale |
-| 腕金(crossarm) | 自作mesh。beltと同じrow assemblyに含める |
+| 腕金(crossarm) | 自作mesh。柱へ留める金具と同じrow assemblyに含める |
 
 beltのfitは単一transformで表せる円形柱近似に限定する。非円形断面や幅方向の変形が必要なら、このfit modeを拡大解釈せず別シナリオとして設計する。
 

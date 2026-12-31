@@ -1198,6 +1198,8 @@ summary {
   }
 
   .header-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 0.3rem;
   }
 
@@ -1211,14 +1213,14 @@ summary {
   }
 
   .left-region {
-    top: 60px;
+    top: calc(var(--header-height) + 8px);
     bottom: auto;
     max-height: 42vh;
     width: min(var(--left-width), calc(100vw - 8px));
   }
 
   .viewport-tools {
-    top: 48px;
+    top: calc(var(--header-height) + 8px);
     max-width: calc(100vw - 12px);
     flex-wrap: wrap;
     justify-content: center;
@@ -1235,10 +1237,9 @@ summary {
   }
 
   .right-region {
-    top: 60px;
+    top: calc(var(--header-height) + 8px);
     bottom: 44px;
     width: min(var(--right-width), calc(100vw - 8px));
-    max-height: calc(100vh - 106px);
   }
 
   .resize-handle {
@@ -1246,7 +1247,7 @@ summary {
   }
 
   .side-tab {
-    top: 66px;
+    top: calc(var(--header-height) + 14px);
     height: 68px;
   }
 

@@ -101,6 +101,7 @@
   let { actions, store, mountScene }: Props = $props();
   let sceneHost: HTMLElement;
   let snapshot: ViewerSnapshot = $state(createViewerSnapshot());
+  let headerPx = $state(46);
   let stopResize: (() => void) | null = null;
   let editStart:
     | {
@@ -341,7 +342,7 @@
 </svelte:head>
 
 <main>
-  <header>
+  <header bind:offsetHeight={headerPx}>
     <div>
       <p class="eyebrow">WIRE</p>
       <h1>Viewer</h1>
@@ -387,7 +388,7 @@
 
   <section
     class="workspace"
-    style={`--left-width:${snapshot.workspaceLeftWidth}px;--right-width:${snapshot.workspaceWidth}px`}
+    style={`--left-width:${snapshot.workspaceLeftWidth}px;--right-width:${snapshot.workspaceWidth}px;--header-height:${headerPx}px`}
   >
     <button
       class="side-tab left-tab"

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { SUBURB, type StreetConditions } from "../street_conditions";
-import { HOUSE_PARS, HOUSE_RELIEF, HOUSE_SURFACE } from "./houseSurface";
+import { HOUSE_PARS, HOUSE_RELIEF, HOUSE_SURFACE, houseUniforms } from "./houseSurface";
 import { metresPerPixelAtOneMetre } from "./thinWire";
 
 // Direct3D unrolls a loop whose length it knows, and then takes seconds to
@@ -692,7 +692,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
   const road = ROAD_SURFACES.has(surface);
   const hasUv = marks || surface === "block" || surface === "precast" || surface === "wire_mesh";
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, conditions);
+    Object.assign(shader.uniforms, conditions, house ? houseUniforms : {});
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>
         varying vec3 vSurfaceAt;

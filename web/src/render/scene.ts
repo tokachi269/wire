@@ -28,6 +28,7 @@ import {
 import { materializeWirePattern } from "./wirePatternAssets";
 import type { HouseLot, HouseView } from "../houses";
 import { Houses, PHONE_REACH_M, fetchHouse, type FetchHouse } from "./houses";
+import { loadHousePictures } from "./housePatterns";
 import { OwnPoles } from "./ownPoles";
 import { ServiceLines } from "./serviceLines";
 import { tanToEdge, toDrawn, toSeen } from "./panini";
@@ -993,7 +994,7 @@ export class WireScene {
     const large = new THREE.Group().add(...[solid, clear].map((material) => new THREE.Mesh(shape, material)));
     const all = new THREE.Group().add(large, new THREE.Mesh(shape, fine), new THREE.InstancedMesh(shape, plants.material, 1));
     const plain = this.plainly.then(() => this.disposed ? undefined : this.daylight.translateLatePlainly(large)).catch(() => undefined);
-    const own = Promise.all([plain, this.refined])
+    const own = Promise.all([plain, this.refined, loadHousePictures()])
       .then(() => this.disposed ? undefined : this.daylight.translate(all)).catch(() => undefined);
     return { plain, own };
   }

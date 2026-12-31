@@ -65,10 +65,16 @@ export class StandIns {
     this.needed = false;
   }
 
-  setReady(things: THREE.Object3D): void {
-    for (const material of materialsOf(things)) {
-      this.ready.add(material);
-      this.late.delete(material);
+  /** What has joined these things by the time their shaders are ready still waits for its own. */
+  async readyAfter(made: Promise<unknown>, things: THREE.Object3D): Promise<void> {
+    const materials = materialsOf(things);
+    try {
+      await made;
+    } finally {
+      for (const material of materials) {
+        this.ready.add(material);
+        this.late.delete(material);
+      }
     }
   }
 

@@ -340,11 +340,7 @@ export class Daylight {
     this.renderer.setRenderTarget(this.composer.readBuffer);
     const ready = this.renderer.compileAsync(things, this.camera, litBy);
     this.renderer.setRenderTarget(null);
-    try {
-      await ready;
-    } finally {
-      this.standIns.setReady(things);
-    }
+    await this.standIns.readyAfter(ready, things);
   }
 
   /** Has what these things are drawn with until their own shaders are ready. */

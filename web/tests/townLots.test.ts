@@ -28,11 +28,12 @@ async function build(body: string): Promise<Omit<SavedLots, "roads">> {
   }
 }
 
-it("has the lots of the sample town as its streets are now", { timeout: 600_000 }, async () => {
+// The dev server says 404 where no one builds houses, GitHub Pages 405.
+it.each([404, 405])("has the lots of the sample town as its streets are now (%i)", { timeout: 600_000 }, async (status) => {
   let asked = "";
   vi.stubGlobal("fetch", async (address: string, init: { body: string }) => {
     if (!address.endsWith("/seen")) asked = init.body;
-    return new Response(null, { status: 404 });
+    return new Response(null, { status });
   });
   const store = new ViewerStore();
   const actions = new ViewerActions(await WireBridge.create(), store);

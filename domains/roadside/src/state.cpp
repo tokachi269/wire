@@ -92,10 +92,10 @@ void RoadsideState::Leave(std::uint64_t object) {
   std::erase_if(standings_, [object](const Standing& standing) { return standing.object == object; });
 }
 
-Result RoadsideState::SetSignShown(const Mouth& mouth, bool shown) {
-  if (mouth.road == 0) return {false, "mouth belongs to no road"};
-  std::erase(unsigned_mouths_, mouth);
-  if (!shown) unsigned_mouths_.push_back(mouth);
+Result RoadsideState::SetSignShown(const SignKey& sign, bool shown) {
+  if (sign.mouth.road == 0) return {false, "mouth belongs to no road"};
+  std::erase(signs_down_, sign);
+  if (!shown) signs_down_.push_back(sign);
   return {true};
 }
 
@@ -114,7 +114,7 @@ void RoadsideState::Follow(const RoadChange& change) {
         at.value_m -= split.length_m - split.at_m;
       }
     }
-    for (Mouth& mouth : unsigned_mouths_) {
+    for (auto& [mouth, use] : signs_down_) {
       if (mouth.road == split.road && mouth.end == End::kEnd) mouth.road = split.rest;
     }
     std::vector<Fence> rest{};
@@ -150,7 +150,7 @@ void RoadsideState::Follow(const RoadChange& change) {
   }
   std::erase_if(fences_, [&gone](const Fence& fence) { return gone(fence.range.edge.road); });
   std::erase_if(standings_, [&gone](const Standing& standing) { return gone(standing.edge.road); });
-  std::erase_if(unsigned_mouths_, [&gone](const Mouth& mouth) { return gone(mouth.road); });
+  std::erase_if(signs_down_, [&gone](const SignKey& sign) { return gone(sign.mouth.road); });
 }
 
 std::string RoadsideState::Save() const {
@@ -174,8 +174,9 @@ std::string RoadsideState::Save() const {
         << static_cast<int>(standing.at.from) << ' ' << standing.at.value_m << ' '
         << standing.inset_m;
   }
-  out << "\nunsigned " << unsigned_mouths_.size();
-  for (const Mouth& mouth : unsigned_mouths_) out << '\n' << mouth.road << ' ' << static_cast<int>(mouth.end);
+  out << "\nsigns_down " << signs_down_.size();
+  for (const auto& [mouth, use] : signs_down_)
+    out << '\n' << mouth.road << ' ' << static_cast<int>(mouth.end) << ' ' << use;
   out << "\nend\n";
   return out.str();
 }
@@ -230,16 +231,19 @@ Result RoadsideState::Load(const std::string& text) {
     }
     if (!(in >> word)) return broken;
   }
-  if (word == "unsigned") {
+  // Older archives knew only stop signs, and called them `unsigned`.
+  const bool stops_only = word == "unsigned";
+  if (stops_only || word == "signs_down") {
     if (!(in >> count)) return broken;
     for (std::size_t index = 0; index < count; ++index) {
-      Mouth mouth{};
+      SignKey sign{};
       int end = 0;
-      if (!(in >> mouth.road >> end) || mouth.road == 0 || (end != 0 && end != 1)) return broken;
-      mouth.end = static_cast<End>(end);
-      if (std::find(loaded.unsigned_mouths_.begin(), loaded.unsigned_mouths_.end(), mouth) != loaded.unsigned_mouths_.end())
+      if (!(in >> sign.mouth.road >> end) || sign.mouth.road == 0 || (end != 0 && end != 1)) return broken;
+      if (!stops_only && !(in >> sign.use)) return broken;
+      sign.mouth.end = static_cast<End>(end);
+      if (std::find(loaded.signs_down_.begin(), loaded.signs_down_.end(), sign) != loaded.signs_down_.end())
         return broken;
-      loaded.unsigned_mouths_.push_back(mouth);
+      loaded.signs_down_.push_back(sign);
     }
     if (!(in >> word)) return broken;
   }

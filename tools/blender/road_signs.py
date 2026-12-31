@@ -1,30 +1,35 @@
-"""Build the stop sign and what carries it, and export them.
+"""Build the boards, posts and mirrors that stand along a road, and export them.
 
 Run with Blender, from the repository root:
   blender --background --factory-startup --python tools/blender/road_signs.py
 
-Sizes come from docs/road/street_design.md. Each model stands on the ground at
-the axis of its post: x runs towards the traffic, z up. The band is made for a pole of radius 1 m, to be scaled across.
+Sizes come from docs/road/street_design.md. x runs towards the traffic, y to
+the reader's right and z up, from the axis of the post. A board and a mirror are
+drawn about their own middle, a post from the ground. The band is made for a
+pole of radius 1 m, to be scaled across.
 """
 
-from math import cos, pi, sin
+from math import cos, pi, radians, sin
 from pathlib import Path
 import sys
 
 import bpy
 
 ROOT = Path(__file__).resolve().parents[2]
-FACES = {"stop_board": "stop_330a.png", "stop_board_old": "stop_old.png"}
+FACES = ROOT / "assets/road/signs/faces.png"
 BLEND = ROOT / "assets/road/road_signs.blend"
 OUTPUT = ROOT / "web/src/assets/road/road_signs.glb"
 
-BOARD_WIDTH_M = 0.8
-BOARD_BOTTOM_M = 1.9
-CORNER = 68.0 / 1300.0 * BOARD_WIDTH_M
+FACES_PX = 1024
+STOP_M = (0.8, 0.8 * 1144.0 / 1300.0)
+STOP_CORNER_M = 68.0 / 1300.0 * STOP_M[0]
 RIM_M = 0.012
 RIB_M = 0.022
 POST_RADIUS_M = 0.03025
 POST_TOP_M = 2.6
+MIRROR_RADIUS_M = 0.4
+MIRROR_POST_RADIUS_M = 0.03815
+MIRROR_POST_TOP_M = 2.75
 SIDES = 12
 
 
@@ -42,101 +47,240 @@ def material(name, colour, roughness, metallic=0.0, image=None):
     return made
 
 
-def add(name, vertices, faces, materials, slots=None, uvs=None, smooth=None):
-    mesh = bpy.data.meshes.new(name)
-    mesh.from_pydata(vertices, [], faces)
-    for item in materials:
-        mesh.materials.append(item)
-    for index, polygon in enumerate(mesh.polygons):
-        polygon.material_index = 0 if slots is None else slots[index]
-        polygon.use_smooth = smooth is not None and smooth[index]
-    if uvs is not None:
+class Shape:
+    def __init__(self):
+        self.vertices, self.uvs, self.faces, self.slots, self.smooth = [], [], [], [], []
+
+    def add(self, vertices, faces, slot=0, smooth=False, uvs=None):
+        start = len(self.vertices)
+        self.vertices += vertices
+        self.uvs += uvs if uvs is not None else [(0.0, 0.0)] * len(vertices)
+        for face in faces:
+            self.faces.append(tuple(start + index for index in face))
+            self.slots.append(slot)
+            self.smooth.append(smooth)
+
+    def make(self, name, materials):
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(self.vertices, [], self.faces)
+        for item in materials:
+            mesh.materials.append(item)
+        for index, polygon in enumerate(mesh.polygons):
+            polygon.material_index = self.slots[index]
+            polygon.use_smooth = self.smooth[index]
         layer = mesh.uv_layers.new(name="UVMap")
         for loop in mesh.loops:
-            layer.data[loop.index].uv = uvs[loop.vertex_index]
-    mesh.validate()
-    mesh.update()
-    thing = bpy.data.objects.new(name, mesh)
-    bpy.context.scene.collection.objects.link(thing)
-    return thing
+            layer.data[loop.index].uv = self.uvs[loop.vertex_index]
+        mesh.validate()
+        mesh.update()
+        thing = bpy.data.objects.new(name, mesh)
+        bpy.context.scene.collection.objects.link(thing)
 
 
 def tube(points, radius):
-    vertices, faces, smooth = [], [], []
-    for x, z in points:
-        vertices += [(x + radius * cos(2 * pi * i / SIDES), radius * sin(2 * pi * i / SIDES), z) for i in range(SIDES)]
-    for ring in range(len(points) - 1):
-        for i in range(SIDES):
-            j = (i + 1) % SIDES
-            faces.append((ring * SIDES + i, ring * SIDES + j, (ring + 1) * SIDES + j, (ring + 1) * SIDES + i))
-            smooth.append(True)
-    faces.append(tuple((len(points) - 1) * SIDES + i for i in range(SIDES)))
-    smooth.append(False)
-    return vertices, faces, smooth
+    vertices = [(x + radius * cos(2 * pi * i / SIDES), radius * sin(2 * pi * i / SIDES), z) for x, z in points for i in range(SIDES)]
+    faces = [(ring * SIDES + i, ring * SIDES + (i + 1) % SIDES, (ring + 1) * SIDES + (i + 1) % SIDES, (ring + 1) * SIDES + i)
+             for ring in range(len(points) - 1) for i in range(SIDES)]
+    return vertices, faces, [tuple((len(points) - 1) * SIDES + i for i in range(SIDES))]
 
 
 def box(low, high):
-    x0, y0, z0 = low
-    x1, y1, z1 = high
-    corners = [(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
+    corners = [(x, y, z) for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])]
     return corners, [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
 
 
-def join(parts):
-    vertices, faces = [], []
-    for more, sides in parts:
-        faces += [tuple(len(vertices) + i for i in face) for face in sides]
-        vertices += more
-    return vertices, faces
+def rounded(corners, radius, parts=4):
+    """The outline through convex corners, given clockwise as the reader sees them."""
+    out = []
+    count = len(corners)
+    for index, (y, z) in enumerate(corners):
+        def way(other):
+            dy, dz = other[0] - y, other[1] - z
+            length = (dy * dy + dz * dz) ** 0.5
+            return dy / length, dz / length
+        before, after = way(corners[index - 1]), way(corners[(index + 1) % count])
+        half_cos = ((1 + before[0] * after[0] + before[1] * after[1]) / 2) ** 0.5
+        half_sin = (1 - half_cos * half_cos) ** 0.5
+        cut = radius * half_cos / half_sin
+        start = (y + before[0] * cut, z + before[1] * cut)
+        end = (y + after[0] * cut, z + after[1] * cut)
+        for part in range(parts + 1):
+            t = part / parts
+            a, b, c = (1 - t) ** 2, 2 * t * (1 - t), t * t
+            out.append((a * start[0] + b * y + c * end[0], a * start[1] + b * z + c * end[1]))
+    return out
 
 
-def board(name, face, metal):
-    height = BOARD_WIDTH_M * 1144.0 / 1300.0
-    top = BOARD_BOTTOM_M + height
-    half = BOARD_WIDTH_M / 2.0
-    # Seen from the front with y to the reader's right, clockwise from the top left.
-    centres = ((-half + CORNER, top - CORNER, 180.0), (half - CORNER, top - CORNER, 90.0), (0.0, BOARD_BOTTOM_M + CORNER, -30.0))
-    outline = []
-    for y, z, start in centres:
-        for part in range(7):
-            angle = (start + 0.0 - 120.0 * part / 6.0 + (30.0 if start == 180.0 else 0.0)) * pi / 180.0
-            outline.append((y + CORNER * cos(angle), z + CORNER * sin(angle)))
-    count = len(outline)
-    middle_z = top - height * 0.38
+def cell(column, row, size, shown=1.0, turned=False):
+    """Where a face lies in the picture, as (0..1, 0..1) from its lower left."""
+    def place(u, v):
+        u = 1.0 - u if turned else u
+        u, v = 0.5 + (u - 0.5) * shown, 0.5 + (v - 0.5) * shown
+        return (column + u * size) / FACES_PX, 1.0 - (row + (1.0 - v) * size) / FACES_PX
+    return place
+
+
+def split(outline, at, along):
+    """Both sides of a line across the outline, and the outline with the points where it is crossed."""
+    away = lambda point: (point[0] - at[0]) * along[1] - (point[1] - at[1]) * along[0]
+    sides, whole = ([], []), []
+    for index, point in enumerate(outline):
+        after = outline[(index + 1) % len(outline)]
+        here, there = away(point), away(after)
+        sides[here > 0].append(point)
+        whole.append(point)
+        if (here > 0) != (there > 0):
+            t = here / (here - there)
+            crossing = (point[0] + (after[0] - point[0]) * t, point[1] + (after[1] - point[1]) * t)
+            for side in sides:
+                side.append(crossing)
+            whole.append(crossing)
+    return sides, whole, away
+
+
+def board(name, outline, size, place, ribs, materials, fold=None):
+    width, height = size
     front = POST_RADIUS_M + RIB_M
-    ring = lambda x, scale: [(x, y * scale, middle_z + (z - middle_z) * scale) for y, z in outline]
-    vertices = ring(front, 1.0) + ring(front - RIM_M, 0.985) + ring(front - 0.0012, 1.0)
-    uvs = [((y + half) / BOARD_WIDTH_M, (z - BOARD_BOTTOM_M) / height) for y, z in outline] * 3
-    faces = [tuple(reversed(range(count))), tuple(range(2 * count, 3 * count))]
-    slots = [0, 1]
-    for i in range(count):
-        j = (i + 1) % count
-        faces.append((i, j, count + j, count + i))
-        slots.append(1)
-    ribs = join([box((POST_RADIUS_M, -length / 2.0, z - 0.011), (front - 0.0012, length / 2.0, z + 0.011))
-                 for length, z in ((0.55, top - 0.1), (0.24, top - 0.42))] +
-                [box((-POST_RADIUS_M - 0.004, -0.045, z - 0.014), (POST_RADIUS_M + 0.004, 0.045, z + 0.014))
-                 for z in (top - 0.1, top - 0.42)])
-    faces += [tuple(len(vertices) + i for i in side) for side in ribs[1]]
-    slots += [1] * len(ribs[1])
-    vertices += ribs[0]
-    uvs += [(0.0, 0.0)] * len(ribs[0])
-    return add(name, vertices, faces, [face, metal], slots, uvs)
+    pieces, whole, stand = [outline], outline, lambda x, y, z: (x, y, z)
+    if fold is not None:
+        at, turn_deg, angle_deg = fold
+        along = (cos(radians(turn_deg)), sin(radians(turn_deg)))
+        pieces, whole, away = split(outline, at, along)
+
+        def stand(x, y, z):
+            far = away((y, z))
+            if far <= 0:
+                return x, y, z
+            shift = far * (1 - cos(radians(angle_deg)))
+            return x - far * sin(radians(angle_deg)), y - along[1] * shift, z + along[0] * shift
+    shape = Shape()
+    face_uv = lambda points: [place(y / width + 0.5, z / height + 0.5) for y, z in points]
+    for piece in pieces:
+        shape.add([stand(front, y, z) for y, z in piece], [tuple(reversed(range(len(piece))))], 0, uvs=face_uv(piece))
+        shape.add([stand(front - 0.0012, y, z) for y, z in piece], [tuple(range(len(piece)))], 1)
+    count = len(whole)
+    shape.add([stand(front, y, z) for y, z in whole] + [stand(front - RIM_M, y * 0.985, z * 0.985) for y, z in whole],
+              [(i, (i + 1) % count, count + (i + 1) % count, count + i) for i in range(count)], 1)
+    for length, z in ribs:
+        ends = [-length / 2, length / 2]
+        if fold is not None:
+            crossed = at[0] + (z - at[1]) * along[0] / along[1]
+            ends[1:1] = [crossed] if ends[0] < crossed < ends[1] else []
+        for start, end in zip(ends, ends[1:]):
+            corners, sides = box((POST_RADIUS_M, start, z - 0.011), (front - 0.0014, end, z + 0.011))
+            shape.add([stand(*corner) for corner in corners], sides, 1)
+    shape.make(name, materials)
+
+
+def boards(materials):
+    width, height = STOP_M
+    # What the corners take off the point is not in the picture.
+    centres = ((-width / 2 + STOP_CORNER_M, height / 2 - STOP_CORNER_M, 210.0), (width / 2 - STOP_CORNER_M, height / 2 - STOP_CORNER_M, 90.0),
+               (0.0, -height / 2 + STOP_CORNER_M, -30.0))
+    stop = [(y + STOP_CORNER_M * cos(radians(start - 20.0 * part)), z + STOP_CORNER_M * sin(radians(start - 20.0 * part)))
+            for y, z, start in centres for part in range(7)]
+    ribs = ((0.55, height / 2 - 0.1), (0.24, height / 2 - 0.42))
+    for name, column in (("stop_board", 0), ("stop_board_old", 512)):
+        board(name, stop, STOP_M, cell(column, 0, 512), ribs, materials)
+        board(name + "_bent", stop, STOP_M, cell(column, 0, 512), ribs, materials, ((0.09, 0.0), 82.0, 24.0))
+    disc = [(0.3 * sin(2 * pi * i / 32), 0.3 * cos(2 * pi * i / 32)) for i in range(32)]
+    for index, name in enumerate(("speed_30", "no_parking", "no_entry")):
+        place = cell(256 * index, 512, 256, 0.965)
+        board(name, disc, (0.6, 0.6), place, ((0.36, 0.13), (0.36, -0.13)), materials)
+        board(name + "_bent", disc, (0.6, 0.6), place, ((0.36, 0.13), (0.36, -0.13)), materials, ((0.1, -0.1), 52.0 + 30.0 * index, 30.0))
+    half = lambda w, h: [(-w / 2, h / 2), (w / 2, h / 2), (w / 2, -h / 2), (-w / 2, -h / 2)]
+    flat = (0.6, 0.6 / 1.713)
+    board("one_way", rounded(half(*flat), 0.03), flat, cell(768, 512, 256), ((0.4, 0.1), (0.4, -0.1)), materials)
+    board("one_way_right", rounded(half(*flat), 0.03), flat, cell(768, 512, 256, turned=True), ((0.4, 0.1), (0.4, -0.1)), materials)
+    walk = (0.6, 0.6 / 0.891)
+    y, z = walk[0] / 2, walk[1] / 2
+    board("crossing", rounded([(0.0, z), (y, -z + 0.27 * walk[1]), (y, -z), (-y, -z), (-y, -z + 0.27 * walk[1])], 0.03), walk,
+          cell(0, 768, 256), ((0.3, 0.06), (0.44, -0.2)), materials)
+    side = 0.45 * 2 ** 0.5
+    board("school", rounded([(0.0, side / 2), (side / 2, 0.0), (0.0, -side / 2), (-side / 2, 0.0)], 0.02), (side, side),
+          cell(256, 768, 256), ((0.36, 0.09), (0.36, -0.09)), materials)
+    both = (0.4, 0.4 / 3.095)
+    board("both_ways", rounded(half(*both), 0.012), both, cell(512, 768, 256), ((0.2, 0.0),), materials)
+    care = (0.15, 0.45)
+    board("care", rounded(half(*care), 0.008), care, cell(768, 768, 256), ((0.08, 0.14), (0.08, -0.14)), materials)
+
+
+def mirror(materials):
+    """A round mirror with its rim and hood. Slots: the glass, the orange shell."""
+    around, rings = 40, 5
+    curve_m = 3.0
+    shape = Shape()
+    front = MIRROR_POST_RADIUS_M + 0.12
+    rise = lambda r: (curve_m * curve_m - r * r) ** 0.5 - (curve_m * curve_m - MIRROR_RADIUS_M ** 2) ** 0.5
+    at = lambda r, i: (r * sin(2 * pi * i / around), r * cos(2 * pi * i / around))
+    glass = [(front + rise(0.0), 0.0, 0.0)]
+    for ring in range(1, rings + 1):
+        r = MIRROR_RADIUS_M * ring / rings
+        glass += [(front + rise(r), *at(r, i)) for i in range(around)]
+    faces = [(0, 1 + (i + 1) % around, 1 + i) for i in range(around)]
+    for ring in range(rings - 1):
+        a, b = 1 + ring * around, 1 + (ring + 1) * around
+        faces += [(a + i, a + (i + 1) % around, b + (i + 1) % around, b + i) for i in range(around)]
+    shape.add(glass, faces, 0, True)
+    lip = MIRROR_RADIUS_M + 0.022
+    section = [(front - 0.004, MIRROR_RADIUS_M - 0.004), (front + 0.016, MIRROR_RADIUS_M + 0.004), (front + 0.016, lip),
+               (front - 0.03, lip), (front - 0.075, MIRROR_RADIUS_M * 0.62), (front - 0.09, 0.0)]
+    shell = [(x, *at(r, i)) for x, r in section for i in range(around)]
+    shape.add(shell, [(ring * around + i, ring * around + (i + 1) % around, (ring + 1) * around + (i + 1) % around, (ring + 1) * around + i)
+                      for ring in range(len(section) - 1) for i in range(around)], 1, True)
+    # The hood keeps rain off the upper half. It is seen from below as much as from above.
+    steps = 20
+    for gap, turned in ((0.004, False), (0.0065, True)):
+        hood = []
+        for step in range(steps + 1):
+            angle = radians(-78.0 + 156.0 * step / steps)
+            reach = 0.17 * cos(angle * 0.95) ** 0.5
+            hood += [(front - 0.02, (lip + gap) * sin(angle), (lip + gap) * cos(angle)),
+                     (front + reach, (lip + gap) * sin(angle), (lip + gap) * cos(angle))]
+        quads = [(2 * i, 2 * i + 1, 2 * i + 3, 2 * i + 2) for i in range(steps)]
+        shape.add(hood, [tuple(reversed(quad)) for quad in quads] if turned else quads, 1, True)
+    shape.add(*box((0.0, -0.025, -0.16), (front - 0.07, 0.025, -0.12)), 1)
+    shape.add(*box((0.0, -0.025, 0.12), (front - 0.07, 0.025, 0.16)), 1)
+    shape.make("mirror", materials)
 
 
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     metal = material("sign_back", (0.4, 0.41, 0.41), 0.6)
     paint = material("sign_post", (0.55, 0.55, 0.52), 0.5)
-    for name, file in FACES.items():
-        image = bpy.data.images.load(str(ROOT / "assets/road/signs" / file))
-        image.pack()
-        board(name, material("sign_face", (1.0, 1.0, 1.0), 0.42, image=image), metal)
-    vertices, faces, smooth = tube(((0.0, 0.0), (0.0, POST_TOP_M)), POST_RADIUS_M)
-    add("sign_post", vertices, faces, [paint], smooth=smooth)
+    orange = material("mirror_shell", (0.78, 0.17, 0.02), 0.45)
+    glass = material("mirror_glass", (0.82, 0.84, 0.84), 0.03, 1.0)
+    image = bpy.data.images.load(str(FACES))
+    image.pack()
+    boards([material("sign_face", (1.0, 1.0, 1.0), 0.42, image=image), metal])
+    mirror([glass, orange])
+    bend = lambda top: ((0.0, 0.0), (0.0, 0.2), (0.02, 0.28), (0.28, 0.76), (0.3, 0.84), (0.3, top))
+    for name, points, radius, coat in (("sign_post", ((0.0, 0.0), (0.0, POST_TOP_M)), POST_RADIUS_M, paint),
+                                       ("sign_post_offset", bend(POST_TOP_M), POST_RADIUS_M, paint),
+                                       ("mirror_post", ((0.0, 0.0), (0.0, MIRROR_POST_TOP_M)), MIRROR_POST_RADIUS_M, orange),
+                                       ("mirror_post_offset", bend(MIRROR_POST_TOP_M), MIRROR_POST_RADIUS_M, orange)):
+        vertices, faces, cap = tube(points, radius)
+        shape = Shape()
+        shape.add(vertices, faces, 0, True)
+        shape.add(vertices, cap, 0)
+        shape.make(name, [coat])
     ring = [(cos(2 * pi * i / 24), sin(2 * pi * i / 24)) for i in range(24)]
-    vertices = [(x, y, z) for z in (-0.02, 0.02) for x, y in ring]
-    add("sign_band", vertices, [(i, (i + 1) % 24, 24 + (i + 1) % 24, 24 + i) for i in range(24)], [metal], smooth=[True] * 24)
+    shape = Shape()
+    shape.add([(x, y, z) for z in (-0.02, 0.02) for x, y in ring],
+              [(i, (i + 1) % 24, 24 + (i + 1) % 24, 24 + i) for i in range(24)], 0, True)
+    shape.make("sign_band", [metal])
+    shape = Shape()
+    shape.add(*box((-POST_RADIUS_M - 0.004, -0.045, -0.014), (POST_RADIUS_M + 0.004, 0.045, 0.014)))
+    shape.make("sign_clamp", [metal])
+    shape = Shape()
+    shape.add(*box((-0.02, -0.5, -0.02), (0.02, 0.5, 0.02)))
+    shape.make("mirror_bar", [orange])
+    for thing in bpy.context.scene.objects:
+        bpy.context.view_layer.objects.active = thing
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.mesh.delete_loose()
+        bpy.ops.object.mode_set(mode="OBJECT")
     bpy.context.preferences.filepaths.save_version = 0
     bpy.ops.wm.save_as_mainfile(filepath=str(BLEND), compress=True)
     bpy.ops.export_scene.gltf(filepath=str(OUTPUT), export_format="GLB", export_yup=True, export_apply=True)

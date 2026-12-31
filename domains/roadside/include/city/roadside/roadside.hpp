@@ -100,6 +100,15 @@ struct Mouth {
   bool operator==(const Mouth&) const = default;
 };
 
+// What a mouth has to say to its traffic. `use` is the caller's word for it:
+// here it only keeps apart what stands at the same mouth.
+struct SignKey {
+  Mouth mouth{};
+  std::uint32_t use = 0;
+
+  bool operator==(const SignKey&) const = default;
+};
+
 struct Spot {
   double at_m = 0.0;
   double inset_m = 0.0;
@@ -147,11 +156,11 @@ public:
                              double road_length_m);
   void Leave(std::uint64_t object);
   void Restore(std::vector<Standing> standings) { standings_ = std::move(standings); }
-  // Whether the sign that would stand at this mouth of its own accord may.
-  [[nodiscard]] Result SetSignShown(const Mouth& mouth, bool shown);
+  // Whether a sign that would stand of its own accord may.
+  [[nodiscard]] Result SetSignShown(const SignKey& sign, bool shown);
   void Follow(const RoadChange& change);
 
-  [[nodiscard]] const std::vector<Mouth>& unsigned_mouths() const { return unsigned_mouths_; }
+  [[nodiscard]] const std::vector<SignKey>& signs_down() const { return signs_down_; }
   [[nodiscard]] const std::vector<Fence>& fences() const { return fences_; }
   [[nodiscard]] const std::vector<Standing>& standings() const { return standings_; }
 
@@ -161,7 +170,7 @@ public:
 private:
   std::vector<Fence> fences_{};
   std::vector<Standing> standings_{};
-  std::vector<Mouth> unsigned_mouths_{};
+  std::vector<SignKey> signs_down_{};
   std::uint64_t next_id_ = 1;
 };
 
@@ -208,21 +217,29 @@ struct PostClearance {
 // against the kerb of a walkway or where a gutter meets the carriageway.
 [[nodiscard]] std::vector<double> post_insets(double walkway_m, double gutter_m, const PostClearance& clearance);
 
-// Where the traffic into a junction has to stop with no lights to tell it so.
-struct StopPlace {
-  Mouth mouth{};
-  Side side = Side::kLeft;
+struct SignPlace {
+  SignKey key{};
+  EdgeKey edge{};
   double at_m = 0.0;
+  // Read by who leaves the junction rather than by who comes to it.
+  bool leaving = false;
+  // Read from here instead of from along the road.
+  std::optional<Point> read_from{};
+  // Where a post of someone else stands near: 0 to hang on it, or how far
+  // beside it to stand.
+  double beside_m = 0.0;
 };
 
 struct SignRules {
   PostClearance clearance{};
-  // A post this near takes the sign.
+  // How far along the edge a post of someone else is near.
+  double reach_m = 0.0;
+  // Two signs this close stand on one post.
   double share_m = 0.0;
 };
 
-struct StopSign {
-  Mouth mouth{};
+struct RoadSign {
+  SignKey key{};
   // The foot of what carries it.
   Point at{};
   // The way the traffic it speaks to comes, level.
@@ -232,7 +249,7 @@ struct StopSign {
   // What carries it, 0 for a post of its own.
   std::uint64_t object = 0;
 
-  bool operator==(const StopSign&) const = default;
+  bool operator==(const RoadSign&) const = default;
 };
 
 // Something its owner has put up, and where it stands now.
@@ -377,10 +394,8 @@ void share_posts(RowPart& part, const std::vector<Post>& holders, const std::vec
                                     const std::vector<std::vector<Point>>& edges, double closest_m);
 
 // The signs that stand of their own accord.
-[[nodiscard]] std::vector<StopSign> derive_stop_signs(const RoadsideState& state,
-                                                      const std::vector<StopPlace>& places,
-                                                      const std::vector<PostEdge>& edges,
-                                                      const SignRules& rules);
+[[nodiscard]] std::vector<RoadSign> derive_signs(const RoadsideState& state, const std::vector<SignPlace>& places,
+                                                 const std::vector<PostEdge>& edges, const SignRules& rules);
 
 // Empty where the road has become too short for the fence.
 [[nodiscard]] FenceMesh derive_fence(const Fence& fence, const EdgeLine& edge);

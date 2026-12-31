@@ -116,7 +116,7 @@
     },
     {
       "name": "web_binding",
-      "patterns": ["web/wasm/*.cpp"],
+      "patterns": ["web/wasm/*.cpp", "web/wasm/*.hpp"],
       "forbidden_tokens": ["domains/wire/src/", "viewer/"]
     },
     {

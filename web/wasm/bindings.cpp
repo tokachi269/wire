@@ -35,6 +35,8 @@
 #include "city/road/street_plan.hpp"
 #include "city/roadside/roadside.hpp"
 #include "city/terrain/earthwork.hpp"
+#include "city/wire/coord_utils.hpp"
+#include "sign_places.hpp"
 
 namespace {
 
@@ -2735,19 +2737,27 @@ public:
     return road_point_array(city::roadside::part_of(line, stretch.range).points);
   }
 
-  // Per sign: where it stands, the way the traffic comes, the way out to the
-  // plot, the radius of the pole it hangs on or 0, and its mouth.
+  // Per sign: where it stands, the way to who reads it, the way out to the
+  // plot, the radius of the pole it hangs on or 0, its mouth and its use. On a
+  // pole that leans, it is the ground below where the boards hang.
   val signs(WireState& wire) const {
     std::vector<double> values{};
-    for (const auto& sign : city::roadside::derive_stop_signs(roadside_, stop_places(state_->derived().connections),
-                                                              post_edges(), kSignRules)) {
+    for (const auto& sign : signs_standing()) {
       double pole_radius_m = 0.0;
+      auto at = sign.at;
       const city::wire::CoreView view(wire.core());
-      if (const auto* pole = view.poles().find(sign.object)) pole_radius_m = view.pole_radius_at_height_m(*pole, 2.2);
+      if (const auto* pole = view.poles().find(sign.object)) {
+        constexpr double kHangsM = 2.2;
+        pole_radius_m = view.pole_radius_at_height_m(*pole, kHangsM);
+        const auto up = city::wire::RotateEulerXYZDeg(city::wire::WorldUp(), pole->world_transform.rotation_euler_deg);
+        at.x += up.x / up.z * kHangsM;
+        at.y += up.y / up.z * kHangsM;
+      }
       values.insert(values.end(),
-                    {sign.at.x, sign.at.y, sign.at.z, sign.toward.x, sign.toward.y, sign.outward.x, sign.outward.y,
+                    {at.x, at.y, at.z, sign.toward.x, sign.toward.y, sign.outward.x, sign.outward.y,
                      pole_radius_m,
-                     static_cast<double>(sign.mouth.road * 2 + (sign.mouth.end == city::roadside::End::kEnd ? 1 : 0))});
+                     static_cast<double>(sign.key.mouth.road * 2 + (sign.key.mouth.end == city::roadside::End::kEnd ? 1 : 0)),
+                     static_cast<double>(sign.key.use)});
     }
     return road_number_array(values.data(), values.size());
   }
@@ -2761,8 +2771,7 @@ public:
       const auto& at = pole.world_transform.position;
       things.push_back({{at.x, at.y, at.z}, view.pole_radius_at_height_m(pole, 0.0)});
     }
-    for (const auto& sign : city::roadside::derive_stop_signs(roadside_, stop_places(state_->derived().connections),
-                                                              post_edges(), kSignRules))
+    for (const auto& sign : signs_standing())
       if (sign.object == 0) things.push_back({{sign.at.x, sign.at.y, sign.at.z}, kSignRules.clearance.radius_m});
     val list = val::array();
     const auto broken = city::road::BreakLinesAround(state_->derived(), std::move(things));
@@ -2797,10 +2806,10 @@ public:
   val toggle_sign(double x, double y) {
     const auto found = sign_near(x, y);
     if (!found.has_value())
-      return road_result_value(false, "no stop line without lights is here", city::road::CommitFailureCategory::kInvalidInput);
-    const auto& taken_down = roadside_.unsigned_mouths();
-    const bool shown = std::ranges::find(taken_down, found->mouth) == taken_down.end();
-    const auto result = edit([&] { return roadside_.SetSignShown(found->mouth, !shown); }, Follows::kNothing);
+      return road_result_value(false, "no mouth with a sign is here", city::road::CommitFailureCategory::kInvalidInput);
+    const auto& down = roadside_.signs_down();
+    const bool shown = std::ranges::find(down, found->key) == down.end();
+    const auto result = edit([&] { return roadside_.SetSignShown(found->key, !shown); }, Follows::kNothing);
     return road_result_value(result.ok, result.error, city::road::CommitFailureCategory::kInvalidInput);
   }
 
@@ -4547,7 +4556,7 @@ private:
   }
 
   // docs/roadside/architecture.md says where the numbers come from.
-  static constexpr city::roadside::SignRules kSignRules{{0.03025, 0.2, 0.25, 3.0}, 0.5};
+  static constexpr city::roadside::SignRules kSignRules{{0.03025, 0.2, 0.25, 3.0}, 3.0, 0.6};
   static constexpr city::roadside::PostRules kPoleRules{{0.19, 0.2, 0.25, 3.0}, 0.6, 0.5};
   static constexpr city::roadside::JoinRules kPoleJoin{30.0, 3.0};
   // docs/roadside/architecture.md: a trunk turns no more than 20 degrees off its road.
@@ -4774,39 +4783,49 @@ private:
   }
 
   template <typename Connections>
-  static std::vector<city::roadside::StopPlace> stop_places(const Connections& connections) {
-    std::vector<city::roadside::StopPlace> places{};
-    for (const auto& connection : connections)
-      for (const auto& approach : connection.approaches)
-        if (approach.stop_line_distance_m.has_value() && !approach.signalled)
-          places.push_back({{approach.key.segment_id, end_of(approach.key)},
-                            edge_key(approach.key.segment_id, approach.stop_side).side,
-                            *approach.stop_line_distance_m});
+  std::vector<city::roadside::SignPlace> sign_places(const Connections& connections) const {
+    const city::web::SignRoads roads{
+        [this](auto id) { return state_->graph().layout_templates.find(id); },
+        [this](auto id) {
+          const auto* segment = city::road::FindDerivedSegment(state_->derived(), id);
+          return segment == nullptr ? 0.0 : segment->length_m;
+        },
+        [this](auto id, auto side) {
+          city::road::RoadEdge edge{id};
+          edge.side = side == city::roadside::Side::kLeft ? city::road::RoadSide::kLeft : city::road::RoadSide::kRight;
+          return walkway_m(edge);
+        }};
+    std::vector<city::roadside::SignPlace> places{};
+    for (const auto& connection : connections) city::web::add_sign_places(connection, roads, places);
     return places;
   }
 
+  std::vector<city::roadside::RoadSign> signs_standing() const {
+    return city::roadside::derive_signs(roadside_, sign_places(state_->derived().connections), post_edges(), kSignRules);
+  }
+
   // Taken down or not.
-  std::optional<city::roadside::StopSign> sign_near(double x, double y) const {
+  std::optional<city::roadside::RoadSign> sign_near(double x, double y) const {
     constexpr double kReachM = 5.0;
     constexpr double kMouthM = 25.0;
-    std::vector<city::roadside::StopPlace> places{};
+    std::vector<city::roadside::SignPlace> places{};
     for (const auto& connection : state_->derived().connections) {
       const auto near = std::ranges::any_of(connection.approaches, [&](const auto& approach) {
         return std::hypot(approach.gate.position.x - x, approach.gate.position.y - y) < kMouthM;
       });
       if (!near) continue;
-      const auto more = stop_places(std::span(&connection, 1));
+      const auto more = sign_places(std::span(&connection, 1));
       places.insert(places.end(), more.begin(), more.end());
     }
     std::vector<std::uint64_t> roads{};
     city::roadside::RoadsideState all_shown = roadside_;
     for (const auto& place : places) {
-      roads.push_back(place.mouth.road);
-      static_cast<void>(all_shown.SetSignShown(place.mouth, true));
+      roads.push_back(place.edge.road);
+      static_cast<void>(all_shown.SetSignShown(place.key, true));
     }
-    std::optional<city::roadside::StopSign> nearest{};
+    std::optional<city::roadside::RoadSign> nearest{};
     double nearest_m = kReachM;
-    for (const auto& sign : city::roadside::derive_stop_signs(all_shown, places, post_edges(&roads), kSignRules)) {
+    for (const auto& sign : city::roadside::derive_signs(all_shown, places, post_edges(&roads), kSignRules)) {
       const double off_m = std::hypot(sign.at.x - x, sign.at.y - y);
       if (off_m >= nearest_m) continue;
       nearest_m = off_m;

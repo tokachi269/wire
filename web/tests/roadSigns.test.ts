@@ -3,51 +3,109 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { describe, expect, it } from "vitest";
 import { buildSigns, placeSigns, readRoadSigns } from "../src/render/roadSigns";
-import type { SignData } from "../src/roadside";
+import { SIGN_USES, type SignData } from "../src/roadside";
 
 const sign = (change: Partial<SignData> = {}): SignData => ({
-  at: [10, 20, 1], toward: [0, 1], outward: [-1, 0], poleRadiusM: 0, seed: 3, ...change
+  at: [10, 20, 1], use: "stop", toward: [0, 1], outward: [-1, 0], poleRadiusM: 0, seed: 3, ...change
 });
-const boardOf = (places: ReturnType<typeof placeSigns>) =>
-  (places.get("stop_board") ?? places.get("stop_board_old")!)[0].place;
+const seeds = (count: number, change: Partial<SignData> = {}) => Array.from({ length: count }, (_, seed) => sign({ seed, ...change }));
+const FACES = /^(stop_board|speed_30|no_parking|no_entry|one_way|school|both_ways|care)/;
+const facesOf = (places: ReturnType<typeof placeSigns>) => [...places].filter(([name]) => FACES.test(name)).flatMap(([name, all]) => all.map((one) => ({ name, ...one })));
+const stopOf = (places: ReturnType<typeof placeSigns>) => facesOf(places).find(({ name }) => name.startsWith("stop_board"))!.place;
 const point = (place: THREE.Matrix4, x: number, y: number, z: number) =>
   new THREE.Vector3(x, y, z).applyMatrix4(place);
 
-describe("stop sign models", () => {
+describe("road sign models", () => {
   it("turn the board to the traffic", () => {
-    const board = boardOf(placeSigns([sign()]));
+    const board = stopOf(placeSigns([sign()]));
     expect(point(board, 1, 0, 0).sub(point(board, 0, 0, 0)).distanceTo(new THREE.Vector3(0, 1, 0))).toBeLessThan(0.12);
   });
 
   it("lean each by its own, some plainly, and never into the plot", () => {
-    const tops = Array.from({ length: 400 }, (_, seed) => sign({ seed })).map((item) => {
-      const places = placeSigns([item]);
-      const post = point(places.get("sign_post")![0].place, 0, 0, 2.6);
-      expect(point(boardOf(places), 0, 0, 2.3).distanceTo(point(places.get("sign_post")![0].place, 0, 0, 2.3))).toBeLessThan(1e-6);
-      return post.sub(new THREE.Vector3(10, 20, 3.6));
+    const straight = seeds(400).flatMap((item) => {
+      const posts = placeSigns([item]).get("sign_post") ?? [];
+      return posts.length === 1 ? [point(posts[0].place, 0, 0, 2.6)] : [];
     });
+    expect(straight.length).toBeGreaterThan(280);
     // The plot lies towards -x.
-    for (const top of tops) expect(top.x).toBeGreaterThan(-1e-6);
-    const off = tops.map((top) => Math.hypot(top.x, top.y)).sort((a, b) => a - b);
-    expect(off[200]).toBeLessThan(0.06);
-    expect(off[380]).toBeGreaterThan(0.1);
-    expect(off[399]).toBeLessThan(0.18);
+    for (const top of straight) expect(top.x).toBeGreaterThan(10 - 1e-6);
+    const off = straight.map((top) => Math.hypot(top.x - 10, top.y - 20)).sort((a, b) => a - b);
+    expect(off[Math.floor(off.length / 2)]).toBeLessThan(0.06);
+    expect(off.at(-1)).toBeGreaterThan(0.1);
+    expect(off.at(-1)).toBeLessThan(0.2);
   });
 
-  it("clear the pole they hang on, held by two bands", () => {
-    const places = placeSigns([sign({ poleRadiusM: 0.17 })]);
-    expect(places.has("sign_post")).toBe(false);
-    expect(places.get("sign_band")).toHaveLength(2);
-    expect(point(boardOf(places), 0.03025, 0, 0).distanceTo(new THREE.Vector3(10, 20, 1))).toBeCloseTo(0.17);
+  it("stand on posts bent aside or folded at the foot now and then, with the boards still on them", () => {
+    let aside = 0;
+    let folded = 0;
+    for (const item of seeds(400)) {
+      const places = placeSigns([item]);
+      const board = point(stopOf(places), 0, 0, 0);
+      if (places.has("sign_post_offset")) {
+        aside += 1;
+        expect(board.x).toBeLessThan(10 - 0.04);
+      } else if (places.get("sign_post")!.length === 2) {
+        folded += 1;
+        expect(Math.hypot(board.x - 10, board.y - 20)).toBeGreaterThan(0.12);
+      }
+    }
+    expect(aside).toBeGreaterThan(30);
+    expect(aside).toBeLessThan(110);
+    expect(folded).toBeGreaterThan(4);
+    expect(folded).toBeLessThan(40);
+  });
+
+  it("hang clear of the pole that carries them", () => {
+    for (const item of seeds(60, { poleRadiusM: 0.17 })) {
+      const places = placeSigns([item]);
+      expect([...places.keys()].filter((name) => name.includes("post"))).toEqual([]);
+      expect(places.get("sign_band")!.length).toBeGreaterThanOrEqual(2);
+      expect(point(stopOf(places), 0.03025, 0, 0).y).toBeGreaterThan(20.17);
+    }
+  });
+
+  it("put the boards that share a post one above another, none low enough to hit", () => {
+    const high = { stop: 0.352, speed: 0.3, no: 0.3, one: 0.175, school: 0.318, both: 0.065 };
+    const height = (name: string) => high[name.split("_")[0] as keyof typeof high];
+    for (const seed of Array.from({ length: 120 }, (_, index) => index)) {
+      const shared = [sign({ seed, poleRadiusM: 0.17 }), sign({ seed: seed + 500, use: "street", toward: [0, -1], poleRadiusM: 0.17 })];
+      const boards = facesOf(placeSigns(shared))
+        .map(({ name, place }) => ({ middle: point(place, 0, 0, 0).z - 1, half: height(name) })).sort((a, b) => a.middle - b.middle);
+      expect(boards[0].middle - boards[0].half).toBeGreaterThan(1.79);
+      boards.slice(1).forEach((board, index) =>
+        expect(board.middle - board.half).toBeGreaterThan(boards[index].middle + boards[index].half - 1e-6));
+    }
+  });
+
+  it("tell each use with its own boards", () => {
+    const named = (use: SignData["use"]) =>
+      new Set(facesOf(placeSigns(seeds(300, { use }))).map(({ name }) => name.replace(/_(bent|old)/g, "")));
+    expect(named("stop")).toEqual(new Set(["stop_board", "no_parking"]));
+    expect(named("street")).toEqual(new Set(["no_parking", "speed_30", "school"]));
+    expect(named("main_road")).toEqual(new Set(["no_parking", "both_ways", "school"]));
+    expect(named("no_entry_left")).toEqual(new Set(["no_entry"]));
+    // The arrow points along the way out, to the right of who looks across the road.
+    const arrow = facesOf(placeSigns([sign({ use: "one_way", toward: [0, -1], outward: [-1, 0] })]))[0];
+    expect(arrow.name).toBe("one_way_right");
+    expect(point(arrow.place, 0, 1, 0).sub(point(arrow.place, 0, 0, 0)).y).toBeGreaterThan(0.8);
+  });
+
+  it("show a mirror both ways out of a mouth, or one", () => {
+    const all = seeds(200, { use: "mirror_ahead" }).map((item) => placeSigns([item]).get("mirror")!);
+    expect(new Set(all.map(({ length }) => length))).toEqual(new Set([1, 2]));
+    for (const heads of all) {
+      for (const { place } of heads) expect(point(place, 0, 0, -0.42).z - 1).toBeGreaterThan(1.85);
+      if (heads.length < 2) continue;
+      const [a, b] = heads.map(({ place }) => point(place, 1, 0, 0).sub(point(place, 0, 0, 0)));
+      expect(Math.sign(a.x)).toBe(-Math.sign(b.x));
+      expect(point(heads[0].place, 0, 0, 0).distanceTo(point(heads[1].place, 0, 0, 0))).toBeGreaterThan(2 * 0.422 * heads[0].place.getMaxScaleOnAxis());
+    }
   });
 
   it("are older, paler and without STOP where little is renewed", () => {
-    const many = Array.from({ length: 400 }, (_, seed) => sign({ seed }));
     const of = (upkeep: number, now = 2025) => {
-      const places = placeSigns(many, { developed: 1978, now, upkeep, green: 0.5 });
-      const old = places.get("stop_board_old") ?? [];
-      const boards = [...old, ...(places.get("stop_board") ?? [])];
-      return { old: old.length, faded: boards.reduce((sum, { faded }) => sum + faded, 0) / boards.length };
+      const boards = facesOf(placeSigns(seeds(400), { developed: 1978, now, upkeep, green: 0.5 })).filter(({ name }) => name.startsWith("stop"));
+      return { old: boards.filter(({ name }) => name.includes("old")).length, faded: boards.reduce((sum, { faded }) => sum + faded, 0) / boards.length };
     };
     expect(of(0).old).toBeGreaterThan(of(1).old);
     expect(of(0).faded).toBeGreaterThan(of(1).faded);
@@ -73,8 +131,7 @@ describe("stop sign models", () => {
     const gltf = await new GLTFLoader().parseAsync(
       whole.buffer.slice(whole.byteOffset, whole.byteOffset + whole.byteLength) as ArrayBuffer, "");
     const models = readRoadSigns(gltf.scene);
-    const many = Array.from({ length: 40 }, (_, seed) =>
-      sign({ seed, poleRadiusM: seed % 4 === 0 ? 0.17 : 0 }));
+    const many = SIGN_USES.flatMap((use) => seeds(150).map((item) => ({ ...item, at: [item.seed * 5, 20, 1] as [number, number, number], use, poleRadiusM: item.seed % 4 === 0 ? 0.17 : 0 })));
     for (const model of placeSigns(many).keys()) expect(models.has(model), model).toBe(true);
     expect(buildSigns(many, models).length).toBeGreaterThan(5);
     const box = new THREE.Box3().setFromBufferAttribute(

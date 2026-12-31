@@ -136,6 +136,7 @@ describe("stop signs", () => {
   let store: ViewerStore;
   const snapshot = () => get(store.value);
   const signs = () => snapshot().roadside.signs;
+  const stops = () => signs().filter(({ use }) => use === "stop");
   const drawRoad = (from: [number, number], to: [number, number]) => {
     actions.setActiveTool("road");
     actions.setRoadOperation("draw");
@@ -160,8 +161,8 @@ describe("stop signs", () => {
   });
 
   it("stand where the traffic stops, and turn to it", () => {
-    expect(signs()).toHaveLength(4);
-    for (const { at, toward, outward, poleRadiusM } of signs()) {
+    expect(stops()).toHaveLength(4);
+    for (const { at, toward, outward, poleRadiusM } of stops()) {
       const [x, y] = [at[0] - 30, at[1]];
       expect(x * toward[0] + y * toward[1]).toBeGreaterThan(4);
       // Traffic keeps to the left, so the sign is on its left.
@@ -191,19 +192,27 @@ describe("stop signs", () => {
     expect(snapshot().lastCommitFailure).not.toBeNull();
   });
 
-  it("hang on a pole that stands beside them, and get their post back without it", () => {
-    const { at, seed } = signs()[0];
+  it("hang on a pole that comes to stand there, or keep a post just beside it, and get their place back without it", () => {
     const own = signs();
-    const along = signs()[0].toward;
-    actions.setActiveTool("wire");
-    actions.addViewportPoint([at[0], at[1], 0]);
-    actions.addViewportPoint([at[0] + along[0] * 20, at[1] + along[1] * 20, 0]);
-    const sign = () => signs().find((item) => item.seed === seed)!;
-    expect(sign().poleRadiusM).toBeGreaterThan(0.1);
-    const pole = bridge.scene().poles.find((item) => Math.hypot(item.positionX - at[0], item.positionY - at[1]) < 0.6)!;
-    expect([pole.positionX, pole.positionY].map((value, axis) => Math.abs(value - sign().at[axis]) < 1e-3)).toEqual([true, true]);
-    actions.undoActiveTool();
-    expect(signs()).toEqual(own);
+    const held = stops().map(({ at, toward, seed }) => {
+      actions.setActiveTool("wire");
+      actions.addViewportPoint([at[0], at[1], 0]);
+      actions.addViewportPoint([at[0] + toward[0] * 20, at[1] + toward[1] * 20, 0]);
+      const sign = stops().find((item) => item.seed === seed)!;
+      const pole = bridge.scene().poles.find((item) => Math.hypot(item.positionX - at[0], item.positionY - at[1]) < 0.6)!;
+      const apartM = Math.hypot(pole.positionX - sign.at[0], pole.positionY - sign.at[1]);
+      // A pole leans, and the board is where the pole is at its height.
+      if (sign.poleRadiusM > 0) expect(apartM).toBeLessThan(0.15);
+      else {
+        expect(apartM).toBeGreaterThan(0.3);
+        expect(apartM).toBeLessThan(1);
+      }
+      actions.undoActiveTool();
+      actions.cancelDrawSession();
+      expect(signs()).toEqual(own);
+      return sign.poleRadiusM > 0;
+    });
+    expect(new Set(held)).toEqual(new Set([true, false]));
   });
 });
 

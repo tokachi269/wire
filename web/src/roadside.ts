@@ -9,10 +9,15 @@ export interface FenceData {
   mesh: GroundMeshData;
 }
 
-/** A stop sign, standing on the ground at the axis of what carries it. */
+/** In the order of SignUse in web/wasm/sign_places.hpp. */
+export const SIGN_USES = ["stop", "street", "main_road", "one_way", "no_entry_left", "no_entry_right", "mirror_ahead", "mirror_bend"] as const;
+export type SignUse = (typeof SIGN_USES)[number];
+
+/** A sign or a mirror, standing on the ground at the axis of what carries it. */
 export interface SignData {
   at: [number, number, number];
-  /** Level, towards the traffic it speaks to. */
+  use: SignUse;
+  /** Level, towards who reads it. */
   toward: [number, number];
   /** Level, away from the road. */
   outward: [number, number];
@@ -67,9 +72,9 @@ export interface PoleRowTrunk {
 }
 
 export function signsFrom(values: Float64Array): SignData[] {
-  return Array.from({ length: values.length / 9 }, (_, index) => {
-    const [x, y, z, towardX, towardY, outwardX, outwardY, poleRadiusM, seed] = values.subarray(index * 9);
-    return { at: [x, y, z], toward: [towardX, towardY], outward: [outwardX, outwardY], poleRadiusM, seed };
+  return Array.from({ length: values.length / 10 }, (_, index) => {
+    const [x, y, z, towardX, towardY, outwardX, outwardY, poleRadiusM, seed, use] = values.subarray(index * 10);
+    return { at: [x, y, z], toward: [towardX, towardY], outward: [outwardX, outwardY], poleRadiusM, seed, use: SIGN_USES[use] };
   });
 }
 

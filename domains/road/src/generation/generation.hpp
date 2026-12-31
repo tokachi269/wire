@@ -53,6 +53,11 @@ private:
 [[nodiscard]] Result<DerivedSegment>
 derive_segment_shape(const SavedRoadGraph &graph, const RoadSegment &segment);
 
+// Where an opening comes to lie on its road, and whether there is an edge to lower.
+[[nodiscard]] Result<DerivedSideOverride>
+resolve_side_override(const SavedRoadGraph &graph, const DerivedSegment &derived,
+                      const SideOverride &item);
+
 // Nothing where the node ends a road or stands alone.
 [[nodiscard]] Result<std::optional<ResolvedConnection>>
 resolve_connection(const SavedRoadGraph &graph, const NodeIncidence &incidence,

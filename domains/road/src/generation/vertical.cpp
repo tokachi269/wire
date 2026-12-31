@@ -348,20 +348,19 @@ Result<RoadFrame> road_frame_at(const DerivedSegment& segment,
 Result<RoadFrame> road_frame_at(const DerivedSegment& segment,
                                 double segment_distance_m,
                                 const RoadLevel& level) {
-  const Result<Vec2d> center =
-      EvaluatePath(segment.alignment, segment_distance_m);
-  const Result<Vec2d> lateral =
-      internal::lateral_at(segment.alignment, segment_distance_m);
-  if (!center.ok) {
+  if (segment.alignment.spans.empty()) {
     return Result<RoadFrame>::Fail(
         CommitFailureCategory::kInternalError,
         "road vertical frame alignment sample is missing");
   }
+  const internal::PathPlace place = internal::place_on_path(segment.alignment, segment_distance_m);
+  const Vec2d center = internal::span_eval(segment.alignment.spans[place.span], place.parameter);
+  const Result<Vec2d> lateral = internal::lateral_at(segment.alignment, place);
   if (!lateral.ok)
     return Result<RoadFrame>::Fail(lateral.failure_category, lateral.error);
   const Vec2d across = internal::normalize(lateral.value);
   RoadFrame frame{};
-  frame.position = Vec3d{center.value.x, center.value.y, level.elevation_m};
+  frame.position = Vec3d{center.x, center.y, level.elevation_m};
   frame.tangent = normalize3(Vec3d{across.y, -across.x, level.grade});
   frame.lateral =
       Vec3d{lateral.value.x, lateral.value.y,

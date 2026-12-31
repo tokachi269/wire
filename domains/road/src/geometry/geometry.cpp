@@ -111,57 +111,43 @@ Result<Vec2d> tangent_at(const Path &alignment,
                              "road tangent distance resolution fell through");
 }
 
-Result<Vec2d> lateral_at(const Path &alignment,
-                         double distance_along_path_m) {
-  const Result<double> length = PathLength(alignment);
-  if (!length.ok)
-    return Result<Vec2d>::Fail(length.failure_category, length.error);
-  double remaining = std::clamp(distance_along_path_m, 0.0, length.value);
-  for (std::size_t index = 0; index < alignment.spans.size(); ++index) {
-    const BezierSpan &span = alignment.spans[index];
-    const double span_length_m = internal::span_length(span);
-    const bool internal_knot = index + 1 < alignment.spans.size() &&
-                               std::abs(remaining - span_length_m) <=
-                                   distance_epsilon;
-    if (internal_knot) {
-      const Vec2d incoming =
-          normalize(internal::span_derivative(span, 1.0));
-      const Vec2d outgoing = normalize(
-          internal::span_derivative(alignment.spans[index + 1], 0.0));
-      if (magnitude(incoming) <= distance_epsilon ||
-          magnitude(outgoing) <= distance_epsilon) {
-        return Result<Vec2d>::Fail(
-            CommitFailureCategory::kNotImplemented,
-            "road cubic tangent control handle is degenerate");
-      }
-      const Vec2d incoming_normal{-incoming.y, incoming.x};
-      const Vec2d outgoing_normal{-outgoing.y, outgoing.x};
-      const Vec2d miter = normalize(add(incoming_normal, outgoing_normal));
-      const double projection = dot(miter, incoming_normal);
-      if (magnitude(miter) <= distance_epsilon ||
-          projection <= distance_epsilon) {
-        return Result<Vec2d>::Fail(
-            CommitFailureCategory::kNotImplemented,
-            "road internal corner is too tight for an offset section");
-      }
-      return Result<Vec2d>::Ok(scale(miter, 1.0 / projection));
+Result<Vec2d> lateral_at(const Path &alignment, const PathPlace &place) {
+  const BezierSpan &span = alignment.spans[place.span];
+  const bool last = place.span + 1 == alignment.spans.size();
+  const bool at_start = place.span > 0 && place.along_m <= distance_epsilon;
+  const bool at_end = !last && std::abs(place.along_m - place.span_length_m) <= distance_epsilon;
+  if (at_start || at_end) {
+    const std::size_t before = at_start ? place.span - 1 : place.span;
+    const Vec2d incoming =
+        normalize(internal::span_derivative(alignment.spans[before], 1.0));
+    const Vec2d outgoing = normalize(
+        internal::span_derivative(alignment.spans[before + 1], 0.0));
+    if (magnitude(incoming) <= distance_epsilon ||
+        magnitude(outgoing) <= distance_epsilon) {
+      return Result<Vec2d>::Fail(
+          CommitFailureCategory::kNotImplemented,
+          "road cubic tangent control handle is degenerate");
     }
-    if (remaining <= span_length_m || index + 1 == alignment.spans.size()) {
-      const double parameter =
-          internal::span_parameter_at_length(span, remaining);
-      const Vec2d tangent =
-          normalize(internal::span_derivative(span, parameter));
-      if (magnitude(tangent) <= distance_epsilon) {
-        return Result<Vec2d>::Fail(
-            CommitFailureCategory::kNotImplemented,
-            "road cubic tangent control handle is degenerate");
-      }
-      return Result<Vec2d>::Ok(Vec2d{-tangent.y, tangent.x});
+    const Vec2d incoming_normal{-incoming.y, incoming.x};
+    const Vec2d outgoing_normal{-outgoing.y, outgoing.x};
+    const Vec2d miter = normalize(add(incoming_normal, outgoing_normal));
+    const double projection = dot(miter, incoming_normal);
+    if (magnitude(miter) <= distance_epsilon ||
+        projection <= distance_epsilon) {
+      return Result<Vec2d>::Fail(
+          CommitFailureCategory::kNotImplemented,
+          "road internal corner is too tight for an offset section");
     }
-    remaining -= span_length_m;
+    return Result<Vec2d>::Ok(scale(miter, 1.0 / projection));
   }
-  return Result<Vec2d>::Fail(CommitFailureCategory::kInternalError,
-                             "road lateral distance resolution fell through");
+  const Vec2d tangent =
+      normalize(internal::span_derivative(span, place.parameter));
+  if (magnitude(tangent) <= distance_epsilon) {
+    return Result<Vec2d>::Fail(
+        CommitFailureCategory::kNotImplemented,
+        "road cubic tangent control handle is degenerate");
+  }
+  return Result<Vec2d>::Ok(Vec2d{-tangent.y, tangent.x});
 }
 
 double endpoint_distance(const ApproachKey &key, double length_m) {

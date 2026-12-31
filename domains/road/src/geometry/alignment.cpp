@@ -90,10 +90,9 @@ namespace internal {
   return span_length_between(span, 0.0, 1.0);
 }
 
-[[nodiscard]] double span_parameter_at_length(
-    const BezierSpan& span, double distance_along_span_m) {
+[[nodiscard]] static double span_parameter_at_length(
+    const BezierSpan& span, double distance_along_span_m, double total) {
   if (distance_along_span_m <= 0.0) return 0.0;
-  const double total = span_length(span);
   if (distance_along_span_m >= total) return 1.0;
   double low = 0.0;
   double high = 1.0;
@@ -109,6 +108,25 @@ namespace internal {
     parameter = step > low && step < high ? step : (low + high) * 0.5;
   }
   return parameter;
+}
+
+[[nodiscard]] double span_parameter_at_length(
+    const BezierSpan& span, double distance_along_span_m) {
+  return span_parameter_at_length(span, distance_along_span_m, span_length(span));
+}
+
+[[nodiscard]] PathPlace place_on_path(const Path& path, double distance_along_path_m) {
+  PathPlace place{};
+  place.along_m = std::max(distance_along_path_m, 0.0);
+  for (;; ++place.span) {
+    const BezierSpan& span = path.spans.at(place.span);
+    place.span_length_m = span_length(span);
+    if (place.along_m <= place.span_length_m || place.span + 1 == path.spans.size()) {
+      place.parameter = span_parameter_at_length(span, place.along_m, place.span_length_m);
+      return place;
+    }
+    place.along_m -= place.span_length_m;
+  }
 }
 
 [[nodiscard]] std::pair<BezierSpan, BezierSpan> split_span(const BezierSpan& span, double t) {
@@ -539,20 +557,10 @@ Result<double> PathLength(const Path& path) {
 }
 
 Result<Vec2d> EvaluatePath(const Path& path, double distance_along_path_m) {
-  const Result<double> length_result = PathLength(path);
-  if (!length_result.ok) {
-    return Result<Vec2d>::Fail(length_result.failure_category, length_result.error);
-  }
-  double remaining =
-      std::clamp(distance_along_path_m, 0.0, length_result.value);
-  for (const BezierSpan& span : path.spans) {
-    const double len = span_length(span);
-    if (remaining <= len || &span == &path.spans.back()) {
-      return Result<Vec2d>::Ok(span_eval(span, span_parameter_at_length(span, remaining)));
-    }
-    remaining -= len;
-  }
-  return Result<Vec2d>::Fail(CommitFailureCategory::kInternalError, "road path evaluation fell through");
+  const Result<bool> valid = ValidatePath(path);
+  if (!valid.ok) return Result<Vec2d>::Fail(valid.failure_category, valid.error);
+  const internal::PathPlace place = internal::place_on_path(path, distance_along_path_m);
+  return Result<Vec2d>::Ok(span_eval(path.spans[place.span], place.parameter));
 }
 
 std::vector<Vec2d> FlattenPath(const Path& path) {

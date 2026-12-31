@@ -3,6 +3,7 @@
 #include "city/road/road.hpp"
 
 #include "../geometry/geometry.hpp"
+#include "../generation/generation.hpp"
 #include "../geometry/section.hpp"
 #include "../lookup.hpp"
 #include "operation_plan.hpp"
@@ -324,29 +325,23 @@ Result<std::size_t> RoadState::SetGeneratedSideOverrides(const std::vector<AddSi
       kept.insert((*same)->id);
       continue;
     }
-    plan.add_side_overrides.push_back(
-        SideOverride{plan.next_id_after++, request.segment_id, request.side,
-                     internal::from_nearer_end(request.middle_m, segment->length_m), request.length_m,
-                     request.edge_step_m, request.ramp_m, true});
+    const SideOverride opening{plan.next_id_after, request.segment_id, request.side,
+                               internal::from_nearer_end(request.middle_m, segment->length_m), request.length_m,
+                               request.edge_step_m, request.ramp_m, true};
+    const auto resolved = generation::resolve_side_override(graph_, *segment, opening);
+    if (!resolved.ok) return Out::Fail(resolved.failure_category, resolved.error);
+    if (!resolved.value.drawn) {
+      ++left_out;
+      continue;
+    }
+    ++plan.next_id_after;
+    plan.add_side_overrides.push_back(opening);
   }
   for (const SideOverride& item : graph_.side_overrides)
     if (item.generated && !kept.contains(item.id)) plan.remove_side_overrides.push_back(item.id);
   if (plan.add_side_overrides.empty() && plan.remove_side_overrides.empty()) return Out::Ok(left_out);
 
-  RoadState trial = *this;
-  if (const Result<bool> done = trial.Execute(plan); !done.ok) return Out::Fail(done.failure_category, done.error);
-  operations::OperationPlan undrawn{};
-  undrawn.next_id_after = trial.next_id_;
-  for (const SideOverride& added : plan.add_side_overrides) {
-    const auto& openings = FindDerivedSegment(trial.derived_, added.segment_id)->side_overrides;
-    if (std::ranges::none_of(openings, [&](const DerivedSideOverride& item) { return item.id == added.id && item.drawn; }))
-      undrawn.remove_side_overrides.push_back(added.id);
-  }
-  if (!undrawn.remove_side_overrides.empty()) {
-    left_out += undrawn.remove_side_overrides.size();
-    if (const Result<bool> done = trial.Execute(undrawn); !done.ok) return Out::Fail(done.failure_category, done.error);
-  }
-  *this = std::move(trial);
+  if (const Result<bool> done = Execute(plan); !done.ok) return Out::Fail(done.failure_category, done.error);
   return Out::Ok(left_out);
 }
 

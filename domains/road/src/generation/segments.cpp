@@ -195,43 +195,60 @@ double opening_share(const DerivedSideOverride &opening, double ramp_m,
   return std::clamp(1.0 - outside_m / ramp_m, 0.0, 1.0);
 }
 
+} // namespace
+
 // Openings end within the surface, so what a connection takes from the end of a
 // segment is never lowered.
+Result<DerivedSideOverride> resolve_side_override(const SavedRoadGraph &graph,
+                                                  const DerivedSegment &derived,
+                                                  const SideOverride &item) {
+  using Out = Result<DerivedSideOverride>;
+  const double middle_m = distance_value(item.middle, derived.length_m);
+  DerivedSideOverride opening{
+      item.id, item.side,
+      std::max(middle_m - item.length_m * 0.5,
+               derived.surface_start_m + item.ramp_m),
+      std::min(middle_m + item.length_m * 0.5,
+               derived.surface_end_m - item.ramp_m),
+      item.ramp_m};
+  if (opening.to_m - opening.from_m > distance_epsilon) {
+    const RoadSegment &segment = *internal::find_segment(graph, derived.id);
+    const double at_m = (opening.from_m + opening.to_m) * 0.5;
+    const Result<RoadLayoutTemplate> section =
+        internal::template_at(graph, segment, at_m, derived.length_m);
+    Result<SectionEvaluation> evaluated =
+        internal::section_at(graph, segment, at_m, derived.length_m);
+    if (!section.ok)
+      return Out::Fail(section.failure_category, section.error);
+    if (!evaluated.ok)
+      return Out::Fail(evaluated.failure_category, evaluated.error);
+    const BoundaryProfile *boundary =
+        stepped_boundary(section.value, item.side);
+    opening.drawn = boundary != nullptr &&
+                    lower_step(evaluated.value, *boundary, item.side,
+                               item.edge_step_m, 1.0);
+  }
+  if (!opening.drawn)
+    opening.from_m = opening.to_m = middle_m;
+  return Out::Ok(opening);
+}
+
+namespace {
+
 Result<bool> resolve_side_overrides(const SavedRoadGraph &graph,
                                     const RoadSegment &segment,
                                     DerivedSegment &derived) {
   for (const SideOverride *item : graph.side_overrides.referring(segment.id)) {
-    const double middle_m = distance_value(item->middle, derived.length_m);
-    DerivedSideOverride opening{
-        item->id, item->side,
-        std::max(middle_m - item->length_m * 0.5,
-                 derived.surface_start_m + item->ramp_m),
-        std::min(middle_m + item->length_m * 0.5,
-                 derived.surface_end_m - item->ramp_m),
-        item->ramp_m};
-    if (opening.to_m - opening.from_m > distance_epsilon) {
-      const double at_m = (opening.from_m + opening.to_m) * 0.5;
-      const Result<RoadLayoutTemplate> section =
-          internal::template_at(graph, segment, at_m, derived.length_m);
-      Result<SectionEvaluation> evaluated =
-          internal::section_at(graph, segment, at_m, derived.length_m);
-      if (!section.ok)
-        return Result<bool>::Fail(section.failure_category, section.error);
-      if (!evaluated.ok)
-        return Result<bool>::Fail(evaluated.failure_category, evaluated.error);
-      const BoundaryProfile *boundary =
-          stepped_boundary(section.value, item->side);
-      opening.drawn = boundary != nullptr &&
-                      lower_step(evaluated.value, *boundary, item->side,
-                                 item->edge_step_m, 1.0);
-    }
+    const Result<DerivedSideOverride> resolved =
+        resolve_side_override(graph, derived, *item);
+    if (!resolved.ok)
+      return Result<bool>::Fail(resolved.failure_category, resolved.error);
+    const DerivedSideOverride &opening = resolved.value;
     if (opening.drawn) {
       for (const double at_m :
            {opening.from_m - item->ramp_m, opening.from_m, opening.to_m,
             opening.to_m + item->ramp_m})
         derived.semantic_segment_distances_m.push_back(at_m);
-    } else {
-      opening.from_m = opening.to_m = middle_m;
     }
     derived.side_overrides.push_back(opening);
   }

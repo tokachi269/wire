@@ -19,6 +19,15 @@ inline constexpr int kCurveSamples = 24;
 [[nodiscard]] double span_length(const BezierSpan& span);
 [[nodiscard]] double span_parameter_at_length(const BezierSpan& span,
                                               double target_length);
+// Which span a distance along a path falls in, and how far along that span.
+struct PathPlace {
+  std::size_t span = 0;
+  double along_m = 0.0;
+  double span_length_m = 0.0;
+  double parameter = 0.0;
+};
+// For a path already known to be valid: finding that out costs several times the search.
+[[nodiscard]] PathPlace place_on_path(const Path& path, double distance_along_path_m);
 [[nodiscard]] bool linear_span_controls_match(Vec2d start, Vec2d end,
                                               const BezierSpan& span);
 [[nodiscard]] Vec2d path_start(const Path& path);

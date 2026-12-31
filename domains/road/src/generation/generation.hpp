@@ -190,6 +190,14 @@ derive_segment_markings(const SavedRoadGraph &graph,
 [[nodiscard]] Result<std::vector<WearMesh>>
 derive_segment_wear(const SavedRoadGraph &graph, const DerivedSegment &segment);
 
+// Where the middles of the lanes are, or the one place everyone drives on a road
+// too narrow to keep to a side.
+[[nodiscard]] Result<std::vector<double>>
+driven_middles(const RoadLayoutTemplate &layout, const SectionEvaluation &section);
+
+// Of the asphalt among the meshes, none beside it.
+[[nodiscard]] std::optional<double> surface_height_at(const std::vector<Mesh> &meshes, Vec2d at);
+
 // `meshes` are those of the connection's own surface.
 [[nodiscard]] Result<std::vector<WearMesh>>
 derive_connection_wear(const SavedRoadGraph &graph, const ResolvedConnection &connection,
@@ -199,6 +207,12 @@ derive_connection_wear(const SavedRoadGraph &graph, const ResolvedConnection &co
     const SavedRoadGraph &graph, const ResolvedConnection &connection,
     const SegmentIndex &segments,
     const std::vector<DerivedBoundaryPath> &boundary_paths);
+
+// The cross or the T where narrow roads meet. `meshes` as above.
+[[nodiscard]] Result<bool>
+derive_crossing_mark(const SavedRoadGraph &graph, const ResolvedConnection &connection,
+                     const SegmentIndex &segments, const std::vector<Mesh> &meshes,
+                     std::vector<DerivedMarking> &markings);
 
 [[nodiscard]] Result<segment_output>
 emit_segment_geometry(const DerivedSegment &segment);

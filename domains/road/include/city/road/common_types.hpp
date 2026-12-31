@@ -127,6 +127,10 @@ enum class MarkingRole {
   kStopLine,
   kCrosswalk,
   kFree,
+  // Beside the stop line, before a crosswalk without lights, and where narrow roads cross.
+  kStopLetters,
+  kCrosswalkAhead,
+  kCrossingMark,
 };
 // Inside and outside are toward and away from the carriageway. kUnspecified is
 // rejected rather than defaulted.

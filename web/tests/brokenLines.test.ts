@@ -62,6 +62,22 @@ describe("the lines of a town with poles", { timeout: 60_000 }, () => {
     again.forEach((mesh, index) => expect(mesh).toBe(roadside.patches[index]));
   });
 
+  it("show a crosswalk without lights to both ways, and say where wheels wear the paint", () => {
+    const { signs } = ctx.readSnapshot().roadside;
+    const [near, beyond] = (["crosswalk", "crosswalk_beyond"] as const).map((use) => signs.filter((sign) => sign.use === use));
+    expect(near.length).toBeGreaterThan(3);
+    expect(beyond.length).toBe(near.length);
+    const apart = (a: { at: number[] }, b: { at: number[] }) => Math.hypot(a.at[0] - b.at[0], a.at[1] - b.at[1]);
+    for (const one of near) {
+      const other = beyond.reduce((best, sign) => apart(sign, one) < apart(best, one) ? sign : best);
+      expect(apart(one, other)).toBeLessThan(14);
+      expect(one.toward[0] * other.toward[0] + one.toward[1] * other.toward[1]).toBeLessThan(-0.95);
+    }
+    const worn = shown().filter(({ besideM }) => besideM !== undefined);
+    expect(worn.length).toBeGreaterThan(20);
+    for (const { besideM, vertices } of worn) expect(besideM!.length * 3).toBe(vertices.length);
+  });
+
   it("pass under no pole", () => {
     const { poles, road } = ctx.readSnapshot();
     const under = (meshes: readonly RoadMeshData[]) => poles.filter(({ positionX, positionY }) => {

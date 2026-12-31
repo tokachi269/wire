@@ -24,6 +24,9 @@ enum class SignUse : std::uint32_t {
   kNoEntryRight,
   kMirrorAhead,
   kMirrorBend,
+  // Read by who comes to the junction there, and by who comes out of it.
+  kCrosswalk,
+  kCrosswalkBeyond,
 };
 
 struct SignRoads {
@@ -107,11 +110,19 @@ inline void add_sign_places(const road::ResolvedConnection& connection, const Si
   for (const ResolvedApproach& mouth : connection.approaches) {
     const auto* layout = roads.layout(mouth.endpoint_template_id);
     if (layout == nullptr) continue;
-    const bool stops = mouth.stop_line_distance_m.has_value() && !mouth.signalled;
+    const bool stops = mouth.stop_line_distance_m.has_value() && !mouth.signalled && !mouth.runs_through;
     const Side entering = mouth.stop_side == road::RoadSide::kLeft ? Side::kLeft : Side::kRight;
     const Side leaving = mouth.stop_line_distance_m.has_value() ? other(entering) : side_of(mouth, true);
     if (stops) {
       if (auto* place = put(mouth, SignUse::kStop, mouth, entering, 0.0, 1.0)) place->at_m = *mouth.stop_line_distance_m;
+    }
+
+    if (mouth.crosswalk_distance_m.has_value() && !mouth.signalled && mouth.runs_through) {
+      if (auto* place = put(mouth, SignUse::kCrosswalk, mouth, entering, 0.0, 1.0)) place->at_m = *mouth.crosswalk_distance_m;
+      if (auto* place = put(mouth, SignUse::kCrosswalkBeyond, mouth, other(entering), 0.0, 1.0)) {
+        place->at_m = *mouth.crosswalk_distance_m;
+        place->leaving = true;
+      }
     }
 
     const auto along = [](const road::LaneBand& lane) { return lane.direction == road::LaneTravelDirection::kAlongSegment; };

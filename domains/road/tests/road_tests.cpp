@@ -402,6 +402,249 @@ bool junction_mesh_is_non_overlapping(const RoadState& state,
   return true;
 }
 
+// Many of one junction, apart from each other, as some paint is not at every one.
+struct PaintedJunctions {
+  RoadState state{};
+  std::vector<Vec2d> centers{};
+  std::string error{};
+
+  PaintedJunctions(const std::vector<std::pair<Vec2d, city::road::RoadLayoutTemplate>>& arms, std::size_t count) {
+    std::vector<city::road::RoadLayoutTemplateId> layouts{};
+    for (const auto& [end, layout] : arms) layouts.push_back(road_fixture::AddLayout(state, layout));
+    for (std::size_t junction = 0; junction < count; ++junction) {
+      const Vec2d at{static_cast<double>(junction % 8) * 400.0, static_cast<double>(junction / 8) * 400.0};
+      centers.push_back(at);
+      RoadNodeId node = 0;
+      for (std::size_t arm = 0; arm < arms.size(); ++arm) {
+        const Path path = MakePath({MakeLine(at, {at.x + arms[arm].first.x, at.y + arms[arm].first.y})});
+        const auto added = node == 0 ? state.AddSegment(city::road::AddSegmentRequest{path, layouts[arm]})
+                                     : state.AddSegmentConnectedTo(city::road::AddSegmentConnectedToRequest{path, layouts[arm], node});
+        if (!added.ok) error = added.error;
+        if (node == 0 && added.ok) node = state.graph().segments.find(added.value)->node_a;
+      }
+    }
+  }
+
+  // What is painted in one role at one junction, from its middle.
+  [[nodiscard]] std::vector<std::vector<Vec3d>> painted(std::size_t junction, MarkingRole role) const {
+    std::vector<std::vector<Vec3d>> pieces{};
+    for (const auto& marking : state.derived().markings) {
+      if (marking.role != role) continue;
+      std::vector<Vec3d> points = marking.points.empty() ? marking.polygon : marking.points;
+      if (std::hypot(points.front().x - centers[junction].x, points.front().y - centers[junction].y) > 180.0) continue;
+      for (Vec3d& point : points) point = {point.x - centers[junction].x, point.y - centers[junction].y, point.z};
+      pieces.push_back(std::move(points));
+    }
+    return pieces;
+  }
+};
+
+struct PaintBounds {
+  Vec2d low{1e9, 1e9};
+  Vec2d high{-1e9, -1e9};
+  double area_m2 = 0.0;
+
+  explicit PaintBounds(const std::vector<std::vector<Vec3d>>& pieces) {
+    for (const auto& piece : pieces) {
+      double twice_m2 = 0.0;
+      for (std::size_t index = 0; index < piece.size(); ++index) {
+        const Vec3d& a = piece[index];
+        const Vec3d& b = piece[(index + 1) % piece.size()];
+        twice_m2 += a.x * b.y - a.y * b.x;
+        low = {std::min(low.x, a.x), std::min(low.y, a.y)};
+        high = {std::max(high.x, a.x), std::max(high.y, a.y)};
+      }
+      area_m2 += twice_m2 * 0.5;
+    }
+  }
+  [[nodiscard]] bool spans(double width_m, double height_m) const {
+    return std::abs(high.x - low.x - width_m) < 0.02 && std::abs(high.y - low.y - height_m) < 0.02;
+  }
+};
+
+bool stop_is_written_before_most_stop_lines(std::string& failure) {
+  constexpr std::size_t kCount = 40;
+  const auto street = road_fixture::LocalStreetLayout(0);
+  const auto collector = road_fixture::BidirectionalLayout(0);
+  const struct {
+    const char* name;
+    city::road::RoadLayoutTemplate through;
+    double side_m;
+    double scale;
+    double least;
+    double most;
+  } scenarios[] = {{"onto a collector", collector, 40.0, 1.0, 0.6, 0.95},
+                   {"between streets", street, 40.0, 1.0, 0.35, 0.75},
+                   {"on a short street", collector, 13.5, 0.7, 0.3, 0.95},
+                   {"on a very short street", collector, 9.0, 0.0, 0.0, 0.0}};
+  for (const auto& scenario : scenarios) {
+    const std::string where = std::string(scenario.name) + ": ";
+    const PaintedJunctions made{{{{-60.0, 0.0}, scenario.through}, {{60.0, 0.0}, scenario.through}, {{0.0, scenario.side_m}, street}}, kCount};
+    ROAD_TEST_EXPECT(made.error.empty(), where + made.error);
+    std::size_t written = 0;
+    for (std::size_t junction = 0; junction < kCount; ++junction) {
+      const auto letters = made.painted(junction, MarkingRole::kStopLetters);
+      if (letters.empty()) continue;
+      ++written;
+      const PaintBounds all{letters};
+      ROAD_TEST_EXPECT(all.spans(0.8 * scenario.scale, 9.2 * scenario.scale),
+                       where + "the letters are " + std::to_string(all.high.x - all.low.x) + " by " + std::to_string(all.high.y - all.low.y) + " m");
+      double line_m = 0.0;
+      double middle_m = 0.0;
+      for (const auto& line : made.painted(junction, MarkingRole::kStopLine)) {
+        if (line.front().y < 2.0 || std::abs(line.front().y - line.back().y) > 0.1) continue;
+        line_m = line.front().y;
+        middle_m = 0.5 * (line.front().x + line.back().x);
+      }
+      const double gap_m = all.low.y - line_m - 0.5 * street.junction_paint.stop_line_width_m;
+      ROAD_TEST_EXPECT(gap_m > 0.99 && gap_m < 2.01, where + "the letters begin " + std::to_string(gap_m) + " m from the line");
+      ROAD_TEST_EXPECT(std::abs(0.5 * (all.low.x + all.high.x) - middle_m) < 0.01, where + "the letters are beside the lane");
+      // The first letter is the one next to the line, with its wide foot away from it.
+      const double first_m = all.low.y + 2.4 * scenario.scale;
+      double foot_m = 0.0;
+      for (const auto& piece : letters)
+        for (const auto& point : piece)
+          if (point.y > first_m - 0.31 * scenario.scale && point.y < first_m + 1e-3) foot_m = std::max(foot_m, std::abs(point.x - middle_m));
+      ROAD_TEST_EXPECT(std::abs(foot_m - 0.4 * scenario.scale) < 0.01, where + "the letters are upside down");
+      ROAD_TEST_EXPECT(all.area_m2 > 2.6 * scenario.scale * scenario.scale && all.area_m2 < 3.6 * scenario.scale * scenario.scale,
+                       where + std::to_string(all.area_m2) + " m2 of paint");
+    }
+    const double share = static_cast<double>(written) / kCount;
+    ROAD_TEST_EXPECT(share >= scenario.least && share <= scenario.most, where + "written at " + std::to_string(share) + " of the lines");
+  }
+  const PaintedJunctions lights{{{{-60.0, 0.0}, collector}, {{60.0, 0.0}, collector}, {{0.0, 60.0}, collector}}, 8};
+  for (std::size_t junction = 0; junction < 8; ++junction)
+    ROAD_TEST_EXPECT(lights.painted(junction, MarkingRole::kStopLetters).empty(), "STOP is written where lights say when to");
+  return true;
+}
+
+bool some_crosswalks_have_no_lights_and_are_warned_of(std::string& failure) {
+  constexpr std::size_t kCount = 32;
+  const auto street = road_fixture::LocalStreetLayout(0);
+  const auto collector = road_fixture::BidirectionalLayout(0);
+  for (const double main_m : {120.0, 40.0}) {
+    const PaintedJunctions made{{{{-main_m, 0.0}, collector}, {{main_m, 0.0}, collector}, {{0.0, 40.0}, street}}, kCount};
+    ROAD_TEST_EXPECT(made.error.empty(), made.error);
+    std::size_t crossed = 0;
+    std::set<bool> sides{};
+    for (std::size_t junction = 0; junction < kCount; ++junction) {
+      const auto stripes = made.painted(junction, MarkingRole::kCrosswalk);
+      const auto diamonds = made.painted(junction, MarkingRole::kCrosswalkAhead);
+      if (stripes.empty()) {
+        ROAD_TEST_EXPECT(diamonds.empty(), "a crosswalk that is not there is warned of");
+        continue;
+      }
+      ++crossed;
+      const PaintBounds walk{stripes};
+      const bool east = walk.low.x > 0.0;
+      sides.insert(east);
+      ROAD_TEST_EXPECT(east || walk.high.x < 0.0, "both sides of one junction are crossed");
+      std::size_t lines = 0;
+      double stops_y = 0.0;
+      for (const auto& line : made.painted(junction, MarkingRole::kStopLine)) {
+        if (std::abs(line.front().x - line.back().x) > 0.1 || (line.front().x > 0.0) != east ||
+            std::abs(line.front().x) < std::abs(east ? walk.high.x : walk.low.x))
+          continue;
+        ++lines;
+        stops_y = 0.5 * (line.front().y + line.back().y);
+      }
+      ROAD_TEST_EXPECT(lines == 1 && std::abs(stops_y) > 0.5, "nobody is told to stop at a crosswalk");
+      // From both sides, each in the lane of who comes that way.
+      std::map<bool, std::vector<double>> apart_m{};
+      for (const auto& piece : diamonds) {
+        const bool from_east = piece.front().x > 0.5 * (walk.low.x + walk.high.x);
+        for (const auto& point : piece) {
+          ROAD_TEST_EXPECT((point.y > 0.0) == ((stops_y > 0.0) == (from_east == east)), "a diamond lies in the lane of who leaves");
+          apart_m[from_east].push_back(from_east ? point.x - walk.high.x : walk.low.x - point.x);
+        }
+      }
+      ROAD_TEST_EXPECT(apart_m.size() == (main_m > 100.0 ? 2U : 0U) || main_m < 100.0, "who comes from one side is not warned");
+      for (const auto& [side, all] : apart_m) {
+        const auto [least, most] = std::ranges::minmax(all);
+        ROAD_TEST_EXPECT(std::abs(least - 27.5) < 0.05, "the nearest diamond is " + std::to_string(least) + " m from the crosswalk");
+        ROAD_TEST_EXPECT(main_m < 100.0 || std::abs(most - 47.5) < 0.05, "the furthest diamond is " + std::to_string(most) + " m from the crosswalk");
+      }
+    }
+    ROAD_TEST_EXPECT(crossed > kCount / 5 && crossed < kCount * 2 / 3 && sides.size() == 2,
+                     std::to_string(crossed) + " junctions are crossed");
+  }
+  return true;
+}
+
+bool narrow_roads_show_where_they_cross(std::string& failure) {
+  constexpr std::size_t kCount = 32;
+  const auto street = road_fixture::LocalStreetLayout(0);
+  const auto collector = road_fixture::BidirectionalLayout(0);
+  const struct {
+    const char* name;
+    std::vector<std::pair<Vec2d, city::road::RoadLayoutTemplate>> arms;
+    bool marked;
+  } scenarios[] = {
+      {"T", {{{-40.0, 0.0}, street}, {{40.0, 0.0}, street}, {{0.0, 40.0}, street}}, true},
+      {"cross", {{{-40.0, 0.0}, street}, {{0.0, 40.0}, street}, {{40.0, 0.0}, street}, {{0.0, -40.0}, street}}, true},
+      {"Y", {{{-34.64, -20.0}, street}, {{34.64, -20.0}, street}, {{0.0, 40.0}, street}}, false},
+      {"onto a collector", {{{-60.0, 0.0}, collector}, {{60.0, 0.0}, collector}, {{0.0, 40.0}, street}}, false},
+  };
+  for (const auto& scenario : scenarios) {
+    const std::string where = std::string(scenario.name) + ": ";
+    const PaintedJunctions made{scenario.arms, kCount};
+    ROAD_TEST_EXPECT(made.error.empty(), where + made.error);
+    std::size_t marked = 0;
+    for (std::size_t junction = 0; junction < kCount; ++junction) {
+      const auto pieces = made.painted(junction, MarkingRole::kCrossingMark);
+      if (pieces.empty()) continue;
+      ++marked;
+      const PaintBounds all{pieces};
+      const double long_m = all.high.x - all.low.x;
+      ROAD_TEST_EXPECT(long_m > 1.499 && long_m < 2.001 && std::abs(all.low.x + all.high.x) < 0.02,
+                       where + "the bar is " + std::to_string(long_m) + " m long");
+      if (scenario.arms.size() == 3) {
+        ROAD_TEST_EXPECT(std::abs(all.low.y + 0.15) < 0.02 && all.high.y > 0.74 && all.high.y < 1.01,
+                         where + "the stem reaches from " + std::to_string(all.low.y) + " to " + std::to_string(all.high.y) + " m");
+      } else {
+        ROAD_TEST_EXPECT(all.spans(long_m, long_m) && std::abs(all.low.y + all.high.y) < 0.02, where + "the arms are not alike");
+      }
+      const double stem_m = all.high.y - all.low.y - 0.3;
+      ROAD_TEST_EXPECT(std::abs(all.area_m2 - 0.3 * (long_m + stem_m)) < 0.02, where + "the pieces lie over each other");
+    }
+    ROAD_TEST_EXPECT(scenario.marked ? marked > kCount / 4 && marked < kCount * 3 / 4 : marked == 0,
+                     where + std::to_string(marked) + " are marked");
+  }
+  return true;
+}
+
+bool paint_across_a_lane_knows_where_wheels_run(std::string& failure) {
+  const auto collector = road_fixture::BidirectionalLayout(0);
+  const PaintedJunctions made{{{{-60.0, 0.0}, collector}, {{60.0, 0.0}, collector}, {{0.0, 60.0}, collector}}, 1};
+  ROAD_TEST_EXPECT(made.error.empty(), made.error);
+  const auto& layout = made.state.graph().layout_templates.front();
+  const auto* section = road_test_view::sections(made.state.derived()).front();
+  std::vector<double> middles{};
+  for (const auto& lane : layout.lane_bands)
+    middles.push_back(city::road::internal::lane_position(layout, lane, *section).value.lateral_m);
+  std::size_t seen = 0;
+  for (const auto& marking : made.state.derived().markings) {
+    const bool across = marking.role == MarkingRole::kStopLine || marking.role == MarkingRole::kCrosswalk;
+    ROAD_TEST_EXPECT(marking.beside_m.empty() == !across, "the wrong lines are driven over");
+    const auto& points = marking.points.empty() ? marking.polygon : marking.points;
+    for (std::size_t index = 0; index < marking.beside_m.size(); ++index) {
+      if (std::abs(points[index].x) < std::abs(points[index].y)) continue;
+      ++seen;
+      double least_m = 1e9;
+      for (const double middle_m : middles) least_m = std::min(least_m, std::abs(std::abs(points[index].y) - std::abs(middle_m)));
+      ROAD_TEST_EXPECT(std::abs(marking.beside_m[index] - least_m) < 0.01, "a point is said to be " + std::to_string(marking.beside_m[index]) + " m from its lane");
+    }
+  }
+  ROAD_TEST_EXPECT(seen > 20, "nothing crosses the road");
+  std::size_t driven = 0;
+  for (const auto& mesh : made.state.derived().marking_meshes) {
+    ROAD_TEST_EXPECT(mesh.beside_m.empty() || mesh.beside_m.size() == mesh.vertices.size(), "a mesh lost count of its paint");
+    driven += mesh.beside_m.size();
+  }
+  ROAD_TEST_EXPECT(driven > 20, "the meshes do not say where wheels run");
+  return true;
+}
+
 city::road::RoadLayoutTemplate OneWayLaneTemplate(
     city::road::RoadLayoutTemplateId id, std::size_t lane_count,
     city::road::LaneTravelDirection direction =
@@ -9883,6 +10126,10 @@ int main(int argc, char** argv) {
       {"a_road_class_is_required_and_saved", a_road_class_is_required_and_saved},
       {"lights_stand_where_larger_roads_meet", lights_stand_where_larger_roads_meet},
       {"road_class_decides_junction_stop_lines_and_crosswalks", road_class_decides_junction_stop_lines_and_crosswalks},
+      {"stop_is_written_before_most_stop_lines", stop_is_written_before_most_stop_lines},
+      {"some_crosswalks_have_no_lights_and_are_warned_of", some_crosswalks_have_no_lights_and_are_warned_of},
+      {"narrow_roads_show_where_they_cross", narrow_roads_show_where_they_cross},
+      {"paint_across_a_lane_knows_where_wheels_run", paint_across_a_lane_knows_where_wheels_run},
       {"stop_lines_stand_back_from_the_crosswalk", stop_lines_stand_back_from_the_crosswalk},
       {"edge_lines_leave_the_crosswalk_clear", edge_lines_leave_the_crosswalk_clear},
       {"narrow_local_streets_cut_their_corners", narrow_local_streets_cut_their_corners},

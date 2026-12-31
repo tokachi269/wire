@@ -265,6 +265,7 @@ export function makeRoadMeshGeometry(data: {
   normals?: Float64Array;
   uv0?: Float64Array;
   laid?: Float64Array;
+  besideM?: Float64Array;
   materialGroups?: Array<{ material: string; indexStart: number; indexCount: number }>;
 }): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
@@ -285,6 +286,10 @@ export function makeRoadMeshGeometry(data: {
     const laid = new THREE.InterleavedBuffer(new Float32Array(data.laid), 8);
     geometry.setAttribute("laidFrom", new THREE.InterleavedBufferAttribute(laid, 4, 0));
     geometry.setAttribute("laidTo", new THREE.InterleavedBufferAttribute(laid, 4, 4));
+  }
+  if (data.besideM !== undefined) {
+    // A mesh without the attribute reads 0, so that stands for no wheels.
+    geometry.setAttribute("driven", new THREE.BufferAttribute(Float32Array.from(data.besideM, (value) => value < 0 ? 0 : value + 1), 1));
   }
   if (data.materialGroups !== undefined && data.materialGroups.length > 0) {
     geometry.clearGroups();

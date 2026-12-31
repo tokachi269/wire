@@ -75,6 +75,7 @@ DerivedMarking piece_of(const DerivedMarking& line, const std::vector<double>& a
   DerivedMarking piece = line;
   piece.points.clear();
   piece.along_m.clear();
+  piece.beside_m.clear();
   if (line.along_m.empty()) piece.road_m = along.back();
   const auto road_m = [&](std::size_t index) { return line.along_m.empty() ? along[index] : line.along_m[index]; };
   const auto put = [&](std::size_t index, double at_m) {
@@ -83,6 +84,8 @@ DerivedMarking piece_of(const DerivedMarking& line, const std::vector<double>& a
     const Vec3d& b = line.points[index + 1];
     piece.points.push_back({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t});
     piece.along_m.push_back(road_m(index) + (road_m(index + 1) - road_m(index)) * t);
+    if (!line.beside_m.empty())
+      piece.beside_m.push_back(line.beside_m[index] + (line.beside_m[index + 1] - line.beside_m[index]) * t);
   };
   for (std::size_t index = 0; index + 1 < along.size(); ++index) {
     if (along[index + 1] <= kept.first || along[index] >= kept.second || along[index + 1] <= along[index]) continue;

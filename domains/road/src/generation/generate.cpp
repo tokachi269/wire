@@ -224,6 +224,9 @@ Result<bool> finish_connection(const SavedRoadGraph &graph,
   if (!wear.ok)
     return Result<bool>::Fail(wear.failure_category, wear.error);
   part.wear = std::move(wear.value);
+  if (const Result<bool> crossed = derive_crossing_mark(graph, part.connection, segments, part.meshes, part.markings);
+      !crossed.ok)
+    return crossed;
   part.outline = derive_connection_outline(graph, part.connection, part.meshes);
   if (part.connection.through.has_value() &&
       !part.connection.through->island_strips.empty()) {

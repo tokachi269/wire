@@ -28,6 +28,7 @@ const BOARDS = {
   no_entry: DISC,
   one_way: ARROW,
   one_way_right: ARROW,
+  crossing: { low: 0.337, high: 0.337, ribs: [0.06, -0.2] },
   school: { low: 0.318, high: 0.318, ribs: [0.09, -0.09] },
   both_ways: { low: 0.065, high: 0.065, ribs: [0] },
   care: { low: 0.225, high: 0.225, ribs: [0.14, -0.14] }
@@ -133,6 +134,8 @@ function boardsFor({ use, seed }: SignData): BoardName[] {
     case "one_way": return ["one_way_right"];
     case "no_entry_left":
     case "no_entry_right": return ["no_entry"];
+    case "crosswalk":
+    case "crosswalk_beyond": return ["crossing"];
     case "mirror_ahead":
     case "mirror_bend": return [];
   }

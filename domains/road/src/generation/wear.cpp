@@ -1,5 +1,6 @@
 #include "generation.hpp"
 
+#include "chance.hpp"
 #include "../geometry/geometry.hpp"
 #include "../geometry/section.hpp"
 #include "../lookup.hpp"
@@ -49,14 +50,8 @@ enum class Topic : std::uint64_t {
 // The same for one place in the world, whatever was drawn before.
 double chance(std::int64_t column, std::int64_t row, Topic topic,
               std::uint64_t which) {
-  std::uint64_t mixed = static_cast<std::uint64_t>(column) * 0x9E3779B97F4A7C15ULL;
-  for (const std::uint64_t next : {static_cast<std::uint64_t>(row),
-                                   static_cast<std::uint64_t>(topic), which}) {
-    mixed = (mixed ^ (mixed >> 30U)) * 0xBF58476D1CE4E5B9ULL + next;
-    mixed = (mixed ^ (mixed >> 27U)) * 0x94D049BB133111EBULL;
-  }
-  mixed ^= mixed >> 31U;
-  return static_cast<double>(mixed >> 11U) * 0x1.0p-53;
+  return chance_of(static_cast<std::uint64_t>(column),
+                   {static_cast<std::uint64_t>(row), static_cast<std::uint64_t>(topic), which});
 }
 
 // Runs smoothly from place to place, so that a small move changes it little.
@@ -613,6 +608,28 @@ Result<std::vector<Mouth>> mouths_of(const SavedRoadGraph &graph, const Resolved
   return Out::Ok(std::move(mouths));
 }
 
+} // namespace
+
+Result<std::vector<double>> driven_middles(const RoadLayoutTemplate &layout, const SectionEvaluation &section) {
+  using Out = Result<std::vector<double>>;
+  const auto paved = internal::find_paved_span(section.surface_styles);
+  if (!paved.has_value())
+    return Out::Ok({});
+  const double right_m = section.boundaries[paved->first].lateral_m;
+  const double left_m = section.boundaries[paved->last + 1].lateral_m;
+  if (keeps_to_middle(layout, left_m - right_m))
+    return Out::Ok({0.5 * (right_m + left_m)});
+  std::vector<double> middles{};
+  for (const LaneBand &lane : layout.lane_bands) {
+    const Result<internal::LaneSectionPosition> middle = internal::lane_position(layout, lane, section);
+    if (!middle.ok)
+      return Out::Fail(middle.failure_category, middle.error);
+    middles.push_back(middle.value.lateral_m);
+  }
+  std::ranges::sort(middles);
+  return Out::Ok(std::move(middles));
+}
+
 std::optional<double> surface_height_at(const std::vector<Mesh> &meshes, Vec2d at) {
   // A mouth lies on the very edge of the surface.
   constexpr double kBesideM = 0.02;
@@ -641,6 +658,8 @@ std::optional<double> surface_height_at(const std::vector<Mesh> &meshes, Vec2d a
   }
   return std::nullopt;
 }
+
+namespace {
 
 void lay_driven_band(const std::vector<Mesh> &meshes, const Mouth &from, Vec2d start,
                      const Mouth &to, Vec2d end, double strength, WearMesh &mesh) {

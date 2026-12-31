@@ -266,6 +266,7 @@ template <typename Point>
   result.set("normals", road_point_array(mesh.normals));
   result.set("uv0", road_point_array(mesh.uv0));
   if (!mesh.laid.empty()) result.set("laid", road_point_array(mesh.laid));
+  if (!mesh.beside_m.empty()) result.set("besideM", road_number_array(mesh.beside_m.data(), mesh.beside_m.size()));
   result.set("materialGroups", material_groups);
   return result;
 }

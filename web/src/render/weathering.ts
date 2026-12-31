@@ -622,6 +622,10 @@ const SURFACES = {
     float painted = clamp((vKept.x > 0.0 ? vKept.x - 1.0 : max(uNow - uDeveloped, 0.0)) / 6.0, 0.0, 1.0) * mix(1.0, 0.35, tended(at));
     // Mostly whole; a few lengths are worn down to the tops of the stones.
     float gone = painted * (0.03 + 0.42 * smoothstep(0.55, 0.75, layeredNoise(at * 0.16 + 200.0)));
+    // Wheels take it off first. Each junction was last painted in its own year.
+    float since = smoothstep(0.22, 0.78, valueNoise(at * 0.021 + 400.0)) * smoothstep(0.0, 0.5, painted);
+    float wheel = vDriven < 0.5 ? 0.0 : 1.0 - smoothstep(0.12, 0.46, abs(vDriven - 1.0 - 0.74));
+    gone = max(gone, since * (0.22 * step(0.5, vDriven) + 0.62 * wheel) * mix(0.55, 1.35, layeredNoise(at * 2.5)));
     float off = mix(scattered(at, 330.0, gone), gone, 0.25);
     vec3 paint = diffuseColor.rgb * mix(vec3(0.66), vec3(0.58, 0.57, 0.54), painted) * mix(0.96, 1.03, fineNoise(at * 60.0));
     diffuseColor.rgb = mix(paint, asphaltTone(roadAge(at)) * mix(0.8, 1.2, fineNoise(at * 90.0)), 0.92 * off);
@@ -681,6 +685,7 @@ const ROAD_SURFACES: ReadonlySet<Surface> = new Set<Surface>(["asphalt", "markin
 /** Gives a flat colour the unevenness of the real thing, placed by where it stands in the world. */
 export function weathered<T extends THREE.MeshStandardMaterial>(material: T, surface: Surface): T {
   const marks = surface === "wear";
+  const paint = surface === "marking";
   const house = surface === "house";
   const kerb = surface === "precast";
   const road = ROAD_SURFACES.has(surface);
@@ -699,6 +704,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         ${hasUv ? "attribute vec2 uv0;" : ""}
         ${kerb ? "attribute vec4 laidFrom; attribute vec4 laidTo; flat varying vec4 vLaidFrom; flat varying vec4 vLaidTo; varying float vFoot;" : ""}
         ${marks ? "attribute vec4 mark; varying vec4 vMark;" : ""}
+        ${paint ? "attribute float driven; varying float vDriven;" : ""}
         ${house ? "attribute vec4 paint; attribute vec4 made; attribute vec4 laid; varying vec4 vPaint; varying vec4 vMade; varying vec3 vLaid;" : ""}`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
         mat4 surfaceFrame = modelMatrix;
@@ -710,6 +716,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         vOrigin = surfaceFrame[3].xyz;
         vLocal = position;
         vKept = ${road ? "kept" : "vec2(0.0)"};
+        ${paint ? "vDriven = driven;" : ""}
         ${marks ? "vMark = mark;" : ""}
         ${kerb ? "vLaidFrom = laidFrom; vLaidTo = laidTo; vFoot = laidTo.w;" : ""}
         ${house ? "vPaint = paint; vMade = made * 255.0; vLaid = vec3(laid.xy * 32.767, laid.z * 327.67);" : ""}
@@ -730,6 +737,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         uniform float uUpkeep;
         uniform float uGreen;
         ${marks ? "varying vec4 vMark;" : ""}
+        ${paint ? "varying float vDriven;" : ""}
         ${kerb ? "flat varying vec4 vLaidFrom; flat varying vec4 vLaidTo; varying float vFoot;" : ""}
         ${WEAR_KINDS}
         #define ASPHALT_MEAN ${ASPHALT_MEAN}

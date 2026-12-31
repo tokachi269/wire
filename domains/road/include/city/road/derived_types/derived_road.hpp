@@ -108,6 +108,9 @@ struct Mesh {
   std::vector<ProfileRun> runs{};
   // One per vertex, only where a shape was laid along the runs.
   std::vector<LaidLength> laid{};
+  // One per vertex, only for paint: DerivedMarking::beside_m, negative where
+  // that has none.
+  std::vector<double> beside_m{};
 
   bool operator==(const Mesh&) const = default;
 };
@@ -425,6 +428,11 @@ struct ResolvedApproach {
   bool signalled = false;
   std::optional<double> crosswalk_distance_m{};
   double crosswalk_half_length_m = 0.0;
+  // Along the segment, at the end of the letters next to the stop line.
+  std::optional<double> stop_letters_distance_m{};
+  double stop_letters_scale = 1.0;
+  // Along the segment, at the middle of each sign painted before a crosswalk.
+  std::vector<double> crosswalk_ahead_m{};
   // The junction at the other end is so near that the two read as one.
   bool nearly_touches_next = false;
   // Whether the road goes on through the node with the section it has here.
@@ -624,6 +632,9 @@ struct DerivedMarking {
   bool goes_on_before = false;
   bool goes_on_after = false;
   std::vector<Vec3d> polygon{};
+  // For each point of paint that wheels run over, how far it lies from the middle
+  // of their lane. Empty for what lies along a lane.
+  std::vector<double> beside_m{};
 
   bool operator==(const DerivedMarking&) const = default;
 };

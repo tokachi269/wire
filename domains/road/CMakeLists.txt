@@ -19,6 +19,7 @@ add_library(
   src/generation/connections.cpp
   src/generation/markings.cpp
   src/generation/line_breaks.cpp
+  src/generation/figures.cpp
   src/generation/wear.cpp
   src/generation/emit.cpp
   src/generation/lay_along.cpp

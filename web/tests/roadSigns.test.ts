@@ -9,7 +9,7 @@ const sign = (change: Partial<SignData> = {}): SignData => ({
   at: [10, 20, 1], use: "stop", toward: [0, 1], outward: [-1, 0], poleRadiusM: 0, onPlot: false, seed: 3, ...change
 });
 const seeds = (count: number, change: Partial<SignData> = {}) => Array.from({ length: count }, (_, seed) => sign({ seed, ...change }));
-const FACES = /^(stop_board|speed_30|no_parking|no_entry|one_way|school|both_ways|care)/;
+const FACES = /^(stop_board|speed_30|no_parking|no_entry|one_way|school|both_ways|care|crossing)/;
 const facesOf = (places: ReturnType<typeof placeSigns>) => [...places].filter(([name]) => FACES.test(name)).flatMap(([name, all]) => all.map((one) => ({ name, ...one })));
 const stopOf = (places: ReturnType<typeof placeSigns>) => facesOf(places).find(({ name }) => name.startsWith("stop_board"))!.place;
 const point = (place: THREE.Matrix4, x: number, y: number, z: number) =>

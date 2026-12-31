@@ -10,7 +10,7 @@ export interface FenceData {
 }
 
 /** In the order of SignUse in web/wasm/sign_places.hpp. */
-export const SIGN_USES = ["stop", "street", "main_road", "one_way", "no_entry_left", "no_entry_right", "mirror_ahead", "mirror_bend"] as const;
+export const SIGN_USES = ["stop", "street", "main_road", "one_way", "no_entry_left", "no_entry_right", "mirror_ahead", "mirror_bend", "crosswalk", "crosswalk_beyond"] as const;
 export type SignUse = (typeof SIGN_USES)[number];
 
 /** A sign or a mirror, standing on the ground at the axis of what carries it. */

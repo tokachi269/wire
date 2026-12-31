@@ -74,6 +74,8 @@ export interface RoadMeshData {
   uv0: Float64Array;
   /** Eight numbers a vertex, as `LaidLength` in the core has them. */
   laid?: Float64Array;
+  /** Of paint: how far each vertex is from the middle of a lane, negative where no wheels run. */
+  besideM?: Float64Array;
   materialGroups: Array<{
     material: string;
     indexStart: number;

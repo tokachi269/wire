@@ -321,6 +321,7 @@ void append_line(Mesh &mesh, const DerivedMarking &marking) {
     Vec2d lateral{};
     double along_m = 0.0;
     double road_m = 0.0;
+    double beside_m = -1.0;
   };
   std::vector<line_point> line{};
   for (std::size_t index = 0; index < points.size(); ++index) {
@@ -335,6 +336,8 @@ void append_line(Mesh &mesh, const DerivedMarking &marking) {
                                      distance(points[index - 1], points[index])});
     line.back().road_m =
         marking.along_m.empty() ? line.back().along_m : marking.along_m[index];
+    if (!marking.beside_m.empty())
+      line.back().beside_m = marking.beside_m[index];
   }
   const auto mix = [](const line_point &a, const line_point &b, double road_m) {
     const double t = (road_m - a.road_m) / (b.road_m - a.road_m);
@@ -345,7 +348,8 @@ void append_line(Mesh &mesh, const DerivedMarking &marking) {
                        between(a.at.z, b.at.z)},
                       {between(a.lateral.x, b.lateral.x),
                        between(a.lateral.y, b.lateral.y)},
-                      between(a.along_m, b.along_m), road_m};
+                      between(a.along_m, b.along_m), road_m,
+                      between(a.beside_m, b.beside_m)};
   };
   const double half_m = paint.width_m * 0.5;
   const double beside_m = (paint.width_m + paint.pair_gap_m) * 0.5;
@@ -383,6 +387,11 @@ void append_line(Mesh &mesh, const DerivedMarking &marking) {
       };
       append_strip(mesh, side(centre_m - half_m), side(centre_m + half_m),
                    distances);
+      if (marking.beside_m.empty() || painted.size() < 2)
+        continue;
+      mesh.beside_m.resize(mesh.vertices.size() - 2 * painted.size(), -1.0);
+      for (const line_point &point : painted)
+        mesh.beside_m.insert(mesh.beside_m.end(), 2, point.beside_m);
     }
   }
 }
@@ -833,14 +842,18 @@ emit_markings(const std::vector<DerivedMarking> &markings) {
     if (!marking.points.empty()) {
       if (marking.points.size() < 2 || !IsLinePaint(marking.paint) ||
           (!marking.along_m.empty() &&
-           marking.along_m.size() != marking.points.size())) {
+           marking.along_m.size() != marking.points.size()) ||
+          (!marking.beside_m.empty() &&
+           marking.beside_m.size() != marking.points.size())) {
         return Out::Fail(CommitFailureCategory::kInternalError,
                          "derived marking line is invalid");
       }
       append_line(mesh, marking);
     }
     if (!marking.polygon.empty()) {
-      if (marking.polygon.size() < 3) {
+      if (marking.polygon.size() < 3 ||
+          (!marking.beside_m.empty() &&
+           marking.beside_m.size() != marking.polygon.size())) {
         return Out::Fail(CommitFailureCategory::kInternalError,
                          "derived marking area is invalid");
       }
@@ -849,10 +862,17 @@ emit_markings(const std::vector<DerivedMarking> &markings) {
         append_vertex(mesh, point, world_uv(point));
       for (std::uint32_t index = 1; index + 1 < marking.polygon.size(); ++index)
         append_triangle(mesh, base, base + index, base + index + 1);
+      if (!marking.beside_m.empty()) {
+        mesh.beside_m.resize(base, -1.0);
+        mesh.beside_m.insert(mesh.beside_m.end(), marking.beside_m.begin(), marking.beside_m.end());
+      }
     }
   }
-  for (Mesh &mesh : output)
+  for (Mesh &mesh : output) {
+    if (!mesh.beside_m.empty())
+      mesh.beside_m.resize(mesh.vertices.size(), -1.0);
     finalize_mesh(mesh, MeshUvMapping::kWorld);
+  }
   // A broken line may cross a narrow mouth without a dash in it.
   std::erase_if(output, [](const Mesh &mesh) { return mesh.vertices.empty(); });
   return Out::Ok(std::move(output));

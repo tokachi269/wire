@@ -29,7 +29,8 @@ export class SampleActions {
     private readonly poles: Pick<PoleRowActions, "layAlongAll">
   ) {}
 
-  async open(_sample: Sample): Promise<void> {
+  /** The streets and the houses come without waiting for the parts of the poles. */
+  async open(_sample: Sample, parts: Promise<void> = Promise.resolve()): Promise<void> {
     if (this.ctx.readSnapshot().road.scene.segmentCount > 0) return;
     this.ctx.store.update((current) => ({
       ...current,
@@ -45,6 +46,7 @@ export class SampleActions {
     this.ctx.store.update((current) => ({ ...current, laying: null }));
     // The poles leave the driveways clear, so these come first.
     await this.houses.build();
+    await parts;
     await this.poles.layAlongAll();
   }
 }

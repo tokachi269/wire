@@ -9,6 +9,7 @@ export const DISTRICT_LABELS: Record<District, string> = {
 };
 
 export const PROGRESS_LABELS: Record<Progress["what"], { label: string; unit: string }> = {
+  parts: { label: "部品を読み込んでいます", unit: "" },
   streets: { label: "道を引いています", unit: "" },
   poles: { label: "電柱を立てています", unit: "本の道" },
   houses: { label: "家を建てています", unit: "軒" }

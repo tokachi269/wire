@@ -39,7 +39,7 @@ export const RIGHT_PANELS = ["wire", "road", "houses", "view"] as const;
 export type RightPanelMode = (typeof RIGHT_PANELS)[number];
 /** Work that takes many frames, and how much of it is done. */
 export interface Progress {
-  what: "streets" | "poles" | "houses";
+  what: "parts" | "streets" | "poles" | "houses";
   done: number;
   of: number;
 }
@@ -126,6 +126,8 @@ export interface ViewerSnapshot {
   cameraFov: number;
   weather: WeatherName;
   panini: boolean;
+  /** The parts of the poles are on their way, and nothing can be edited yet. */
+  opening: boolean;
   laying: Progress | null;
   showBackboneOverlay: boolean;
   showGroundGrid: boolean;
@@ -237,6 +239,7 @@ export function createViewerSnapshot(): ViewerSnapshot {
     cameraFov: 48,
     weather: "cloudy",
     panini: false,
+    opening: false,
     laying: null,
     showBackboneOverlay: true,
     showGroundGrid: true,

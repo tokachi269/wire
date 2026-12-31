@@ -5,6 +5,7 @@
   let { snapshot }: { snapshot: ViewerSnapshot } = $props();
 
   const running: Progress[] = $derived([
+    ...(snapshot.opening ? [{ what: "parts" as const, done: 0, of: 0 }] : []),
     ...(snapshot.laying === null ? [] : [snapshot.laying]),
     ...(snapshot.houses.working === null
       ? []

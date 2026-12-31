@@ -19,7 +19,11 @@
 
 家側はGPL-3.0-or-laterである。アダプタはそれをimportするので同じ条件で扱い、画面のプログラムとは別のプロセスにする。
 
-静的に公開したページではPythonが動かないので、家は建たない。C++へ移した後に解ける。
+静的に公開したページではPythonが動かないので、家の形は作れない。C++へ移した後に解ける。それまでサンプルの街だけは、敷地の輪と出入口を`web/src/assets/town_lots.json`に持ち、仮の家を並べる。道が保存したときと同じ場合だけ使う。サンプルの道を変えたら次で作り直し、合わなければ`web/tests/townLots.test.ts`が失敗する。
+
+```powershell
+$env:SAVE_LOTS=1; npx vitest run tests/townLots.test.ts; Remove-Item Env:SAVE_LOTS
+```
 
 ## 渡す物
 

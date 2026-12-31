@@ -51,6 +51,7 @@ export class ViewerActions {
   private readonly services: ServiceActions;
   private readonly stays: StayActions;
   private readonly samples: SampleActions;
+  private sample: Sample | null = null;
 
   constructor(
     bridge: WireBridge,
@@ -123,6 +124,18 @@ export class ViewerActions {
     return this.workspace.restoreWorkspace();
   }
 
+  /** Shows what there is while the parts of the poles are still coming. */
+  async open(sample: Sample | null, parts: Promise<void>): Promise<void> {
+    this.sample = sample;
+    const opening = (value: boolean) => this.ctx.store.update((current) => ({ ...current, opening: value }));
+    opening(true);
+    const laid = sample === null ? null : this.samples.open(sample, parts);
+    await parts;
+    if (sample === null) await this.restoreWorkspace();
+    opening(false);
+    await laid;
+  }
+
   addPathPoint(point: WorldPoint, pick?: PathPickInfo): void {
     this.draw.addPathPoint(point, pick);
   }
@@ -132,6 +145,7 @@ export class ViewerActions {
   }
 
   addViewportPoint(point: WorldPoint, pick?: PathPickInfo | RoadSnapInfo): DrawActionResult {
+    if (this.ctx.readSnapshot().opening) return { kind: "ignored", reasonCode: "parts-loading" };
     return this.recordDrawAction(this.drawSession.primary(point, pick));
   }
 
@@ -378,16 +392,16 @@ export class ViewerActions {
     this.workspace.setAutoSave(enabled);
   }
 
-  resetWorkspace(): Promise<void> {
-    return this.workspace.resetWorkspace();
+  /** A sample goes back to the sample, not to bare ground. */
+  async resetWorkspace(): Promise<void> {
+    const { opening, laying } = this.ctx.readSnapshot();
+    if (opening || laying !== null) return;
+    await this.workspace.resetWorkspace();
+    if (this.sample !== null) await this.samples.open(this.sample);
   }
 
   flushWorkspaceCache(): Promise<void> {
     return this.workspace.flushWorkspaceCache();
-  }
-
-  openSample(sample: Sample): Promise<void> {
-    return this.samples.open(sample);
   }
 
   setHousesBuilt(built: boolean): void {

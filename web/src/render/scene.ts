@@ -303,7 +303,7 @@ export function roadSurfaceColor(material: string): number {
   if (material === "median") return 0x747b72;
   if (material === "concrete") return 0xa3a29a;
   if (material.startsWith("road_marking")) return 0xf4f3ee;
-  return 0x3f4345;
+  return 0x474742;
 }
 
 export interface RoadMaterialTextureDefinition {
@@ -331,8 +331,6 @@ const roadTextureSets = new Map<string, RoadTextureSet>();
 // An image element is unpacked while it is sent to the GPU, which stops the view.
 const roadImageLoader = new THREE.ImageBitmapLoader()
   .setOptions({ imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" });
-// Until they arrive the road would be drawn black.
-const roadPictures: Promise<void>[] = [];
 
 function roadTextureSeed(material: string): number {
   let seed = 2166136261;
@@ -363,6 +361,15 @@ function configureRoadTexture(
   return texture;
 }
 
+function asCanvas({ image }: THREE.Texture): HTMLCanvasElement {
+  const { data, width, height } = image as { data: Uint8Array; width: number; height: number };
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext("2d")?.putImageData(new ImageData(new Uint8ClampedArray(data), width, height), 0, 0);
+  return canvas;
+}
+
 function loadRoadTexture(
   url: string,
   colorSpace: THREE.ColorSpace,
@@ -374,34 +381,36 @@ function loadRoadTexture(
     texture.userData.sourceUrl = url;
     return texture;
   }
-  const texture = configureRoadTexture(new THREE.Texture(), colorSpace);
+  const texture = configureRoadTexture(new THREE.Texture(asCanvas(fallback)), colorSpace);
   texture.flipY = false;
-  roadPictures.push(roadImageLoader.loadAsync(url).catch(() => fallback.image as TexImageSource).then((image) => {
+  texture.needsUpdate = true;
+  roadImageLoader.loadAsync(url).then((image) => {
+    // A picture of another size cannot take the place of one already handed over.
+    texture.dispose();
     texture.image = image;
     texture.needsUpdate = true;
-  }));
+  }, () => undefined);
   texture.userData.sourceUrl = url;
   return texture;
 }
 
 function makeFallbackRoadTextureSet(material: string): RoadTextureSet {
-  const color = new THREE.Color(roadSurfaceColor(material));
+  const color = new THREE.Color(roadSurfaceColor(material)).getRGB({ r: 0, g: 0, b: 0 }, THREE.SRGBColorSpace);
   const albedo = new Uint8Array(64 * 64 * 4);
   const normal = new Uint8Array(64 * 64 * 4);
   const roughness = new Uint8Array(64 * 64 * 4);
   const specular = new Uint8Array(64 * 64 * 4);
   const seed = roadTextureSeed(material);
-  const rough = material === "asphalt" ? 230 : material.startsWith("road_marking") ? 190 : 215;
+  const rough = material === "asphalt" ? 171 : material.startsWith("road_marking") ? 190 : 215;
   const spec = material.startsWith("road_marking") ? 80 : material === "asphalt" ? 18 : 35;
   for (let y = 0; y < 64; y += 1) {
     for (let x = 0; x < 64; x += 1) {
       const offset = (y * 64 + x) * 4;
       const seam = x % 16 === 0 || y % 16 === 0;
       const grain = (((x * 73856093) ^ (y * 19349663) ^ seed) & 15) - 7;
-      const shade = seam ? 1.16 : 0.92 + (((x >> 3) + (y >> 3)) % 2) * 0.08;
-      albedo[offset] = Math.max(0, Math.min(255, Math.round(color.r * 255 * shade + grain)));
-      albedo[offset + 1] = Math.max(0, Math.min(255, Math.round(color.g * 255 * shade + grain)));
-      albedo[offset + 2] = Math.max(0, Math.min(255, Math.round(color.b * 255 * shade + grain)));
+      albedo[offset] = Math.max(0, Math.min(255, Math.round(color.r * 255 + grain)));
+      albedo[offset + 1] = Math.max(0, Math.min(255, Math.round(color.g * 255 + grain)));
+      albedo[offset + 2] = Math.max(0, Math.min(255, Math.round(color.b * 255 + grain)));
       albedo[offset + 3] = 255;
 
       normal[offset] = 128 + (grain > 0 ? 2 : -2);
@@ -529,8 +538,9 @@ export class WireScene {
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
   private readonly litter = new Litter();
   private readonly houses = new Houses();
-  private readonly services: ServiceLines;
-  private readonly stays: StayWires;
+  private signModels: SignModels = new Map();
+  private services = new ServiceLines();
+  private stays = new StayWires(null);
   private drawnStays: ViewerSnapshot["stays"] | null = null;
   private drawnServices: ViewerSnapshot["services"] | null = null;
   private readonly daylight: Daylight;
@@ -606,13 +616,8 @@ export class WireScene {
     private readonly onContentSync?: (stats: SceneContentSyncStats) => void,
     private readonly onRoadEditPreview?: (handleIndex: number, point: WorldPoint) => void,
     private readonly onRoadEditCommit?: () => void,
-    private readonly groundAccess?: GroundAccess,
-    private readonly signModels: SignModels = new Map(),
-    serviceModels: ServiceModels = new Map()
+    private readonly groundAccess?: GroundAccess
   ) {
-    this.services = new ServiceLines(serviceModels);
-    const bead = modelAssetCache.loadedModel("strain_bead");
-    this.stays = new StayWires(bead === null ? null : readStayBead(bead.source));
     this.backbone.add(this.backboneLines.object, this.backboneMarks.object);
     this.scene.add(this.backbone);
     this.scene.add(this.content);
@@ -856,10 +861,26 @@ export class WireScene {
     void this.startDrawing();
   }
 
+  /** The models come after the view, and what was already laid without them is drawn again. */
+  useModels(signModels: SignModels, serviceModels: ServiceModels): void {
+    this.services.dispose();
+    this.stays.dispose();
+    this.services.group.removeFromParent();
+    this.stays.group.removeFromParent();
+    this.signModels = signModels;
+    this.services = new ServiceLines(serviceModels);
+    const bead = modelAssetCache.loadedModel("strain_bead");
+    this.stays = new StayWires(bead === null ? null : readStayBead(bead.source));
+    this.scene.add(this.services.group, this.stays.group);
+    this.drawnSigns = [];
+    this.drawnServices = null;
+    this.drawnStays = null;
+  }
+
   private async startDrawing(): Promise<void> {
     // The shader of what lies on the road takes several times as long as any other.
     this.road.remove(this.roadWear);
-    const first = Promise.all([this.daylight.translate(this.scene), this.daylight.translatePasses(), ...roadPictures]);
+    const first = Promise.all([this.daylight.translate(this.scene), this.daylight.translatePasses()]);
     const rest = this.daylight.translate(this.stock);
     await first.catch(() => undefined);
     if (this.disposed) return;

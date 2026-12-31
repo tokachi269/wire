@@ -257,7 +257,7 @@ export type HouseAnswer =
       done: true;
       number: string;
       kept: string[];
-      lots: Array<{ lot: string; mesh: string; ring: LotRing; service?: HouseService | null }>;
+      lots: Array<{ lot: string; mesh: string | null; ring: LotRing; service?: HouseService | null }>;
       openings: HouseOpening[];
       plan: Record<string, unknown>;
       refused: string[];
@@ -308,7 +308,9 @@ export const askHouses: HouseMaker = async (request, hear) => {
     void post(`${SERVICE}/seen`, JSON.stringify(now)).catch(() => undefined);
   }, LOOK_EVERY_MS);
   try {
-    await hearAll(await post(SERVICE, `{"roads":${roads},${JSON.stringify({ ...rest, seen }).slice(1)}`), hear);
+    const response = await post(SERVICE, `{"roads":${roads},${JSON.stringify({ ...rest, seen }).slice(1)}`);
+    if (response.status === 404) await hearSaved(roads, hear);
+    else await hearAll(response, hear);
   } finally {
     clearInterval(looking);
   }
@@ -319,9 +321,35 @@ function sameView(a: HouseView, b: HouseView): boolean {
     a.toward[0] * b.toward[0] + a.toward[1] * b.toward[1] > TURNED;
 }
 
+/** The lots of the sample town, for a page with no one to build its houses. */
+export interface SavedLots {
+  roads: string;
+  sites: Array<{ lot: string; ring: LotRing }>;
+  openings: HouseOpening[];
+}
+
+export function markOf(text: string): string {
+  let mark = 2166136261;
+  for (let at = 0; at < text.length; at += 1) mark = Math.imul(mark ^ text.charCodeAt(at), 16777619);
+  return `${text.length}-${(mark >>> 0).toString(16)}`;
+}
+
+async function hearSaved(roads: string, hear: (answer: HouseAnswer) => void): Promise<void> {
+  const saved = (await import("./assets/town_lots.json")).default as unknown as SavedLots;
+  if (saved.roads !== markOf(roads)) {
+    hear({ failed: "公開したページでは家を作れません" });
+    return;
+  }
+  hear({ kept: [], sites: saved.sites });
+  hear({
+    done: true, number: "", kept: [], plan: {}, refused: [], openings: saved.openings,
+    lots: saved.sites.map((site) => ({ ...site, mesh: null }))
+  });
+}
+
 async function hearAll(response: Response, hear: (answer: HouseAnswer) => void): Promise<void> {
   if (!response.ok || response.body === null) {
-    hear({ failed: response.status === 404 ? "houses are only built by the development server" : await response.text() });
+    hear({ failed: await response.text() });
     return;
   }
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();

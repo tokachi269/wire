@@ -52,7 +52,10 @@ M01の固定部品は`assets/wiring/pole_wiring.blend`にまとめ、電柱軸�
 
 ```sh
 blender --background --factory-startup assets/wiring/pole_wiring.blend --python-exit-code 1 --python tools/blender/export_fittings.py
+python tools/webp_glb.py web/src/assets/pole_fittings.glb
 ```
+
+2行目は、GLBの中の画像をWebPにして容量を半分以下にする。形は変えない。柱と標識のGLBも、書き出したら同じように通す。
 
 ROOTの移動・回転・scaleは比較展示用として読み捨てる。部品の配置を変えるときはROOT以下の対象を編集する。外部socketの安定名はEmptyの`wire_socket` Custom Propertyが正本であり、Mesh共有の判定には名前を使わない。
 

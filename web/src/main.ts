@@ -24,14 +24,20 @@ const mountTarget = target;
 async function main(): Promise<void> {
   const store = new ViewerStore();
   const stopConsoleLogging = startConsoleLogging(store);
-  const [modelBootstrap, wirePatternFailures, bridge, runtimeBuildInfo, roadShapes, roadSigns, serviceModels] = await Promise.all([
+  const core = WireBridge.create();
+  // On a slow line they would hold up what the first view needs.
+  const models = core.then(() => Promise.all([
     loadDefaultModelBootstrap(),
     wirePatternAssetCache.loadAll(),
-    WireBridge.create(),
-    loadRuntimeBuildInfo(),
-    loadRoadShapes(),
     loadRoadSigns(),
     loadServiceModels()
+  ]));
+  // Whoever waits for them later hears of the failure.
+  models.catch(() => undefined);
+  const [bridge, runtimeBuildInfo, roadShapes] = await Promise.all([
+    core,
+    loadRuntimeBuildInfo(),
+    loadRoadShapes()
   ]);
   const wasmBuild = bridge.buildIdentity();
   // The baked build id is from when the dev server started, so it says nothing
@@ -60,10 +66,6 @@ async function main(): Promise<void> {
     });
     return;
   }
-  const modelBootstrapResult = bridge.configureModelAssemblies(modelBootstrap);
-  if (!modelBootstrapResult.ok) {
-    throw new Error(`Model bootstrap failed: ${modelBootstrapResult.error}`);
-  }
   const roadShapesResult = bridge.setRoadShapes(roadShapes);
   if (!roadShapesResult.ok) console.warn("[road] shapes refused:", roadShapesResult.error);
   const sample = sampleIn(window.location.search);
@@ -74,10 +76,6 @@ async function main(): Promise<void> {
     sample === null ? new WorkspaceCache(new IndexedDbWorkspaceStorage()) : null
   );
   actions.initialize();
-  await actions.restoreWorkspace();
-  if (wirePatternFailures.length > 0) {
-    store.setError(`Wire pattern asset load failed: ${wirePatternFailures.join("; ")}`);
-  }
   const scene = new WireScene(
     store,
     (point, pick) => actions.addViewportPoint(point, pick),
@@ -93,9 +91,7 @@ async function main(): Promise<void> {
       heightAt: (x, y) => bridge.groundHeightAt(x, y),
       continueStroke: (point) => actions.continueGroundStroke(point),
       endStroke: () => actions.endGroundStroke()
-    },
-    roadSigns,
-    serviceModels
+    }
   );
 
   actions.buildHousesFrom(() => scene.viewFromAbove());
@@ -109,14 +105,21 @@ async function main(): Promise<void> {
       mountScene: (host: HTMLElement) => scene.mount(host)
     }
   });
-  if (sample !== null) void actions.openSample(sample);
-
   window.addEventListener("beforeunload", () => {
     stopConsoleLogging();
     actions.dispose();
     scene.dispose();
     bridge.dispose();
   });
+
+  await actions.open(sample, models.then(([bootstrap, wirePatternFailures, roadSigns, serviceModels]) => {
+    const configured = bridge.configureModelAssemblies(bootstrap);
+    if (!configured.ok) throw new Error(`Model bootstrap failed: ${configured.error}`);
+    scene.useModels(roadSigns, serviceModels);
+    if (wirePatternFailures.length > 0) {
+      store.setError(`Wire pattern asset load failed: ${wirePatternFailures.join("; ")}`);
+    }
+  }));
 }
 
 main().catch((error: unknown) => {

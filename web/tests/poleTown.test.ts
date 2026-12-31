@@ -30,7 +30,7 @@ const say = (at: Place) => `(${at[0].toFixed(1)}, ${at[1].toFixed(1)})`;
 
 describe("the poles of a whole town", { timeout: 60_000 }, () => {
   let ctx: ViewerActionContext;
-  let areas: Place[][];
+  let areas: ReturnType<typeof roadAreas>;
   let edges: Array<{ segment: number; side: string; points: Place[] }>;
   let poles: Place[];
 

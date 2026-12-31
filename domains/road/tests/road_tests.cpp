@@ -1148,6 +1148,55 @@ bool blocks_stay_square_to_a_road_that_folds(std::string& failure) {
   return true;
 }
 
+// A material that fits its blocks into these lengths has whole ones, and one
+// piece for each corner that was cut square.
+bool a_laid_gutter_tells_its_lengths(std::string& failure) {
+  const std::vector<city::road::ProfilePoint> gutter{{-0.1, 0.0}, {0.0, 0.0}, {0.0, -0.1}, {0.25, -0.075}, {0.35, -0.07}};
+  const auto shape = plain_shape(gutter, 0.6);
+  for (const double turn_deg : {-90.0, 90.0}) {
+    const double turn = turn_deg * 3.14159265358979 / 180.0;
+    RoadState state{};
+    const auto layout = road_fixture::AddLayout(state, road_fixture::LocalStreetLayout(0));
+    const auto base = state.AddSegment({MakePath({MakeLine({-40.0, 0.0}, {0.0, 0.0})}), layout});
+    ROAD_TEST_EXPECT(base.ok, base.error);
+    const auto bent = state.AddSegmentConnectedTo(
+        {MakePath({MakeLine({0.0, 0.0}, {std::cos(turn) * 40.0, std::sin(turn) * 40.0})}), layout,
+         state.graph().segments.front().node_b});
+    ROAD_TEST_EXPECT(bent.ok, bent.error);
+    std::size_t corners = 0;
+    for (const auto* meshes : {&state.derived().segment_meshes, &state.derived().connection_meshes}) {
+      for (const Mesh& mesh : *meshes) {
+        for (const auto& run : mesh.runs) {
+          Mesh laid{};
+          ROAD_TEST_EXPECT(city::road::LayAlong(run, shape, laid) && laid.laid.size() == laid.vertices.size(),
+                           "a vertex does not know its length");
+          std::vector<city::road::LaidLength> lengths{};
+          for (const auto& length : laid.laid) {
+            if (lengths.empty() || !(lengths.back().start == length.start)) lengths.push_back(length);
+          }
+          ROAD_TEST_EXPECT(std::abs(lengths.front().from_m) < 1e-9 && std::abs(lengths.back().to_m - run.along_m.back()) < 1e-9,
+                           "the lengths do not cover the run");
+          for (const auto& length : laid.laid)
+            ROAD_TEST_EXPECT(std::abs(length.edge_m - 0.1) < 1e-6 && std::abs(length.foot_m - 0.2) < 1e-6,
+                             "the kerb stands somewhere else");
+          if (lengths.size() == 1) continue;
+          ++corners;
+          ROAD_TEST_EXPECT(lengths.size() == 2 && lengths[0].end == lengths[1].start,
+                           "the two sides of a corner disagree about where it is");
+          double fold_m = 0.0;
+          for (std::size_t at = 0; at < laid.vertices.size(); ++at) {
+            if (laid.laid[at].start == lengths[0].start) fold_m = std::max(fold_m, laid.uv0[at].x);
+          }
+          ROAD_TEST_EXPECT(lengths[0].to_m < fold_m - 0.3 || lengths[0].to_m == lengths[0].from_m,
+                           "a joint runs into the fold");
+        }
+      }
+    }
+    ROAD_TEST_EXPECT(corners > 0, "no gutter was cut square");
+  }
+  return true;
+}
+
 // An L gutter whose upper edge is turned with a 20 mm radius, in blocks with a
 // groove between them.
 city::road::RunShape rounded_shape() {
@@ -9596,6 +9645,7 @@ int main(int argc, char** argv) {
        a_kerb_of_any_height_carries_its_picture_unstretched},
       {"a_shape_is_laid_along_every_kind_of_run", a_shape_is_laid_along_every_kind_of_run},
       {"blocks_stay_square_to_a_road_that_folds", blocks_stay_square_to_a_road_that_folds},
+      {"a_laid_gutter_tells_its_lengths", a_laid_gutter_tells_its_lengths},
       {"a_rounded_kerb_keeps_its_rounding_at_every_height", a_rounded_kerb_keeps_its_rounding_at_every_height},
       {"every_line_state_is_painted", every_line_state_is_painted},
       {"broken_lines_run_on_past_side_streets", broken_lines_run_on_past_side_streets},

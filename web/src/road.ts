@@ -72,6 +72,8 @@ export interface RoadMeshData {
   indices: Uint32Array;
   normals: Float64Array;
   uv0: Float64Array;
+  /** Eight numbers a vertex, as `LaidLength` in the core has them. */
+  laid?: Float64Array;
   materialGroups: Array<{
     material: string;
     indexStart: number;

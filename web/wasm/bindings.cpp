@@ -263,6 +263,7 @@ template <typename Point>
   result.set("indices", road_number_array(mesh.indices.data(), mesh.indices.size()));
   result.set("normals", road_point_array(mesh.normals));
   result.set("uv0", road_point_array(mesh.uv0));
+  if (!mesh.laid.empty()) result.set("laid", road_point_array(mesh.laid));
   result.set("materialGroups", material_groups);
   return result;
 }
@@ -4325,6 +4326,7 @@ private:
     shaped.vertices.clear();
     shaped.normals.clear();
     shaped.uv0.clear();
+    shaped.laid.clear();
     shaped.indices.clear();
     for (const auto& run : mesh.runs) {
       if (std::ranges::none_of(run_shapes_, [&](const StyledRunShape& item) {

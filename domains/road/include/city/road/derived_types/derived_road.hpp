@@ -80,6 +80,21 @@ struct ProfileRun {
 
   bool operator==(const ProfileRun&) const = default;
 };
+// The length of kerb a vertex belongs to, for whoever fits whole blocks into it.
+// uv0 outside from_m and to_m is the one piece that goes round the next corner.
+struct LaidLength {
+  double from_m = 0.0;
+  double to_m = 0.0;
+  // Where that corner, or the end of the run, is: a little way into the site, so
+  // that the two sides of a narrow road are far apart.
+  Vec2d start{};
+  Vec2d end{};
+  // On the profile, as uv0 has it: the edge of the kerb, and its foot.
+  double edge_m = 0.0;
+  double foot_m = 0.0;
+
+  bool operator==(const LaidLength&) const = default;
+};
 struct Mesh {
   RoadSegmentId owner_segment_id = 0;
   RenderStyleRef style{};
@@ -91,6 +106,8 @@ struct Mesh {
   std::vector<MeshMaterialGroup> material_groups{};
   // Only where uv0 runs along a profile.
   std::vector<ProfileRun> runs{};
+  // One per vertex, only where a shape was laid along the runs.
+  std::vector<LaidLength> laid{};
 
   bool operator==(const Mesh&) const = default;
 };

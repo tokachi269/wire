@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <optional>
+#include <tuple>
+#include <utility>
 
 namespace city::road {
 namespace {
@@ -11,6 +13,11 @@ namespace {
 constexpr double kLeastPieceM = 0.001;
 // Less than this between two rows is a curve; more is a corner that was cut square.
 constexpr double kFoldRad = 0.6;
+// How far the piece of a corner goes on past the fold, and the least there is
+// room to call a block beside it.
+constexpr double kCornerArmM = 0.15;
+constexpr double kLeastBlockM = 0.3;
+constexpr double kIntoSiteM = 3.0;
 
 double between(double a, double b, double t) { return a + (b - a) * t; }
 Vec2d between(Vec2d a, Vec2d b, double t) { return {between(a.x, b.x, t), between(a.y, b.y, t)}; }
@@ -32,6 +39,7 @@ struct Row {
   double along_m = 0.0;
   // How much wider the profile is here than square to the road.
   double stretch = 1.0;
+  bool folds = false;
 };
 
 struct Vertex {
@@ -201,6 +209,7 @@ std::vector<Leg> legs_of(std::vector<Row>& rows) {
     const Vec2d after = legs[row].ahead;
     if (before.x * after.x + before.y * after.y > std::cos(kFoldRad)) continue;
     legs[row - 1].cut = legs[row].cut = true;
+    rows[row].folds = true;
     const double square = std::abs(rows[row].across.x * before.y - rows[row].across.y * before.x);
     if (square > 0.1) rows[row].stretch = 1.0 / square;
     rows[row].contour_m = rows[row - 1].contour_m;
@@ -212,6 +221,56 @@ double along_at(const Leg& leg, const Row& row, const Vec3d& at) {
   if (!leg.cut) return row.along_m;
   const Vec2d from = plus({at.x, at.y}, middle_of(row), -1.0);
   return row.along_m + from.x * leg.ahead.x + from.y * leg.ahead.y;
+}
+
+// How far along the leg the first and the last corner of the row lie.
+std::pair<double, double> reach_of(const Leg& leg, const Row& row) {
+  double least_m = row.along_m;
+  double most_m = row.along_m;
+  for (const Vec2d& corner : row.corners) {
+    const double at_m = along_at(leg, row, {row.origin.x + row.across.x * corner.x,
+                                            row.origin.y + row.across.y * corner.x, 0.0});
+    least_m = std::min(least_m, at_m);
+    most_m = std::max(most_m, at_m);
+  }
+  return {least_m, most_m};
+}
+
+// By leg, the length its blocks are fitted into.
+std::vector<LaidLength> lengths_of(const std::vector<Row>& rows, const std::vector<Leg>& legs) {
+  std::vector<LaidLength> lengths(legs.size());
+  for (std::size_t first = 0; first < legs.size();) {
+    std::size_t last = first + 1;
+    while (last < legs.size() && !rows[last].folds) ++last;
+    const Row& begins = rows[first];
+    const Row& ends = rows[last];
+    LaidLength length{begins.along_m, ends.along_m};
+    if (begins.folds) length.from_m = reach_of(legs[first], begins).second + kCornerArmM;
+    if (ends.folds) length.to_m = reach_of(legs[last - 1], ends).first - kCornerArmM;
+    if (length.to_m - length.from_m < kLeastBlockM && (begins.folds || ends.folds))
+      length.from_m = length.to_m = !begins.folds ? begins.along_m
+                                    : !ends.folds ? ends.along_m
+                                                  : (begins.along_m + ends.along_m) * 0.5;
+    length.start = plus({begins.origin.x, begins.origin.y}, begins.across, -kIntoSiteM);
+    length.end = plus({ends.origin.x, ends.origin.y}, ends.across, -kIntoSiteM);
+    std::fill(lengths.begin() + static_cast<std::ptrdiff_t>(first), lengths.begin() + static_cast<std::ptrdiff_t>(last), length);
+    first = last;
+  }
+  return lengths;
+}
+
+// The face of the contour that stands up the most.
+std::size_t upright_face(const Contour& contour) {
+  std::size_t found = 0;
+  double most = -1.0;
+  for (std::size_t face = 0; face + 1 < contour.corners.size(); ++face) {
+    const Vec2d run = plus(contour.corners[face + 1], contour.corners[face], -1.0);
+    const double steep = std::abs(run.y) / std::max(1e-9, length_of(run));
+    if (steep <= most) continue;
+    most = steep;
+    found = face;
+  }
+  return found;
 }
 
 // What of a face is left where `inside` is not negative.
@@ -255,6 +314,8 @@ bool LayAlong(const ProfileRun& run, const RunShape& shape, Mesh& mesh) {
   const bool mirrored = misfit(reversed, contour) < misfit(rows, contour);
   if (mirrored) rows = std::move(reversed);
   const std::vector<Leg> legs = legs_of(rows);
+  const std::vector<LaidLength> lengths = lengths_of(rows, legs);
+  const std::size_t upright = upright_face(contour);
 
   const auto triangle = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
     if (mirrored) std::swap(b, c);
@@ -284,6 +345,10 @@ bool LayAlong(const ProfileRun& run, const RunShape& shape, Mesh& mesh) {
     mesh.normals.push_back(normal_m > 1e-9 ? Vec3d{normal.x / normal_m, normal.y / normal_m, normal.z / normal_m}
                                            : Vec3d{0.0, 0.0, 1.0});
     mesh.uv0.push_back({vertex.uv.x + from_m, vertex.uv.y + between(before.contour_m, after.contour_m, t)});
+    LaidLength length = lengths[static_cast<std::size_t>(&leg - legs.data())];
+    length.edge_m = between(a.contour_m[upright], b.contour_m[upright], t);
+    length.foot_m = between(a.contour_m[upright + 1], b.contour_m[upright + 1], t);
+    mesh.laid.push_back(length);
   };
   const auto vertex_at = [&shape](std::uint32_t index) {
     return Vertex{shape.vertices[index], shape.normals[index], shape.uv0[index]};
@@ -301,16 +366,8 @@ bool LayAlong(const ProfileRun& run, const RunShape& shape, Mesh& mesh) {
     double ending_m = b.along_m;
     double high_m = b.along_m;
     if (leg.cut) {
-      const auto reach = [&](const Row& row, double& least_m, double& most_m) {
-        for (const Vec2d& corner : row.corners) {
-          const double at_m = along_at(leg, row, {row.origin.x + row.across.x * corner.x,
-                                                  row.origin.y + row.across.y * corner.x, 0.0});
-          least_m = std::min(least_m, at_m);
-          most_m = std::max(most_m, at_m);
-        }
-      };
-      reach(a, low_m, begun_m);
-      reach(b, ending_m, high_m);
+      std::tie(low_m, begun_m) = reach_of(leg, a);
+      std::tie(ending_m, high_m) = reach_of(leg, b);
     }
     const auto first_block = static_cast<long long>(std::floor((low_m - start_m) / shape.length_m + 1e-9));
     for (long long block = first_block;; ++block) {

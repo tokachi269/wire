@@ -58,10 +58,15 @@ float layeredNoise(vec2 p) {
 
 const SURFACE_GLSL = /* glsl */ `
 ${NOISE_GLSL}
-// Which length of kerb a place belongs to: squares of the world, cut askew so
-// that hardly any street runs along them. The two sides of a street differ.
-vec2 stretchOf(vec2 at, float size, float side) {
-  return floor(mat2(0.83, 0.56, -0.56, 0.83) * at / size + side * 31.7);
+// Kerbs were laid and laid again in lengths: squares of the world, cut askew so
+// that hardly any street runs along them.
+vec2 stretchOf(vec2 at, float size) { return floor(mat2(0.83, 0.56, -0.56, 0.83) * at / size); }
+// What tells one length from another, how much of its age it has, and whether
+// its gutter was poured in place.
+vec3 kerbPiece(vec2 at) {
+  float lot = hash21(stretchOf(at, 38.0) + 5.0);
+  float again = hash21(stretchOf(at, 9.0) + 17.0);
+  return vec3(lot, again < 0.30 ? again * 1.8 : mix(0.7, 1.0, lot), step(0.45, hash21(stretchOf(at, 70.0) + 29.0)));
 }
 
 // Detail finer than a pixel settles to its average instead of shimmering.
@@ -508,40 +513,63 @@ const SURFACES = {
     }
     diffuseColor = vec4(tone, cover);
   `,
-  // Precast blocks laid end to end, 0.6 m each. uv0 runs along the road and
-  // down the profile in metres, so a joint crosses every face in line.
+  // Kerb blocks laid end to end. uv0 runs along the road and down the profile in
+  // metres, so a joint crosses every face in line. The gutter beside them is one
+  // with the block, or was poured in place and has hardly a joint.
   precast: /* glsl */ `
-    float stood = clamp((vKept.x > 0.0 ? vKept.x - 1.0 : max(uNow - uDeveloped, 0.0)) / 40.0, 0.0, 1.0);
-    float dirty = stood * mix(1.0, 0.45, tended(vSurfaceAt.xy));
     vec2 at = vSurfaceUv;
-    // Joints lie on whole blocks, so a block is numbered from the joint before it.
-    float one = floor(at.x / 0.6);
-    float self = hash21(vec2(one, 3.0) + floor(vSurfaceAt.xy * 0.02));
-    float from = (fract(at.x / 0.6 + 0.5) - 0.5) * 0.6;
-    vec3 px = dFdx(vSurfaceAt);
-    vec3 py = dFdy(vSurfaceAt);
-    vec2 ux = dFdx(at);
-    vec2 uy = dFdy(at);
-    float turned = ux.x * uy.y - uy.x * ux.y;
-    vec3 way = abs(turned) < 1e-14 ? vec3(0.0) : (px * uy.y - py * ux.y) / turned;
-    // A whole block is laid at once, so it asks where its middle is.
-    vec2 middle = vSurfaceAt.xy - way.xy * (at.x - (one + 0.5) * 0.6);
-    float side = step(0.0, turned * dot(cross(px, py), vSurfaceNormal));
-    float lot = hash21(stretchOf(middle, 38.0, side) + 5.0);
-    float again = hash21(stretchOf(middle, 9.0, side) + 17.0);
-    float single = step(0.985, hash21(vec2(one, 8.0)));
-    float own = again < 0.30 ? again * 1.8 : single > 0.5 ? 0.15 : mix(0.7, 1.0, lot);
-    float renewed = 1.0 - own;
-    stood *= own;
-    dirty *= own * mix(0.75, 1.1, self) * mix(0.8, 1.2, lot);
+    bool fitted = vLaidTo.z > 0.0;
+    float from_m = fitted ? vLaidFrom.x : floor(at.x / 0.6) * 0.6;
+    float to_m = fitted ? vLaidFrom.y : from_m + 0.6;
+    float count = max(1.0, floor((to_m - from_m) / 0.6 + 0.5));
+    float long_m = max(to_m - from_m, 1e-4) / count;
+    // The piece round a corner comes before the first block or after the last.
+    float one = at.x < from_m ? -1.0 : at.x > to_m ? count : min(floor((at.x - from_m) / long_m), count - 1.0);
+    vec2 begins = fitted ? vLaidFrom.zw : vSurfaceAt.xy;
+    vec2 ends = fitted ? vLaidTo.xy : begins;
+    // Asked of the middle of the block, or half a block would be of another age.
+    vec2 middle = mix(begins, ends, clamp((one + 0.5) / count, 0.0, 1.0));
+    float before_m = at.x - (one < 0.0 ? from_m : from_m + one * long_m);
+    float after_m = one >= count ? before_m : one < 0.0 ? before_m : before_m - long_m;
+    bool nearsNext = abs(after_m) < abs(before_m);
+    float from = nearsNext ? after_m : before_m;
+    vec2 beyond = mix(begins, ends, clamp((one + (nearsNext || one < 0.0 ? 1.5 : -0.5)) / count, 0.0, 1.0));
+    vec3 piece = kerbPiece(middle);
+    float lot = piece.x;
+    bool apron = fitted && at.y > vFoot;
+    bool poured = apron && piece.z > 0.5;
+    if (poured && kerbPiece(beyond) == piece && mod(one + (nearsNext ? 1.0 : 0.0), 17.0) != 9.0) from = 1.0;
+
+    float stood = clamp((vKept.x > 0.0 ? vKept.x - 1.0 : max(uNow - uDeveloped, 0.0)) / 40.0, 0.0, 1.0) * piece.y;
+    float self = poured ? 0.5 : hash21(floor(middle * 8.0) + 3.0);
+    if (!poured && hash21(floor(middle * 8.0) + 8.0) > 0.985) stood *= 0.2;
+    float dirty = stood * mix(1.0, 0.45, tended(vSurfaceAt.xy)) * mix(0.75, 1.1, self) * mix(0.8, 1.2, lot);
     float joint_m = abs(from);
     float joint = groove(from, mix(0.0025, 0.0065, layeredNoise(at * vec2(3.0, 9.0) + 15.0)), 0.02, sightAcross(at).x, max(fwidth(at.x), 1e-5));
+    if (fitted && piece.z > 0.5)
+      joint = max(joint, 0.8 * groove(at.y - vFoot, mix(0.001, 0.005, layeredNoise(at * 7.0 + 40.0)), 0.01, sightAcross(at).y, max(fwidth(at.y), 1e-5)));
     bool upright = abs(vSurfaceNormal.z) < 0.6;
     // Some mixes go brown with age and others grey.
     vec3 aged = mix(vec3(0.285, 0.252, 0.198), vec3(0.232, 0.227, 0.210), step(0.55, fract(lot * 7.3))) * mix(0.88, 1.16, fract(lot * 3.7));
     vec3 tone = mix(vec3(0.455, 0.450, 0.430), aged, smoothstep(0.0, 0.85, stood));
+    if (poured) tone *= mix(1.0, 1.18, fract(lot * 11.0));
     tone *= mix(0.90, 1.08, self) * mix(0.78, 1.16, layeredNoise(at * 3.2 + self * 50.0)) * mix(0.88, 1.10, layeredNoise(at * 19.0)) * (1.0 - 0.14 * exp(-joint_m * 28.0)) * mix(0.95, 1.05, fineNoise(at * 85.0)) * mix(0.88, 1.12, fineNoise(at * 420.0));
     tone *= 1.0 - 0.35 * stood * smoothstep(0.80, 0.92, fineNoise(at * 240.0 + 9.0));
+    float stones = smoothstep(0.55, 1.45, stoneAt(at * 0.8));
+    // Rain and tyres take the skin of the mortar, and the gravel is left standing.
+    float bare = smoothstep(0.30, 0.85, stood) * (poured ? smoothstep(0.25, 0.65, fract(lot * 5.1)) : apron ? 0.35 : 0.2);
+    tone *= mix(vec3(1.0), mix(vec3(0.50, 0.49, 0.47), vec3(1.42, 1.38, 1.30), stones), bare);
+    if (fitted && !apron) {
+      // Wheels break the edge off some of them, a hand's breadth at a time.
+      float worn = smoothstep(0.35, 0.9, stood) * smoothstep(0.35, 0.8, fract(lot * 13.0));
+      worn *= smoothstep(0.55, 0.9, hash21(floor(middle * 8.0) + 23.0));
+      float reach = worn * 0.075 * smoothstep(0.50, 0.75, layeredNoise(vec2(at.x * 3.4, 3.0 + self * 40.0)));
+      float off = abs(at.y - vLaidTo.z) + 0.030 * (layeredNoise(at * 22.0) - 0.5);
+      float edge = max(fwidth(at.y), 0.003);
+      float broken = step(0.002, reach) * (1.0 - smoothstep(reach - edge, reach + edge, off));
+      tone = mix(tone, vec3(0.37, 0.355, 0.32) * mix(0.55, 1.25, stones), 0.85 * broken);
+      tone *= 1.0 - 0.35 * step(0.002, reach) * exp(-abs(off - reach) * 260.0);
+    }
     // Moss lives in the pores: a brown cast near the damp joints, never a patch.
     float moss = dirty * mix(0.10, 0.45, exp(-joint_m * 14.0)) * mix(0.5, 1.2, fineNoise(at * 60.0));
     tone = mix(tone, vec3(0.150, 0.118, 0.066), 0.55 * moss);
@@ -614,6 +642,7 @@ const ROAD_SURFACES: ReadonlySet<Surface> = new Set<Surface>(["asphalt", "markin
 export function weathered<T extends THREE.MeshStandardMaterial>(material: T, surface: Surface): T {
   const marks = surface === "wear";
   const house = surface === "house";
+  const kerb = surface === "precast";
   const road = ROAD_SURFACES.has(surface);
   const hasUv = marks || surface === "block" || surface === "precast" || surface === "wire_mesh";
   material.onBeforeCompile = (shader) => {
@@ -628,6 +657,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         varying vec2 vKept;
         ${road ? "attribute vec2 kept;" : ""}
         ${hasUv ? "attribute vec2 uv0;" : ""}
+        ${kerb ? "attribute vec4 laidFrom; attribute vec4 laidTo; flat varying vec4 vLaidFrom; flat varying vec4 vLaidTo; varying float vFoot;" : ""}
         ${marks ? "attribute vec4 mark; varying vec4 vMark;" : ""}
         ${house ? "attribute vec4 paint; attribute vec4 made; attribute vec4 laid; varying vec4 vPaint; varying vec4 vMade; varying vec3 vLaid;" : ""}`)
       .replace("#include <begin_vertex>", `#include <begin_vertex>
@@ -641,6 +671,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         vLocal = position;
         vKept = ${road ? "kept" : "vec2(0.0)"};
         ${marks ? "vMark = mark;" : ""}
+        ${kerb ? "vLaidFrom = laidFrom; vLaidTo = laidTo; vFoot = laidTo.w;" : ""}
         ${house ? "vPaint = paint; vMade = made * 255.0; vLaid = vec3(laid.xy * 32.767, laid.z * 327.67);" : ""}
         vSurfaceUv = ${hasUv ? "uv0" : "vec2(0.0)"};`)
       // Seen from behind, a sheet would be offset into its own shadow and show stripes.
@@ -659,6 +690,7 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         uniform float uUpkeep;
         uniform float uGreen;
         ${marks ? "varying vec4 vMark;" : ""}
+        ${kerb ? "flat varying vec4 vLaidFrom; flat varying vec4 vLaidTo; varying float vFoot;" : ""}
         ${WEAR_KINDS}
         #define ASPHALT_MEAN ${ASPHALT_MEAN}
         #define OVER_GUTTER_M 0.02

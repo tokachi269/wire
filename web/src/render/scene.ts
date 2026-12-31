@@ -264,6 +264,7 @@ export function makeRoadMeshGeometry(data: {
   indices: Uint32Array;
   normals?: Float64Array;
   uv0?: Float64Array;
+  laid?: Float64Array;
   materialGroups?: Array<{ material: string; indexStart: number; indexCount: number }>;
 }): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
@@ -279,6 +280,11 @@ export function makeRoadMeshGeometry(data: {
   if (data.uv0 !== undefined && data.uv0.length === vertexCount * 2) {
     geometry.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(data.uv0), 2));
     geometry.setAttribute("uv0", geometry.getAttribute("uv"));
+  }
+  if (data.laid !== undefined) {
+    const laid = new THREE.InterleavedBuffer(new Float32Array(data.laid), 8);
+    geometry.setAttribute("laidFrom", new THREE.InterleavedBufferAttribute(laid, 4, 0));
+    geometry.setAttribute("laidTo", new THREE.InterleavedBufferAttribute(laid, 4, 4));
   }
   if (data.materialGroups !== undefined && data.materialGroups.length > 0) {
     geometry.clearGroups();

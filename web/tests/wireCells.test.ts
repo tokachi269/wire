@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { makeSampledTubeGeometry } from "../src/render/sampledTube";
-import { WireCells, type HeldWire } from "../src/render/wireCells";
+import { pointsWithin, WireCells, type HeldWire } from "../src/render/wireCells";
 
 function wire(x: number, points = 3, radiusM = 0.01): HeldWire {
   const samples = Float64Array.from({ length: points * 3 }, (_, index) => index % 3 === 0 ? x + index : 0);
@@ -9,8 +9,10 @@ function wire(x: number, points = 3, radiusM = 0.01): HeldWire {
 }
 
 const meshes = (cells: WireCells): THREE.Mesh[] => [...cells.group.children] as THREE.Mesh[];
+const shown = ({ index, drawRange: { start, count } }: THREE.BufferGeometry): number[] =>
+  Array.from(index!.array.slice(start, start + count));
 const corners = (cells: WireCells): number =>
-  meshes(cells).reduce((sum, { geometry }) => sum + geometry.getIndex()!.count, 0);
+  meshes(cells).reduce((sum, { geometry }) => sum + shown(geometry).length, 0);
 
 describe("WireCells", () => {
   it("draws neighbours as one and keeps every corner on its own wire", () => {
@@ -23,7 +25,7 @@ describe("WireCells", () => {
     const { geometry } = meshes(cells)[0];
     const at = geometry.getAttribute("position");
     const radius = geometry.getAttribute("wireRadiusM");
-    const drawn = [...geometry.getIndex()!.array].map((index) => [at.getX(index), at.getY(index), at.getZ(index)]);
+    const drawn = shown(geometry).map((index) => [at.getX(index), at.getY(index), at.getZ(index)]);
     const wanted = held.flatMap((one) => {
       const own = one.geometry.getAttribute("position");
       return [...one.geometry.getIndex()!.array].map((index) => [own.getX(index), own.getY(index), own.getZ(index)]);
@@ -67,6 +69,48 @@ describe("WireCells", () => {
     let last = 0;
     for (const index of meshes(cells)[0].geometry.getIndex()!.array as Iterable<number>) last = Math.max(last, index);
     expect(last).toBe(68999);
+  });
+
+  it("draws fewer points from afar, and all of them again close by", () => {
+    const cells = new WireCells();
+    // Sags 0.5 m over 30 m, with a cable wound round it 1 cm off.
+    const samples = Float64Array.from({ length: 601 * 3 }, (_, at) => {
+      const [along, axis] = [Math.floor(at / 3) / 600, at % 3];
+      const turn = along * 200;
+      return axis === 0 ? along * 30 : axis === 1 ? 0.01 * Math.cos(turn) : 8 - 2 * along * (1 - along) + 0.01 * Math.sin(turn);
+    });
+    const held = { ...wire(0), geometry: makeSampledTubeGeometry(samples, 0.01) };
+    cells.put("wound", held);
+    cells.update();
+    const whole = corners(cells);
+    const from = (awayM: number) => {
+      cells.see(new THREE.Vector3(15, -awayM, 8));
+      return corners(cells);
+    };
+    expect(from(20)).toBe(whole);
+    const middle = from(80);
+    const far = from(400);
+    expect(middle).toBeLessThan(whole / 10);
+    expect(far).toBeLessThan(middle);
+    expect(far).toBeGreaterThan(2 * 18);
+    expect(from(20)).toBe(whole);
+    expect(meshes(cells)).toHaveLength(1);
+  });
+
+  it("keeps the ends and stays within the distance it is given", () => {
+    const line = Float32Array.from({ length: 101 * 3 }, (_, at) => at % 3 === 0 ? at / 3 : at % 3 === 2 ? Math.sin(at / 30) : 0);
+    for (const offM of [0.01, 0.1, 5]) {
+      const kept = pointsWithin(line, 1, offM);
+      expect([kept[0], kept.at(-1)]).toEqual([0, 100]);
+      let part = 0;
+      for (let at = 0; at <= 100; at += 1) {
+        if (at > kept[part + 1]) part += 1;
+        const [a, b] = [kept[part], kept[part + 1]];
+        const straight = line[a * 3 + 2] + (line[b * 3 + 2] - line[a * 3 + 2]) * (at - a) / (b - a);
+        expect(Math.abs(line[at * 3 + 2] - straight)).toBeLessThan(offM * 1.5);
+      }
+    }
+    expect(pointsWithin(line, 1, 5)).toEqual([0, 100]);
   });
 
   it("draws again only the square an edit touched", () => {

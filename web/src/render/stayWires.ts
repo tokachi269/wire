@@ -70,6 +70,7 @@ export class StayWires {
   }
 
   update(camera: THREE.Vector3): void {
+    this.cells.see(camera);
     this.beads.update(camera);
   }
 

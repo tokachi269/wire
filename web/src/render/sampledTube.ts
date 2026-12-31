@@ -121,18 +121,29 @@ export function writeSampledTubeBuffers(
     }
   }
 
-  let indexOffset = 0;
-  for (let pointIndex = 0; pointIndex + 1 < pointCount; pointIndex += 1) {
-    const row = pointIndex * radialSegments;
-    const nextRow = (pointIndex + 1) * radialSegments;
-    for (let radialIndex = 0; radialIndex < radialSegments; radialIndex += 1) {
-      const nextRadial = (radialIndex + 1) % radialSegments;
-      buffers.indices[indexOffset++] = row + radialIndex;
-      buffers.indices[indexOffset++] = row + nextRadial;
-      buffers.indices[indexOffset++] = nextRow + nextRadial;
-      buffers.indices[indexOffset++] = row + radialIndex;
-      buffers.indices[indexOffset++] = nextRow + nextRadial;
-      buffers.indices[indexOffset++] = nextRow + radialIndex;
+  writeTubeFaces(Array.from({ length: pointCount }, (_, index) => index), radialSegments, buffers.indices);
+}
+
+function writeTubeFaces(rings: readonly number[], sides: number, indices: Uint16Array | Uint32Array): void {
+  let at = 0;
+  for (let ring = 0; ring + 1 < rings.length; ring += 1) {
+    const row = rings[ring] * sides;
+    const nextRow = rings[ring + 1] * sides;
+    for (let side = 0; side < sides; side += 1) {
+      const nextSide = (side + 1) % sides;
+      indices[at++] = row + side;
+      indices[at++] = row + nextSide;
+      indices[at++] = nextRow + nextSide;
+      indices[at++] = row + side;
+      indices[at++] = nextRow + nextSide;
+      indices[at++] = nextRow + side;
     }
   }
+}
+
+/** The faces of a tube through some of its rings. */
+export function tubeFaces(rings: readonly number[], sides: number): Uint32Array {
+  const indices = new Uint32Array((rings.length - 1) * sides * 6);
+  writeTubeFaces(rings, sides, indices);
+  return indices;
 }

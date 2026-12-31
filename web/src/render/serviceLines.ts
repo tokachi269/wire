@@ -43,6 +43,8 @@ export class ServiceLines {
 
   /** Shows what is small only where the camera is near. */
   update(camera: THREE.Vector3): void {
+    this.cells.see(camera);
+    this.loops.see(camera);
     this.loops.showWithin(camera, PARTS_SEEN_M);
     this.parts.update(camera);
   }

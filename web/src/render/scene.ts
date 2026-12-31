@@ -1412,6 +1412,7 @@ export class WireScene {
       towards: this.camera.getWorldDirection(this.towards),
       spreadRad: Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * Math.hypot(1, this.camera.aspect))
     });
+    this.wireCells.see(this.camera.position);
     this.services.update(this.camera.position);
     this.stays.update(this.camera.position);
     this.daylight.render(this.cameraTarget);

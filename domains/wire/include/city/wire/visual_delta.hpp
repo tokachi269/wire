@@ -3,6 +3,7 @@
 #include "city/wire/core_runtime_types.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -30,6 +31,9 @@ inline std::string part_key_for(const VisualCurvePart& part) {
   return key;
 }
 
+inline ObjectId owner_of(const VisualCurvePart& part) { return part.source_span_id; }
+inline ObjectId owner_of(const VisualModelInstance& instance) { return instance.owner_pole_id; }
+
 // A later pass can redraw part of the same edit. Cancel intermediate
 // additions against this batch of removals, preserving the original before
 // image even when it has the same key as its replacement.
@@ -37,8 +41,13 @@ template <class T, class Key>
 void cancel_intermediate_additions(std::vector<T>& added, std::vector<T>& removed,
                                    std::size_t start, Key key) {
   if (added.empty() || start == removed.size()) return;
+  // Few of what waits are of the lines and poles this batch took out, and their keys are slow to spell.
+  std::unordered_set<ObjectId> touched;
+  for (auto item = removed.begin() + start; item != removed.end(); ++item) touched.insert(owner_of(*item));
   std::unordered_set<std::string> pending;
-  for (const T& item : added) pending.insert(key(item));
+  for (const T& item : added) {
+    if (touched.contains(owner_of(item))) pending.insert(key(item));
+  }
   std::unordered_set<std::string> canceled;
   auto first = removed.begin() + start;
   removed.erase(std::remove_if(first, removed.end(), [&](const T& item) {
@@ -47,7 +56,31 @@ void cancel_intermediate_additions(std::vector<T>& added, std::vector<T>& remove
     canceled.insert(std::move(id));
     return true;
   }), removed.end());
-  std::erase_if(added, [&](const T& item) { return canceled.contains(key(item)); });
+  std::erase_if(added, [&](const T& item) { return touched.contains(owner_of(item)) && canceled.contains(key(item)); });
+}
+
+// Puts what a later edit changed after what has not been read yet.
+inline void add_visual_part_update(VisualPartUpdate* waiting, VisualPartUpdate next) {
+  const auto add = [](auto& added, auto& removed, auto& then_added, auto& then_removed, auto key) {
+    const auto start = removed.size();
+    std::move(then_removed.begin(), then_removed.end(), std::back_inserter(removed));
+    cancel_intermediate_additions(added, removed, start, key);
+    std::move(then_added.begin(), then_added.end(), std::back_inserter(added));
+  };
+  waiting->whole_cache |= next.whole_cache;
+  waiting->whole_models |= next.whole_models;
+  if (waiting->whole_cache) {
+    *waiting = {.whole_cache = true, .whole_models = true};
+    return;
+  }
+  add(waiting->added, waiting->removed, next.added, next.removed, part_key_for);
+  if (waiting->whole_models) {
+    waiting->models_added.clear();
+    waiting->models_removed.clear();
+    return;
+  }
+  add(waiting->models_added, waiting->models_removed, next.models_added, next.models_removed,
+      [](const VisualModelInstance& item) { return item.stable_key; });
 }
 
 } // namespace city::wire

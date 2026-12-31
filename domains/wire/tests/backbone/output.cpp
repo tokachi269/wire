@@ -4236,6 +4236,86 @@ bool C912_an_edit_tells_the_viewer_only_the_parts_it_changed() {
   return true;
 }
 
+bool C961_edits_the_viewer_has_not_read_yet_add_up() {
+  city::wire::CoreState state;
+  state.EnableHistory();
+  auto spec = hv_poly3_req(state);
+  helpers::add_backbone_bundle(spec, city::wire::BundleKind::kLowVoltage);
+  spec.path.polyline.clear();
+  for (int at = 0; at < 20; ++at) spec.path.polyline.push_back({at * 30.0, 0, 0});
+  const auto first = state.GenerateFromBackboneSpec(spec);
+  WIRE_TEST_EXPECT(first.ok, first.error);
+  (void)state.take_visual_part_update();
+
+  const auto parts = [](const auto& items) {
+    std::vector<std::string> out;
+    for (const city::wire::VisualCurvePart& part : items) out.push_back(visual_part_signature(part));
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+  const auto fittings = [](const auto& items) {
+    std::vector<std::string> out;
+    for (const city::wire::VisualModelInstance& item : items) {
+      const auto& at = item.world_transform.position;
+      out.push_back(item.stable_key + ' ' + std::to_string(at.x) + ' ' + std::to_string(at.y));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+  std::vector<std::string> held = parts(state.view().visual_curve_parts().parts);
+  std::vector<std::string> fitted = fittings(state.view().visual_model_instances().instances);
+  const auto apply = [](std::vector<std::string>* to, const std::vector<std::string>& gone,
+                        const std::vector<std::string>& added) {
+    for (const std::string& row : gone) {
+      const auto found = std::find(to->begin(), to->end(), row);
+      if (found == to->end()) return false;
+      to->erase(found);
+    }
+    to->insert(to->end(), added.begin(), added.end());
+    std::sort(to->begin(), to->end());
+    return true;
+  };
+  const auto read = [&](const char* after) {
+    const std::size_t stood = held.size();
+    const city::wire::VisualPartUpdate update = state.take_visual_part_update();
+    WIRE_TEST_EXPECT_DIFFERENTIAL(!update.whole_cache && !update.whole_models && update.added.size() < stood / 2,
+                                  std::string("the viewer was handed the whole world after ") + after);
+    WIRE_TEST_EXPECT_ORACLE(apply(&held, parts(update.removed), parts(update.added)) &&
+                                held == parts(state.view().visual_curve_parts().parts),
+                            std::string("the parts do not match the state after ") + after);
+    WIRE_TEST_EXPECT_ORACLE(apply(&fitted, fittings(update.models_removed), fittings(update.models_added)) &&
+                                fitted == fittings(state.view().visual_model_instances().instances),
+                            std::string("the fittings do not match the state after ") + after);
+    return true;
+  };
+
+  const auto branch_at = [&](std::size_t index) {
+    const auto id = first.value.generated_pole_ids[index];
+    const city::wire::Vec3d at = state.view().poles().find(id)->world_transform.position;
+    auto branch = hv_branch_req(state, id, at);
+    branch.path.polyline = {at, {at.x, at.y + 25.0, at.z}};
+    return state.GenerateFromBackboneSpec(branch);
+  };
+  // The second is drawn over what the first left at the poles between them.
+  const auto one = branch_at(3);
+  WIRE_TEST_EXPECT(one.ok, one.error);
+  const auto two = branch_at(4);
+  WIRE_TEST_EXPECT(two.ok, two.error);
+  if (!read("two edits")) return false;
+
+  state.BeginUndoStep();
+  const auto three = branch_at(10);
+  WIRE_TEST_EXPECT(three.ok, three.error);
+  const auto four = branch_at(11);
+  WIRE_TEST_EXPECT(four.ok, four.error);
+  state.EndUndoStep();
+  if (!read("a step of two edits")) return false;
+  WIRE_TEST_EXPECT(state.UndoLastEdit().ok, "undo the step");
+  if (!read("the undo of a step")) return false;
+  WIRE_TEST_EXPECT(state.RedoLastEdit().ok, "redo the step");
+  return read("the redo of a step");
+}
+
 bool C918_a_rehearsal_leaves_the_world_it_drew_in_alone() {
   city::wire::CoreState state;
   auto spec = hv_poly3_req(state);

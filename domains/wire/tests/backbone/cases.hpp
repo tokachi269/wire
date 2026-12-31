@@ -458,6 +458,7 @@ bool C924_a_route_that_only_joins_goes_on_as_the_route_it_joined();
 bool C925_restyling_a_joined_route_counts_the_lines_it_shares();
 bool C926_restyling_a_midair_route_leaves_out_what_never_came();
 bool C957_a_route_runs_beside_a_midair_branch();
+bool C961_edits_the_viewer_has_not_read_yet_add_up();
 bool C960_a_line_runs_on_past_where_another_kind_turns_off();
 bool C959_edits_kept_as_one_step_are_undone_at_once();
 bool C958_an_arm_across_the_pole_holds_one_line_whichever_side_it_leans_to();

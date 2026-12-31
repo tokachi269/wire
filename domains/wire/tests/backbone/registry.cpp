@@ -1590,6 +1590,10 @@ void register_tests(test_registry::TestRegistry& tests) {
                          "A route can end on another route's line",
                          "Invariant", false,
                          C923_a_route_can_end_on_another_routes_line);
+  test_registry::AddTest(tests, "C961_edits_the_viewer_has_not_read_yet_add_up",
+                         "Edits the viewer has not read yet add up",
+                         "Invariant", false,
+                         C961_edits_the_viewer_has_not_read_yet_add_up);
   test_registry::AddTest(tests, "C960_a_line_runs_on_past_where_another_kind_turns_off",
                          "A line runs on past where another kind turns off",
                          "Invariant", false,

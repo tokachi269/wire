@@ -7,10 +7,12 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "city/wire/core_state_api_types.hpp"
 #include "city/wire/core_state_storage_types.hpp"
+#include "city/wire/visual_delta.hpp"
 
 namespace city::wire {
 
@@ -397,16 +399,17 @@ private:
                                        PlacementMode placement_mode);
   EditResult<bool> navigate_history(std::deque<EditVersion>& from, std::deque<EditVersion>& to);
   template<class Apply> auto commit_edit(Apply apply) {
+    // Taken out first: a copy of the state would copy all that waits to be read.
+    VisualPartUpdate waiting = std::exchange(runtime_.visual_part_update, {});
     CoreState trial(*this);
-    const bool unread = !runtime_.visual_part_update.empty();
-    trial.runtime_.visual_part_update = {};
     trial.runtime_.redrawn_spans.clear();
     auto result = apply(trial);
-    if (!result.ok) return result;
+    if (!result.ok) {
+      runtime_.visual_part_update = std::move(waiting);
+      return result;
+    }
     if (history_.joined) {
-      auto& update = history_.undo.back().runtime_.visual_part_update;
-      update = {};
-      update.whole_cache = update.whole_models = true;
+      add_visual_part_update(&history_.undo.back().runtime_.visual_part_update, trial.runtime_.visual_part_update);
     } else {
       keep_version(std::move(*this));
       history_.undo.back().runtime_.visual_part_update = trial.runtime_.visual_part_update;
@@ -414,7 +417,12 @@ private:
     }
     history_.pending = false;
     history_.redo.clear();
-    if (unread) trial.runtime_.visual_part_update.whole_cache = true;
+    add_visual_part_update(&waiting, std::move(trial.runtime_.visual_part_update));
+    // Past this, reading everything costs no more, and a state nobody reads stops gathering.
+    if (waiting.added.size() > trial.runtime_.cache_state.visual_curve_part_cache.parts.size() / 2) {
+      waiting = {.whole_cache = true, .whole_models = true};
+    }
+    trial.runtime_.visual_part_update = std::move(waiting);
     publish_trial_state(trial);
     return result;
   }

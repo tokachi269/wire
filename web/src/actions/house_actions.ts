@@ -111,6 +111,8 @@ export class HouseActions {
   }
 
   dispose(): void {
+    this.world += 1;
+    this.tell();
     this.stop();
     if (this.timer !== null) clearTimeout(this.timer);
   }

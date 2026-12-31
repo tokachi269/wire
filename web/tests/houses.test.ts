@@ -587,14 +587,14 @@ describe("houses beside the roads", () => {
       expect(mostAtOnce).toBeLessThan(ctx.readSnapshot().poles.length / 4);
     });
 
-    it("lays no more poles for a town that was cleared while it waited", async () => {
+    it.each(["clear", "dispose"] as const)("lays no more poles for a town after %s while it waited", async (end) => {
       const opened = new SampleActions(ctx, roads, houses, new PoleRowActions(ctx)).open("town");
       while (maker.asked.length === 0) await vi.advanceTimersByTimeAsync(1);
       maker.last.hear({ kept: [], whole: true, sites: edges().map(({ segment, side }, index) =>
         ({ lot: `a/${index}`, ring: AWAY, front: [segment, side] as [number, "left" | "right"] })) });
       await vi.advanceTimersByTimeAsync(100);
       expect(ctx.readSnapshot().laying).toMatchObject({ what: "poles", done: 0, waiting: true });
-      houses.clear();
+      houses[end]();
       await vi.advanceTimersByTimeAsync(100);
       expect(ctx.readSnapshot().laying).toBeNull();
       maker.last.leave();

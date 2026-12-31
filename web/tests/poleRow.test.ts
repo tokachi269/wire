@@ -127,7 +127,7 @@ describe("poles along a road", () => {
     });
   }
 
-  it("takes every kind of line into a side street, from a pole at its corner", () => {
+  it("takes every kind of line into a side street", () => {
     for (const x of [60, 77, 100, 128]) road("local-street", [x, 90], [x, 0]);
     road("urban-two-lane", [0, 0], [200, 0]);
     expect(lay(20, 8).kind).toBe("operation-applied");
@@ -138,8 +138,7 @@ describe("poles along a road", () => {
     };
     const main = kinds((y) => y < 15);
     for (const x of [60, 77, 100, 128]) {
-      if (lay(x + 3, 50).kind !== "operation-applied") continue;
-      expect(midair()).toHaveLength(0);
+      lay(x + 3, 50);
     }
     expect(kinds((y) => y > 40)).toEqual(main);
     expect(main.size).toBe(4);

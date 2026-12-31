@@ -314,10 +314,15 @@ struct RowRules {
   double bow_m = 0.0;
   double uneven_m = 0.0;
   double closest_m = 0.0;
+  // Along the road from any post on its other side.
+  double off_facing_m = 0.0;
 };
 
-// Where a row of posts stands, in the order walked.
-[[nodiscard]] std::vector<Point> plan_row(const std::vector<RowEdge>& edges, const RowRules& rules);
+// Where a row of posts stands, in the order walked. `facing` are posts of these
+// same roads, and `others` all there are.
+[[nodiscard]] std::vector<Point> plan_row(const std::vector<RowEdge>& edges, const RowRules& rules,
+                                          const std::vector<Point>& facing = {},
+                                          const std::vector<Point>& others = {});
 
 // A wire between two things that hold it.
 struct Line {
@@ -337,8 +342,7 @@ struct RowPart {
 
 struct JoinRules {
   double reach_m = 0.0;
-  // Something this near the crossing holds the branch: a post carries every
-  // line on, and a branch from between two does not.
+  // Something this near the crossing holds the branch.
   double held_m = 0.0;
 };
 
@@ -361,8 +365,8 @@ struct Join {
                                              const JoinRules& rules);
 
 // Lets an end of a part go where a post it would join already stands beside it.
-void share_posts(RowPart& part, const std::vector<Line>& lines, const std::vector<Post>& holders,
-                 const std::vector<std::vector<Point>>& edges, const JoinRules& rules, double closest_m);
+void share_posts(RowPart& part, const std::vector<Post>& holders, const std::vector<std::vector<Point>>& edges,
+                 double within_m);
 
 // The signs that stand of their own accord.
 [[nodiscard]] std::vector<StopSign> derive_stop_signs(const RoadsideState& state,

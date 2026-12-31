@@ -3077,8 +3077,20 @@ public:
       edges.push_back(std::move(edge));
     }
     // docs/roadside/architecture.md says where the numbers come from.
-    const city::roadside::RowRules rules{kPoleRules.clearance, spacing_m, 2.0, 1.0, 1.5, 8.0};
-    city::roadside::RowPart whole{city::roadside::plan_row(edges, rules), std::nullopt, std::nullopt};
+    const city::roadside::RowRules rules{kPoleRules.clearance, spacing_m, 2.0, 1.0, 1.5, 8.0, 5.0};
+    std::unordered_set<std::uint64_t> on_row{};
+    for (const auto& standing : roadside_.standings())
+      if (std::ranges::any_of(row, [&](const Walked& step) { return step.edge->segment_id == standing.edge.road; }))
+        on_row.insert(standing.object);
+    std::vector<city::roadside::Point> facing{};
+    std::vector<city::roadside::Point> others{};
+    for (const auto& node : wire.nodes()) {
+      if (node.pole_id == 0) continue;
+      const city::roadside::Point at{node.position.x, node.position.y, node.position.z};
+      others.push_back(at);
+      if (on_row.contains(node.pole_id)) facing.push_back(at);
+    }
+    city::roadside::RowPart whole{city::roadside::plan_row(edges, rules, facing, others), std::nullopt, std::nullopt};
     if (whole.posts.empty()) return refuse("the road is too short for a pole", "pole_row_short");
     const auto looking = [](const Walked& step, bool on) {
       const auto& points = step.edge->points;
@@ -3097,7 +3109,7 @@ public:
     const auto holders = holders_of(wire);
     const auto land_edges = land_edges_of();
     for (auto& part : city::roadside::part_where_crossed(std::move(whole), lines)) {
-      city::roadside::share_posts(part, lines, holders, land_edges, kPoleJoin, rules.closest_m);
+      city::roadside::share_posts(part, holders, land_edges, 14.0);
       val item = val::object();
       item.set("points", road_point_array(part.posts));
       item.set("before", part.before ? road_point_array(std::vector{*part.before}) : val::null());
@@ -4323,7 +4335,7 @@ private:
   // docs/roadside/architecture.md says where the numbers come from.
   static constexpr city::roadside::SignRules kSignRules{{0.03025, 0.2, 0.25, 3.0}, 0.5};
   static constexpr city::roadside::PostRules kPoleRules{{0.19, 0.2, 0.25, 3.0}, 0.6, 0.5};
-  static constexpr city::roadside::JoinRules kPoleJoin{30.0, 12.0};
+  static constexpr city::roadside::JoinRules kPoleJoin{30.0, 3.0};
 
   struct Walked {
     const city::road::RoadEdge* edge = nullptr;
@@ -4438,7 +4450,8 @@ private:
         return item.segment_id == next->key.segment_id && item.side == side;
       });
       const auto* segment = state_->graph().segments.find(next->key.segment_id);
-      if (edge == edges.end() || segment == nullptr || segment->structure != 0 || has_line(*edge, lines) ||
+      if (edge == edges.end() || segment == nullptr || segment->structure != 0 ||
+          std::ranges::any_of(edges, [&](const auto& item) { return item.segment_id == edge->segment_id && has_line(item, lines); }) ||
           std::ranges::any_of(row, [&](const Walked& step) { return step.edge->segment_id == edge->segment_id; }))
         return;
       row.push_back({&*edge, forward});

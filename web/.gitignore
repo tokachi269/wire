@@ -4,3 +4,4 @@ wasm/build/
 wasm/build-*/
 src/wasm-generated/
 web-dev.log
+public/town.bin

@@ -61,6 +61,7 @@ function wireOf({ key, kind, points }: ServiceLine, name: string): HeldWire {
   // One house has one pipe, but its cores differ.
   const color = colors[numberOf(kind === "conduit" ? key : name) % colors.length];
   return {
+    at: [points[0], points[1]],
     geometry: makeSampledTubeGeometry(points, radiusM, kind === "conduit" ? PIPE_SIDES : undefined), color, opacity: 1, radiusM
   };
 }

@@ -1,3 +1,4 @@
+import { framePassed } from "../frames";
 import type { WireBridge } from "../bridge/wire";
 import type {
   BundlePlacement,
@@ -15,7 +16,7 @@ import type {
   VisualSettings
 } from "../model";
 import type { ActiveTool, DrawActionResult, SelectionKind, ViewerStore, WireOperation, WorldPoint } from "../store/viewer";
-import type { WorkspaceCache } from "../store/workspace";
+import type { WorkspaceCache, WorkspaceDocument } from "../store/workspace";
 import { ViewerActionContext } from "./context";
 import { DrawActions } from "./draw_actions";
 import { PoleRowActions } from "./pole_row_actions";
@@ -116,7 +117,7 @@ export class ViewerActions {
     this.lines = new LineActions(this.ctx);
     this.stays = new StayActions(this.ctx);
     this.workspace = new WorkspaceActions(this.ctx, this.houses);
-    this.samples = new SampleActions(this.ctx, this.road, this.houses, this.poleRows);
+    this.samples = new SampleActions(this.ctx, this.road, this.houses, this.poleRows, this.workspace);
   }
 
   initialize(): boolean {
@@ -127,15 +128,34 @@ export class ViewerActions {
     return this.workspace.restoreWorkspace();
   }
 
-  /** Shows what there is while the parts of the poles are still coming. */
-  async open(sample: Sample | null, parts: Promise<void>): Promise<void> {
+  /** Before anything is drawn. */
+  dressFor(sample: Sample | null, saved: Promise<WorkspaceDocument | null>): void {
+    if (sample === null) return;
+    this.samples.dress();
+    this.samples.openFrom(saved);
+  }
+
+  /**
+   * Shows what there is while the parts of the poles are still coming. `drawn` tells when those
+   * can be seen; no one edits what does not show. `opened` is called even if they never come.
+   */
+  async open(
+    sample: Sample | null, parts: Promise<void>,
+    drawn: () => Promise<void> = () => Promise.resolve(), opened: () => void = () => undefined
+  ): Promise<void> {
     this.sample = sample;
     const opening = (value: boolean) => this.ctx.store.update((current) => ({ ...current, opening: value }));
     opening(true);
     const laid = sample === null ? null : this.samples.open(sample, parts);
-    await parts;
-    if (sample === null) await this.restoreWorkspace();
-    opening(false);
+    try {
+      await parts;
+      if (sample === null) await this.restoreWorkspace();
+      await drawn();
+      opening(false);
+      await framePassed();
+    } finally {
+      opened();
+    }
     await laid;
   }
 

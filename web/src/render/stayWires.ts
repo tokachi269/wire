@@ -91,7 +91,9 @@ export class StayWires {
     return pieces.map(([fromM, toM, { radiusM, color }, sides], index) => {
       const piece = `${name} ${index}`;
       const points = new Float64Array([fromM, toM].flatMap((atM) => from.clone().addScaledVector(way, atM).toArray()));
-      this.cells.put(piece, { geometry: makeSampledTubeGeometry(points, radiusM, sides), color, opacity: 1, radiusM });
+      this.cells.put(piece, {
+        at: [points[0], points[1]], geometry: makeSampledTubeGeometry(points, radiusM, sides), color, opacity: 1, radiusM
+      });
       return piece;
     });
   }

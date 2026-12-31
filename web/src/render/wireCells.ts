@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { tubeFaces } from "./sampledTube";
+import { drawnFirstAs } from "./standIns";
 import { THIN_LAYER, thinWire, thinWireShadow } from "./thinWire";
 
 const CELL_M = 32;
@@ -7,13 +8,23 @@ const CELL_M = 32;
 /** From how far off a wire is drawn with fewer points, and how far off its line those may leave it: less than a point of the picture. */
 const FARTHER = [{ fromM: 35, offM: 0.02 }, { fromM: 120, offM: 0.07 }] as const;
 
+/** A new square nearer than this is drawn at once, and the others over the next frames. */
+const AT_ONCE_M = 40;
+const DRAWING_LASTS_MS = 8;
+
 /** One wire as it is held for editing: its own shape, and what the drawing takes from it. */
 export interface HeldWire {
-  geometry: THREE.BufferGeometry;
+  /** Where it starts, which says what square it belongs to. */
+  at: readonly [number, number];
+  /** Made when its square is drawn, unless it is there already. */
+  geometry: THREE.BufferGeometry | null;
+  make?: () => THREE.BufferGeometry | null;
   color: THREE.Color;
   opacity: number;
   radiusM: number;
 }
+
+type DrawnWire = HeldWire & { geometry: THREE.BufferGeometry };
 
 type Range = { start: number; count: number };
 
@@ -21,6 +32,9 @@ interface Cell {
   wires: Map<string, HeldWire>;
   mesh: THREE.Mesh | null;
 }
+
+// A cable that ends in the open shows the inside of its tube.
+const TUBE = { vertexColors: true, side: THREE.DoubleSide, shadowSide: THREE.BackSide, forceSinglePass: true } as const;
 
 /**
  * Draws the wires of each square of ground as one mesh. Drawn one by one they
@@ -33,17 +47,24 @@ export class WireCells {
   private readonly cellOf = new Map<string, string>();
   private readonly stale = new Set<string>();
   private readonly seenFrom = new THREE.Vector3(Infinity, 0, 0);
-  readonly material = thinWire(new THREE.MeshStandardMaterial({
-    vertexColors: true, metalness: 0.12, roughness: 0.58,
-    // A cable that ends in the open shows the inside of its tube.
-    side: THREE.DoubleSide, shadowSide: THREE.BackSide, forceSinglePass: true
-  }));
+  readonly material = drawnFirstAs(
+    thinWire(new THREE.MeshStandardMaterial({ ...TUBE, metalness: 0.12, roughness: 0.58 })),
+    thinWire(new THREE.MeshLambertMaterial(TUBE)));
 
   private readonly shadow = thinWireShadow();
 
+  /** Something drawn as the wires are, to have their shaders made before there are any. */
+  sample(): THREE.Mesh {
+    const shape = new THREE.PlaneGeometry();
+    shape.setAttribute("color", new THREE.BufferAttribute(new Uint16Array(16), 4, true));
+    shape.setAttribute("wireRadiusM", new THREE.BufferAttribute(new Float32Array(4), 1));
+    const mesh = new THREE.Mesh(shape, this.material);
+    mesh.customDepthMaterial = this.shadow;
+    return mesh;
+  }
+
   put(key: string, wire: HeldWire): void {
-    const at = wire.geometry.getAttribute("position");
-    const place = `${Math.floor(at.getX(0) / CELL_M)}:${Math.floor(at.getY(0) / CELL_M)}`;
+    const place = wire.at.map((along) => Math.floor(along / CELL_M)).join(":");
     if (this.cellOf.get(key) !== place) this.drop(key);
     let cell = this.cells.get(place);
     if (cell === undefined) this.cells.set(place, cell = { wires: new Map(), mesh: null });
@@ -60,31 +81,51 @@ export class WireCells {
     this.stale.add(place);
   }
 
-  /** Draws again the squares that changed. */
-  update(): void {
+  /** Draws again the squares that changed. New ones far from the eye, if one is given, are left to drawMore(). */
+  update(eye?: THREE.Vector3): void {
     for (const place of this.stale) {
-      const cell = this.cells.get(place);
-      if (cell === undefined) continue;
-      if (cell.mesh !== null) {
-        this.group.remove(cell.mesh);
-        cell.mesh.geometry.dispose();
-        cell.mesh = null;
-      }
-      if (cell.wires.size === 0) {
-        this.cells.delete(place);
-        continue;
-      }
-      const { geometry, ranges } = joined([...cell.wires.values()]);
-      cell.mesh = new THREE.Mesh(geometry, this.material);
-      cell.mesh.userData.ranges = ranges;
-      cell.mesh.layers.set(THIN_LAYER);
-      cell.mesh.receiveShadow = true;
-      cell.mesh.castShadow = true;
-      cell.mesh.customDepthMaterial = this.shadow;
-      this.group.add(cell.mesh);
-      this.seenFrom.setX(Infinity);
+      const waits = eye !== undefined && this.cells.get(place)?.mesh === null && awayM(place, eye) > AT_ONCE_M;
+      if (!waits) this.draw(place);
     }
-    this.stale.clear();
+  }
+
+  /** Draws what was left, the nearest first and only as much as a frame has time for. */
+  drawMore(eye: THREE.Vector3): void {
+    if (this.stale.size === 0) return;
+    const until = performance.now() + DRAWING_LASTS_MS;
+    for (const place of [...this.stale].sort((a, b) => awayM(a, eye) - awayM(b, eye))) {
+      this.draw(place);
+      if (performance.now() > until) return;
+    }
+  }
+
+  private draw(place: string): void {
+    this.stale.delete(place);
+    const cell = this.cells.get(place);
+    if (cell === undefined) return;
+    if (cell.mesh !== null) {
+      this.group.remove(cell.mesh);
+      cell.mesh.geometry.dispose();
+      cell.mesh = null;
+    }
+    if (cell.wires.size === 0) {
+      this.cells.delete(place);
+      return;
+    }
+    const wires = [...cell.wires.values()].filter((wire): wire is DrawnWire => {
+      wire.geometry ??= wire.make?.() ?? null;
+      return wire.geometry !== null;
+    });
+    if (wires.length === 0) return;
+    const { geometry, ranges } = joined(wires);
+    cell.mesh = new THREE.Mesh(geometry, this.material);
+    cell.mesh.userData.ranges = ranges;
+    cell.mesh.layers.set(THIN_LAYER);
+    cell.mesh.receiveShadow = true;
+    cell.mesh.castShadow = true;
+    cell.mesh.customDepthMaterial = this.shadow;
+    this.group.add(cell.mesh);
+    this.seenFrom.setX(Infinity);
   }
 
   /** Draws each square with as many points as can be told apart from here. */
@@ -119,26 +160,44 @@ export class WireCells {
   }
 }
 
+function awayM(place: string, eye: THREE.Vector3): number {
+  const [x, y] = place.split(":").map((along) => (Number(along) + 0.5) * CELL_M);
+  return Math.hypot(x - eye.x, y - eye.y) - CELL_M / 2;
+}
+
 const thinned = new WeakMap<HeldWire, Uint32Array[]>();
 
 /** The faces of a wire at every distance, the nearest first. */
-function facesOf(wire: HeldWire): Uint32Array[] {
+function facesOf(wire: DrawnWire): Uint32Array[] {
   let faces = thinned.get(wire);
   if (faces === undefined) {
     const index = wire.geometry.getIndex()!;
     const position = wire.geometry.getAttribute("position").array as Float32Array;
     const sides = position.length / 3 - index.count / 6;
-    faces = [Uint32Array.from(index.array), ...FARTHER.map(({ offM }) => tubeFaces(pointsWithin(position, sides, offM), sides))];
+    const line = middleOf(position, sides);
+    faces = [Uint32Array.from(index.array), ...FARTHER.map(({ offM }) => tubeFaces(pointsWithin(line, offM), sides))];
     thinned.set(wire, faces);
   }
   return faces;
 }
 
-/** Rings that keep the line within a distance of what it was. */
-export function pointsWithin(rings: Float32Array, sides: number, offM: number): number[] {
-  const count = rings.length / 3 / sides;
-  const line = new Float64Array(count * 3);
-  for (let at = 0; at < rings.length; at += 1) line[Math.floor(at / 3 / sides) * 3 + at % 3] += rings[at] / sides;
+/** The line down the middle of the rings of a tube. */
+export function middleOf(rings: Float32Array, sides: number): Float64Array {
+  const line = new Float64Array(rings.length / sides);
+  let at = 0;
+  for (let ring = 0; ring < line.length; ring += 3) {
+    for (let side = 0; side < sides; side += 1, at += 3) {
+      line[ring] += rings[at] / sides;
+      line[ring + 1] += rings[at + 1] / sides;
+      line[ring + 2] += rings[at + 2] / sides;
+    }
+  }
+  return line;
+}
+
+/** Points that keep the line within a distance of what it was. */
+export function pointsWithin(line: Float64Array, offM: number): number[] {
+  const count = line.length / 3;
   const keep = new Uint8Array(count);
   keep[0] = keep[count - 1] = 1;
   const spans = [0, count - 1];
@@ -166,10 +225,12 @@ export function pointsWithin(rings: Float32Array, sides: number, offM: number): 
     keep[worst / 3] = 1;
     spans.push(first / 3, worst / 3, worst / 3, last / 3);
   }
-  return Array.from(keep.keys()).filter((at) => keep[at] === 1);
+  const kept: number[] = [];
+  for (let at = 0; at < count; at += 1) if (keep[at] === 1) kept.push(at);
+  return kept;
 }
 
-function joined(wires: HeldWire[]): { geometry: THREE.BufferGeometry; ranges: Range[] } {
+function joined(wires: DrawnWire[]): { geometry: THREE.BufferGeometry; ranges: Range[] } {
   const faces = wires.map(facesOf);
   const vertexCount = wires.reduce((sum, { geometry }) => sum + geometry.getAttribute("position").count, 0);
   let indexCount = 0;

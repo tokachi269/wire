@@ -9,6 +9,7 @@ import { loadRoadShapes } from "./render/roadShapes";
 import { loadServiceModels } from "./render/serviceParts";
 import { loadRoadSigns } from "./render/roadSigns";
 import { WireScene } from "./render/scene";
+import { fetchSavedTown } from "./saved_town";
 import { wirePatternAssetCache } from "./render/wirePatternAssets";
 import { ViewerStore } from "./store/viewer";
 import { buildIdentitiesMatch, buildInfo, loadRuntimeBuildInfo } from "./buildInfo";
@@ -22,6 +23,8 @@ if (target === null) {
 const mountTarget = target;
 
 async function main(): Promise<void> {
+  const sample = sampleIn(window.location.search);
+  const savedTown = sample === null ? Promise.resolve(null) : fetchSavedTown();
   const store = new ViewerStore();
   const stopConsoleLogging = startConsoleLogging(store);
   const core = WireBridge.create();
@@ -68,7 +71,6 @@ async function main(): Promise<void> {
   }
   const roadShapesResult = bridge.setRoadShapes(roadShapes);
   if (!roadShapesResult.ok) console.warn("[road] shapes refused:", roadShapesResult.error);
-  const sample = sampleIn(window.location.search);
   const actions = new ViewerActions(
     bridge,
     store,
@@ -76,6 +78,7 @@ async function main(): Promise<void> {
     sample === null ? new WorkspaceCache(new IndexedDbWorkspaceStorage()) : null
   );
   actions.initialize();
+  actions.dressFor(sample, savedTown);
   const scene = new WireScene(
     store,
     (point, pick) => actions.addViewportPoint(point, pick),
@@ -112,14 +115,16 @@ async function main(): Promise<void> {
     bridge.dispose();
   });
 
-  await actions.open(sample, models.then(async ([bootstrap, wirePatternFailures, roadSigns, serviceModels]) => {
+  let drawn = Promise.resolve();
+  await actions.open(sample, models.then(([bootstrap, wirePatternFailures, roadSigns, serviceModels]) => {
     const configured = bridge.configureModelAssemblies(bootstrap);
     if (!configured.ok) throw new Error(`Model bootstrap failed: ${configured.error}`);
-    await scene.useModels(roadSigns, serviceModels);
+    drawn = scene.useModels(roadSigns, serviceModels).catch((error: unknown) =>
+      store.setError(`Models could not be drawn: ${String(error)}`));
     if (wirePatternFailures.length > 0) {
       store.setError(`Wire pattern asset load failed: ${wirePatternFailures.join("; ")}`);
     }
-  }));
+  }), () => drawn, () => scene.loadTheRest());
 }
 
 main().catch((error: unknown) => {

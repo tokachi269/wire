@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { drawnFirstAs } from "./standIns";
 import type { SignData } from "../roadside";
 import { SUBURB, type StreetConditions } from "../street_conditions";
 import { loadGltfScene } from "./modelAssets";
@@ -66,10 +67,11 @@ const FADE = /* glsl */ `
     diffuseColor.rgb *= mix(vec3(1.0), vec3(0.82, 0.80, 0.74), old);
   #endif`;
 
-function fades(material: THREE.MeshStandardMaterial): void {
+function fades<T extends THREE.Material>(material: T): T {
   material.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace("#include <color_fragment>", FADE);
   };
+  return material;
 }
 
 /** The parts of each model, z up. */
@@ -86,7 +88,7 @@ export function readRoadSigns(scene: THREE.Object3D): SignModels {
       if (material.map !== null && !seen.has(material)) {
         seen.add(material);
         material.map.anisotropy = 8;
-        fades(material);
+        drawnFirstAs(fades(material), fades(new THREE.MeshLambertMaterial({ map: material.map, side: material.side })));
       }
       parts.push(node);
     });

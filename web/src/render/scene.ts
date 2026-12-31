@@ -27,7 +27,7 @@ import {
 } from "./modelAssets";
 import { materializeWirePattern } from "./wirePatternAssets";
 import type { HouseLot, HouseView } from "../houses";
-import { Houses, fetchHouse } from "./houses";
+import { Houses, fetchHouse, type FetchHouse } from "./houses";
 import { OwnPoles } from "./ownPoles";
 import { ServiceLines } from "./serviceLines";
 import { tanToEdge, toDrawn, toSeen } from "./panini";
@@ -37,9 +37,10 @@ import { Litter } from "./litter";
 import { WEATHERS, type WeatherName } from "../daylight";
 import { Daylight } from "./sky";
 import { setViewScale } from "./thinWire";
+import { drawnFirstAs } from "./standIns";
 import { CameraRig, wheelZoom, type KeyMoves } from "./cameraRig";
 import { GUIDE_COLORS, GuideMarks, GuideSegments, guideBand, guideDots, guideLine, moveGuideLine } from "./guides";
-import { WireCells } from "./wireCells";
+import { WireCells, type HeldWire } from "./wireCells";
 import { setAsphaltScan, weathered } from "./weathering";
 import { colorFromRgba } from "./wireColor";
 
@@ -354,6 +355,7 @@ export const defaultRoadMaterialTextureDefinition: RoadMaterialTextureDefinition
 };
 
 const roadTextureSets = new Map<string, RoadTextureSet>();
+const roadPictures: Array<() => void> = [];
 // An image element is unpacked while it is sent to the GPU, which stops the view.
 const roadImageLoader = new THREE.ImageBitmapLoader()
   .setOptions({ imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" });
@@ -410,12 +412,12 @@ function loadRoadTexture(
   const texture = configureRoadTexture(new THREE.Texture(asCanvas(fallback)), colorSpace);
   texture.flipY = false;
   texture.needsUpdate = true;
-  roadImageLoader.loadAsync(url).then((image) => {
+  roadPictures.push(() => void roadImageLoader.loadAsync(url).then((image) => {
     // A picture of another size cannot take the place of one already handed over.
     texture.dispose();
     texture.image = image;
     texture.needsUpdate = true;
-  }, () => undefined);
+  }, () => undefined));
   texture.userData.sourceUrl = url;
   return texture;
 }
@@ -492,7 +494,7 @@ export function makeRoadSurfaceMaterial(material: string): THREE.MeshPhysicalMat
     }), marking ? "marking" : material === "curb" ? "precast" : material === "concrete" ? "concrete" : "paving");
   }
   const textures = makeRoadTextureSet(material);
-  return weathered(new THREE.MeshPhysicalMaterial({
+  return drawnFirstAs(weathered(new THREE.MeshPhysicalMaterial({
     map: textures.albedo,
     normalMap: textures.normal,
     normalScale: new THREE.Vector2(0.6, 0.6),
@@ -501,7 +503,7 @@ export function makeRoadSurfaceMaterial(material: string): THREE.MeshPhysicalMat
     metalness: 0,
     specularIntensity: 1,
     specularIntensityMap: textures.specular
-  }), "asphalt");
+  }), "asphalt"), new THREE.MeshLambertMaterial({ color: new THREE.Color(0.12, 0.116, 0.108) }));
 }
 
 function makeRoadWearMaterial(): THREE.MeshStandardMaterial {
@@ -529,6 +531,8 @@ export class WireScene {
   private readonly roadWear = new THREE.Group();
   private readonly roadMaterials = new Map<string, THREE.Material>();
   private readonly stock: THREE.Group;
+  private modelsReady = false;
+  private houseShaders: Promise<void> | null = null;
   private readonly roadPreview = new THREE.Group();
   private readonly roadEditHandles = new THREE.Group();
   private readonly snapPreviewRing = guideDots([0, 0, 0], {
@@ -539,9 +543,9 @@ export class WireScene {
   private readonly fences = new THREE.Group();
   private readonly fenceBlockMaterial = weathered(
     new THREE.MeshStandardMaterial({ color: 0xa5a49e, roughness: 0.95 }), "block");
-  private readonly fenceMeshMaterial = weathered(new THREE.MeshStandardMaterial({
+  private readonly fenceMeshMaterial = drawnFirstAs(weathered(new THREE.MeshStandardMaterial({
     color: 0xa9aeab, roughness: 0.5, metalness: 0.3, transparent: true, depthWrite: false
-  }), "wire_mesh");
+  }), "wire_mesh"), new THREE.MeshLambertMaterial({ color: 0xa9aeab, transparent: true, opacity: 0.1, depthWrite: false }));
   private drawnFences: FenceData[] | null = null;
   private drawnHouses: readonly HouseLot[] = [];
   private coveredHouses: ReadonlySet<string> = new Set();
@@ -550,7 +554,9 @@ export class WireScene {
   private fenceDrawn = new Map<FenceData, THREE.Mesh[]>();
   private readonly wallMaterial = weathered(
     new THREE.MeshStandardMaterial({ color: 0xa3a29a, roughness: 0.95 }), "concrete");
-  private readonly groundMaterial = weathered(new THREE.MeshStandardMaterial({ roughness: 1 }), "grass");
+  private readonly groundMaterial = drawnFirstAs(
+    weathered(new THREE.MeshStandardMaterial({ roughness: 1 }), "grass"),
+    new THREE.MeshLambertMaterial({ color: new THREE.Color(0.115, 0.122, 0.055) }));
   private readonly gridMaterial = new THREE.LineBasicMaterial({
     color: 0xdfe6d8, transparent: true, opacity: 0.09, depthWrite: false
   });
@@ -563,16 +569,18 @@ export class WireScene {
   private bareGrid: THREE.LineSegments | null = null;
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
   private readonly litter = new Litter();
-  private readonly houses = new Houses();
-  private translated: Promise<void> = Promise.resolve();
+  private readonly houses = new Houses((file, level) => this.loadHouse(file, level));
+  private plainly: Promise<void> = Promise.resolve();
+  private refined: Promise<void> = Promise.resolve();
+  private modelStock = new THREE.Group();
   private signModels: SignModels = new Map();
   private services = new ServiceLines();
-  private readonly ownPoles = new OwnPoles(this.houses.solid, fetchHouse);
+  private readonly ownPoles = new OwnPoles(this.houses.solid, (file, level) => this.loadHouse(file, level));
   private stays = new StayWires(null);
   private drawnStays: ViewerSnapshot["stays"] | null = null;
   private drawnServices: ViewerSnapshot["services"] | null = null;
   private readonly daylight: Daylight;
-  private weather: WeatherName = "cloudy";
+  private weather: WeatherName | null = null;
   private panini = false;
   private disposed = false;
   private readonly unsubscribe: () => void;
@@ -606,10 +614,7 @@ export class WireScene {
   private roadPiers: RoadPierData[] | null = null;
   private piersDrawn = new Map<RoadPierData, { feet: string; mesh: THREE.Mesh }>();
   private cameraFov: number | null = null;
-  private readonly wireShapes = new Map<string, {
-    geometry: THREE.BufferGeometry;
-    drawn: VisualPart;
-  }>();
+  private readonly wireShapes = new Map<string, HeldWire & { drawn: VisualPart }>();
   private readonly wireCells = new WireCells();
   private readonly modelObjects = new Map<string, {
     modelKey: string;
@@ -893,8 +898,11 @@ export class WireScene {
 
   /** The models come after the view, and what was already laid without them is drawn again. */
   async useModels(signModels: SignModels, serviceModels: ServiceModels): Promise<void> {
+    this.modelStock = this.makeModelStock(signModels);
+    await this.plainly;
+    if (this.disposed) return;
+    await this.daylight.translatePlainly(this.modelStock).catch(() => undefined);
     // The renderer waits for ever on the shader of a material disposed of meanwhile.
-    await this.translated;
     if (this.disposed) return;
     this.services.dispose();
     this.stays.dispose();
@@ -908,19 +916,36 @@ export class WireScene {
     this.drawnSigns = [];
     this.drawnServices = null;
     this.drawnStays = null;
+    this.modelsReady = true;
+    if (this.snapshot !== null) this.applySnapshot(this.snapshot);
+  }
+
+  /** The pictures of the roads weigh more than all else together, and what refines the view can wait for the rest. */
+  loadTheRest(): void {
+    for (const load of roadPictures.splice(0)) load();
+    this.refined = this.refine();
+  }
+
+  /** What was drawn plainly gets its own look, the heaviest shaders last. */
+  private async refine(): Promise<void> {
+    await this.plainly;
+    const translate = async (things: THREE.Object3D) => {
+      if (!this.disposed) await this.daylight.translate(things).catch(() => undefined);
+    };
+    await Promise.all([this.scene, this.stock, this.modelStock].map(translate));
+    this.daylight.allTranslated();
+    if (!this.disposed) await this.daylight.darkenCorners().catch(() => undefined);
+    await translate(new THREE.Mesh(new THREE.PlaneGeometry(), this.roadMaterial("wear")));
+    if (!this.disposed) this.road.add(this.roadWear);
   }
 
   private async startDrawing(): Promise<void> {
-    // The shader of what lies on the road takes several times as long as any other.
     this.road.remove(this.roadWear);
-    const first = Promise.all([this.daylight.translate(this.scene), this.daylight.translatePasses()]);
-    this.translated = first.then(() => undefined, () => undefined);
-    const rest = this.daylight.translate(this.stock);
-    await this.translated;
-    if (this.disposed) return;
-    this.frame = requestAnimationFrame(this.animate);
-    await rest.catch(() => undefined);
-    if (!this.disposed) this.road.add(this.roadWear);
+    this.daylight.translateLight(this.shadowStock());
+    this.plainly = Promise.all([this.scene, this.stock].map((things) =>
+      this.daylight.translatePlainly(things).catch(() => undefined))).then(() => undefined);
+    await this.plainly;
+    if (!this.disposed) this.frame = requestAnimationFrame(this.animate);
   }
 
   /** One of each thing a street can hold, so that drawing the first of its kind does not stop the view. */
@@ -928,18 +953,62 @@ export class WireScene {
     const stock = new THREE.Group();
     const shape = new THREE.PlaneGeometry();
     const flat = ["asphalt", "road_marking", "curb", "concrete", "paving"].map((name) => this.roadMaterial(name));
-    for (const material of [...flat, this.roadMaterial("wear"), this.fenceBlockMaterial, this.fenceMeshMaterial, this.wallMaterial, this.groundMaterial]) {
+    for (const material of [...flat, this.fenceBlockMaterial, this.fenceMeshMaterial, this.wallMaterial, this.groundMaterial]) {
       stock.add(new THREE.Mesh(shape, material));
     }
-    const fitted = new Set<THREE.Material>();
+    stock.add(...this.houses.plain.samples(), ...this.litter.samples());
+    stock.add(this.wireCells.sample());
+    return stock;
+  }
+
+  /** One of each way things stand in the light; the browser keeps only so many shaders for the next visit. */
+  private shadowStock(): THREE.Group {
+    const stock = new THREE.Group();
+    const shape = new THREE.PlaneGeometry();
+    const front = new THREE.MeshStandardMaterial();
+    const both = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide });
+    const cut = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, map: new THREE.Texture(), alphaToCoverage: true });
+    const coloured = [both, cut].map((material) => new THREE.InstancedMesh(shape, material, 1));
+    for (const mesh of coloured) mesh.setColorAt(0, new THREE.Color());
+    stock.add(new THREE.Mesh(shape, front), new THREE.InstancedMesh(shape, front, 1), new THREE.InstancedMesh(shape, both, 1), ...coloured);
+    stock.add(this.wireCells.sample());
+    stock.traverse((thing) => {
+      thing.castShadow = true;
+      thing.frustumCulled = false;
+    });
+    return stock;
+  }
+
+  /** The shaders of built houses take many times as long as all others, and many a page shows none. */
+  private loadHouse: FetchHouse = async (file, level) => {
+    this.houseShaders ??= this.translateHouses();
+    const [house] = await Promise.all([fetchHouse(file, level), this.houseShaders]);
+    return house;
+  };
+
+  private async translateHouses(): Promise<void> {
+    await this.refined;
+    if (this.disposed) return;
+    const { solid, fine, clear, plants } = this.houses;
+    const stock = new THREE.Group();
+    const shape = new THREE.PlaneGeometry();
+    for (const material of [solid, fine, clear]) stock.add(new THREE.Mesh(shape, material));
+    stock.add(new THREE.InstancedMesh(shape, plants.material, 1));
+    await this.daylight.translate(stock).catch(() => undefined);
+  }
+
+  private makeModelStock(signModels: SignModels): THREE.Group {
+    const stock = new THREE.Group();
+    const fitted = new Map<THREE.Material | THREE.Material[], THREE.BufferGeometry>();
     for (const asset of modelAssetCache.loadedModels()) {
-      for (const { material } of this.modelMeshSources(asset)) [material].flat().forEach((one) => fitted.add(one));
+      for (const { geometry, material } of this.modelMeshSources(asset)) fitted.set(material, geometry);
     }
-    for (const material of fitted) stock.add(new THREE.InstancedMesh(shape, material, 1));
-    for (const material of [this.houses.solid, this.houses.fine, this.houses.clear]) stock.add(new THREE.Mesh(shape, material));
-    stock.add(new THREE.InstancedMesh(shape, this.houses.plants.material, 1), ...this.houses.plain.samples());
-    const coloured = shape.clone().setAttribute("color", new THREE.BufferAttribute(new Float32Array(16), 4));
-    stock.add(new THREE.Mesh(coloured, this.wireCells.material));
+    for (const [material, geometry] of fitted) stock.add(new THREE.InstancedMesh(geometry, material, 1));
+    for (const { geometry, material } of [...signModels.values()].flat()) {
+      const mesh = new THREE.InstancedMesh(geometry, material, 1);
+      if ((material as THREE.MeshStandardMaterial).map !== null) mesh.setColorAt(0, new THREE.Color());
+      stock.add(mesh);
+    }
     return stock;
   }
 
@@ -1428,6 +1497,7 @@ export class WireScene {
       towards: this.camera.getWorldDirection(this.towards),
       spreadRad: Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * Math.hypot(1, this.camera.aspect))
     });
+    this.wireCells.drawMore(this.camera.position);
     this.wireCells.see(this.camera.position);
     this.services.update(this.camera.position);
     this.stays.update(this.camera.position);
@@ -1437,7 +1507,7 @@ export class WireScene {
 
   private applySnapshot(snapshot: ViewerSnapshot): void {
     this.snapshot = snapshot;
-    this.content.visible = true;
+    this.content.visible = this.modelsReady;
     this.backbone.visible = snapshot.showBackboneOverlay;
     this.guide.visible = snapshot.showPreview;
     this.groundGrid.visible = snapshot.showGroundGrid;
@@ -1999,23 +2069,17 @@ export class WireScene {
       }
 
       const radius = THREE.MathUtils.clamp(part.info.wireRadius, 0.003, 0.08);
-      let renderedSamples: Float64Array;
-      try {
-        renderedSamples = materializeWirePattern(part.info, part.samples);
-      } catch (error) {
-        console.error(`[wire] pattern asset unavailable for ${key}: ${String(error)}`);
-        if (previous !== undefined) {
-          this.wireCells.drop(key);
-          this.wireShapes.delete(key);
-          changed = true;
-        }
-        continue;
-      }
-      const held = previous !== undefined &&
-        this.updateSampledTubeGeometry(previous.geometry, renderedSamples, radius);
-      const geometry = held ? previous.geometry : makeSampledTubeGeometry(renderedSamples, radius);
-      this.wireCells.put(key, { geometry, radiusM: radius, ...colorFromRgba(part.info.colorRgba) });
-      this.wireShapes.set(key, { geometry, drawn: part });
+      const held = previous?.geometry ?? null;
+      const wire = {
+        at: [part.samples[0], part.samples[1]] as const,
+        geometry: null,
+        make: () => this.makeWire(part, radius, held),
+        radiusM: radius,
+        ...colorFromRgba(part.info.colorRgba),
+        drawn: part
+      };
+      this.wireCells.put(key, wire);
+      this.wireShapes.set(key, wire);
       rebuilt += 1;
       changed = true;
     }
@@ -2026,7 +2090,7 @@ export class WireScene {
       removed += 1;
       changed = true;
     }
-    this.wireCells.update();
+    this.wireCells.update(this.camera.position);
 
     let modelReused = 0;
     let modelUpdated = 0;
@@ -2177,6 +2241,18 @@ export class WireScene {
       modelRemoved
     };
     return changed;
+  }
+
+  private makeWire(part: VisualPart, radius: number, held: THREE.BufferGeometry | null): THREE.BufferGeometry | null {
+    let samples: Float64Array;
+    try {
+      samples = materializeWirePattern(part.info, part.samples);
+    } catch (error) {
+      console.error(`[wire] pattern asset unavailable for ${part.info.partKey}: ${String(error)}`);
+      return null;
+    }
+    return held !== null && this.updateSampledTubeGeometry(held, samples, radius)
+      ? held : makeSampledTubeGeometry(samples, radius);
   }
 
   private updateSampledTubeGeometry(geometry: THREE.BufferGeometry, samples: Float64Array, radius: number): boolean {

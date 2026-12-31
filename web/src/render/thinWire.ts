@@ -26,7 +26,7 @@ export function thinWireShadow(): THREE.MeshDepthMaterial {
 }
 
 /** Keeps a wire one pixel wide far away and makes it fainter instead, so that it does not break up. */
-export function thinWire<T extends THREE.MeshStandardMaterial>(material: T): T {
+export function thinWire<T extends THREE.Material>(material: T): T {
   material.transparent = true;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uPixelM = metresPerPixelAtOneMetre;

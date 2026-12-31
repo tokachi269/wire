@@ -141,7 +141,7 @@
     },
     {
       "name": "web_store",
-      "patterns": ["web/src/store/*.ts"],
+      "patterns": ["web/src/store/*.ts", "web/src/saved_town.ts"],
       "forbidden_tokens": ["../actions/", "../render/", "viewer/"]
     },
     {

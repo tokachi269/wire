@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 import { makeSampledTubeGeometry } from "../src/render/sampledTube";
 import { pointsWithin, WireCells, type HeldWire } from "../src/render/wireCells";
 
-function wire(x: number, points = 3, radiusM = 0.01): HeldWire {
+function wire(x: number, points = 3, radiusM = 0.01): HeldWire & { geometry: THREE.BufferGeometry } {
   const samples = Float64Array.from({ length: points * 3 }, (_, index) => index % 3 === 0 ? x + index : 0);
-  return { geometry: makeSampledTubeGeometry(samples, radiusM), color: new THREE.Color(0.1, 0.2, 0.3), opacity: 1, radiusM };
+  return { at: [x, 0], geometry: makeSampledTubeGeometry(samples, radiusM), color: new THREE.Color(0.1, 0.2, 0.3), opacity: 1, radiusM };
 }
 
 const meshes = (cells: WireCells): THREE.Mesh[] => [...cells.group.children] as THREE.Mesh[];
@@ -98,9 +98,9 @@ describe("WireCells", () => {
   });
 
   it("keeps the ends and stays within the distance it is given", () => {
-    const line = Float32Array.from({ length: 101 * 3 }, (_, at) => at % 3 === 0 ? at / 3 : at % 3 === 2 ? Math.sin(at / 30) : 0);
+    const line = Float64Array.from({ length: 101 * 3 }, (_, at) => at % 3 === 0 ? at / 3 : at % 3 === 2 ? Math.sin(at / 30) : 0);
     for (const offM of [0.01, 0.1, 5]) {
-      const kept = pointsWithin(line, 1, offM);
+      const kept = pointsWithin(line, offM);
       expect([kept[0], kept.at(-1)]).toEqual([0, 100]);
       let part = 0;
       for (let at = 0; at <= 100; at += 1) {
@@ -110,7 +110,7 @@ describe("WireCells", () => {
         expect(Math.abs(line[at * 3 + 2] - straight)).toBeLessThan(offM * 1.5);
       }
     }
-    expect(pointsWithin(line, 1, 5)).toEqual([0, 100]);
+    expect(pointsWithin(line, 5)).toEqual([0, 100]);
   });
 
   it("draws again only the square an edit touched", () => {
@@ -124,6 +124,27 @@ describe("WireCells", () => {
     cells.update();
     expect(meshes(cells)).toContain(far);
     expect(meshes(cells)).not.toContain(near);
+  });
+
+  it("draws new squares far away over the next frames, nearest first, and changed ones at once", () => {
+    const cells = new WireCells();
+    const eye = new THREE.Vector3();
+    const made: string[] = [];
+    for (const [key, x] of [["farthest", 900], ["near", 1], ["far", 500]] as const) {
+      const whole = wire(x);
+      cells.put(key, { ...whole, geometry: null, make: () => { made.push(key); return whole.geometry; } });
+    }
+    cells.update(eye);
+    expect(made).toEqual(["near"]);
+    for (let frame = 0; frame < 3; frame += 1) cells.drawMore(eye);
+    expect(made).toEqual(["near", "far", "farthest"]);
+    expect(meshes(cells)).toHaveLength(3);
+
+    cells.put("far", wire(501));
+    const before = meshes(cells);
+    cells.update(eye);
+    expect(meshes(cells).filter((mesh) => !before.includes(mesh))).toHaveLength(1);
+    expect(meshes(cells)).toHaveLength(3);
   });
 
   it("follows a wire into another square and forgets one that is gone", () => {

@@ -22,7 +22,6 @@ export function makeSampledTubeGeometry(
   geometry.setAttribute("position", new THREE.BufferAttribute(buffers.positions, 3));
   geometry.setAttribute("normal", new THREE.BufferAttribute(buffers.normals, 3));
   geometry.setIndex(new THREE.BufferAttribute(buffers.indices, 1));
-  geometry.computeBoundingSphere();
   return geometry;
 }
 
@@ -43,29 +42,33 @@ function makeSampledTubeBuffers(pointCount: number, radialSegments: number): Sam
 // the two parts meeting nose to nose with opposite tangents: the projection is
 // unchanged by the flip, and a three-fold ring lands on the same three points
 // whichever way its binormal then points.
-const RING_REFERENCE = new THREE.Vector3(0, 0, 1);
-const RING_REFERENCE_FALLBACK = new THREE.Vector3(1, 0, 0);
 
-function ringNormal(tangent: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
-  out.copy(RING_REFERENCE).addScaledVector(tangent, -RING_REFERENCE.dot(tangent));
-  if (out.lengthSq() <= 1e-12) {
-    out.copy(RING_REFERENCE_FALLBACK)
-      .addScaledVector(tangent, -RING_REFERENCE_FALLBACK.dot(tangent));
+/** The way each segment runs; one without length runs as the one before it. */
+function segmentDirections(samples: Float64Array, pointCount: number): Float64Array {
+  const directions = new Float64Array((pointCount - 1) * 3);
+  let x = 0;
+  let y = 0;
+  let z = 0;
+  let unknown = 0;
+  for (let at = 0; at < directions.length; at += 3) {
+    const stepX = samples[at + 3] - samples[at];
+    const stepY = samples[at + 4] - samples[at + 1];
+    const stepZ = samples[at + 5] - samples[at + 2];
+    const long = Math.sqrt(stepX * stepX + stepY * stepY + stepZ * stepZ);
+    if (long > 1e-9) {
+      x = stepX / long;
+      y = stepY / long;
+      z = stepZ / long;
+    } else if (x === 0 && y === 0 && z === 0) unknown = at + 3;
+    directions[at] = x;
+    directions[at + 1] = y;
+    directions[at + 2] = z;
   }
-  return out.normalize();
-}
-
-function segmentDirections(centers: THREE.Vector3[]): THREE.Vector3[] {
-  const directions: THREE.Vector3[] = [];
-  let last: THREE.Vector3 | null = null;
-  for (let index = 0; index + 1 < centers.length; index += 1) {
-    const step = centers[index + 1].clone().sub(centers[index]);
-    if (step.lengthSq() > 1e-18) last = step.normalize();
-    directions.push(last ?? new THREE.Vector3(1, 0, 0));
-  }
-  for (let index = directions.length - 1; index >= 0; index -= 1) {
-    if (directions[index].lengthSq() > 1e-18) continue;
-    directions[index].copy(directions[index + 1] ?? new THREE.Vector3(1, 0, 0));
+  const none = unknown >= directions.length;
+  for (let at = 0; at < unknown; at += 3) {
+    directions[at] = none ? 1 : directions[unknown];
+    directions[at + 1] = none ? 0 : directions[unknown + 1];
+    directions[at + 2] = none ? 0 : directions[unknown + 2];
   }
   return directions;
 }
@@ -77,47 +80,56 @@ export function writeSampledTubeBuffers(
   radialSegments: number = WIRE_RADIAL_SEGMENTS
 ): void {
   const pointCount = Math.floor(samples.length / 3);
-  const centers: THREE.Vector3[] = [];
-  for (let index = 0; index < pointCount; index += 1) {
-    centers.push(new THREE.Vector3(
-      samples[index * 3],
-      samples[index * 3 + 1],
-      samples[index * 3 + 2]
-    ));
-  }
-
-  const directions = segmentDirections(centers);
-  // Averaging the two neighbouring segment directions keeps the tangent facing
-  // the way the curve travels. A difference across the point would face
-  // backwards where the curve doubles back, and turn that ring inside out.
-  const tangentAt = (index: number): THREE.Vector3 => {
-    if (directions.length === 0) return new THREE.Vector3(1, 0, 0);
-    if (index === 0) return directions[0].clone();
-    if (index >= directions.length) return directions[directions.length - 1].clone();
-    const blended = directions[index - 1].clone().add(directions[index]);
-    return blended.lengthSq() <= 1e-12 ? directions[index].clone() : blended.normalize();
-  };
-
-  const normal = new THREE.Vector3();
-  const binormal = new THREE.Vector3();
-  const radial = new THREE.Vector3();
-  for (let pointIndex = 0; pointIndex < pointCount; pointIndex += 1) {
-    const tangent = tangentAt(pointIndex);
-    ringNormal(tangent, normal);
-    binormal.copy(tangent).cross(normal).normalize();
-    const center = centers[pointIndex];
-    for (let radialIndex = 0; radialIndex < radialSegments; radialIndex += 1) {
-      const angle = (radialIndex / radialSegments) * Math.PI * 2;
-      radial.copy(normal).multiplyScalar(Math.cos(angle))
-        .addScaledVector(binormal, Math.sin(angle))
-        .normalize();
-      const vertexOffset = (pointIndex * radialSegments + radialIndex) * 3;
-      buffers.positions[vertexOffset] = center.x + radial.x * radius;
-      buffers.positions[vertexOffset + 1] = center.y + radial.y * radius;
-      buffers.positions[vertexOffset + 2] = center.z + radial.z * radius;
-      buffers.normals[vertexOffset] = radial.x;
-      buffers.normals[vertexOffset + 1] = radial.y;
-      buffers.normals[vertexOffset + 2] = radial.z;
+  const { positions, normals } = buffers;
+  const directions = segmentDirections(samples, pointCount);
+  const turns = Array.from({ length: radialSegments }, (_, side) => {
+    const angle = side / radialSegments * Math.PI * 2;
+    return [Math.cos(angle), Math.sin(angle)] as const;
+  });
+  let out = 0;
+  for (let point = 0; point < pointCount; point += 1) {
+    const before = Math.max(0, point - 1) * 3;
+    const after = Math.min(pointCount - 2, point) * 3;
+    // Averaging the two neighbouring segment directions keeps the tangent facing
+    // the way the curve travels. A difference across the point would face
+    // backwards where the curve doubles back, and turn that ring inside out.
+    let x = directions[before] + directions[after];
+    let y = directions[before + 1] + directions[after + 1];
+    let z = directions[before + 2] + directions[after + 2];
+    let long = Math.sqrt(x * x + y * y + z * z);
+    if (long <= 1e-6) {
+      x = directions[after];
+      y = directions[after + 1];
+      z = directions[after + 2];
+      long = 1;
+    }
+    x /= long;
+    y /= long;
+    z /= long;
+    // The world axis that spans the ring: up, or along x where the curve runs upright.
+    const upright = 1 - z * z <= 1e-12;
+    const along = upright ? x : z;
+    let normalX = (upright ? 1 : 0) - along * x;
+    let normalY = -along * y;
+    let normalZ = (upright ? 0 : 1) - along * z;
+    const reach = Math.sqrt(normalX * normalX + normalY * normalY + normalZ * normalZ);
+    normalX /= reach;
+    normalY /= reach;
+    normalZ /= reach;
+    const sideX = y * normalZ - z * normalY;
+    const sideY = z * normalX - x * normalZ;
+    const sideZ = x * normalY - y * normalX;
+    const from = point * 3;
+    for (const [cos, sin] of turns) {
+      const radialX = normalX * cos + sideX * sin;
+      const radialY = normalY * cos + sideY * sin;
+      const radialZ = normalZ * cos + sideZ * sin;
+      positions[out] = samples[from] + radialX * radius;
+      normals[out++] = radialX;
+      positions[out] = samples[from + 1] + radialY * radius;
+      normals[out++] = radialY;
+      positions[out] = samples[from + 2] + radialZ * radius;
+      normals[out++] = radialZ;
     }
   }
 

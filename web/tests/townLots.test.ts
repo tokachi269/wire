@@ -8,6 +8,7 @@ import { expect, it, vi } from "vitest";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
 import { markOf, type HouseAnswer, type SavedLots } from "../src/houses";
+import { DRIVEWAY } from "../src/road_templates";
 import { ViewerStore } from "../src/store/viewer";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -36,7 +37,8 @@ it.each([404, 405, 501])("has the lots of the sample town as its streets are now
     return new Response(null, { status });
   });
   const store = new ViewerStore();
-  const actions = new ViewerActions(await WireBridge.create(), store);
+  const bridge = await WireBridge.create();
+  const actions = new ViewerActions(bridge, store);
   actions.initialize();
   const never = new Promise<void>(() => undefined);
   void actions.open("town", never);
@@ -44,14 +46,21 @@ it.each([404, 405, 501])("has the lots of the sample town as its streets are now
   // Numbers written out again would not read the same.
   const roads = asked.slice('{"roads":'.length, asked.indexOf(',"seed":'));
 
+  const lowered = (openings: SavedLots["openings"]): string => {
+    expect(bridge.setHouseOpenings(openings, DRIVEWAY)).toMatchObject({ ok: true });
+    return markOf(bridge.blockLines());
+  };
   if (process.env.SAVE_LOTS !== undefined) {
-    writeFileSync(FILE, JSON.stringify({ roads: markOf(roads), ...(await build(asked)) }));
+    const built = await build(asked);
+    writeFileSync(FILE, JSON.stringify({ roads: [markOf(roads), lowered(built.openings)], ...built }));
     return;
   }
-  expect((JSON.parse(readFileSync(FILE, "utf8")) as SavedLots).roads).toBe(markOf(roads));
+  const saved = JSON.parse(readFileSync(FILE, "utf8")) as SavedLots;
+  expect(saved.roads[0]).toBe(markOf(roads));
   await vi.waitFor(() => expect(get(store.value).houses.working).toBeNull(), 30_000);
   const { lots, error } = get(store.value).houses;
   expect(error).toBe("");
   expect(lots.length).toBeGreaterThan(200);
   expect(lots.every(({ mesh }) => mesh === null)).toBe(true);
+  expect(saved.roads[1]).toBe(lowered(saved.openings));
 });

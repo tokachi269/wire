@@ -4,6 +4,8 @@ import type { ViewerActionContext } from "./context";
 import type { HouseActions } from "./house_actions";
 import type { PoleRowActions } from "./pole_row_actions";
 import type { RoadActions } from "./road_actions";
+import type { WorkspaceActions } from "./workspace_actions";
+import type { WorkspaceDocument } from "../store/workspace";
 
 export const SAMPLES = ["town"] as const;
 export type Sample = (typeof SAMPLES)[number];
@@ -20,34 +22,48 @@ const TOWN_SEED = 4;
 // No arterial round so small a town.
 const TOWN_STREETS = { ...RESIDENTIAL_STREETS, streets: RESIDENTIAL_STREETS.streets.slice(1) };
 
-/** Lays a whole town with the same edits a person would make. */
+/** Lays a whole town with the same edits a person would make, or opens one that was laid that way. */
 export class SampleActions {
+  private saved: Promise<WorkspaceDocument | null> = Promise.resolve(null);
+
   constructor(
     private readonly ctx: ViewerActionContext,
     private readonly road: Pick<RoadActions, "layStreets">,
     private readonly houses: Pick<HouseActions, "build" | "entrances">,
-    private readonly poles: Pick<PoleRowActions, "layAlongAll">
+    private readonly poles: Pick<PoleRowActions, "layAlongAll">,
+    private readonly workspace: Pick<WorkspaceActions, "openRoads" | "openPoles">
   ) {}
 
-  /** The streets and the houses come without waiting for the parts of the poles. */
-  async open(_sample: Sample, parts: Promise<void> = Promise.resolve()): Promise<void> {
-    if (this.ctx.readSnapshot().road.scene.segmentCount > 0) return;
+  openFrom(saved: Promise<WorkspaceDocument | null>): void {
+    this.saved = saved;
+  }
+
+  /** How the page looks from the start, as changing the weather later draws the sky a second time. */
+  dress(): void {
     this.ctx.store.update((current) => ({
       ...current,
       weather: "fair",
       showLeftPanel: false,
       showRightPanel: false,
       showGroundGrid: false,
-      showBackboneOverlay: false,
-      laying: { what: "streets", done: 0, of: 0 }
+      showBackboneOverlay: false
     }));
+  }
+
+  /** The streets and the houses come without waiting for the parts of the poles. */
+  async open(_sample: Sample, parts: Promise<void> = Promise.resolve()): Promise<void> {
+    if (this.ctx.readSnapshot().road.scene.segmentCount > 0) return;
+    this.dress();
+    this.ctx.store.update((current) => ({ ...current, laying: { what: "streets", done: 0, of: 0 } }));
     await framePassed();
-    this.road.layStreets(TOWN, TOWN_SEED, TOWN_STREETS);
+    const saved = await this.saved;
+    const known = saved !== null && this.workspace.openRoads(saved) ? saved : null;
+    if (known === null) this.road.layStreets(TOWN, TOWN_SEED, TOWN_STREETS);
     this.ctx.store.update((current) => ({ ...current, laying: null }));
     const built = this.houses.build();
     const entrances = this.houses.entrances();
     await parts;
-    await this.poles.layAlongAll(entrances);
+    if (known === null || !this.workspace.openPoles(known)) await this.poles.layAlongAll(entrances);
     await built;
   }
 }

@@ -11,6 +11,7 @@ import { ViewerActionContext } from "../src/actions/context";
 import { HouseActions, HOUSES_WAIT_MS } from "../src/actions/house_actions";
 import { PoleRowActions } from "../src/actions/pole_row_actions";
 import { RoadActions } from "../src/actions/road_actions";
+import { WorkspaceActions } from "../src/actions/workspace_actions";
 import { SampleActions, sampleIn } from "../src/actions/sample_actions";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
@@ -496,7 +497,7 @@ describe("houses beside the roads", () => {
   // Each lays a whole town of roads and poles.
   describe("the sample town", { timeout: 20_000 }, () => {
     const open = async (answer: () => Promise<void>) => {
-      const sample = new SampleActions(ctx, roads, houses, new PoleRowActions(ctx));
+      const sample = new SampleActions(ctx, roads, houses, new PoleRowActions(ctx), new WorkspaceActions(ctx, houses));
       const opened = sample.open("town");
       while (maker.asked.length === 0) await vi.advanceTimersByTimeAsync(1);
       await answer();
@@ -588,7 +589,7 @@ describe("houses beside the roads", () => {
     });
 
     it.each(["clear", "dispose"] as const)("lays no more poles for a town after %s while it waited", async (end) => {
-      const opened = new SampleActions(ctx, roads, houses, new PoleRowActions(ctx)).open("town");
+      const opened = new SampleActions(ctx, roads, houses, new PoleRowActions(ctx), new WorkspaceActions(ctx, houses)).open("town");
       while (maker.asked.length === 0) await vi.advanceTimersByTimeAsync(1);
       maker.last.hear({ kept: [], whole: true, sites: edges().map(({ segment, side }, index) =>
         ({ lot: `a/${index}`, ring: AWAY, front: [segment, side] as [number, "left" | "right"] })) });
@@ -654,7 +655,7 @@ describe("houses beside the roads", () => {
 
     it("does not build over roads that are there", async () => {
       road([0, 0], [60, 0]);
-      await new SampleActions(ctx, roads, houses, new PoleRowActions(ctx)).open("town");
+      await new SampleActions(ctx, roads, houses, new PoleRowActions(ctx), new WorkspaceActions(ctx, houses)).open("town");
       expect(ctx.readSnapshot().road.scene.segmentCount).toBe(1);
       expect(maker.asked).toHaveLength(0);
     });

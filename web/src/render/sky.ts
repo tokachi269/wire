@@ -5,8 +5,9 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { PaniniPass } from "./panini";
 import { FullScreenQuad, Pass } from "three/examples/jsm/postprocessing/Pass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
-import { clearSky, CLOUDY_DAY, dustPerKm, type Light, type Weather } from "../daylight";
+import { clearSky, dustPerKm, type Light, type Weather } from "../daylight";
 import { SHADOW_MAP_PX, shadowSquares, type ShadowSquare } from "./shadowMap";
+import { setPlainSkylight, StandIns } from "./standIns";
 import { THIN_LAYER } from "./thinWire";
 import { NOISE_GLSL, NOISE_LAYERS } from "./weathering";
 
@@ -25,6 +26,8 @@ const DEEPENED = 1.3;
 // Shade in a street is lit by sunny walls and ground as well as by the sky.
 const THROWN_BACK = 0.45;
 const THROWN_BACK_BY = new THREE.Color(1.22, 1.1, 0.96);
+// Walls and ground alike, for want of a direction.
+const PLAIN_SEES_OF_SKY = 0.95;
 // Dusk is let go dark: a camera only makes up for so much.
 const LEAST_LIGHT = 0.16;
 const FAR_HILLS_KM = 16;
@@ -209,6 +212,7 @@ export class Daylight {
   private readonly composer: EffectComposer;
   private readonly corners: GTAOPass;
   private readonly panini: PaniniPass;
+  private readonly standIns = new StandIns();
   private readonly shaded = [0, 1].map(() => ({ from: new THREE.Vector3(Infinity, 0, 0), ms: 0 }));
 
   constructor(
@@ -226,8 +230,6 @@ export class Daylight {
 
     scene.background = this.skyTarget.texture;
     scene.fog = this.fog;
-    this.setWeather(CLOUDY_DAY);
-
     for (const light of [this.sun, this.farSun]) {
       light.castShadow = true;
       light.shadow.mapSize.set(SHADOW_MAP_PX, SHADOW_MAP_PX);
@@ -253,6 +255,7 @@ export class Daylight {
     this.corners.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });
     this.composer.addPass(new RenderPass(scene, camera));
     this.composer.addPass(new DepthPass(this.corners));
+    this.corners.enabled = false;
     this.composer.addPass(this.corners);
     this.composer.addPass(new ThinPass(scene, camera, this.corners.gtaoMaterial));
     this.composer.addPass(new OutputPass());
@@ -274,6 +277,8 @@ export class Daylight {
     this.sun.intensity = Math.max(beam.r, beam.g, beam.b, 1e-6);
     this.sun.color.copy(beam).multiplyScalar(1 / this.sun.intensity);
     this.sunFrom.set(...air.sun).lerp(CLOUDED_SUN_FROM, veiled).normalize();
+    setPlainSkylight(new THREE.Color(...air.skylight).multiply(scale)
+      .lerp(new THREE.Color().setScalar(CLOUDED_LEVEL), veiled).multiplyScalar(PLAIN_SEES_OF_SKY).multiply(THROWN_BACK_BY));
     this.sun.shadow.radius = THREE.MathUtils.lerp(1.5, 7, veiled);
     this.farSun.shadow.radius = THREE.MathUtils.lerp(1, 2, veiled);
 
@@ -336,15 +341,47 @@ export class Daylight {
     const ready = this.renderer.compileAsync(things, this.camera, litBy);
     this.renderer.setRenderTarget(null);
     await ready;
+    this.standIns.setReady(things);
   }
 
-  async translatePasses(): Promise<void> {
+  /** Has what these things are drawn with until their own shaders are ready. */
+  async translatePlainly(things: THREE.Object3D): Promise<void> {
+    this.renderer.setRenderTarget(this.composer.readBuffer);
+    const ready = this.standIns.during(things, () => this.renderer.compileAsync(things, this.camera, this.scene));
+    this.renderer.setRenderTarget(null);
+    await ready;
+  }
+
+  allTranslated(): void {
+    this.standIns.allReady();
+  }
+
+  /**
+   * Has the light shaders of the shadows and the passes made while no other waits in the queue:
+   * these cannot be asked for ahead, and each stops the view behind all that were asked before it.
+   */
+  translateLight(things: THREE.Object3D): void {
+    const plain = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+    this.scene.add(things);
+    this.scene.overrideMaterial = plain;
+    // A shader is made for a number of lights, and shadows are drawn before anything has counted them.
+    this.renderer.compile(new THREE.Group(), this.camera, this.scene);
+    for (const { shadow } of [this.sun, this.farSun]) shadow.needsUpdate = true;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.composer.render();
+    this.scene.overrideMaterial = null;
+    this.scene.remove(things);
+    plain.dispose();
+  }
+
+  async darkenCorners(): Promise<void> {
     const { gtaoMaterial, pdMaterial, blendMaterial } = this.corners;
     const quad = new THREE.PlaneGeometry(2, 2);
     const passes = new THREE.Scene();
     for (const material of [gtaoMaterial, pdMaterial, blendMaterial]) passes.add(new THREE.Mesh(quad, material));
     await this.translate(passes, passes);
     quad.dispose();
+    this.corners.enabled = true;
   }
 
   render(lookingAt: THREE.Vector3): void {
@@ -352,7 +389,7 @@ export class Daylight {
     const [fine, coarse] = shadowSquares(this.camera, lookingAt.z);
     this.shade(this.sun, fine, 0);
     this.shade(this.farSun, coarse, 1);
-    this.composer.render();
+    this.standIns.during(this.scene, () => this.composer.render());
   }
 
   private shade(light: THREE.DirectionalLight, { centre, halfM }: ShadowSquare, which: 0 | 1): void {

@@ -8,7 +8,8 @@
     "wasm:build": "scripts\\wasm-build.cmd build",
     "test": "vitest run",
     "test:with-wasm": "npm run wasm:build && vitest run",
-    "build": "npm run wasm:build && vite build",
+    "town:save": "node scripts/save-town.mjs",
+    "build": "npm run wasm:build && npm run town:save && vite build",
     "dev": "node scripts/ensure-wasm.mjs && vite",
     "check": "tsc --noEmit",
     "deploy": "npm run build && wait-on dist/index.html && gh-pages -d dist --no-history"

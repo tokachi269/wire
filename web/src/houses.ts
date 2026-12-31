@@ -354,7 +354,8 @@ function sameView(a: HouseView, b: HouseView): boolean {
 
 /** The lots of the sample town, for a page with no one to build its houses. */
 export interface SavedLots {
-  roads: string;
+  /** Before the edges step down for these houses, and after. */
+  roads: string[];
   sites: Array<{ lot: string; ring: LotRing }>;
   openings: HouseOpening[];
 }
@@ -367,7 +368,7 @@ export function markOf(text: string): string {
 
 async function hearSaved(roads: string, hear: (answer: HouseAnswer) => void): Promise<void> {
   const saved = (await import("./assets/town_lots.json")).default as unknown as SavedLots;
-  if (saved.roads !== markOf(roads)) {
+  if (!saved.roads.includes(markOf(roads))) {
     hear({ failed: "公開したページでは家を作れません" });
     return;
   }

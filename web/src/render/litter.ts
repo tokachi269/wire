@@ -341,6 +341,24 @@ export class Litter {
     for (const [kind, items] of laid) this.fill(kind, items);
   }
 
+  /** One mesh for each shader these are drawn with. */
+  samples(): THREE.InstancedMesh[] {
+    return (["grass", "leaf"] as const).map((kind) => {
+      const mesh = this.makeMesh(kind, 1);
+      mesh.setColorAt(0, new THREE.Color());
+      return mesh;
+    });
+  }
+
+  private makeMesh(kind: Kind, room: number, material?: THREE.Material): THREE.InstancedMesh {
+    return new THREE.InstancedMesh(this.shapes[kind], material ?? new THREE.MeshStandardMaterial({
+      roughness: kind === "can" ? 0.35 : 0.85,
+      metalness: kind === "can" ? 0.6 : 0,
+      side: kind === "grass" || kind === "weed" ? THREE.FrontSide : THREE.DoubleSide,
+      vertexColors: this.shapes[kind].hasAttribute("color")
+    }), room);
+  }
+
   private fill(kind: Kind, items: Item[]): void {
     let mesh = this.meshes.get(kind);
     if (mesh === undefined || mesh.instanceMatrix.count < items.length) {
@@ -348,13 +366,7 @@ export class Litter {
         this.group.remove(mesh);
         mesh.dispose();
       }
-      const material = mesh?.material as THREE.Material | undefined ?? new THREE.MeshStandardMaterial({
-        roughness: kind === "can" ? 0.35 : 0.85,
-        metalness: kind === "can" ? 0.6 : 0,
-        side: kind === "grass" || kind === "weed" ? THREE.FrontSide : THREE.DoubleSide,
-        vertexColors: this.shapes[kind].hasAttribute("color")
-      });
-      mesh = new THREE.InstancedMesh(this.shapes[kind], material, Math.max(64, items.length * 2));
+      mesh = this.makeMesh(kind, Math.max(64, items.length * 2), mesh?.material as THREE.Material | undefined);
       mesh.receiveShadow = true;
       // Follows the camera, so it is never all out of view.
       mesh.frustumCulled = false;

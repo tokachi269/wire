@@ -4,6 +4,7 @@ import { HouseActions } from "../src/actions/house_actions";
 import { LineActions } from "../src/actions/line_actions";
 import { PoleRowActions } from "../src/actions/pole_row_actions";
 import { RoadActions } from "../src/actions/road_actions";
+import { WorkspaceActions } from "../src/actions/workspace_actions";
 import { SampleActions } from "../src/actions/sample_actions";
 import { WireBridge } from "../src/bridge/wire";
 import type { RoadMeshData } from "../src/road";
@@ -43,7 +44,7 @@ describe("the lines of a town with poles", { timeout: 60_000 }, () => {
     ctx = new ViewerActionContext(await WireBridge.create(), new ViewerStore());
     lines = new LineActions(ctx);
     const houses = new HouseActions(ctx, async (_ask, hear) => hear({ missing: "nowhere" }));
-    await new SampleActions(ctx, new RoadActions(ctx), houses, new PoleRowActions(ctx)).open("town");
+    await new SampleActions(ctx, new RoadActions(ctx), houses, new PoleRowActions(ctx), new WorkspaceActions(ctx, houses)).open("town");
     houses.dispose();
     await vi.waitFor(() => expect(ctx.readSnapshot().roadside.brokenLines.length).toBeGreaterThan(10));
   }, 60_000);

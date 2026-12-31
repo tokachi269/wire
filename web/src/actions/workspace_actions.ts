@@ -11,6 +11,7 @@ import {
   createWorkspaceDocument,
   decodeWorkspaceRecord,
   encodeWorkspaceRecord,
+  type WorkspaceDocument,
   type WorkspacePreferences
 } from "../store/workspace";
 
@@ -285,6 +286,22 @@ export class WorkspaceActions {
       this.ctx.pausePersistence();
       this.ctx.store.setError(`Workspace cache failed: ${message}`);
     }
+  }
+
+  /** False where this build cannot read them. */
+  openRoads({ roadState }: WorkspaceDocument): boolean {
+    if (roadState === undefined || !this.ctx.bridge.roadLoadState(roadState).ok) return false;
+    this.ctx.refreshRoadside();
+    this.refreshGroundAndRoads();
+    return true;
+  }
+
+  /** For the roads they were saved with. False where this build cannot read them. */
+  openPoles({ coreState }: WorkspaceDocument): boolean {
+    if (!this.ctx.bridge.loadStateBytes(coreState).ok) return false;
+    this.ctx.refreshCatalogs();
+    this.ctx.refreshScene();
+    return true;
   }
 
   private refreshGroundAndRoads(): void {

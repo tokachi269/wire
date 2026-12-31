@@ -1784,7 +1784,9 @@ export class WireScene {
       whole.map((data, index) => [data, index === 0 ? broken : []] as const)));
     for (const data of snapshot.road.scene.markingMeshes.flatMap((whole) => instead.get(whole) ?? [whole])) {
       draw(data, () => {
-        return new THREE.Mesh(makeRoadMeshGeometry(data), this.roadMaterial(data.material, true));
+        const mesh = new THREE.Mesh(makeRoadMeshGeometry(data), this.roadMaterial(data.material, true));
+        mesh.receiveShadow = true;
+        return mesh;
       });
     }
     this.litter.setRoads(snapshot.road.scene.wearMeshes);

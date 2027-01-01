@@ -9,6 +9,7 @@ import { expect, it, vi } from "vitest";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
 import { PUBLISHED_HOUSES, markOf, type HouseAnswer, type SavedLots } from "../src/houses";
+import { keepingKerbs } from "../src/kerb_slopes";
 import { readHouseFile } from "../src/render/houseMesh";
 import { bundled, packHouse } from "../src/render/housePack";
 import { sparsePlant } from "../src/render/plants";
@@ -88,7 +89,7 @@ it.each([404, 405, 501])("has the lots of the sample town as its streets are now
   const roads = asked.slice('{"roads":'.length, asked.indexOf(',"seed":'));
 
   const lowered = (openings: SavedLots["openings"]): string => {
-    expect(bridge.setHouseOpenings(openings, DRIVEWAY)).toMatchObject({ ok: true });
+    expect(bridge.setHouseOpenings(keepingKerbs(openings), DRIVEWAY)).toMatchObject({ ok: true });
     return markOf(bridge.blockLines());
   };
   if (process.env.SAVE_LOTS !== undefined) {

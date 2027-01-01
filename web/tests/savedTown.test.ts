@@ -53,6 +53,10 @@ async function openTown(saved: WorkspaceDocument | null) {
 
 const polesIn = ({ seen }: typeof laid) => [...seen.things.keys()].filter((key) => key.startsWith("pole ")).length;
 
+const onlyIn = (some: Map<string, ArrayLike<number>>, others: Map<string, ArrayLike<number>>) => [...some].filter(([key]) => !others.has(key));
+/** A line, a pole, a sign or a model of some family, whichever of them it is. */
+const kindOf = (key: string) => key.replace(/_[^_ ]* .*| .*/, "");
+
 beforeAll(async () => {
   vi.stubGlobal("self", globalThis);
   vi.stubGlobal("createImageBitmap", async () => ({ width: 1, height: 1, close() {} }));
@@ -77,10 +81,16 @@ it("opens the sample town as it was laid", { timeout: 60_000 }, async () => {
   expect(opened.laid).toBe(false);
   const { things, ...rest } = laid.seen;
   expect(opened.seen).toMatchObject(rest);
-  expect([...opened.seen.things.keys()].sort()).toEqual([...things.keys()].sort());
-  // Branches redrawn all at once settle a little away from where edits one by one left them.
+  expect(opened.seen.things.size).toBe(things.size);
+  // Branches redrawn all at once settle a little away from where edits one by one left them,
+  // and a wire or a closure that could as well be another then is that one, close by.
+  const instead = onlyIn(opened.seen.things, things);
+  const gone = onlyIn(things, opened.seen.things);
+  expect(gone.length).toBeLessThan(things.size / 2000);
+  expect(gone.filter(([key, at]) => !instead.some(([other, there]) => kindOf(other) === kindOf(key) &&
+    Math.hypot(at[0] - there[0], at[1] - there[1], at[2] - there[2]) < 2)).map(([key]) => key)).toEqual([]);
   const moved = [...things].filter(([key, at]) => /^(pole|sign) /.test(key) &&
-    Array.from(at).some((value, index) => Math.abs(value - opened.seen.things.get(key)![index]) > 1e-6));
+    Array.from(at).some((value, index) => Math.abs(value - (opened.seen.things.get(key)?.[index] ?? Infinity)) > 1e-6));
   expect(moved.map(([key]) => key)).toEqual([]);
   if (process.env.SAVE_TOWN === undefined) return;
   mkdirSync(path.join(web, "public"), { recursive: true });

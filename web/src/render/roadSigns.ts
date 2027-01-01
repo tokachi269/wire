@@ -51,6 +51,9 @@ const BETWEEN_M = 0.03;
 // From July 2017 the board says STOP as well.
 const STOP_SINCE = 2017.5;
 
+/** The material of what is printed, which the sun takes the colour from. */
+const FACE = "sign_face";
+
 const FADE = /* glsl */ `
   #ifdef USE_COLOR
     float old = vColor.r;
@@ -85,9 +88,11 @@ export function readRoadSigns(scene: THREE.Object3D): SignModels {
       if (!(node instanceof THREE.Mesh)) return;
       node.geometry.applyMatrix4(node.matrixWorld).rotateX(Math.PI / 2);
       const material = node.material as THREE.MeshStandardMaterial;
-      if (material.map !== null && !seen.has(material)) {
+      // Front and back of a sheet are so close that from afar either would show through the other.
+      material.side = THREE.FrontSide;
+      if (material.map !== null) material.map.anisotropy = 8;
+      if (material.name === FACE && !seen.has(material)) {
         seen.add(material);
-        material.map.anisotropy = 8;
         drawnFirstAs(fades(material), fades(new THREE.MeshLambertMaterial({ map: material.map, side: material.side })));
       }
       parts.push(node);
@@ -257,7 +262,7 @@ export function buildSigns(signs: readonly SignData[], models: SignModels): THRE
   for (const [model, places] of placeSigns(signs)) {
     for (const part of models.get(model) ?? []) {
       const mesh = new THREE.InstancedMesh(part.geometry, part.material, places.length);
-      const fading = (part.material as THREE.MeshStandardMaterial).map !== null;
+      const fading = (part.material as THREE.Material).name === FACE;
       places.forEach(({ place, faded, seed }, index) => {
         mesh.setMatrixAt(index, place);
         if (fading) mesh.setColorAt(index, new THREE.Color(faded, share(seed, 9), 0));

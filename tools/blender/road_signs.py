@@ -17,10 +17,16 @@ import bpy
 
 ROOT = Path(__file__).resolve().parents[2]
 FACES = ROOT / "assets/road/signs/faces.png"
+BACKS = ROOT / "assets/road/signs/backs.png"
 BLEND = ROOT / "assets/road/road_signs.blend"
 OUTPUT = ROOT / "web/src/assets/road/road_signs.glb"
 
 FACES_PX = 1024
+BACKS_PX = 512
+# Where tools/sign_backs.py puts them: left, top, right, bottom.
+SHEET, RAIL, COAT = (0, 0, 256, 256), (0, 272, 448, 320), (272, 0, 320, 256)
+PLAIN = (120 / BACKS_PX, 1.0 - 90 / BACKS_PX)
+RAIL_M = 0.036
 STOP_M = (0.8, 0.8 * 1144.0 / 1300.0)
 STOP_CORNER_M = 68.0 / 1300.0 * STOP_M[0]
 RIM_M = 0.012
@@ -54,7 +60,7 @@ class Shape:
     def add(self, vertices, faces, slot=0, smooth=False, uvs=None):
         start = len(self.vertices)
         self.vertices += vertices
-        self.uvs += uvs if uvs is not None else [(0.0, 0.0)] * len(vertices)
+        self.uvs += uvs if uvs is not None else [PLAIN] * len(vertices)
         for face in faces:
             self.faces.append(tuple(start + index for index in face))
             self.slots.append(slot)
@@ -78,10 +84,41 @@ class Shape:
 
 
 def tube(points, radius):
-    vertices = [(x + radius * cos(2 * pi * i / SIDES), radius * sin(2 * pi * i / SIDES), z) for x, z in points for i in range(SIDES)]
-    faces = [(ring * SIDES + i, ring * SIDES + (i + 1) % SIDES, (ring + 1) * SIDES + (i + 1) % SIDES, (ring + 1) * SIDES + i)
+    """Its picture goes round to the far side and back, so that it meets itself."""
+    row = SIDES + 1
+    angles = [2 * pi * i / SIDES for i in range(row)]
+    vertices = [(x + radius * cos(a), radius * sin(a), z) for x, z in points for a in angles]
+    uvs = [backs(COAT, 0.03 + 0.94 * abs(1 - 2 * i / SIDES), 0.01 + 0.98 * z / points[-1][1]) for _, z in points for i in range(row)]
+    faces = [(ring * row + i, ring * row + i + 1, (ring + 1) * row + i + 1, (ring + 1) * row + i)
              for ring in range(len(points) - 1) for i in range(SIDES)]
-    return vertices, faces, [tuple((len(points) - 1) * SIDES + i for i in range(SIDES))]
+    return vertices, faces, [tuple((len(points) - 1) * row + i for i in range(SIDES))], uvs
+
+
+def clamp():
+    """Half a ring round the back of the post, whose ears are bolted to the rail."""
+    shape = Shape()
+    high, thick, ear = 0.013, 0.003, 0.064
+    inner, outer = POST_RADIUS_M + 0.0008, POST_RADIUS_M + 0.0008 + thick
+    steps = 10
+    rail = POST_RADIUS_M - 0.0005
+    bend = [(radius * cos(a), radius * sin(a)) for a in [pi / 2 + pi * i / steps for i in range(steps + 1)] for radius in (outer,)]
+    line = [(rail - thick, ear), (rail - thick, outer)] + bend[1:-1] + [(rail - thick, -outer), (rail - thick, -ear)]
+    strip = [(x, y, z) for x, y in line for z in (-high, high)]
+    shape.add(strip, [(2 * i, 2 * i + 2, 2 * i + 3, 2 * i + 1) for i in range(len(line) - 1)], 0)
+    for side in (high, -high):
+        ring = [(x, y, side) for x, y in line]
+        inside = [(x * inner / outer if 2 <= i < len(line) - 2 else rail, y * inner / outer if 2 <= i < len(line) - 2 else y, side)
+                  for i, (x, y) in enumerate(line)]
+        count = len(ring)
+        quads = [(i, i + 1, count + i + 1, count + i) for i in range(count - 1)]
+        shape.add(ring + inside, quads if side > 0 else [tuple(reversed(quad)) for quad in quads], 0)
+    for y in (-0.049, 0.049):
+        for radius, x0, x1, sides in ((0.0105, rail - thick, rail - thick - 0.008, 6), (0.005, rail - thick - 0.008, rail - thick - 0.016, 6)):
+            around = [(y + radius * cos(2 * pi * i / sides), radius * sin(2 * pi * i / sides)) for i in range(sides)]
+            shape.add([(x0, *at) for at in around] + [(x1, *at) for at in around],
+                      [(i, sides + i, sides + (i + 1) % sides, (i + 1) % sides) for i in range(sides)] + [tuple(reversed(range(sides, 2 * sides)))], 0,
+                      uvs=[backs(RAIL, 0.46, 0.5)] * (2 * sides))
+    return shape
 
 
 def box(low, high):
@@ -120,6 +157,11 @@ def cell(column, row, size, shown=1.0, turned=False):
     return place
 
 
+def backs(box, u, v):
+    """Into a part of the picture of backs, from its lower left."""
+    return (box[0] + u * (box[2] - box[0])) / BACKS_PX, 1.0 - (box[3] - v * (box[3] - box[1])) / BACKS_PX
+
+
 def split(outline, at, along):
     """Both sides of a line across the outline, and the outline with the points where it is crossed."""
     away = lambda point: (point[0] - at[0]) * along[1] - (point[1] - at[1]) * along[0]
@@ -154,10 +196,14 @@ def board(name, outline, size, place, ribs, materials, fold=None):
             shift = far * (1 - cos(radians(angle_deg)))
             return x - far * sin(radians(angle_deg)), y - along[1] * shift, z + along[0] * shift
     shape = Shape()
+    reach = max((y * y + z * z) ** 0.5 for y, z in outline)
+    # Only a round board has the rim that is in the picture.
+    inside = 0.5 / reach * (0.985 if len(outline) == 32 else 0.9)
+    back_uv = lambda points: [backs(SHEET, 0.5 - y * inside, 0.5 + z * inside) for y, z in points]
     face_uv = lambda points: [place(y / width + 0.5, z / height + 0.5) for y, z in points]
     for piece in pieces:
         shape.add([stand(front, y, z) for y, z in piece], [tuple(reversed(range(len(piece))))], 0, uvs=face_uv(piece))
-        shape.add([stand(front - 0.0012, y, z) for y, z in piece], [tuple(range(len(piece)))], 1)
+        shape.add([stand(front - 0.0012, y, z) for y, z in piece], [tuple(range(len(piece)))], 1, uvs=back_uv(piece))
     count = len(whole)
     shape.add([stand(front, y, z) for y, z in whole] + [stand(front - RIM_M, y * 0.985, z * 0.985) for y, z in whole],
               [(i, (i + 1) % count, count + (i + 1) % count, count + i) for i in range(count)], 1)
@@ -167,8 +213,10 @@ def board(name, outline, size, place, ribs, materials, fold=None):
             crossed = at[0] + (z - at[1]) * along[0] / along[1]
             ends[1:1] = [crossed] if ends[0] < crossed < ends[1] else []
         for start, end in zip(ends, ends[1:]):
-            corners, sides = box((POST_RADIUS_M, start, z - 0.011), (front - 0.0014, end, z + 0.011))
-            shape.add([stand(*corner) for corner in corners], sides, 1)
+            corners, sides = box((POST_RADIUS_M, start, z - RAIL_M / 2), (front - 0.0014, end, z + RAIL_M / 2))
+            shape.add([stand(*corner) for corner in corners], sides[1:], 1)
+            shape.add([stand(*corner) for corner in corners[:4]], sides[:1], 1,
+                      uvs=[backs(RAIL, 0.5 - y / length, 0.5 + (at_z - z) / RAIL_M) for _, y, at_z in corners[:4]])
     shape.make(name, materials)
 
 
@@ -246,8 +294,10 @@ def mirror(materials):
 
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    metal = material("sign_back", (0.4, 0.41, 0.41), 0.6)
-    paint = material("sign_post", (0.55, 0.55, 0.52), 0.5)
+    backs_image = bpy.data.images.load(str(BACKS))
+    backs_image.pack()
+    metal = material("sign_back", (1.0, 1.0, 1.0), 0.55, image=backs_image)
+    paint = material("sign_post", (1.0, 1.0, 1.0), 0.55, image=backs_image)
     mortar = material("mortar", (0.30, 0.29, 0.265), 0.95)
     orange = material("mirror_shell", (0.78, 0.17, 0.02), 0.45)
     glass = material("mirror_glass", (0.82, 0.84, 0.84), 0.03, 1.0)
@@ -260,9 +310,9 @@ def main():
                                        ("sign_post_offset", bend(POST_TOP_M), POST_RADIUS_M, paint),
                                        ("mirror_post", ((0.0, 0.0), (0.0, MIRROR_POST_TOP_M)), MIRROR_POST_RADIUS_M, orange),
                                        ("mirror_post_offset", bend(MIRROR_POST_TOP_M), MIRROR_POST_RADIUS_M, orange)):
-        vertices, faces, cap = tube(points, radius)
+        vertices, faces, cap, uvs = tube(points, radius)
         shape = Shape()
-        shape.add(vertices, faces, 0, True)
+        shape.add(vertices, faces, 0, True, uvs)
         shape.add(vertices, cap, 0)
         shape.make(name, [coat])
     ring = [(cos(2 * pi * i / 24), sin(2 * pi * i / 24)) for i in range(24)]
@@ -270,9 +320,7 @@ def main():
     shape.add([(x, y, z) for z in (-0.02, 0.02) for x, y in ring],
               [(i, (i + 1) % 24, 24 + (i + 1) % 24, 24 + i) for i in range(24)], 0, True)
     shape.make("sign_band", [metal])
-    shape = Shape()
-    shape.add(*box((-POST_RADIUS_M - 0.004, -0.045, -0.014), (POST_RADIUS_M + 0.004, 0.045, 0.014)))
-    shape.make("sign_clamp", [metal])
+    clamp().make("sign_clamp", [metal])
     # Poured into the hole, trowelled off a little above the ground.
     shape = Shape()
     low, high = 0.18, 0.16

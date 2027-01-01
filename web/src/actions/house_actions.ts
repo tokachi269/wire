@@ -3,6 +3,7 @@ import {
   type District, type HouseAnswer, type HouseEntrances, type HouseLot, type HouseOpening, type HouseMaker, type HousesDocument, type HousesState, type HouseView, type LotRing
 } from "../houses";
 import { roadGuideEdges, roadGuideHalfWidth, type RoadMeshData, type RoadToolState } from "../road";
+import { keepingKerbs } from "../kerb_slopes";
 import { DRIVEWAY } from "../road_templates";
 import type { RoadEdge } from "../roadside";
 import type { ViewerActionContext } from "./context";
@@ -253,7 +254,7 @@ export class HouseActions {
   /** The edge steps down where the houses let cars out. */
   private lower(openings: Parameters<ViewerActionContext["bridge"]["setHouseOpenings"]>[0]): void {
     const { bridge, store } = this.ctx;
-    const set = bridge.setHouseOpenings(openings, DRIVEWAY);
+    const set = bridge.setHouseOpenings(keepingKerbs(openings), DRIVEWAY);
     if (!set.ok) {
       store.setError(`house driveways: ${set.error}`);
       return;
@@ -268,7 +269,8 @@ export class HouseActions {
       ...current,
       ground: { ...current.ground, tiles },
       roadside: { ...current.roadside, fences },
-      road: { ...current.road, scene }
+      road: { ...current.road, scene },
+      houses: { ...current.houses, waysIn: openings }
     }));
   }
 

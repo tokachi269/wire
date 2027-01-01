@@ -37,6 +37,7 @@
 #include "city/terrain/earthwork.hpp"
 #include "city/wire/coord_utils.hpp"
 #include "pole_surroundings.hpp"
+#include "kerb_step.hpp"
 #include "sign_places.hpp"
 
 namespace {
@@ -3047,6 +3048,7 @@ public:
   // Lowers the edges where houses want them, instead of where they did before.
   val set_house_openings(const val& openings, const val& input) {
     const double ramp_m = input["rampM"].as<double>();
+    WaysIn ways{};
     WaysIn lowered{};
     for (unsigned at = 0; at < openings["length"].as<unsigned>(); ++at) {
       const val item = openings[at];
@@ -3056,9 +3058,10 @@ public:
       const auto side = item[1].as<std::string>() == "left" ? city::road::RoadSide::kLeft : city::road::RoadSide::kRight;
       if (item[4].isString() && item[4].as<std::string>() == "people" && has_walkway(segment_id, side, (from_m + to_m) * 0.5))
         continue;
-      lowered[{segment_id, side}].emplace_back(from_m, to_m);
+      ways[{segment_id, side}].emplace_back(from_m, to_m);
+      if (!item[5].isTrue()) lowered[{segment_id, side}].emplace_back(from_m, to_m);
     }
-    ways_in_ = lowered;
+    ways_in_ = std::move(ways);
     std::vector<city::road::AddSideOverrideRequest> wanted{};
     for (auto& [edge, spans] : lowered) {
       std::ranges::sort(spans);
@@ -3074,6 +3077,32 @@ public:
     val result = road_result_value(set.ok, set.error, set.failure_category);
     if (set.ok) result.set("leftOut", static_cast<double>(set.value));
     return result;
+  }
+
+  // For each road, side (1 the left), distance along the road, metres on along
+  // its edge and `reach_m`: the top of the step its edge makes, the way into the road
+  // and along it, and how far the road lies below `reach_m` from there. No
+  // number where there is no step.
+  val kerb_steps(const val& asked) const {
+    const auto wanted = emscripten::convertJSArrayToNumberVector<double>(asked);
+    std::vector<double> values{};
+    const auto& derived = state_->derived();
+    std::unordered_map<city::road::RoadSegmentId, std::array<const city::road::RoadEdge*, 2>> edges{};
+    for (const auto& edge : derived.edges) edges[edge.segment_id][edge.side == city::road::RoadSide::kLeft ? 1 : 0] = &edge;
+    for (std::size_t at = 0; at + 4 < wanted.size(); at += 5) {
+      const auto road = static_cast<city::road::RoadSegmentId>(wanted[at]);
+      const auto* segment = city::road::FindDerivedSegment(derived, road);
+      const auto found = edges.find(road);
+      const auto* edge = found == edges.end() ? nullptr : found->second[wanted[at + 1] > 0.0 ? 1 : 0];
+      const auto step = segment == nullptr || edge == nullptr
+                            ? std::nullopt
+                            : city::web::kerb_step(*segment, *edge, wanted[at + 2], wanted[at + 3], wanted[at + 4]);
+      if (step.has_value())
+        values.insert(values.end(), {step->top.x, step->top.y, step->top.z, step->inward.x, step->inward.y, step->drop_m});
+      else
+        values.insert(values.end(), 6, std::numeric_limits<double>::quiet_NaN());
+    }
+    return val(emscripten::typed_memory_view(values.size(), values.data())).call<val>("slice");
   }
 
   // The line round what the choice would change.
@@ -5199,6 +5228,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("settlePoles", &RoadStateBinding::settle_poles)
       .function("poleRow", &RoadStateBinding::pole_row)
       .function("blockLines", &RoadStateBinding::block_lines)
+      .function("kerbSteps", &RoadStateBinding::kerb_steps)
       .function("setHouseOpenings", &RoadStateBinding::set_house_openings)
       .function("poleRowJoin", &RoadStateBinding::pole_row_join)
       .function("poleRowTrunk", &RoadStateBinding::pole_row_trunk)

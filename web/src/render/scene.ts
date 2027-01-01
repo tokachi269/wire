@@ -14,7 +14,7 @@ import { GROUND_TILE_CELLS, GROUND_TILE_M, type GroundTileData } from "../ground
 import type { RoadSnapInfo } from "../road";
 import { areaHandles } from "../road_areas";
 import type { FenceData, SignData } from "../roadside";
-import { buildSigns, type SignModels } from "./roadSigns";
+import { buildSigns, isPrinted, type SignModels } from "./roadSigns";
 import { roadGuideEdges, roadGuideHalfWidth, type RoadCondition, type RoadMeshData, type RoadWearData } from "../road";
 import { pierFeet, pierMesh, type RoadPierData } from "../road_piers";
 import roadAlbedoUrl from "../assets/road/materials/Asphalt025A_2K_Color.webp";
@@ -33,7 +33,9 @@ import { OwnPoles } from "./ownPoles";
 import { ServiceLines } from "./serviceLines";
 import { tanToEdge, toDrawn, toSeen } from "./panini";
 import { readStayBead, StayWires } from "./stayWires";
-import type { ServiceModels } from "./serviceParts";
+import { coveredBy } from "../kerb_slopes";
+import { drawnSlopes, slopePart, type KerbSlopeModels } from "./kerbSlopeParts";
+import { ServiceParts, type ServiceModels } from "./serviceParts";
 import { Litter } from "./litter";
 import { WEATHERS, type WeatherName } from "../daylight";
 import { Daylight } from "./sky";
@@ -584,6 +586,8 @@ export class WireScene {
   private services = new ServiceLines();
   private readonly ownPoles = new OwnPoles(this.houses.solid, (file, level) => this.loadHouse(file, level));
   private stays = new StayWires(null);
+  private slopes = new ServiceParts(new Map());
+  private drawnSlopes: ViewerSnapshot["kerbSlopes"] | null = null;
   private drawnStays: ViewerSnapshot["stays"] | null = null;
   private drawnServices: ViewerSnapshot["services"] | null = null;
   private readonly daylight: Daylight;
@@ -921,8 +925,9 @@ export class WireScene {
   }
 
   /** The models come after the view, and what was already laid without them is drawn again. */
-  async useModels(signModels: SignModels, serviceModels: ServiceModels): Promise<void> {
+  async useModels(signModels: SignModels, serviceModels: ServiceModels, slopeModels: KerbSlopeModels): Promise<void> {
     this.modelStock = this.makeModelStock(signModels);
+    for (const [shape, coat] of slopeModels.coats) this.modelStock.add(new THREE.InstancedMesh(shape, coat, 1));
     await this.plainly;
     if (this.disposed) return;
     await this.daylight.translatePlainly(this.modelStock).catch(() => undefined);
@@ -936,7 +941,11 @@ export class WireScene {
     this.services = new ServiceLines(serviceModels);
     const bead = modelAssetCache.loadedModel("strain_bead");
     this.stays = new StayWires(bead === null ? null : readStayBead(bead.source));
-    this.scene.add(this.services.group, this.stays.group);
+    this.slopes.dispose();
+    this.slopes.group.removeFromParent();
+    this.slopes = drawnSlopes(slopeModels);
+    this.drawnSlopes = null;
+    this.scene.add(this.services.group, this.stays.group, this.slopes.group);
     this.drawnSigns = [];
     this.drawnServices = null;
     this.drawnStays = null;
@@ -1030,7 +1039,7 @@ export class WireScene {
     stock.add(samplesTogether([...fitted].map(([material, geometry]) => new THREE.Mesh(geometry, material))));
     for (const { geometry, material } of [...signModels.values()].flat()) {
       const mesh = new THREE.InstancedMesh(geometry, material, 1);
-      if ((material as THREE.MeshStandardMaterial).map !== null) mesh.setColorAt(0, new THREE.Color());
+      if (isPrinted(material as THREE.Material)) mesh.setColorAt(0, new THREE.Color());
       stock.add(mesh);
     }
     return stock;
@@ -1071,6 +1080,7 @@ export class WireScene {
     this.houses.dispose();
     this.services.dispose();
     this.stays.dispose();
+    this.slopes.dispose();
     this.daylight.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -1561,6 +1571,7 @@ export class WireScene {
     this.wireCells.see(this.camera.position);
     this.services.update(this.camera.position);
     this.stays.update(this.camera.position);
+    this.slopes.update(this.camera.position);
     for (const together of [this.roadTogether, this.fencesTogether, this.fittingsTogether]) if (together.update()) this.daylight.stir();
     this.daylight.render(this.cameraTarget);
     this.frame = requestAnimationFrame(this.animate);
@@ -1653,6 +1664,12 @@ export class WireScene {
     if (this.drawnStays !== snapshot.stays) {
       this.drawnStays = snapshot.stays;
       this.stays.sync(snapshot.stays);
+    }
+    if (this.drawnSlopes !== snapshot.kerbSlopes) {
+      this.drawnSlopes = snapshot.kerbSlopes;
+      this.slopes.sync(snapshot.kerbSlopes.map(slopePart));
+      this.litter.setCovered(coveredBy(snapshot.kerbSlopes));
+      this.daylight.stir();
     }
     if (groundChanged || this.roadPiers !== snapshot.road.scene.piers) {
       this.roadPiers = snapshot.road.scene.piers;

@@ -964,6 +964,11 @@ export class WireBridge {
     return this.roadState.blockLines();
   }
 
+  /** Six numbers for each road, side (1 the left), distance, metres on along its edge and reach into the road, as bindings.cpp has them. */
+  kerbSteps(asked: number[]): Float64Array {
+    return this.roadState.kerbSteps(asked);
+  }
+
   /** Lowers the edge where houses want it and nowhere else, besides what was lowered by hand. */
   setHouseOpenings(openings: HouseOpening[], shape: RoadEdgeOpening): OperationResult & { leftOut?: number } {
     return this.roadState.setHouseOpenings(openings, shape);

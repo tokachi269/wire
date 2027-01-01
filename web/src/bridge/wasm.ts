@@ -474,6 +474,7 @@ export interface RoadStateHandle {
   settlePoles(wire: WireStateHandle): boolean;
   poleRow(x: number, y: number, spacingM: number, wire: WireStateHandle): PoleRow;
   blockLines(): string;
+  kerbSteps(asked: number[]): Float64Array;
   setHouseOpenings(openings: HouseOpening[], shape: RoadEdgeOpening): OperationResult & { leftOut?: number };
   poleRowJoin(from: ArrayLike<number>, toward: ArrayLike<number>, ownNodeIds: string[], bundleTemplateIds: number[], wire: WireStateHandle): PathPickInfo | null;
   poleRowTrunk(

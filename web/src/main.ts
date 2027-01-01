@@ -5,6 +5,7 @@ import { ViewerActions } from "./actions/viewer";
 import { WireBridge } from "./bridge/wire";
 import { startConsoleLogging } from "./consoleLog";
 import { loadDefaultModelBootstrap } from "./render/modelAssets";
+import { loadKerbSlopes } from "./render/kerbSlopeParts";
 import { loadRoadShapes } from "./render/roadShapes";
 import { loadServiceModels } from "./render/serviceParts";
 import { loadRoadSigns } from "./render/roadSigns";
@@ -33,7 +34,8 @@ async function main(): Promise<void> {
     loadDefaultModelBootstrap(),
     wirePatternAssetCache.loadAll(),
     loadRoadSigns(),
-    loadServiceModels()
+    loadServiceModels(),
+    loadKerbSlopes()
   ]));
   // Whoever waits for them later hears of the failure.
   models.catch(() => undefined);
@@ -116,10 +118,10 @@ async function main(): Promise<void> {
   });
 
   let drawn = Promise.resolve();
-  await actions.open(sample, models.then(([bootstrap, wirePatternFailures, roadSigns, serviceModels]) => {
+  await actions.open(sample, models.then(([bootstrap, wirePatternFailures, roadSigns, serviceModels, slopeModels]) => {
     const configured = bridge.configureModelAssemblies(bootstrap);
     if (!configured.ok) throw new Error(`Model bootstrap failed: ${configured.error}`);
-    drawn = scene.useModels(roadSigns, serviceModels).catch((error: unknown) =>
+    drawn = scene.useModels(roadSigns, serviceModels, slopeModels).catch((error: unknown) =>
       store.setError(`Models could not be drawn: ${String(error)}`));
     if (wirePatternFailures.length > 0) {
       store.setError(`Wire pattern asset load failed: ${wirePatternFailures.join("; ")}`);

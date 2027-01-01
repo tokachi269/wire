@@ -46,7 +46,7 @@ export function placeOf(pose: Float64Array): THREE.Matrix4 {
 }
 
 /** One thing at its place. The pose is where it is, the way it faces, and its upper side. */
-export interface PlacedPart { key: string; kind: string; pose: Float64Array }
+export interface PlacedPart { key: string; kind: string; pose: Float64Array; scale?: readonly [number, number, number] }
 
 interface Cell {
   parts: readonly PlacedPart[];
@@ -63,7 +63,11 @@ export class ServiceParts {
   private cells = new Map<string, Cell>();
   private shown: string | null = null;
 
-  constructor(private readonly models: ServiceModels, private readonly seenM = PARTS_SEEN_M) {}
+  constructor(
+    private readonly models: ServiceModels,
+    private readonly seenM = PARTS_SEEN_M,
+    private readonly coats: ReadonlyMap<THREE.BufferGeometry, THREE.Material> = new Map()
+  ) {}
 
   sync(parts: readonly PlacedPart[]): void {
     this.cells = new Map();
@@ -127,7 +131,7 @@ export class ServiceParts {
         matrices.set(some, at);
         at += some.length;
       }
-      const mesh = new THREE.InstancedMesh(shape, this.material, 0);
+      const mesh = new THREE.InstancedMesh(shape, this.coats.get(shape) ?? this.material, 0);
       mesh.instanceMatrix = new THREE.InstancedBufferAttribute(matrices, 16);
       mesh.count = matrices.length / 16;
       mesh.castShadow = true;
@@ -138,13 +142,14 @@ export class ServiceParts {
 
   private placed(parts: readonly PlacedPart[]): Map<THREE.BufferGeometry, number[]> {
     const places = new Map<THREE.BufferGeometry, number[]>();
-    for (const { key, kind, pose } of parts) {
+    for (const { key, kind, pose, scale } of parts) {
       const makes = this.models.get(kind);
       if (makes === undefined) continue;
       const shape = makes[numberOf(key) % makes.length];
+      const { elements } = scale === undefined ? placeOf(pose) : placeOf(pose).scale(new THREE.Vector3(...scale));
       const same = places.get(shape);
-      if (same === undefined) places.set(shape, [...placeOf(pose).elements]);
-      else same.push(...placeOf(pose).elements);
+      if (same === undefined) places.set(shape, [...elements]);
+      else same.push(...elements);
     }
     return places;
   }

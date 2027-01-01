@@ -22,6 +22,7 @@ import { CommitFailureCategory, type CommitFailure, type OperationResult } from 
 import type { WeatherName } from "../daylight";
 import { createHousesState, type HousesState } from "../houses";
 import type { ServicesState } from "../service_lines";
+import type { KerbSlope } from "../kerb_slopes";
 import type { StayWire } from "../stay_wires";
 import { createGroundToolState, type GroundToolState } from "../ground";
 import { createRoadsideState, type RoadsideState } from "../roadside";
@@ -170,6 +171,8 @@ export interface ViewerSnapshot {
   houses: HousesState;
   services: ServicesState;
   stays: readonly StayWire[];
+  /** Laid against the kerb by the houses, and never saved. */
+  kerbSlopes: readonly KerbSlope[];
 }
 
 export function createViewerSnapshot(): ViewerSnapshot {
@@ -279,7 +282,8 @@ export function createViewerSnapshot(): ViewerSnapshot {
     roadside: createRoadsideState(),
     houses: createHousesState(),
     services: { lines: [], parts: [], poles: [], without: [] },
-    stays: []
+    stays: [],
+    kerbSlopes: []
   };
 }
 

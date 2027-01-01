@@ -20,6 +20,7 @@ import {
   askHouses, depthIn, lotLevels, lotsUnder, markOf, meshAddress, townAreas,
   type District, type HouseAnswer, type HouseOpening, type HouseRequest, type HouseView, type LotRing, type TownArea
 } from "../src/houses";
+import { isSloped } from "../src/kerb_slopes";
 import { joinFaces, readHouseFile } from "../src/render/houseMesh";
 import { HOUSE_KINDS, houseKind } from "../src/render/houseSurface";
 import { bundled, openBundle, openHouseFile, packHouse } from "../src/render/housePack";
@@ -232,19 +233,20 @@ describe("houses beside the roads", () => {
       maker.last.hear({ kept: [], sites, whole: true });
       expect(known()).toEqual([false, true]);
       let heard = 0;
+      const lowers = (near: number) => [0, 1, 2, 3, 4, 5].map((on) => near + on).find((from) => !isSloped([segment, "left", from, from + 4]))!;
       const answer = async (lot: string, from: number) => {
         void entrances.more().then(() => (heard += 1));
         maker.last.hear({ lot, mesh: lot, ring: AWAY, openings: [[segment, "left", from, from + 4]] });
         await settle();
       };
-      await answer("a/0", 10);
+      await answer("a/0", lowers(10));
       expect([heard, ...known()]).toEqual([1, false, true]);
-      await answer("a/1", 30);
+      await answer("a/1", lowers(30));
       expect([heard, ...known()]).toEqual([2, true, true]);
       const lowered = () => edges()[0].along.filter((_, index) => edges()[0].points[index][2] < highest("left") - 0.05);
       expect(lowered()).toEqual([]);
       entrances.lower();
-      expect(lowered().some((m) => m > 9 && m < 15) && lowered().some((m) => m > 29 && m < 35)).toBe(true);
+      expect(lowered().some((m) => m > 9 && m < 20) && lowered().some((m) => m > 29 && m < 40)).toBe(true);
       await maker.done(["a/0", "a/1", "a/2"], [[segment, "left", 10, 14]]);
       await built;
       expect(lowered().some((m) => m > 29)).toBe(false);

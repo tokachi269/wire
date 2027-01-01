@@ -31,6 +31,7 @@ import { HouseActions } from "./house_actions";
 import { SampleActions, type Sample } from "./sample_actions";
 import { ServiceActions } from "./service_actions";
 import { LineActions } from "./line_actions";
+import { KerbSlopeActions } from "./kerb_slope_actions";
 import { StayActions } from "./stay_actions";
 import type { RoadCarrier } from "../road_structures";
 import { RoadActions } from "./road_actions";
@@ -53,6 +54,7 @@ export class ViewerActions {
   private readonly services: ServiceActions;
   private readonly lines: LineActions;
   private readonly stays: StayActions;
+  private readonly kerbSlopes: KerbSlopeActions;
   private readonly samples: SampleActions;
   private sample: Sample | null = null;
 
@@ -116,6 +118,7 @@ export class ViewerActions {
     this.services = new ServiceActions(this.ctx);
     this.lines = new LineActions(this.ctx);
     this.stays = new StayActions(this.ctx);
+    this.kerbSlopes = new KerbSlopeActions(this.ctx);
     this.workspace = new WorkspaceActions(this.ctx, this.houses);
     this.samples = new SampleActions(this.ctx, this.road, this.houses, this.poleRows, this.workspace);
   }
@@ -459,6 +462,7 @@ export class ViewerActions {
     this.services.dispose();
     this.lines.dispose();
     this.stays.dispose();
+    this.kerbSlopes.dispose();
     this.workspace.dispose();
   }
 

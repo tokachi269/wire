@@ -306,6 +306,7 @@ export class Litter {
   private readonly chunks = new Map<RoadWearData, Chunk[]>();
   private readonly laidAt = new THREE.Vector3(Infinity, 0, 0);
   private wear: readonly RoadWearData[] = [];
+  private covered = (_x: number, _y: number): boolean => false;
 
   constructor(private readonly conditions: StreetConditions = SUBURB) {}
 
@@ -314,6 +315,13 @@ export class Litter {
     this.wear = wear;
     const kept = new Set(wear);
     for (const data of this.chunks.keys()) if (!kept.has(data)) this.chunks.delete(data);
+    this.laidAt.setX(Infinity);
+  }
+
+  /** Nothing grows or gathers under what lies on the road. */
+  setCovered(covered: (x: number, y: number) => boolean): void {
+    this.covered = covered;
+    for (const chunks of this.chunks.values()) for (const chunk of chunks) chunk.items = undefined;
     this.laidAt.setX(Infinity);
   }
 
@@ -331,7 +339,7 @@ export class Litter {
           chunk.items = undefined;
           continue;
         }
-        chunk.items ??= litterIn(chunk, this.conditions);
+        chunk.items ??= litterIn(chunk, this.conditions).filter(({ at: [itemX, itemY] }) => !this.covered(itemX, itemY));
         for (const item of chunk.items) {
           const far = Math.hypot(item.at[0] - camera.x, item.at[1] - camera.y, item.at[2] - camera.z);
           if (far < REACH_M[item.kind]) laid.get(item.kind)!.push(item);

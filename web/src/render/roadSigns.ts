@@ -53,6 +53,7 @@ const STOP_SINCE = 2017.5;
 
 /** The material of what is printed, which the sun takes the colour from. */
 const FACE = "sign_face";
+export const isPrinted = (material: THREE.Material): boolean => material.name === FACE;
 
 const FADE = /* glsl */ `
   #ifdef USE_COLOR
@@ -91,7 +92,7 @@ export function readRoadSigns(scene: THREE.Object3D): SignModels {
       // Front and back of a sheet are so close that from afar either would show through the other.
       material.side = THREE.FrontSide;
       if (material.map !== null) material.map.anisotropy = 8;
-      if (material.name === FACE && !seen.has(material)) {
+      if (isPrinted(material) && !seen.has(material)) {
         seen.add(material);
         drawnFirstAs(fades(material), fades(new THREE.MeshLambertMaterial({ map: material.map, side: material.side })));
       }
@@ -262,7 +263,7 @@ export function buildSigns(signs: readonly SignData[], models: SignModels): THRE
   for (const [model, places] of placeSigns(signs)) {
     for (const part of models.get(model) ?? []) {
       const mesh = new THREE.InstancedMesh(part.geometry, part.material, places.length);
-      const fading = (part.material as THREE.Material).name === FACE;
+      const fading = isPrinted(part.material as THREE.Material);
       places.forEach(({ place, faded, seed }, index) => {
         mesh.setMatrixAt(index, place);
         if (fading) mesh.setColorAt(index, new THREE.Color(faded, share(seed, 9), 0));

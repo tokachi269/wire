@@ -45,11 +45,13 @@ export interface HousesState extends HousesDocument {
   refused: readonly string[];
   /** Where cars and people get in and out. */
   openings: readonly HouseOpening[];
+  /** Those of them that the roads know of by now. */
+  waysIn: readonly HouseOpening[];
   error: string;
 }
 
 export function createHousesState(): HousesState {
-  return { built: false, district: "suburb", areas: [], seed: 1, plan: null, lots: [], covered: new Set(), working: null, refused: [], openings: [], error: "" };
+  return { built: false, district: "suburb", areas: [], seed: 1, plan: null, lots: [], covered: new Set(), working: null, refused: [], openings: [], waysIn: [], error: "" };
 }
 
 /** Everything of a block is named after the block. */
@@ -249,7 +251,7 @@ export function depthIn(ring: LotRing, x: number, y: number): number {
   return inside ? nearest : 0;
 }
 
-export type HouseOpening = [road: number, side: "left" | "right", fromM: number, toM: number, use?: "car" | "people"];
+export type HouseOpening = [road: number, side: "left" | "right", fromM: number, toM: number, use?: "car" | "people", keepsEdge?: boolean];
 
 /** `front` is where cars and people come in; null at the corner of two roads. */
 export interface HouseSite {

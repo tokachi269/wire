@@ -277,6 +277,18 @@ const ZINC = /* glsl */ `
   `;
 
 const SURFACES = {
+  // Each has lain there for its own time, in the sun and under the dust of the road.
+  slope: /* glsl */ `
+    vec2 own = floor(vOrigin.xy * 40.0);
+    float lain = clamp(0.15 + 0.75 * hash21(floor(vOrigin.xy / 5.0) + 7.0) + 0.5 * (hash21(own) - 0.5), 0.0, 1.0);
+    vec3 tone = diffuseColor.rgb;
+    float light = dot(tone, vec3(0.30, 0.59, 0.11));
+    tone = mix(tone, vec3(light) * 1.15 + 0.035, 0.45 * lain) * mix(0.82, 1.18, hash21(own + 3.0));
+    float dust = smoothstep(0.35, 0.75, layeredNoise(vSurfaceAt.xy * 4.0) + 0.25 * lain) * (0.4 + 0.6 * smoothstep(0.35, 0.65, fineNoise(vSurfaceAt.xy * 60.0)));
+    tone = mix(tone, vec3(0.205, 0.180, 0.145), 0.42 * lain * dust);
+    tone *= mix(0.80, 1.12, layeredNoise(vSurfaceAt.xy * 1.7 + 30.0));
+    diffuseColor.rgb = tone;
+  `,
   house: HOUSE_SURFACE,
   asphalt: /* glsl */ `
     vec2 at = vSurfaceAt.xy;

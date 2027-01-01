@@ -13,6 +13,7 @@
 | Road | [road/architecture.md](road/architecture.md) | Roadの設計文書への入口 |
 | 街の条件と見た目 | [street_conditions.md](street_conditions.md) | 年代、手入れ、緑の量と、汚れ、路面の跡、落ち葉や草の決め方 |
 | Roadの計画と進め方 | [road/street_design.md](road/street_design.md) | 段階の状態、次にやること、後回しの一覧 |
+| 都市全体の計画 | [city_plan.md](city_plan.md) | 住宅街から都市全体へ広げるために要る物、順番の案、先に決めること |
 | Terrain | [terrain/architecture.md](terrain/architecture.md) | 地面の高さの設計文書 |
 | Roadside | [roadside/architecture.md](roadside/architecture.md) | 道路の縁に立つ物の設計文書 |
 | 敷地と家 | [houses/architecture.md](houses/architecture.md) | 家を作る`roof_generator`をWebへつなぐ設計文書 |

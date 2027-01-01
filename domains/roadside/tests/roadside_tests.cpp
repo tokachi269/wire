@@ -293,7 +293,7 @@ bool a_pole_stands_against_the_kerb_or_the_plot(std::string& failure) {
   return true;
 }
 
-constexpr SignRules kSignRules{{0.03025, 0.2, 0.25, 3.0}, 3.0, 0.6, 0.3, 5.0};
+constexpr SignRules kSignRules{{0.03025, 0.2, 0.25, 3.0}, 3.0, 1.2, 0.6, 0.3, 5.0};
 
 SignPlace sign_place(std::uint64_t road, End end, Side side, double at_m) {
   return {{{road, end}}, {road, side}, at_m};
@@ -336,6 +336,32 @@ bool a_sign_is_read_from_where_it_should_be(std::string& failure) {
     place.read_from = Point{place.at_m + 3.0, -2.0 + kSignRules.clearance.radius_m - 4.0, 9.0};
     const Point toward = derive_signs({}, {place}, edges, kSignRules).front().toward;
     ROADSIDE_EXPECT(near(toward.x, 0.6) && near(toward.y, -0.8) && near(toward.z, 0.0), "it does not turn to who reads it");
+  }
+  return true;
+}
+
+bool a_mirror_shows_what_is_round_the_corner(std::string& failure) {
+  const std::vector<PostEdge> edges{{straight(40.0, 0.0, Side::kLeft), 0.0, 0.45}};
+  SignPlace place = sign_place(1, End::kEnd, Side::kLeft, 0.0);
+  place.corner = Point{40.0, 2.0, 0.0};
+  place.in = Point{0.0, -1.0, 0.0};
+  const double inset_m = post_insets(0.0, 0.45, kSignRules.clearance).back();
+  const Point foot{40.0, 2.0 - inset_m, 0.0};
+  place.read_from = Point{foot.x, foot.y - 8.0, 0.0};
+  place.shows = {Point{foot.x + 20.0, foot.y, 0.0}, Point{foot.x - 5.0, foot.y, 0.0}};
+  const RoadSign own = derive_signs({}, {place}, edges, kSignRules).front();
+  ROADSIDE_EXPECT(near(own.at.x, foot.x) && near(own.at.y, foot.y) && own.object == 0, "it does not stand at the corner");
+  ROADSIDE_EXPECT(near(own.toward.y, -1.0) && near(own.outward.y, 1.0), "it does not turn to who reads it");
+  const double half = std::sqrt(0.5);
+  ROADSIDE_EXPECT(own.glasses.size() == 2 && near(own.glasses[0].x, half) && near(own.glasses[0].y, -half) &&
+                      near(own.glasses[1].x, -half) && near(own.glasses[1].y, -half),
+                  "a glass does not face halfway between who looks and what they see");
+
+  for (const auto& [away_m, hangs] : {std::pair{1.0, true}, {2.0, false}}) {
+    RoadsideState state{};
+    ROADSIDE_EXPECT(state.Stand(7, {1, Side::kLeft}, {40.0 - away_m, inset_m}, 40.0).ok, "no pole stands");
+    const RoadSign sign = derive_signs(state, {place}, edges, kSignRules).front();
+    ROADSIDE_EXPECT((sign.object == 7) == hangs, "it went to a pole from where it shows something else");
   }
   return true;
 }
@@ -1140,6 +1166,7 @@ int main() {
       {"a_pole_stands_against_the_kerb_or_the_plot", a_pole_stands_against_the_kerb_or_the_plot},
       {"a_stop_sign_faces_the_traffic_that_stops", a_stop_sign_faces_the_traffic_that_stops},
       {"a_sign_is_read_from_where_it_should_be", a_sign_is_read_from_where_it_should_be},
+      {"a_mirror_shows_what_is_round_the_corner", a_mirror_shows_what_is_round_the_corner},
       {"signs_at_one_place_share_a_post", signs_at_one_place_share_a_post},
       {"a_stop_sign_takes_the_pole_beside_it", a_stop_sign_takes_the_pole_beside_it},
       {"a_sign_stands_where_the_gutter_meets_the_paving", a_sign_stands_where_the_gutter_meets_the_paving},

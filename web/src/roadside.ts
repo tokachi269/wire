@@ -27,6 +27,8 @@ export interface SignData {
   onPlot: boolean;
   /** The mouth it stands at. */
   seed: number;
+  /** The way each glass of a mirror faces, as an angle. */
+  glasses: number[];
 }
 
 /** Poles in a row, as triples. What an end looks towards is null where the row simply ends. */
@@ -74,9 +76,9 @@ export interface PoleRowTrunk {
 }
 
 export function signsFrom(values: Float64Array): SignData[] {
-  return Array.from({ length: values.length / 11 }, (_, index) => {
-    const [x, y, z, towardX, towardY, outwardX, outwardY, poleRadiusM, seed, use, onPlot] = values.subarray(index * 11);
-    return { at: [x, y, z], toward: [towardX, towardY], outward: [outwardX, outwardY], poleRadiusM, seed, use: SIGN_USES[use], onPlot: onPlot === 1 };
+  return Array.from({ length: values.length / 13 }, (_, index) => {
+    const [x, y, z, towardX, towardY, outwardX, outwardY, poleRadiusM, seed, use, onPlot, ...glasses] = values.subarray(index * 13, (index + 1) * 13);
+    return { at: [x, y, z], toward: [towardX, towardY], outward: [outwardX, outwardY], poleRadiusM, seed, use: SIGN_USES[use], onPlot: onPlot === 1, glasses: glasses.filter(Number.isFinite) };
   });
 }
 

@@ -6,7 +6,7 @@ import { buildSigns, placeSigns, readRoadSigns } from "../src/render/roadSigns";
 import { SIGN_USES, type SignData } from "../src/roadside";
 
 const sign = (change: Partial<SignData> = {}): SignData => ({
-  at: [10, 20, 1], use: "stop", toward: [0, 1], outward: [-1, 0], poleRadiusM: 0, onPlot: false, seed: 3, ...change
+  at: [10, 20, 1], use: "stop", toward: [0, 1], outward: [-1, 0], poleRadiusM: 0, onPlot: false, seed: 3, glasses: [], ...change
 });
 const seeds = (count: number, change: Partial<SignData> = {}) => Array.from({ length: count }, (_, seed) => sign({ seed, ...change }));
 const FACES = /^(stop_board|speed_30|no_parking|no_entry|one_way|school|both_ways|care|crossing)/;
@@ -105,15 +105,20 @@ describe("road sign models", () => {
     expect(point(arrow.place, 0, 1, 0).sub(point(arrow.place, 0, 0, 0)).y).toBeGreaterThan(0.8);
   });
 
-  it("show a mirror both ways out of a mouth, or one", () => {
-    const all = seeds(200, { use: "mirror_ahead" }).map((item) => placeSigns([item]).get("mirror")!);
-    expect(new Set(all.map(({ length }) => length))).toEqual(new Set([1, 2]));
-    for (const heads of all) {
-      for (const { place } of heads) expect(point(place, 0, 0, -0.42).z - 1).toBeGreaterThan(1.85);
-      if (heads.length < 2) continue;
-      const [a, b] = heads.map(({ place }) => point(place, 1, 0, 0).sub(point(place, 0, 0, 0)));
-      expect(Math.sign(a.x)).toBe(-Math.sign(b.x));
-      expect(point(heads[0].place, 0, 0, 0).distanceTo(point(heads[1].place, 0, 0, 0))).toBeGreaterThan(2 * 0.422 * heads[0].place.getMaxScaleOnAxis());
+  it("turn each glass the way it has to face", () => {
+    const wayOf = (place: THREE.Matrix4) => point(place, 1, 0, 0).sub(point(place, 0, 0, 0)).setZ(0).normalize();
+    for (const angles of [[0.9], [0.9, 2.4]]) {
+      for (const item of seeds(100, { use: "mirror_ahead", glasses: angles })) {
+        const heads = placeSigns([item]).get("mirror")!;
+        expect(heads).toHaveLength(angles.length);
+        for (const { place } of heads) expect(point(place, 0, 0, -0.42).z - 1).toBeGreaterThan(1.85);
+        for (const angle of angles) {
+          const wanted = new THREE.Vector3(Math.cos(angle), Math.sin(angle), 0);
+          expect(Math.min(...heads.map(({ place }) => wayOf(place).angleTo(wanted)))).toBeLessThan(0.1);
+        }
+        if (heads.length < 2) continue;
+        expect(point(heads[0].place, 0, 0, 0).distanceTo(point(heads[1].place, 0, 0, 0))).toBeGreaterThan(2 * 0.422 * heads[0].place.getMaxScaleOnAxis());
+      }
     }
   });
 

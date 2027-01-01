@@ -20,6 +20,14 @@ std::optional<Point> heading_at(const EdgeLine& edge, double at_m) {
   return std::nullopt;
 }
 
+std::optional<Point> level_way(const Point& from, const Point& to) {
+  const double x = to.x - from.x;
+  const double y = to.y - from.y;
+  const double long_m = std::hypot(x, y);
+  if (long_m <= 0.0) return std::nullopt;
+  return Point{x / long_m, y / long_m, 0.0};
+}
+
 // The place nearest to `wanted_m` where a post leaves the ways in free.
 std::optional<double> free_near(const PostEdge& edge, double wanted_m, const SignRules& rules) {
   const double room_m = rules.clearance.radius_m + rules.off_way_m;
@@ -67,24 +75,36 @@ std::vector<RoadSign> derive_signs(const RoadsideState& state, const std::vector
       if (there && past_gutter) there->z -= edge.gutter_low_m;
       return there;
     };
-    const auto heading = heading_at(edge.line, place.at_m);
+    const double out = place.edge.side == Side::kLeft ? 1.0 : -1.0;
+    const auto heading = place.corner.has_value() ? std::optional{Point{-place.in.y * out, place.in.x * out, 0.0}}
+                                                  : heading_at(edge.line, place.at_m);
     const double wanted_m = std::clamp(place.at_m, edge.line.along_m.front(), edge.line.along_m.back());
-    const auto own = stands_at(wanted_m);
+    const auto own = place.corner.has_value()
+                         ? std::optional{Point{place.corner->x + place.in.x * inset_m, place.corner->y + place.in.y * inset_m,
+                                               place.corner->z - (past_gutter ? edge.gutter_low_m : 0.0)}}
+                         : stands_at(wanted_m);
     if (!heading.has_value() || !own.has_value()) continue;
 
     RoadSign sign{place.key, place.edge, *own};
-    double nearest_m = rules.reach_m;
+    double nearest_m = place.corner.has_value() ? rules.corner_reach_m : rules.reach_m;
     const Standing* nearest = nullptr;
-    const auto [first, last] = beside[side].equal_range(place.edge.road);
-    for (auto item = first; item != last; ++item) {
-      const auto stands = place_of(*item->second, edge.line);
-      if (!stands.has_value()) continue;
-      const double off_m = std::hypot(stands->x - own->x, stands->y - own->y);
-      if (off_m > nearest_m) continue;
-      nearest_m = off_m;
-      nearest = item->second;
-      sign.at = *stands;
-    }
+    const auto look = [&](const EdgeKey& key, const EdgeLine& line) {
+      const auto [first, last] = beside[side_index(key.side)].equal_range(key.road);
+      for (auto item = first; item != last; ++item) {
+        const auto stands = place_of(*item->second, line);
+        if (!stands.has_value()) continue;
+        const double off_m = std::hypot(stands->x - own->x, stands->y - own->y);
+        if (off_m > nearest_m) continue;
+        nearest_m = off_m;
+        nearest = item->second;
+        sign.at = *stands;
+      }
+    };
+    look(place.edge, edge.line);
+    if (place.beyond.has_value())
+      if (const auto next = edge_of[side_index(place.beyond->side)].find(place.beyond->road);
+          next != edge_of[side_index(place.beyond->side)].end())
+        look(*place.beyond, next->second->line);
     if (nearest != nullptr && place.beside_m > 0.0) {
       const double pole_m = nearest->at.from == End::kStart ? nearest->at.value_m
                                                             : edge.line.road_length_m - nearest->at.value_m;
@@ -99,7 +119,7 @@ std::vector<RoadSign> derive_signs(const RoadsideState& state, const std::vector
       }
     } else if (nearest != nullptr) {
       sign.object = nearest->object;
-    } else {
+    } else if (!place.corner.has_value()) {
       const auto free_m = free_near(edge, wanted_m, rules);
       if (!free_m) continue;
       sign.at = *stands_at(*free_m);
@@ -113,14 +133,18 @@ std::vector<RoadSign> derive_signs(const RoadsideState& state, const std::vector
       else own_posts[side].emplace(place.edge.road, sign.at);
     }
 
-    const double out = place.edge.side == Side::kLeft ? 1.0 : -1.0;
     sign.outward = {-heading->y * out, heading->x * out, 0.0};
     const double against = (place.key.mouth.end == End::kEnd) == place.leaving ? 1.0 : -1.0;
     sign.toward = {heading->x * against, heading->y * against, 0.0};
     if (place.read_from.has_value()) {
-      const double x = place.read_from->x - sign.at.x;
-      const double y = place.read_from->y - sign.at.y;
-      if (const double long_m = std::hypot(x, y); long_m > 0.0) sign.toward = {x / long_m, y / long_m, 0.0};
+      sign.toward = level_way(sign.at, *place.read_from).value_or(sign.toward);
+      for (const Point& shown : place.shows) {
+        // Light leaves a mirror as steeply as it came.
+        const auto there = level_way(sign.at, shown);
+        if (!there) continue;
+        const auto between = level_way({}, {there->x + sign.toward.x, there->y + sign.toward.y, 0.0});
+        if (between) sign.glasses.push_back(*between);
+      }
     }
     sign.on_plot = edge.walkway_m <= 0.0 && !past_gutter;
     signs.push_back(sign);

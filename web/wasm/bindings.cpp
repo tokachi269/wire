@@ -2742,7 +2742,8 @@ public:
   }
 
   // Per sign: where it stands, the way to who reads it, the way out to the
-  // plot, the radius of the pole it hangs on or 0, its mouth and its use. On a
+  // plot, the radius of the pole it hangs on or 0, its mouth, its use and the ways its
+  // glasses face. On a
   // pole that leans, it is the ground below where the boards hang.
   val signs(WireState& wire) const {
     std::vector<double> values{};
@@ -2762,6 +2763,9 @@ public:
                      pole_radius_m,
                      static_cast<double>(sign.key.mouth.road * 2 + (sign.key.mouth.end == city::roadside::End::kEnd ? 1 : 0)),
                      static_cast<double>(sign.key.use), sign.on_plot ? 1.0 : 0.0});
+      for (std::size_t glass = 0; glass < 2; ++glass)
+        values.push_back(glass < sign.glasses.size() ? std::atan2(sign.glasses[glass].y, sign.glasses[glass].x)
+                                                     : std::numeric_limits<double>::quiet_NaN());
     }
     return road_number_array(values.data(), values.size());
   }
@@ -4620,7 +4624,7 @@ private:
   }
 
   // docs/roadside/architecture.md says where the numbers come from.
-  static constexpr city::roadside::SignRules kSignRules{{0.03025, 0.2, 0.25, 3.0}, 3.0, 0.6, 0.3, 5.0};
+  static constexpr city::roadside::SignRules kSignRules{{0.03025, 0.2, 0.25, 3.0}, 3.0, 1.2, 0.6, 0.3, 5.0};
   // A pole past the gutter leaves room for a car on a road this wide.
   static constexpr double kRoomForPoleM = 3.5;
   static constexpr city::roadside::PostRules kPoleRules{{0.19, 0.2, 0.25, 3.0}, 0.6, 0.5};
@@ -4860,8 +4864,33 @@ private:
     return edges;
   }
 
+  // The edges round each junction, for who asks what can be seen there.
+  std::function<city::web::Surroundings(const city::road::ResolvedConnection&)> surroundings() const {
+    struct All {
+      std::unordered_map<std::uint64_t, std::vector<const city::road::RoadEdge*>> edges{};
+      std::unordered_map<std::uint64_t, std::vector<city::web::CornerEdge>> corners{};
+    };
+    auto all = std::make_shared<All>();
+    for (const auto& edge : state_->derived().edges) all->edges[edge.segment_id].push_back(&edge);
+    for (const auto& corner : corners_and_joints()) {
+      city::web::CornerEdge line{edge_key(corner.from.segment_id, corner.from_side), edge_key(corner.to.segment_id, corner.to_side)};
+      for (const auto& point : corner.points) line.points.push_back({point.x, point.y, point.z});
+      all->corners[corner.from.node_id].push_back(std::move(line));
+    }
+    return [all](const city::road::ResolvedConnection& connection) {
+      city::web::Surroundings around{};
+      if (const auto found = all->corners.find(connection.node_id); found != all->corners.end())
+        for (const auto& corner : found->second) around.corners.push_back(&corner);
+      for (const auto& approach : connection.approaches)
+        if (const auto found = all->edges.find(approach.key.segment_id); found != all->edges.end())
+          around.edges.insert(around.edges.end(), found->second.begin(), found->second.end());
+      return around;
+    };
+  }
+
   template <typename Connections>
   std::vector<city::roadside::SignPlace> sign_places(const Connections& connections) const {
+    std::function<city::web::Surroundings(const city::road::ResolvedConnection&)> around{};
     const city::web::SignRoads roads{
         [this](auto id) { return state_->graph().layout_templates.find(id); },
         [this](auto id) {
@@ -4872,6 +4901,10 @@ private:
           city::road::RoadEdge edge{id};
           edge.side = side == city::roadside::Side::kLeft ? city::road::RoadSide::kLeft : city::road::RoadSide::kRight;
           return walkway_m(edge);
+        },
+        [this, &around](const auto& connection) {
+          if (!around) around = surroundings();
+          return around(connection);
         }};
     std::vector<city::roadside::SignPlace> places{};
     for (const auto& connection : connections) city::web::add_sign_places(connection, roads, places);
@@ -4887,18 +4920,19 @@ private:
     constexpr double kReachM = 5.0;
     constexpr double kMouthM = 25.0;
     std::vector<city::roadside::SignPlace> places{};
+    std::vector<city::road::ResolvedConnection> here{};
     for (const auto& connection : state_->derived().connections) {
       const auto near = std::ranges::any_of(connection.approaches, [&](const auto& approach) {
         return std::hypot(approach.gate.position.x - x, approach.gate.position.y - y) < kMouthM;
       });
-      if (!near) continue;
-      const auto more = sign_places(std::span(&connection, 1));
-      places.insert(places.end(), more.begin(), more.end());
+      if (near) here.push_back(connection);
     }
+    places = sign_places(here);
     std::vector<std::uint64_t> roads{};
     city::roadside::RoadsideState all_shown = roadside_;
     for (const auto& place : places) {
       roads.push_back(place.edge.road);
+      if (place.beyond.has_value()) roads.push_back(place.beyond->road);
       static_cast<void>(all_shown.SetSignShown(place.key, true));
     }
     std::optional<city::roadside::RoadSign> nearest{};

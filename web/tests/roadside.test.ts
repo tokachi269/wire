@@ -1,5 +1,5 @@
 import { get } from "svelte/store";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { GroundActions } from "../src/actions/ground_actions";
 import { RoadActions } from "../src/actions/road_actions";
 import { ViewerActionContext } from "../src/actions/context";
@@ -7,7 +7,8 @@ import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
 import { DRIVEWAY, seedRoadSections } from "../src/road_templates";
 import type { ModelAssemblyBootstrapInput } from "../src/model";
-import type { FenceData } from "../src/roadside";
+import type { FenceData, SignData } from "../src/roadside";
+import { RESIDENTIAL_STREETS, type StreetPattern } from "../src/street_kinds";
 import { ViewerStore } from "../src/store/viewer";
 
 function extent(fence: FenceData): { low: number[]; high: number[] } {
@@ -366,5 +367,72 @@ describe("poles beside a road", () => {
     expect(poles()).toEqual(before);
     expect(lift(-3)).toBe(true);
     expect(poles()[0][1]).toBeCloseTo(first[1], 2);
+  });
+});
+
+// One where hardly a street turns, and one where they all do.
+const TURNED: StreetPattern = {
+  ...RESIDENTIAL_STREETS,
+  quarters: RESIDENTIAL_STREETS.quarters.map((quarter) => ({
+    ...quarter, streets: quarter.streets.map((kind) => ({ ...kind, forms: [["turned", 1, [["narrow-street", 1]]]] as const }))
+  }))
+};
+describe.each([["mirror_ahead", RESIDENTIAL_STREETS, 8], ["mirror_bend", TURNED, 2]] as const)("mirrors of a whole town: %s", (use, pattern, least) => {
+  type Flat = [number, number];
+  let signs: SignData[];
+  let lines: Flat[][];
+
+  beforeAll(async () => {
+    const bridge = await WireBridge.create();
+    const roads = new RoadActions(new ViewerActionContext(bridge, new ViewerStore()));
+    roads.layStreets({ outline: [[-150, -150], [150, -150], [150, 150], [-150, 150]], beyondM: 0 }, 4, pattern);
+    signs = bridge.signs().filter((sign) => sign.use === use);
+    const found = JSON.parse(bridge.blockLines()) as { edges: Array<{ points: Flat[] }>; corners: Array<{ points: Flat[] }> };
+    lines = [...found.edges, ...found.corners].map(({ points }) => points);
+  });
+
+  /** How far one can look until the edge of a plot is in the way. */
+  const clearM = ([x, y]: Flat, [wayX, wayY]: Flat): number => {
+    let nearest = Infinity;
+    for (const line of lines) {
+      for (let index = 1; index < line.length; index += 1) {
+        const [ax, ay] = line[index - 1];
+        const [bx, by] = [line[index][0] - ax, line[index][1] - ay];
+        const across = wayX * by - wayY * bx;
+        if (Math.abs(across) < 1e-9) continue;
+        const atM = ((ax - x) * by - (ay - y) * bx) / across;
+        const part = ((ax - x) * wayY - (ay - y) * wayX) / across;
+        if (atM > 0.3 && part >= 0 && part <= 1) nearest = Math.min(nearest, atM);
+      }
+    }
+    return nearest;
+  };
+  /** The way light goes on from a glass for who looks into it from `toward`. */
+  const shown = (toward: Flat, angle: number): Flat => {
+    const [nx, ny] = [Math.cos(angle), Math.sin(angle)];
+    const along = 2 * (toward[0] * nx + toward[1] * ny);
+    return [along * nx - toward[0], along * ny - toward[1]];
+  };
+  const glasses = () => signs.flatMap(({ at, toward, glasses }) => glasses.map((angle) => ({ from: [at[0], at[1]] as Flat, toward, way: shown(toward, angle) })));
+
+  it("stand at some corners, each with something to show", () => {
+    expect(signs.length).toBeGreaterThan(least);
+    expect(signs.every(({ glasses }) => glasses.length > 0)).toBe(true);
+  });
+
+  it("are seen from the road, and show a road", () => {
+    for (const { from, toward, way } of glasses()) {
+      expect(clearM(from, toward)).toBeGreaterThan(5);
+      expect(clearM(from, way)).toBeGreaterThan(9);
+    }
+  });
+
+  it("show what nobody sees without them", () => {
+    for (const { from, toward, way } of glasses()) {
+      const eye: Flat = [from[0] + 6 * toward[0], from[1] + 6 * toward[1]];
+      const there: Flat = [from[0] + 16 * way[0], from[1] + 16 * way[1]];
+      const awayM = Math.hypot(there[0] - eye[0], there[1] - eye[1]);
+      expect(clearM(eye, [(there[0] - eye[0]) / awayM, (there[1] - eye[1]) / awayM])).toBeLessThan(awayM);
+    }
   });
 });

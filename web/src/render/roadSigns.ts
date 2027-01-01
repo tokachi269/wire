@@ -232,21 +232,19 @@ export function placeSigns(signs: readonly SignData[], conditions: StreetConditi
     });
     if (mirror === undefined) continue;
     const own = mirror.seed;
-    const facing = Math.atan2(mirror.toward[1], mirror.toward[0]) + chance(own, 1) * 0.08;
+    const facing = Math.atan2(mirror.toward[1], mirror.toward[0]);
     const middleM = MIRROR_LOWEST_M + MIRROR_RADIUS_M * mirrorScale;
     const outM = onPole ? poleRadiusM + WRAP_M - postRadiusM : 0;
-    const two = share(own, 17) < (mirror.use === "mirror_ahead" ? 0.5 : 0.2);
-    const yaw = mirror.use === "mirror_ahead" ? 0.66 + 0.12 * chance(own, 18) : 0.4;
-    const single = mirror.use === "mirror_ahead" ? yaw * Math.sign(chance(own, 19)) : 0;
+    const yaws = mirror.glasses.map((angle) => Math.atan2(Math.sin(angle - facing), Math.cos(angle - facing))).sort((a, b) => a - b);
     const head = (sideM: number, angle: number, salt: number) => put("mirror", chain(stands, turned(facing), moved(outM, sideM, middleM),
-      turned(angle), new THREE.Matrix4().makeRotationY(0.07 + 0.05 * share(own, salt)), scaled(mirrorScale, mirrorScale, mirrorScale)));
-    if (two) {
+      turned(angle + chance(own, salt + 3) * 0.04), new THREE.Matrix4().makeRotationY(0.07 + 0.05 * share(own, salt)), scaled(mirrorScale, mirrorScale, mirrorScale)));
+    if (yaws.length > 1) {
       const sideM = MIRROR_RADIUS_M * mirrorScale + 0.05;
       put("mirror_bar", chain(stands, turned(facing), moved(outM, 0, middleM), scaled(1, 2 * sideM, 1)));
-      head(-sideM, -yaw, 20);
-      head(sideM, yaw, 21);
+      head(-sideM, yaws[0], 20);
+      head(sideM, yaws[1], 21);
     } else {
-      head(0, single, 20);
+      head(0, yaws[0] ?? 0, 20);
     }
     for (const z of [0.14, -0.14]) hold(middleM + z * mirrorScale, facing);
     if (share(own, 22) < 0.5) hang("care", own, MIRROR_LOWEST_M - 0.1 - BOARDS.care.high, facing, 3);

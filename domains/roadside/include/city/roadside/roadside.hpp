@@ -223,8 +223,14 @@ struct SignPlace {
   double at_m = 0.0;
   // Read by who leaves the junction rather than by who comes to it.
   bool leaving = false;
-  // Read from here instead of from along the road.
+  // Stands by this place on the edge round a corner instead of at `at_m`, with
+  // the road lying towards `in`.
+  std::optional<Point> corner{};
+  Point in{};
+  std::optional<EdgeKey> beyond{};
+  // A mirror: who looks into it, and what each of its glasses has to show them.
   std::optional<Point> read_from{};
+  std::vector<Point> shows{};
   // Where a post of someone else stands near: 0 to hang on it, or how far
   // beside it to stand.
   double beside_m = 0.0;
@@ -232,8 +238,9 @@ struct SignPlace {
 
 struct SignRules {
   PostClearance clearance{};
-  // How far along the edge a post of someone else is near.
+  // How far along the edge a post of someone else is near, and round a corner.
   double reach_m = 0.0;
+  double corner_reach_m = 0.0;
   // Two signs this close stand on one post.
   double share_m = 0.0;
   // Left free on either side of where nothing may stand, and how far a post of
@@ -251,6 +258,8 @@ struct RoadSign {
   Point toward{};
   // The way from the road to the plot, level.
   Point outward{};
+  // The way each of its glasses faces, level.
+  std::vector<Point> glasses{};
   // What carries it, 0 for a post of its own.
   std::uint64_t object = 0;
   // Not on the paving of the road.

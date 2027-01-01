@@ -24,6 +24,7 @@
     Mountain,
     MoveHorizontal,
     Aperture,
+    Footprints,
     OctagonX,
     Pencil,
     PenLine,
@@ -51,6 +52,7 @@
   import RoadPanel from "./panels/RoadPanel.svelte";
   import SelectionInspector from "./panels/SelectionInspector.svelte";
   import ViewSettings from "./panels/ViewSettings.svelte";
+  import WalkBar from "./panels/WalkBar.svelte";
   import WorkProgress from "./panels/WorkProgress.svelte";
   import { buildInfo } from "./buildInfo";
   import { categoryShort, drawIssueText } from "./labels";
@@ -263,6 +265,10 @@
       if (event.isComposing) return;
       if (event.key === "Escape") {
         event.preventDefault();
+        if (snapshot.walking !== null) {
+          actions.setWalking(null);
+          return;
+        }
         const active = event.target;
         const editing =
           active instanceof HTMLInputElement ||
@@ -384,6 +390,10 @@
           aria-label="パニーニ投影" title="パニーニ投影: 広い画角で端の物が横に伸びるのを抑える" aria-pressed={snapshot.panini}
           onclick={() => actions.setDrawOption("panini", !snapshot.panini)}
         ><Aperture size={16} aria-hidden="true" /></button>
+        <button class="secondary" class:active={snapshot.walking !== null} type="button"
+          aria-label="歩く" title="画面の真ん中に近い道を歩く" aria-pressed={snapshot.walking !== null}
+          onclick={() => actions.setWalking(snapshot.walking === null ? "steady" : null)}
+        ><Footprints size={16} aria-hidden="true" /></button>
       </div>
       <a class="sample-link" href="?sample=town" target="_blank" rel="noopener">サンプルの街</a>
     </div>
@@ -426,186 +436,193 @@
 
     <div class="viewport" bind:this={sceneHost}></div>
 
-    <div class="viewport-tools" bind:offsetHeight={toolsPx} aria-label="Viewport draw tools">
-      <div class="tool-group domain-tools">
-        <button
-          class:active={snapshot.activeTool === "wire"}
-          type="button"
-          aria-label="Wire tool"
-          title="Wire tool"
-          onclick={() => actions.setActiveTool("wire")}
-        ><Cable size={20} aria-hidden="true" /></button>
-        <button
-          class:active={snapshot.activeTool === "road"}
-          type="button"
-          aria-label="Road tool"
-          title="Road tool"
-          onclick={() => actions.setActiveTool("road")}
-        ><Road size={20} aria-hidden="true" /></button>
-        <button
-          class:active={snapshot.activeTool === "ground"}
-          type="button"
-          aria-label="Ground tool"
-          title="Ground tool"
-          onclick={() => actions.setActiveTool("ground")}
-        ><Mountain size={20} aria-hidden="true" /></button>
+    {#if snapshot.walking === null}
+      <div class="viewport-tools" bind:offsetHeight={toolsPx} aria-label="Viewport draw tools">
+        <div class="tool-group domain-tools">
+          <button
+            class:active={snapshot.activeTool === "wire"}
+            type="button"
+            aria-label="Wire tool"
+            title="Wire tool"
+            onclick={() => actions.setActiveTool("wire")}
+          ><Cable size={20} aria-hidden="true" /></button>
+          <button
+            class:active={snapshot.activeTool === "road"}
+            type="button"
+            aria-label="Road tool"
+            title="Road tool"
+            onclick={() => actions.setActiveTool("road")}
+          ><Road size={20} aria-hidden="true" /></button>
+          <button
+            class:active={snapshot.activeTool === "ground"}
+            type="button"
+            aria-label="Ground tool"
+            title="Ground tool"
+            onclick={() => actions.setActiveTool("ground")}
+          ><Mountain size={20} aria-hidden="true" /></button>
+        </div>
+        {#if snapshot.activeTool === "wire"}
+          <div class="tool-group wire-operation-tools">
+            <button class:active={snapshot.wireOperation === "line"} type="button"
+              aria-label="Draw line" title="Draw a line from pole to pole"
+              onclick={() => actions.setWireOperation("line")}
+            ><Pencil size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.wireOperation === "along-road"} type="button"
+              aria-label="Poles along a road"
+              title="Put poles along the side of the road you click. They join the lines they meet at junctions"
+              onclick={() => actions.setWireOperation("along-road")}
+            ><UtilityPole size={19} aria-hidden="true" /></button>
+          </div>
+        {/if}
+        {#if snapshot.activeTool === "ground"}
+          <div class="tool-group ground-operation-tools">
+            <button class:active={snapshot.ground.operation === "raise"} type="button"
+              aria-label="Raise ground" title="Raise ground" onclick={() => actions.setGroundOperation("raise")}
+            ><ArrowUpToLine size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.ground.operation === "lower"} type="button"
+              aria-label="Lower ground" title="Lower ground" onclick={() => actions.setGroundOperation("lower")}
+            ><ArrowDownToLine size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.ground.operation === "level"} type="button"
+              aria-label="Level ground" title="Level ground to where the stroke starts"
+              onclick={() => actions.setGroundOperation("level")}
+            ><Equal size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.ground.operation === "smooth"} type="button"
+              aria-label="Smooth ground" title="Smooth ground" onclick={() => actions.setGroundOperation("smooth")}
+            ><Waves size={19} aria-hidden="true" /></button>
+            <button type="button" aria-label="Fit roads to ground"
+              title="Fit roads to ground, except heights set by hand"
+              onclick={() => actions.fitRoadsToGround()}
+            ><Magnet size={19} aria-hidden="true" /></button>
+          </div>
+          <div class="tool-group ground-brush">
+            <label>Radius m
+              <input type="number" min="2" max="200" step="1" value={snapshot.ground.radiusM}
+                onchange={(event) => setGroundNumber(event, "radiusM", 2, 200)} /></label>
+            <label>Step m
+              <input type="number" min="0.05" max="10" step="0.05" value={snapshot.ground.stepM}
+                onchange={(event) => setGroundNumber(event, "stepM", 0.05, 10)} /></label>
+          </div>
+        {/if}
+        {#if snapshot.activeTool === "road"}
+          <div class="tool-group road-operation-tools">
+            <button class:active={snapshot.road.operation === "draw"} type="button"
+              aria-label="Draw road" title="Draw road" onclick={() => actions.setRoadOperation("draw")}
+            ><Pencil size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.road.operation === "edit"} type="button"
+              aria-label="Edit road alignment" title="Edit road alignment"
+              onclick={() => actions.setRoadOperation("edit")}
+            ><Spline size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.road.operation === "delete"} type="button"
+              aria-label="Delete road" title="Delete road" onclick={() => actions.setRoadOperation("delete")}
+            ><Trash2 size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.road.operation === "add-lane"} type="button"
+              aria-label="Add lane" title="Add lane"
+              onclick={() => actions.setRoadOperation("add-lane")}
+            ><ListPlus size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.road.operation === "fence"} type="button"
+              aria-label="Roadside fence" title="Fence along the edge of a road"
+              onclick={() => actions.setRoadOperation("fence")}
+            ><Fence size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.road.operation === "opening"} type="button"
+              aria-label="Driveway" title="Lower the kerb for a driveway. Click it again to bring the kerb back"
+              onclick={() => actions.setRoadOperation("opening")}
+            ><CarFront size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.road.operation === "sign"} type="button"
+              aria-label="Stop sign" title="Take down the stop sign you click. Click its place again to put it back"
+              onclick={() => actions.setRoadOperation("sign")}
+            ><Signpost size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.road.operation === "junction"} type="button"
+              aria-label="Junction" title="Choose who stops at a junction, and how its corners are cut"
+              onclick={() => actions.setRoadOperation("junction")}
+            ><Split size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.road.operation === "streets"} type="button"
+              aria-label="Fill with streets" title="Fill an area with streets. Click both ends of one side, then how deep it goes"
+              onclick={() => actions.setRoadOperation("streets")}
+            ><Grid3x3 size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.road.operation === "area"} type="button"
+              aria-label="Open area" title="Open area, such as a bus square"
+              onclick={() => actions.setRoadOperation("area")}
+            ><LandPlot size={19} aria-hidden="true" /></button>
+          </div>
+        {/if}
+        {#if snapshot.activeTool === "road" && snapshot.road.operation === "area"}
+          <div class="tool-group road-area-tools">
+            {#each AREA_CHOICES as { label, title, choice, icon: Icon } (choice)}
+              <button class:active={snapshot.road.areaChoice === choice} type="button"
+                aria-label={label} {title} onclick={() => actions.setAreaChoice(choice)}
+              ><Icon size={19} aria-hidden="true" /></button>
+            {/each}
+          </div>
+        {/if}
+        {#if snapshot.activeTool === "road" && snapshot.road.operation === "junction"}
+          <div class="tool-group road-junction-tools">
+            {#each JUNCTION_CHOICES as { label, choice, icon: Icon } (label)}
+              <button class:active={isJunctionChoice(snapshot.road.junctionChoice, choice)} type="button"
+                aria-label={label} title={label} onclick={() => actions.setJunctionChoice(choice)}
+              ><Icon size={19} aria-hidden="true" /></button>
+            {/each}
+          </div>
+        {/if}
+        {#if snapshot.activeTool === "road" && snapshot.road.operation === "fence"}
+          <div class="tool-group roadside-fence-tools">
+            <button class:active={snapshot.roadside.fence === "block"} type="button"
+              aria-label="Block wall" title="Block wall" onclick={() => actions.setFenceChoice("block")}
+            ><BrickWall size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.roadside.fence === "block_and_mesh"} type="button"
+              aria-label="Block wall with mesh fence" title="Block wall with mesh fence"
+              onclick={() => actions.setFenceChoice("block_and_mesh")}
+            ><Grid2x2 size={19} aria-hidden="true" /></button>
+            <button class:active={snapshot.roadside.fence === "none"} type="button"
+              aria-label="Remove fence" title="Remove fence" onclick={() => actions.setFenceChoice("none")}
+            ><Eraser size={19} aria-hidden="true" /></button>
+          </div>
+        {/if}
+        {#if snapshot.activeTool === "road" && snapshot.road.operation === "draw"}
+          <div class="tool-group road-shape-tools">
+            <button
+              class:active={snapshot.road.mode === "line"}
+              type="button"
+              aria-label="Straight road"
+              title="Straight road"
+              onclick={() => actions.setRoadMode("line")}
+            ><Minus size={21} aria-hidden="true" /></button>
+            <button
+              class:active={snapshot.road.mode === "bezier"}
+              type="button"
+              aria-label="Curved road"
+              title="Curved road"
+              onclick={() => actions.setRoadMode("bezier")}
+            ><Spline size={20} aria-hidden="true" /></button>
+          </div>
+        {/if}
       </div>
-      {#if snapshot.activeTool === "wire"}
-        <div class="tool-group wire-operation-tools">
-          <button class:active={snapshot.wireOperation === "line"} type="button"
-            aria-label="Draw line" title="Draw a line from pole to pole"
-            onclick={() => actions.setWireOperation("line")}
-          ><Pencil size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.wireOperation === "along-road"} type="button"
-            aria-label="Poles along a road"
-            title="Put poles along the side of the road you click. They join the lines they meet at junctions"
-            onclick={() => actions.setWireOperation("along-road")}
-          ><UtilityPole size={19} aria-hidden="true" /></button>
-        </div>
-      {/if}
-      {#if snapshot.activeTool === "ground"}
-        <div class="tool-group ground-operation-tools">
-          <button class:active={snapshot.ground.operation === "raise"} type="button"
-            aria-label="Raise ground" title="Raise ground" onclick={() => actions.setGroundOperation("raise")}
-          ><ArrowUpToLine size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.ground.operation === "lower"} type="button"
-            aria-label="Lower ground" title="Lower ground" onclick={() => actions.setGroundOperation("lower")}
-          ><ArrowDownToLine size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.ground.operation === "level"} type="button"
-            aria-label="Level ground" title="Level ground to where the stroke starts"
-            onclick={() => actions.setGroundOperation("level")}
-          ><Equal size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.ground.operation === "smooth"} type="button"
-            aria-label="Smooth ground" title="Smooth ground" onclick={() => actions.setGroundOperation("smooth")}
-          ><Waves size={19} aria-hidden="true" /></button>
-          <button type="button" aria-label="Fit roads to ground"
-            title="Fit roads to ground, except heights set by hand"
-            onclick={() => actions.fitRoadsToGround()}
-          ><Magnet size={19} aria-hidden="true" /></button>
-        </div>
-        <div class="tool-group ground-brush">
-          <label>Radius m
-            <input type="number" min="2" max="200" step="1" value={snapshot.ground.radiusM}
-              onchange={(event) => setGroundNumber(event, "radiusM", 2, 200)} /></label>
-          <label>Step m
-            <input type="number" min="0.05" max="10" step="0.05" value={snapshot.ground.stepM}
-              onchange={(event) => setGroundNumber(event, "stepM", 0.05, 10)} /></label>
-        </div>
-      {/if}
-      {#if snapshot.activeTool === "road"}
-        <div class="tool-group road-operation-tools">
-          <button class:active={snapshot.road.operation === "draw"} type="button"
-            aria-label="Draw road" title="Draw road" onclick={() => actions.setRoadOperation("draw")}
-          ><Pencil size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.road.operation === "edit"} type="button"
-            aria-label="Edit road alignment" title="Edit road alignment"
-            onclick={() => actions.setRoadOperation("edit")}
-          ><Spline size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.road.operation === "delete"} type="button"
-            aria-label="Delete road" title="Delete road" onclick={() => actions.setRoadOperation("delete")}
-          ><Trash2 size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.road.operation === "add-lane"} type="button"
-            aria-label="Add lane" title="Add lane"
-            onclick={() => actions.setRoadOperation("add-lane")}
-          ><ListPlus size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.road.operation === "fence"} type="button"
-            aria-label="Roadside fence" title="Fence along the edge of a road"
-            onclick={() => actions.setRoadOperation("fence")}
-          ><Fence size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.road.operation === "opening"} type="button"
-            aria-label="Driveway" title="Lower the kerb for a driveway. Click it again to bring the kerb back"
-            onclick={() => actions.setRoadOperation("opening")}
-          ><CarFront size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.road.operation === "sign"} type="button"
-            aria-label="Stop sign" title="Take down the stop sign you click. Click its place again to put it back"
-            onclick={() => actions.setRoadOperation("sign")}
-          ><Signpost size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.road.operation === "junction"} type="button"
-            aria-label="Junction" title="Choose who stops at a junction, and how its corners are cut"
-            onclick={() => actions.setRoadOperation("junction")}
-          ><Split size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.road.operation === "streets"} type="button"
-            aria-label="Fill with streets" title="Fill an area with streets. Click both ends of one side, then how deep it goes"
-            onclick={() => actions.setRoadOperation("streets")}
-          ><Grid3x3 size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.road.operation === "area"} type="button"
-            aria-label="Open area" title="Open area, such as a bus square"
-            onclick={() => actions.setRoadOperation("area")}
-          ><LandPlot size={19} aria-hidden="true" /></button>
-        </div>
-      {/if}
-      {#if snapshot.activeTool === "road" && snapshot.road.operation === "area"}
-        <div class="tool-group road-area-tools">
-          {#each AREA_CHOICES as { label, title, choice, icon: Icon } (choice)}
-            <button class:active={snapshot.road.areaChoice === choice} type="button"
-              aria-label={label} {title} onclick={() => actions.setAreaChoice(choice)}
-            ><Icon size={19} aria-hidden="true" /></button>
-          {/each}
-        </div>
-      {/if}
-      {#if snapshot.activeTool === "road" && snapshot.road.operation === "junction"}
-        <div class="tool-group road-junction-tools">
-          {#each JUNCTION_CHOICES as { label, choice, icon: Icon } (label)}
-            <button class:active={isJunctionChoice(snapshot.road.junctionChoice, choice)} type="button"
-              aria-label={label} title={label} onclick={() => actions.setJunctionChoice(choice)}
-            ><Icon size={19} aria-hidden="true" /></button>
-          {/each}
-        </div>
-      {/if}
-      {#if snapshot.activeTool === "road" && snapshot.road.operation === "fence"}
-        <div class="tool-group roadside-fence-tools">
-          <button class:active={snapshot.roadside.fence === "block"} type="button"
-            aria-label="Block wall" title="Block wall" onclick={() => actions.setFenceChoice("block")}
-          ><BrickWall size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.roadside.fence === "block_and_mesh"} type="button"
-            aria-label="Block wall with mesh fence" title="Block wall with mesh fence"
-            onclick={() => actions.setFenceChoice("block_and_mesh")}
-          ><Grid2x2 size={19} aria-hidden="true" /></button>
-          <button class:active={snapshot.roadside.fence === "none"} type="button"
-            aria-label="Remove fence" title="Remove fence" onclick={() => actions.setFenceChoice("none")}
-          ><Eraser size={19} aria-hidden="true" /></button>
-        </div>
-      {/if}
-      {#if snapshot.activeTool === "road" && snapshot.road.operation === "draw"}
-        <div class="tool-group road-shape-tools">
-          <button
-            class:active={snapshot.road.mode === "line"}
-            type="button"
-            aria-label="Straight road"
-            title="Straight road"
-            onclick={() => actions.setRoadMode("line")}
-          ><Minus size={21} aria-hidden="true" /></button>
-          <button
-            class:active={snapshot.road.mode === "bezier"}
-            type="button"
-            aria-label="Curved road"
-            title="Curved road"
-            onclick={() => actions.setRoadMode("bezier")}
-          ><Spline size={20} aria-hidden="true" /></button>
-        </div>
-      {/if}
-    </div>
+
+    {/if}
 
     <WorkProgress {snapshot} />
 
-    <div class="session-controls" bind:offsetHeight={controlsPx} aria-label="Drawing session controls">
-      <button type="button" aria-label="Confirm" title="Confirm and continue"
-        disabled={!canConfirm(snapshot)} onclick={() => actions.confirmDrawStep()}>
-        <Check size={17} aria-hidden="true" />Confirm
-      </button>
-      <button type="button" aria-label="Finish" title="Confirm and finish"
-        disabled={!hasSession(snapshot)} onclick={() => actions.finishDrawSession()}>
-        <CheckCheck size={17} aria-hidden="true" />Finish
-      </button>
-      <button class="secondary" type="button" aria-label="Cancel" title="Cancel"
-        disabled={!hasSession(snapshot)} onclick={() => actions.cancelDrawSession()}>
-        <X size={17} aria-hidden="true" />Cancel
-      </button>
-      <button class="secondary" type="button" aria-label="Undo" title="Undo"
-        onclick={() => actions.undoActiveTool()}>
-        <Undo2 size={17} aria-hidden="true" />Undo
-      </button>
-    </div>
+    {#if snapshot.walking !== null}
+      <WalkBar {actions} walking={snapshot.walking} />
+    {:else}
+      <div class="session-controls" bind:offsetHeight={controlsPx} aria-label="Drawing session controls">
+        <button type="button" aria-label="Confirm" title="Confirm and continue"
+          disabled={!canConfirm(snapshot)} onclick={() => actions.confirmDrawStep()}>
+          <Check size={17} aria-hidden="true" />Confirm
+        </button>
+        <button type="button" aria-label="Finish" title="Confirm and finish"
+          disabled={!hasSession(snapshot)} onclick={() => actions.finishDrawSession()}>
+          <CheckCheck size={17} aria-hidden="true" />Finish
+        </button>
+        <button class="secondary" type="button" aria-label="Cancel" title="Cancel"
+          disabled={!hasSession(snapshot)} onclick={() => actions.cancelDrawSession()}>
+          <X size={17} aria-hidden="true" />Cancel
+        </button>
+        <button class="secondary" type="button" aria-label="Undo" title="Undo"
+          onclick={() => actions.undoActiveTool()}>
+          <Undo2 size={17} aria-hidden="true" />Undo
+        </button>
+      </div>
+    {/if}
 
     {#if snapshot.showRightPanel}
       <button

@@ -1,5 +1,5 @@
 import type { District } from "./houses";
-import type { Progress } from "./store/viewer";
+import type { Progress, WalkStyle } from "./store/viewer";
 
 export const DISTRICT_LABELS: Record<District, string> = {
   suburb: "郊外の住宅地",
@@ -76,3 +76,8 @@ export function fmt(value: number, digits = 4): number {
 export function round6(value: number): number {
   return Math.round(value * 1e6) / 1e6;
 }
+
+export const WALK_LABELS: Record<WalkStyle, { label: string; title: string }> = {
+  steady: { label: "歩きやすい", title: "揺れずに、少し速く歩く" },
+  handheld: { label: "手持ちカメラ", title: "手で持って撮った街歩きの動画のように、歩みと手ぶれで揺れ、少し傾く" }
+};

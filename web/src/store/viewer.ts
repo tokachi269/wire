@@ -72,6 +72,9 @@ export interface WirePreviewState {
   request: WireIntervalRequest | null;
 }
 
+/** Easy to look about, or as a video taken by hand. */
+export type WalkStyle = "steady" | "handheld";
+
 export interface ViewerSnapshot {
   parts: VisualPart[];
   models: VisualModelInstanceInfo[];
@@ -128,6 +131,10 @@ export interface ViewerSnapshot {
   cameraFov: number;
   weather: WeatherName;
   panini: boolean;
+  /** Not saved: a page opens with the town seen from above. */
+  walking: WalkStyle | null;
+  /** A finger holds the button that goes ahead. */
+  walkAhead: boolean;
   /** The parts of the poles are on their way, and nothing can be edited yet. */
   opening: boolean;
   laying: Progress | null;
@@ -241,6 +248,8 @@ export function createViewerSnapshot(): ViewerSnapshot {
     cameraFov: 48,
     weather: "cloudy",
     panini: false,
+    walking: null,
+    walkAhead: false,
     opening: false,
     laying: null,
     showBackboneOverlay: true,

@@ -1,0 +1,131 @@
+import * as THREE from "three";
+import { describe, expect, it } from "vitest";
+import type { HouseLot } from "../src/houses";
+import { handSway, Walker, type WalkedTown } from "../src/render/walker";
+import type { RoadCenterlineSegmentData } from "../src/road";
+import type { WalkStyle } from "../src/store/viewer";
+
+const road = (from: [number, number, number], to: [number, number, number]): RoadCenterlineSegmentData => ({
+  id: 1, startX: from[0], startY: from[1], startZ: from[2], endX: to[0], endY: to[1], endZ: to[2],
+  startSegmentDistanceM: 0, endSegmentDistanceM: 1, pickHalfWidthM: 2
+});
+const lot = (x0: number, y0: number, x1: number, y1: number): HouseLot =>
+  ({ key: "a", mesh: null, groundM: 0, ring: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
+const still = { right: 0, ahead: 0, turn: 0, fast: false };
+const ahead = { ...still, ahead: 1 };
+
+function walk(town: Partial<WalkedTown>, style: WalkStyle = "steady", at = [0, 0, 0], looking = [1, 0, 0]) {
+  const whole: WalkedTown = { roads: [], lots: [], groundAt: () => 0, ...town };
+  const camera = new THREE.PerspectiveCamera(48, 1.5, 0.05, 2000);
+  camera.up.set(0, 0, 1);
+  const target = new THREE.Vector3();
+  const walker = new Walker(style, () => whole);
+  walker.start(new THREE.Vector3().fromArray(at), new THREE.Vector3().fromArray(looking));
+  const go = (seconds: number, moves = ahead, perS = 60) => {
+    const seen: THREE.Matrix4[] = [];
+    for (let frame = 0; frame < seconds * perS; frame += 1) {
+      walker.update(moves, 1 / perS, camera, target);
+      camera.updateMatrixWorld(true);
+      seen.push(camera.matrixWorld.clone());
+    }
+    return seen;
+  };
+  return { walker, camera, target, go, whole };
+}
+const rollOf = (place: THREE.Matrix4) => Math.asin(new THREE.Vector3().setFromMatrixColumn(place, 0).z);
+
+describe("someone who walks", () => {
+  it.each([[[1, 0.2, -0.5], 1], [[-1, 0.2, -0.5], -1]])("starts on the nearest road, along it the way the view looked (%j)", (looking, way) => {
+    const { walker, camera, go } = walk({ roads: [road([-50, 8, 1], [50, 8, 1]), road([-50, 40, 0], [50, 40, 0])] }, "steady", [3, 0, 0], looking);
+    expect(walker.at.toArray()).toEqual([3, 8, 1]);
+    go(0.1, still);
+    expect(camera.getWorldDirection(new THREE.Vector3()).x * way).toBeCloseTo(1);
+    expect(camera.position.z).toBeCloseTo(2.55);
+  });
+
+  it("goes as far whatever the frame rate", () => {
+    const ends = [20, 60, 144].map((perS) => {
+      const one = walk({});
+      one.go(10, ahead, perS);
+      return one.walker.at.x;
+    });
+    for (const end of ends) expect(end).toBeCloseTo(ends[1], 0);
+    expect(ends[1]).toBeGreaterThan(24);
+  });
+
+  it("keeps out of a plot, and slides along its edge", () => {
+    const { walker, go } = walk({ lots: [lot(-50, 2, 50, 20)] }, "steady", [0, 0, 0], [1, 1, 0]);
+    go(6);
+    expect(walker.at.y).toBeLessThanOrEqual(2);
+    expect(walker.at.y).toBeGreaterThan(1.8);
+    expect(walker.at.x).toBeGreaterThan(8);
+  });
+
+  it("stops in a corner between plots", () => {
+    const { walker, go } = walk({ lots: [lot(-50, 2, 50, 20), lot(3, -20, 20, 2)] }, "steady", [0, 0, 0], [1, 1, 0]);
+    go(6);
+    expect(walker.at.x).toBeLessThanOrEqual(3);
+    expect(walker.at.y).toBeLessThanOrEqual(2);
+  });
+
+  it("gets off a plot that came to lie where it stands", () => {
+    const { walker, go, whole } = walk({});
+    whole.lots = [lot(-2, -2, 2, 2)];
+    go(3);
+    expect(walker.at.x).toBeGreaterThan(5);
+  });
+
+  it("climbs with its road, and not onto the one that crosses above", () => {
+    const { walker, go } = walk({
+      roads: [road([0, 0, 0], [20, 0, 2]), road([20, 0, 2], [60, 0, 2]), road([25, -30, 8], [25, 30, 8])], groundAt: () => -1
+    });
+    go(12);
+    expect(walker.at.x).toBeGreaterThan(25);
+    expect(walker.at.z).toBeCloseTo(2, 1);
+  });
+
+  it("does not shake when it is to be easy to look about", () => {
+    const { go } = walk({});
+    for (const place of go(4)) {
+      expect(rollOf(place)).toBeCloseTo(0, 6);
+      expect(place.elements[14]).toBeCloseTo(1.55, 6);
+    }
+  });
+
+  it("goes on from the same place in the other style", () => {
+    const first = walk({});
+    first.go(3);
+    const second = new Walker("handheld", () => first.whole);
+    second.follow(first.walker);
+    expect(second.at).toEqual(first.walker.at);
+  });
+});
+
+describe("a camera held by hand", () => {
+  const spread = (values: number[]) => Math.max(...values) - Math.min(...values);
+
+  it("goes up and down with each step and leans, by no more than a hand lets it", () => {
+    const places = walk({}, "handheld").go(20).slice(300);
+    const heights = places.map((place) => place.elements[14]);
+    expect(spread(heights)).toBeGreaterThan(0.03);
+    expect(spread(heights)).toBeLessThan(0.09);
+    const rolls = places.map(rollOf);
+    expect(spread(rolls)).toBeGreaterThan(THREE.MathUtils.degToRad(0.8));
+    expect(Math.max(...rolls.map(Math.abs))).toBeLessThan(THREE.MathUtils.degToRad(3));
+  });
+
+  it("takes about two steps a second", () => {
+    const heights = walk({}, "handheld").go(25).slice(300).map((place) => place.elements[14]);
+    const smooth = heights.map((_, index) => heights.slice(Math.max(0, index - 4), index + 5).reduce((sum, value) => sum + value, 0));
+    const peaks = smooth.filter((value, index) => value > smooth[index - 1] && value >= smooth[index + 1]).length;
+    expect(peaks / 20).toBeGreaterThan(1.6);
+    expect(peaks / 20).toBeLessThan(2.3);
+  });
+
+  it("is never quite still, and never does the same again", () => {
+    const standing = walk({}, "handheld").go(5, still).map(rollOf);
+    expect(spread(standing)).toBeGreaterThan(1e-3);
+    const steps = Array.from({ length: 40 }, (_, step) => handSway(step * 0.54, step * 0.5, 1).up);
+    expect(new Set(steps.map((value) => value.toFixed(4))).size).toBeGreaterThan(25);
+  });
+});

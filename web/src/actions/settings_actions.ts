@@ -1,5 +1,6 @@
 import type { ViewerActionContext } from "./context";
 import type { GeometrySettings, LayoutSettings, VariationSettings, VisualSettings } from "../model";
+import type { WalkStyle } from "../store/viewer";
 
 export class SettingsActions {
   constructor(private readonly ctx: ViewerActionContext) {}
@@ -32,6 +33,14 @@ export class SettingsActions {
     value: number | boolean | string
   ): void {
     this.ctx.store.update((current) => ({ ...current, [param]: value }));
+  }
+
+  setWalking(walking: WalkStyle | null): void {
+    this.ctx.store.update((current) => ({ ...current, walking, walkAhead: false }));
+  }
+
+  setWalkAhead(walkAhead: boolean): void {
+    this.ctx.store.update((current) => ({ ...current, walkAhead: walkAhead && current.walking !== null }));
   }
 
   previewGeometry<K extends keyof GeometrySettings>(

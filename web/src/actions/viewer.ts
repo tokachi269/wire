@@ -15,7 +15,7 @@ import type {
   VariationSettings,
   VisualSettings
 } from "../model";
-import type { ActiveTool, DrawActionResult, SelectionKind, ViewerStore, WireOperation, WorldPoint } from "../store/viewer";
+import type { ActiveTool, DrawActionResult, SelectionKind, ViewerStore, WalkStyle, WireOperation, WorldPoint } from "../store/viewer";
 import type { WorkspaceCache, WorkspaceDocument } from "../store/workspace";
 import { ViewerActionContext } from "./context";
 import { DrawActions } from "./draw_actions";
@@ -254,6 +254,15 @@ export class ViewerActions {
     value: number | boolean | string
   ): void {
     this.settings.setDrawOption(param, value);
+  }
+
+  /** What is being drawn is left as it is until the walk is over. */
+  setWalking(walking: WalkStyle | null): void {
+    this.settings.setWalking(walking);
+  }
+
+  setWalkAhead(walkAhead: boolean): void {
+    this.settings.setWalkAhead(walkAhead);
   }
 
   select(kind: SelectionKind, id: string): void {

@@ -8,7 +8,7 @@ import type {
   SupportNodeInfo,
   VisualModelInstanceInfo
 } from "../model";
-import type { ViewerSnapshot, ViewerStore, VisualPart } from "../store/viewer";
+import type { ViewerSnapshot, ViewerStore, VisualPart, WalkStyle } from "../store/viewer";
 import type { WorldPoint } from "../store/viewer";
 import { GROUND_TILE_CELLS, GROUND_TILE_M, type GroundTileData } from "../ground";
 import type { RoadSnapInfo } from "../road";
@@ -40,6 +40,7 @@ import { Daylight } from "./sky";
 import { setViewScale } from "./thinWire";
 import { samplesTogether, Together } from "./together";
 import { drawnFirstAs } from "./standIns";
+import { Walker } from "./walker";
 import { CameraRig, wheelZoom, type KeyMoves } from "./cameraRig";
 import { GUIDE_COLORS, GuideMarks, GuideSegments, guideBand, guideDots, guideLine, moveGuideLine } from "./guides";
 import { WireCells, type HeldWire } from "./wireCells";
@@ -588,6 +589,8 @@ export class WireScene {
   private readonly daylight: Daylight;
   private weather: WeatherName | null = null;
   private panini = false;
+  /** Who goes through the town, and where the view was before. */
+  private walk: { walker: Walker; from: THREE.Vector3; offset: THREE.Vector3 } | null = null;
   private disposed = false;
   private readonly unsubscribe: () => void;
   private frame = 0;
@@ -729,7 +732,7 @@ export class WireScene {
       if (event.button > 2) return;
       this.renderer.domElement.focus();
       this.clearSnapPreview();
-      if (event.pointerType === "mouse" && event.button === 0) {
+      if (this.walk === null && event.pointerType === "mouse" && event.button === 0) {
         const handleIndex = this.pickRoadEditHandle(event.clientX, event.clientY);
         if (handleIndex !== null) {
           roadHandleDrag = handleIndex;
@@ -788,7 +791,7 @@ export class WireScene {
       }
       if (activePointers.size >= 2) {
         const next = currentPinch();
-        if (pinch !== null && next !== null) {
+        if (pinch !== null && next !== null && this.walk === null) {
           const anchor = this.anchorAt(pinch.centerX, pinch.centerY);
           this.rig.zoom(-Math.log(next.distance / pinch.distance), anchor);
           this.rig.grab(anchor, this.goalRay(next.centerX, next.centerY),
@@ -799,7 +802,7 @@ export class WireScene {
         return;
       }
       if (pointerDown === null) {
-        if (event.pointerType === "mouse") {
+        if (event.pointerType === "mouse" && this.walk === null) {
           this.updateSnapPreview(event);
         }
         return;
@@ -813,6 +816,11 @@ export class WireScene {
       pointerDown.y = event.clientY;
       pointerDown.moved ||= Math.hypot(totalDx, totalDy) > 6;
       if (!pointerDown.moved) return;
+      if (this.walk !== null) {
+        this.walk.walker.look(dx, dy);
+        event.preventDefault();
+        return;
+      }
       canvas.style.cursor = pointerDown.mode === "orbit" ? "move" : "grabbing";
       if (pointerDown.mode === "orbit") this.rig.orbit(dx, dy, pointerDown.anchor);
       if (pointerDown.mode === "pan") {
@@ -834,10 +842,10 @@ export class WireScene {
       }
       const finished = pointerDown;
       canvas.style.cursor = "";
-      if (finished?.button === 2 && !finished.moved) this.onContextAction();
+      if (finished?.button === 2 && !finished.moved && this.walk === null) this.onContextAction();
       activePointers.delete(event.pointerId);
       pinch = activePointers.size >= 2 ? currentPinch() : null;
-      if (finished !== null && event.button === 0 && !finished.moved) {
+      if (finished !== null && event.button === 0 && !finished.moved && this.walk === null) {
         this.addGroundPoint(event);
         if (this.snapshot?.activeTool === "ground") this.groundAccess?.endStroke();
       }
@@ -858,11 +866,13 @@ export class WireScene {
     };
     const onContextMenu = (event: MouseEvent) => {
       event.preventDefault();
+      if (this.walk !== null) return;
       // The right button drags the view, so its click is told on the way up.
       if (event.button !== 2 || (event as PointerEvent).pointerType === "touch") this.onContextAction();
     };
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
+      if (this.walk !== null) return;
       this.rig.zoom(wheelZoom(event), this.anchorAt(event.clientX, event.clientY));
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1208,11 +1218,14 @@ export class WireScene {
     const moves: KeyMoves = {
       right: 0, ahead: 0, turn: 0, fast: this.keysDown.has("ShiftLeft") || this.keysDown.has("ShiftRight")
     };
+    if (this.snapshot?.walkAhead === true) moves.ahead += 1;
     for (const code of this.keysDown) {
       const [right, ahead, turn] = MOVE_KEYS[code];
-      moves.right += right;
+      // With one hand on the arrows a walker has to be able to turn.
+      const turns = this.walk !== null && code.startsWith("Arrow");
+      moves.right += turns ? 0 : right;
       moves.ahead += ahead;
-      moves.turn += turn;
+      moves.turn += turns ? right : turn;
     }
     return moves;
   }
@@ -1499,14 +1512,45 @@ export class WireScene {
     return new THREE.Vector2(((at.x + 1) * 0.5) * bounds.width, ((1 - at.y) * 0.5) * bounds.height);
   }
 
+  /** Lets someone walk from the middle of the view, or takes the view back up to where it was, above them. */
+  private setWalking(style: WalkStyle | null): void {
+    if (style === (this.walk?.walker.style ?? null)) return;
+    if (style === null) {
+      const { walker, from, offset } = this.walk!;
+      const at = walker.at;
+      this.walk = null;
+      this.rig.place(at.clone().add(offset), at.add(from));
+      return;
+    }
+    const walker = new Walker(style, () => ({
+      roads: this.snapshot?.road.scene.centerlineSegments ?? [],
+      lots: this.snapshot?.houses.lots ?? [],
+      groundAt: (x, y) => this.groundAccess?.heightAt(x, y) ?? 0
+    }));
+    if (this.walk !== null) {
+      walker.follow(this.walk.walker);
+      this.walk = { ...this.walk, walker };
+      return;
+    }
+    this.clearSnapPreview();
+    walker.start(this.cameraTarget, this.camera.getWorldDirection(new THREE.Vector3()));
+    const ground = new THREE.Vector3(this.cameraTarget.x, this.cameraTarget.y,
+      this.groundAccess?.heightAt(this.cameraTarget.x, this.cameraTarget.y) ?? 0);
+    this.walk = { walker, from: this.cameraTarget.clone().sub(ground), offset: this.camera.position.clone().sub(ground) };
+  }
+
   private animate = (time: number): void => {
     if (this.lastFrameTime !== null) {
       this.onFrame(time - this.lastFrameTime);
     }
     const seconds = this.lastFrameTime === null ? 0 : Math.min(0.1, (time - this.lastFrameTime) / 1000);
     this.lastFrameTime = time;
-    if (this.keysDown.size > 0) this.rig.walk(this.keyMoves(), seconds);
-    this.rig.update(seconds);
+    if (this.walk !== null) {
+      this.walk.walker.update(this.keyMoves(), seconds, this.camera, this.cameraTarget);
+    } else {
+      if (this.keysDown.size > 0) this.rig.walk(this.keyMoves(), seconds);
+      this.rig.update(seconds);
+    }
     this.keepDepthFine();
     this.litter.update(this.camera.position);
     this.houses.update(this.camera.position, {
@@ -1539,6 +1583,8 @@ export class WireScene {
       this.panini = snapshot.panini;
       this.daylight.setPanini(snapshot.panini);
     }
+
+    this.setWalking(snapshot.walking);
 
     if (this.weather !== snapshot.weather) {
       this.weather = snapshot.weather;

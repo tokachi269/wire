@@ -28,7 +28,8 @@ export function readKerbSlopes(scene: THREE.Object3D): KerbSlopeModels {
     if (!seen.has(coat)) {
       seen.add(coat);
       if (coat.map !== null) coat.map.anisotropy = 8;
-      weathered(coat, "slope");
+      // Hot mix is hot mix, on the road or against its kerb.
+      weathered(coat, coat.name === "slope_asphalt" ? "paving" : "slope");
       drawnFirstAs(coat, new THREE.MeshLambertMaterial({ map: coat.map, side: coat.side }));
     }
     models.shapes.set(node.name, [shape]);

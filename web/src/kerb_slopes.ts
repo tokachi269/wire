@@ -20,8 +20,7 @@ export interface KerbSlope {
 
 /** How wide and deep one of each is, how many shapes there are of it, and how common it is. */
 const KINDS = {
-  rubber: { wideM: 1, deepM: 0.354, shapes: 2, weight: 26 },
-  striped: { wideM: 1, deepM: 0.354, shapes: 2, weight: 12 },
+  rubber: { wideM: 1, deepM: 0.354, shapes: 2, weight: 38 },
   iron: { wideM: 0.375, deepM: 0.396, shapes: 4, weight: 14 },
   concrete: { wideM: 0.444, deepM: 0.396, shapes: 3, weight: 15 },
   resin: { wideM: 0.6, deepM: 0.275, shapes: 1, weight: 9 },
@@ -35,7 +34,7 @@ type Kind = keyof typeof KINDS;
 const NAMES = Object.keys(KINDS) as Kind[];
 const ALL = NAMES.reduce((sum, name) => sum + KINDS[name].weight, 0);
 /** What a broken one is made up with. */
-const IN_PLACE_OF: Partial<Record<Kind, Kind>> = { rubber: "striped", striped: "rubber", resin: "black", black: "resin" };
+const IN_PLACE_OF: Partial<Record<Kind, Kind>> = { resin: "black", black: "resin" };
 const BY_HAND: ReadonlySet<Kind> = new Set<Kind>(["mortar", "asphalt", "board"]);
 
 const SHARE = 0.34;

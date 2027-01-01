@@ -47,23 +47,6 @@ def step(low, high, value):
     return part * part * (3 - 2 * part)
 
 
-def striped():
-    """The rubber ones again, with the yellow blocks that are let into them."""
-    picture = np.asarray(Image.open(PLACE / "rubber.png").convert("RGB")) / 255
-    high, wide, _ = picture.shape
-    v, u = np.mgrid[0:high, 0:wide]
-    v, u = v / high, u / wide
-    along = (v * 2) % 1
-    block = np.zeros_like(u)
-    for middle in (0.25, 0.75):
-        block = np.maximum(block, step(0.085, 0.078, np.abs(along - middle)) * step(0.25, 0.257, u) * step(0.49, 0.483, u))
-    worn = noise(np.random.default_rng(3), (40, 40, 1), (90, 90, 1))
-    worn = np.asarray(Image.fromarray(worn).resize((wide, high)))
-    light = picture.mean(-1)
-    yellow = np.array([0.80, 0.58, 0.07]) * (0.72 + 0.9 * (light - light.mean()))[..., None]
-    colour("striped", mixed(picture, yellow, block * step(0.78, 0.62, worn)))
-
-
 def resin():
     """A moulded plastic one: ribs across the slope, and studs between them."""
     rng = np.random.default_rng(5)
@@ -73,9 +56,9 @@ def resin():
     border = step(0.035, 0.02, np.minimum.reduce([u, 1 - u, v, 1 - v]))
     height = np.maximum.reduce([rib, 0.7 * stud, border])
     dirt = noise(rng, (6, 6, 1), (24, 24, 0.6), (80, 80, 0.5))
-    tone = (0.66 + 0.08 * height) * (1 - 0.26 * step(0.25, 0.80, dirt) * (1 - 0.7 * height))
+    tone = (0.54 + 0.08 * height) * (1 - 0.26 * step(0.25, 0.80, dirt) * (1 - 0.7 * height))
     colour("resin", tone[..., None] * np.array([1.0, 0.99, 0.965]))
-    colour("black", tone[..., None] * np.array([0.155, 0.157, 0.16]))
+    colour("black", tone[..., None] * np.array([0.19, 0.192, 0.196]))
     normal("resin", height, 2.2)
 
 
@@ -108,15 +91,6 @@ def mortar():
     normal("mortar", 0.5 * fine + 0.5 * swept - 0.5 * pits + broad, 1.1)
 
 
-def asphalt():
-    rng = np.random.default_rng(21)
-    stones = noise(rng, (64, 64, 1), (100, 100, 0.9))
-    broad = noise(rng, (4, 4, 1), (12, 12, 0.6))
-    tone = 0.25 * (0.75 + 0.5 * broad) * (0.55 + 0.9 * step(0.35, 0.75, stones))
-    colour("asphalt", tone[..., None] * np.array([1.0, 0.99, 0.97]))
-    normal("asphalt", stones, 2.2)
-
-
 def board():
     """Cedar that has lain outside: grey, with the grain along v."""
     rng = np.random.default_rng(34)
@@ -128,5 +102,5 @@ def board():
 
 
 if __name__ == "__main__":
-    for draw in (striped, resin, plate, mortar, asphalt, board):
+    for draw in (resin, plate, mortar, board):
         draw()

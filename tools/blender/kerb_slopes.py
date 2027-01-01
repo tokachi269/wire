@@ -45,13 +45,15 @@ def picture(name, colour=True):
     return image
 
 
-def material(name, roughness, metallic=0.0, normal=False):
+def material(name, roughness, metallic=0.0, normal=False, coloured=True):
     made = bpy.data.materials.new(name)
     made.use_nodes = True
     nodes, links = made.node_tree.nodes, made.node_tree.links
     shader = nodes["Principled BSDF"]
     shader.inputs["Roughness"].default_value = roughness
     shader.inputs["Metallic"].default_value = metallic
+    if not coloured:
+        return made
     texture = nodes.new("ShaderNodeTexImage")
     texture.image = picture(f"{name.removeprefix('slope_')}.png")
     links.new(texture.outputs["Color"], shader.inputs["Base Color"])
@@ -152,8 +154,6 @@ def main():
         make(f"rubber_{index}", strip(RUBBER, 0.498, index / 2 + 0.003, (index + 1) / 2 - 0.003) + ends(RUBBER, 0.498), rubber)
     for index in range(4):
         make(f"iron_{index}", strip(IRON, 0.186, index / 4 + 0.003, (index + 1) / 4 - 0.003), iron)
-    for index in range(2):
-        make(f"striped_{index}", strip(RUBBER, 0.498, index / 2 + 0.003, (index + 1) / 2 - 0.003) + ends(RUBBER, 0.498), material("slope_striped", 0.72, normal="rubber") if index == 0 else bpy.data.materials["slope_striped"])
     for kind in ("resin", "black"):
         make(f"{kind}_0", strip(RESIN, 0.298, 0.004, 0.996) + ends(RESIN, 0.298), material(f"slope_{kind}", 0.55, normal="resin"))
     plate = material("slope_plate", 0.62, 0.45, normal=True)
@@ -161,7 +161,7 @@ def main():
         make(f"plate_{index}", sheet(PLATE_M, 0.0045, HIGH_M + 0.0045, (0.5, 0.5), bent), plate)
     board = material("slope_board", 0.9, normal=True)
     make("board_0", sheet(BOARD_M, 0.035, HIGH_M + 0.02, (0.3, 1.0)), board)
-    mortar, asphalt = material("slope_mortar", 0.95, normal=True), material("slope_asphalt", 0.95, normal=True)
+    mortar, asphalt = material("slope_mortar", 0.95, normal=True), material("slope_asphalt", 0.95, coloured=False)
     for index in range(3):
         make(f"mortar_{index}", heaped(40 + index, 0.34 + 0.05 * index, 1.15), mortar, True)
         make(f"asphalt_{index}", heaped(70 + index, 0.42 + 0.06 * index, 1.45), asphalt, True)

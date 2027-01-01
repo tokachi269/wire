@@ -43,11 +43,11 @@ describe("slopes against a kerb", () => {
     expect(share).toBeLessThan(0.5);
     expect(many.map((item) => [...item.slice(0, 4), "people"] as unknown as HouseOpening).some(isSloped)).toBe(false);
     expect(new Set(many.filter(isSloped).flatMap((item) => slopesBefore(item).map(({ kind }) => kind.replace(/_.*/, "")))))
-      .toEqual(new Set(["rubber", "striped", "iron", "ironleft", "ironright", "concrete", "resin", "black", "plate", "board", "mortar", "asphalt"]));
+      .toEqual(new Set(["rubber", "iron", "ironleft", "ironright", "concrete", "resin", "black", "plate", "board", "mortar", "asphalt"]));
   });
 
   it("keep within the opening, side by side", () => {
-    const wide = { rubber: 1, striped: 1, iron: 0.375, concrete: 0.444, resin: 0.6, black: 0.6, plate: 0.91, board: 2, mortar: 3, asphalt: 3 } as Record<string, number>;
+    const wide = { rubber: 1, iron: 0.375, concrete: 0.444, resin: 0.6, black: 0.6, plate: 0.91, board: 2, mortar: 3, asphalt: 3 } as Record<string, number>;
     const halfOf = ({ kind, longScale }: { kind: string; longScale: number }) => (wide[kind.replace(/_.*/, "")] * longScale) / 2;
     for (const item of openings(5, 400)) {
       const row = slopesBefore(item).filter(({ kind }) => !kind.includes("left") && !kind.includes("right")).sort((a, b) => a.onM - b.onM);

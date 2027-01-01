@@ -103,6 +103,7 @@
   let { actions, store, mountScene }: Props = $props();
   let sceneHost: HTMLElement;
   let snapshot: ViewerSnapshot = $state(createViewerSnapshot());
+  let onlyView = $state(false);
   let headerPx = $state(46);
   let toolsPx = $state(47);
   let controlsPx = $state(41);
@@ -325,6 +326,11 @@
         );
         return;
       }
+      if (key === "h" && !editing && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
+        event.preventDefault();
+        onlyView = !onlyView;
+        return;
+      }
       if (event.key === "Enter" && !editing) {
         event.preventDefault();
         actions.finishDrawSession();
@@ -350,7 +356,7 @@
   />
 </svelte:head>
 
-<main>
+<main class:bare={onlyView}>
   <header bind:offsetHeight={headerPx}>
     <div>
       <p class="eyebrow">WIRE</p>
@@ -742,6 +748,10 @@
       </div>
     {/if}
   </section>
+
+  {#if onlyView}
+    <p class="bare-hint" role="status">Hで操作の欄を戻す</p>
+  {/if}
 
   <footer class="bottom-region" bind:offsetHeight={footerPx}>
     <aside>

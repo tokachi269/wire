@@ -105,6 +105,8 @@ const MIDAIR_NODE = 1;
 const DRAFT_DOT_PX: [number, number] = [14, 18];
 
 /** Right, ahead and turn for each key, by where it is on the keyboard. */
+const MOUSE_TURN_PER_PX = 0.0022;
+const MOUSE_LEAP_PX = 400;
 const MOVE_KEYS: Record<string, [number, number, number]> = {
   KeyW: [0, 1, 0], ArrowUp: [0, 1, 0],
   KeyS: [0, -1, 0], ArrowDown: [0, -1, 0],
@@ -557,6 +559,7 @@ export class WireScene {
   private readonly cameraTarget = new THREE.Vector3(16, 0, 5);
   private readonly rig: CameraRig;
   private readonly keysDown = new Set<string>();
+  private looksCloser = false;
   private readonly content = new THREE.Group();
   private readonly backbone = new THREE.Group();
   private readonly guide = new THREE.Group();
@@ -767,6 +770,8 @@ export class WireScene {
       if (event.button > 2) return;
       this.renderer.domElement.focus();
       this.clearSnapPreview();
+      if (document.pointerLockElement === canvas) return;
+      if (this.walk !== null && event.pointerType === "mouse") this.holdMouse();
       if (this.walk === null && event.pointerType === "mouse" && event.button === 0) {
         const handleIndex = this.pickRoadEditHandle(event.clientX, event.clientY);
         if (handleIndex !== null) {
@@ -807,6 +812,13 @@ export class WireScene {
       this.renderer.domElement.setPointerCapture(event.pointerId);
     };
     const onPointerMove = (event: PointerEvent) => {
+      if (document.pointerLockElement === canvas) {
+        // Now and then a browser reports a leap across the screen that no hand made.
+        if (this.walk === null || Math.hypot(event.movementX, event.movementY) > MOUSE_LEAP_PX) return;
+        const perPx = MOUSE_TURN_PER_PX * this.camera.fov / this.cameraFov!;
+        this.walk.walker.look(-event.movementX * perPx, -event.movementY * perPx);
+        return;
+      }
       if (roadHandleDrag !== null) {
         const point = this.groundPoint(event.clientX, event.clientY,
           this.roadEditAboveGround(roadHandleDrag));
@@ -852,7 +864,8 @@ export class WireScene {
       pointerDown.moved ||= Math.hypot(totalDx, totalDy) > 6;
       if (!pointerDown.moved) return;
       if (this.walk !== null) {
-        this.walk.walker.look(dx, dy);
+        const perPx = THREE.MathUtils.degToRad(this.camera.fov) / canvas.clientHeight;
+        this.walk.walker.look(dx * perPx, dy * perPx);
         event.preventDefault();
         return;
       }
@@ -905,19 +918,35 @@ export class WireScene {
       // The right button drags the view, so its click is told on the way up.
       if (event.button !== 2 || (event as PointerEvent).pointerType === "touch") this.onContextAction();
     };
+    let wheel: { x: number; y: number; ms: number; anchor: THREE.Vector3 | null } | null = null;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       if (this.walk !== null) return;
-      this.rig.zoom(wheelZoom(event), this.anchorAt(event.clientX, event.clientY));
+      const [x, y, now] = [event.clientX, event.clientY, performance.now()];
+      // A wheel turns many times a second, and what it has hold of stays under the pointer.
+      if (wheel === null || Math.hypot(wheel.x - x, wheel.y - y) > 2 || now - wheel.ms > 400) wheel = { x, y, ms: now, anchor: this.anchorAt(x, y) };
+      wheel.ms = now;
+      this.rig.zoom(wheelZoom(event), wheel.anchor);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || isTyping(event.target)) return;
+      if (event.code === "Tab" && this.walk !== null) {
+        event.preventDefault();
+        this.looksCloser = true;
+        return;
+      }
       if (!(event.code in MOVE_KEYS)) return;
       event.preventDefault();
       this.keysDown.add(event.code);
     };
-    const onKeyUp = (event: KeyboardEvent) => this.keysDown.delete(event.code);
-    const releaseKeys = () => this.keysDown.clear();
+    const onKeyUp = (event: KeyboardEvent) => {
+      this.keysDown.delete(event.code);
+      if (event.code === "Tab") this.looksCloser = false;
+    };
+    const releaseKeys = () => {
+      this.keysDown.clear();
+      this.looksCloser = false;
+    };
     const onRestored = () => {
       if (this.weather !== null) this.daylight.setWeather(WEATHERS[this.weather]);
       this.houses.drawAgain();
@@ -1227,7 +1256,7 @@ export class WireScene {
     return ray.ray;
   }
 
-  /** What the pointer has hold of when it moves the view: a pole, or the ground. */
+  /** What the pointer has hold of when it moves the view: a pole, whatever else is drawn there, or the ground. */
   private anchorAt(clientX: number, clientY: number): THREE.Vector3 | null {
     const { origin, direction } = this.goalRay(clientX, clientY);
     const from = this.rig.goal.position.distanceTo(this.cameraTarget);
@@ -1236,8 +1265,9 @@ export class WireScene {
     const ground = hit !== null
       ? new THREE.Vector3(...hit)
       : new THREE.Ray(origin, direction).intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), level);
-    let nearest = ground === null ? Infinity : origin.distanceTo(ground);
-    let anchor = ground;
+    const seen = this.pointerFromClient(clientX, clientY);
+    let anchor = this.daylight.drawnAt(seen.x, seen.y) ?? ground;
+    let nearest = anchor === null ? Infinity : origin.distanceTo(anchor);
     const perPx = 2 * Math.tan(THREE.MathUtils.degToRad(this.rig.goal.fov) / 2) /
       Math.max(1, this.renderer.domElement.clientHeight);
     const onRay = new THREE.Vector3();
@@ -1561,6 +1591,9 @@ export class WireScene {
       const { walker, from, offset } = this.walk!;
       const at = walker.at;
       this.walk = null;
+      if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
+      this.camera.fov = this.cameraFov!;
+      this.camera.updateProjectionMatrix();
       this.rig.place(at.clone().add(offset), at.add(from));
       return;
     }
@@ -1579,6 +1612,16 @@ export class WireScene {
     const ground = new THREE.Vector3(this.cameraTarget.x, this.cameraTarget.y,
       this.groundAccess?.heightAt(this.cameraTarget.x, this.cameraTarget.y) ?? 0);
     this.walk = { walker, from: this.cameraTarget.clone().sub(ground), offset: this.camera.position.clone().sub(ground) };
+    if (window.matchMedia("(hover: hover) and (pointer: fine)").matches) this.holdMouse();
+  }
+
+  /** From here on the mouse turns the head, until Esc lets go of it. */
+  private holdMouse(): void {
+    const canvas = this.renderer.domElement;
+    if (document.pointerLockElement === canvas) return;
+    canvas.focus();
+    // Older browsers return nothing, and any may refuse: then dragging is left.
+    Promise.resolve(canvas.requestPointerLock()).catch(() => undefined);
   }
 
   private animate = (time: number): void => {
@@ -1588,7 +1631,13 @@ export class WireScene {
     const seconds = this.lastFrameTime === null ? 0 : Math.min(0.1, (time - this.lastFrameTime) / 1000);
     this.lastFrameTime = time;
     if (this.walk !== null) {
-      this.walk.walker.update(this.keyMoves(), seconds, this.camera, this.cameraTarget);
+      const { walker } = this.walk;
+      const fov = walker.lens(this.cameraFov!, this.looksCloser, seconds);
+      if (fov !== this.camera.fov) {
+        this.camera.fov = fov;
+        this.camera.updateProjectionMatrix();
+      }
+      walker.update(this.keyMoves(), seconds, this.camera, this.cameraTarget);
     } else {
       if (this.keysDown.size > 0) this.rig.walk(this.keyMoves(), seconds);
       this.rig.update(seconds);

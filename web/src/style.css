@@ -412,6 +412,34 @@ h1 {
   white-space: nowrap;
 }
 
+/* Kept in place, so that the view does not change its size. */
+main.bare > header,
+main.bare > footer,
+main.bare > .workspace > :not(.viewport) {
+  visibility: hidden;
+}
+
+.bare-hint {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 30;
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 4px;
+  background: rgb(20 26 32 / 0.78);
+  color: #e8edf2;
+  font-size: 13px;
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: bare-hint 2.6s ease-in forwards;
+}
+
+@keyframes bare-hint {
+  60% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
 .walk-keys {
   align-self: center;
   padding: 0 0.4rem;

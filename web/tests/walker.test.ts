@@ -40,7 +40,13 @@ describe("someone who walks", () => {
     expect(walker.at.toArray()).toEqual([3, 8, 1]);
     go(0.1, still);
     expect(camera.getWorldDirection(new THREE.Vector3()).x * way).toBeCloseTo(1);
-    expect(camera.position.z).toBeCloseTo(2.55);
+    expect(camera.position.z).toBeCloseTo(2.45);
+  });
+
+  it("does not start with its face to a wall where the street goes on behind", () => {
+    const { camera, go } = walk({ roads: [road([-50, 0, 0], [0, 0, 0])], lots: [lot(1, -9, 20, 9)] }, "steady", [-2, 0, 0]);
+    go(0.1, still);
+    expect(camera.getWorldDirection(new THREE.Vector3()).x).toBeCloseTo(-1);
   });
 
   it("goes as far whatever the frame rate", () => {
@@ -50,7 +56,7 @@ describe("someone who walks", () => {
       return one.walker.at.x;
     });
     for (const end of ends) expect(end).toBeCloseTo(ends[1], 0);
-    expect(ends[1]).toBeGreaterThan(24);
+    expect(ends[1]).toBeGreaterThan(38);
   });
 
   it("keeps out of a plot, and slides along its edge", () => {
@@ -88,8 +94,29 @@ describe("someone who walks", () => {
     const { go } = walk({});
     for (const place of go(4)) {
       expect(rollOf(place)).toBeCloseTo(0, 6);
-      expect(place.elements[14]).toBeCloseTo(1.55, 6);
+      expect(place.elements[14]).toBeCloseTo(1.45, 6);
     }
+  });
+
+  it("looks where it is told to at once, and no further up than one can", () => {
+    const { walker, camera, go } = walk({});
+    walker.look(0.5, 9);
+    go(1 / 60, still);
+    const looking = camera.getWorldDirection(new THREE.Vector3());
+    expect(Math.atan2(looking.y, looking.x)).toBeCloseTo(0.5);
+    expect(looking.z).toBeLessThan(1);
+  });
+
+  it("sees things larger for as long as it looks closer", () => {
+    const { walker } = walk({});
+    const see = (closer: boolean) => {
+      let fov = 0;
+      for (let frame = 0; frame < 60; frame += 1) fov = walker.lens(48, closer, 1 / 60);
+      return fov;
+    };
+    const wide = (fov: number) => Math.tan(THREE.MathUtils.degToRad(fov) / 2);
+    expect(wide(48) / wide(see(true))).toBeCloseTo(3, 1);
+    expect(see(false)).toBe(48);
   });
 
   it("goes on from the same place in the other style", () => {
@@ -107,11 +134,11 @@ describe("a camera held by hand", () => {
   it("goes up and down with each step and leans, by no more than a hand lets it", () => {
     const places = walk({}, "handheld").go(20).slice(300);
     const heights = places.map((place) => place.elements[14]);
-    expect(spread(heights)).toBeGreaterThan(0.03);
-    expect(spread(heights)).toBeLessThan(0.09);
+    expect(spread(heights)).toBeGreaterThan(0.01);
+    expect(spread(heights)).toBeLessThan(0.04);
     const rolls = places.map(rollOf);
-    expect(spread(rolls)).toBeGreaterThan(THREE.MathUtils.degToRad(0.8));
-    expect(Math.max(...rolls.map(Math.abs))).toBeLessThan(THREE.MathUtils.degToRad(3));
+    expect(spread(rolls)).toBeGreaterThan(THREE.MathUtils.degToRad(0.2));
+    expect(Math.max(...rolls.map(Math.abs))).toBeLessThan(THREE.MathUtils.degToRad(0.8));
   });
 
   it("takes about two steps a second", () => {
@@ -120,6 +147,26 @@ describe("a camera held by hand", () => {
     const peaks = smooth.filter((value, index) => value > smooth[index - 1] && value >= smooth[index + 1]).length;
     expect(peaks / 20).toBeGreaterThan(1.6);
     expect(peaks / 20).toBeLessThan(2.3);
+  });
+
+  it("follows a turn softly, and never past where it is to look", () => {
+    for (const perS of [30, 144]) {
+      const { walker, go } = walk({}, "handheld");
+      go(1, still, perS);
+      walker.look(1, 0);
+      const turned = go(1, still, perS).map((place) => Math.atan2(-place.elements[9], -place.elements[8]));
+      expect(turned[0]).toBeLessThan(0.2);
+      expect(Math.max(...turned)).toBeLessThan(1.02);
+      expect(turned.at(-1)).toBeCloseTo(1, 1);
+    }
+  });
+
+  it("does not jump from one step to the next", () => {
+    const at = (strides: number) => handSway(0, strides, 1);
+    for (let step = 1; step < 60; step += 1) {
+      const [before, after] = [at(step / 2 - 1e-5), at(step / 2 + 1e-5)];
+      for (const way of ["right", "up", "yaw", "pitch", "roll"] as const) expect(after[way]).toBeCloseTo(before[way], 5);
+    }
   });
 
   it("is never quite still, and never does the same again", () => {

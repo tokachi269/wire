@@ -199,6 +199,44 @@ class ThinPass extends Pass {
   }
 }
 
+/** Reads how far away one point of the picture is that was drawn last. */
+class DepthProbe {
+  private readonly point = new THREE.ShaderMaterial({
+    uniforms: { uDepth: { value: null }, uAt: { value: new THREE.Vector2() } },
+    vertexShader: "void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }",
+    fragmentShader: `uniform highp sampler2D uDepth; uniform vec2 uAt;
+      void main() {
+        vec3 parts = fract(texture2D(uDepth, uAt).r * 0.9999999 * vec3(1.0, 256.0, 65536.0));
+        gl_FragColor = vec4(floor(parts * 256.0) / 255.0, 1.0);
+      }`,
+    depthTest: false,
+    depthWrite: false
+  });
+  private readonly quad = new FullScreenQuad(this.point);
+  private readonly target = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+  private readonly read = new Uint8Array(4);
+
+  constructor(private readonly renderer: THREE.WebGLRenderer) {}
+
+  /** From 0 to 1, of which 1 is the sky. */
+  at(depth: THREE.Texture, x: number, y: number): number {
+    this.point.uniforms.uDepth.value = depth;
+    this.point.uniforms.uAt.value.set(x * 0.5 + 0.5, y * 0.5 + 0.5);
+    const before = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.target);
+    this.quad.render(this.renderer);
+    this.renderer.readRenderTargetPixels(this.target, 0, 0, 1, 1, this.read);
+    this.renderer.setRenderTarget(before);
+    return (this.read[0] + this.read[1] / 256 + this.read[2] / 65536) / 256;
+  }
+
+  dispose(): void {
+    this.point.dispose();
+    this.quad.dispose();
+    this.target.dispose();
+  }
+}
+
 /** The light of one day: a sky, its light on things, and the dark it leaves in corners. */
 export class Daylight {
   private readonly sun = new THREE.DirectionalLight();
@@ -217,12 +255,14 @@ export class Daylight {
   private readonly shaded = [0, 1].map(() => ({ from: new THREE.Vector3(Infinity, 0, 0), ms: -Infinity }));
   private stirredMs = 0;
   private shapes = 0;
+  private readonly probe: DepthProbe;
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
     private readonly scene: THREE.Scene,
     private readonly camera: THREE.PerspectiveCamera
   ) {
+    this.probe = new DepthProbe(renderer);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.toneMappingExposure = 0.92;
@@ -362,6 +402,8 @@ export class Daylight {
 
   allTranslated(): void {
     this.standIns.allReady();
+    // Its shader is made here, or the first press would wait for it.
+    this.drawnAt(0, 0);
   }
 
   /**
@@ -404,6 +446,14 @@ export class Daylight {
     this.standIns.during(this.scene, () => this.composer.render());
   }
 
+  /** Where that lies which is drawn at a point of the picture, each from -1 to 1; nothing for the sky. */
+  drawnAt(x: number, y: number): THREE.Vector3 | null {
+    const depth = this.corners.gtaoMaterial.uniforms.tDepth.value as THREE.Texture | null;
+    if (depth === null || this.stirredMs === 0) return null;
+    const far = this.probe.at(depth, x, y);
+    return far >= 0.99999 ? null : new THREE.Vector3(x, y, far * 2 - 1).unproject(this.camera);
+  }
+
   /** Tells that what casts shadows has changed. */
   stir(): void {
     this.stirredMs = performance.now();
@@ -441,6 +491,7 @@ export class Daylight {
   dispose(): void {
     for (const pass of this.composer.passes) pass.dispose();
     this.composer.dispose();
+    this.probe.dispose();
     this.skyTarget.dispose();
     this.environment?.dispose();
     this.sun.dispose();

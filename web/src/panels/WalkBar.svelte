@@ -26,5 +26,5 @@
   <button class="secondary" type="button" title="Esc" onclick={() => actions.setWalking(null)}>
     <X size={17} aria-hidden="true" />終わる
   </button>
-  <span class="walk-keys">W A S D で歩く / ドラッグで見回す / Shift で速く</span>
+  <span class="walk-keys">W A S D で歩く / マウスで見回す(Escで放す) / Shift で速く / Tab で拡大 / H で欄を隠す</span>
 </div>

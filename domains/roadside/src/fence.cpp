@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 
 namespace city::roadside {
 namespace {
@@ -15,6 +16,8 @@ constexpr int kFootCourses = 2;
 constexpr double kMeshHeightM = 0.8;
 constexpr double kPostM = 0.05;
 constexpr double kInGroundM = 0.3;
+// How far a panel was bolted from where the others are.
+constexpr double kAmissM = 0.012;
 // Behind the face of a wall that holds the ground up, and otherwise just in
 // front of the ground that meets the road.
 constexpr double kBehindWallM = 0.02;
@@ -153,7 +156,16 @@ void add_slab(Mesh& mesh, const Station& a, const Station& b, const Slab& slab,
     add_face(mesh, end, {foot_b, top_b, across(top_b), across(foot_b)}, along);
 }
 
-FenceMesh build(const std::vector<Station>& stations, FenceKind kind) {
+// From -1 to 1, and mostly small.
+double amiss(std::uint64_t fence, int panel, std::uint64_t which) {
+  std::uint64_t mixed = (fence * 31U + static_cast<std::uint64_t>(panel)) * 31U + which + 0x9E3779B97F4A7C15ULL;
+  mixed = (mixed ^ (mixed >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+  mixed = (mixed ^ (mixed >> 27U)) * 0x94D049BB133111EBULL;
+  const double even = static_cast<double>((mixed ^ (mixed >> 31U)) >> 11U) * 0x1.0p-52 - 1.0;
+  return even * std::abs(even);
+}
+
+FenceMesh build(const std::vector<Station>& stations, FenceKind kind, std::uint64_t id) {
   FenceMesh fence{};
   if (stations.size() < 2) return fence;
   const double length = stations.back().along_m;
@@ -199,8 +211,11 @@ FenceMesh build(const std::vector<Station>& stations, FenceKind kind) {
                 b.at.z - kInGroundM, on_surface(a), on_surface(b), top},
                first, last);
       if (kind != FenceKind::kBlockAndMesh) continue;
+      const double out_m = kMiddleM + kAmissM * amiss(id, panel, 1);
+      const double mesh_top_a = top + kMeshHeightM + kAmissM * amiss(id, panel, first ? 2 : 4);
+      const double mesh_top_b = top + kMeshHeightM + kAmissM * amiss(id, panel, last ? 3 : 4);
       add_slab(fence.mesh, a, b,
-               {kMiddleM - 0.01, kMiddleM + 0.01, top + kMeshHeightM, top + kMeshHeightM, top, top,
+               {out_m - 0.01, out_m + 0.01, mesh_top_a, mesh_top_b, top, top,
                 on_surface(a), on_surface(b), top},
                first, last);
     }
@@ -252,7 +267,7 @@ FenceMesh derive_fence(const Fence& fence, const EdgeLine& edge) {
   const EdgeLine part = part_of(edge, fence.range);
   return build(stations_of(part.points, part.plot_z,
                            fence.range.edge.side == Side::kRight ? 1.0 : -1.0),
-               fence.kind);
+               fence.kind, fence.id);
 }
 
 std::optional<FenceKind> corner_fence_kind(const std::vector<Fence>& fences,
@@ -272,7 +287,7 @@ std::optional<FenceKind> corner_fence_kind(const std::vector<Fence>& fences,
 }
 
 FenceMesh derive_corner_fence(FenceKind kind, const CornerLine& corner) {
-  return build(stations_of(corner.points, corner.plot_z, 1.0), kind);
+  return build(stations_of(corner.points, corner.plot_z, 1.0), kind, 0);
 }
 
 } // namespace city::roadside

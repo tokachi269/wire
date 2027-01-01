@@ -24,6 +24,7 @@ export class ServiceLines {
   private readonly loops = new WireCells();
   private readonly parts: ServiceParts;
   private drawn = new Map<string, ServiceLine>();
+  private eye: THREE.Vector3 | undefined;
 
   constructor(models: ServiceModels = new Map()) {
     this.parts = new ServiceParts(models);
@@ -36,13 +37,16 @@ export class ServiceLines {
     for (const [name, line] of this.drawn) if (wanted.get(name) !== line) cellsOf(line).drop(name);
     for (const [name, line] of wanted) if (this.drawn.get(name) !== line) cellsOf(line).put(name, wireOf(line, name));
     this.drawn = wanted;
-    this.cells.update();
-    this.loops.update();
+    this.cells.update(this.eye);
+    this.loops.update(this.eye);
     this.parts.sync(parts);
   }
 
   /** Shows what is small only where the camera is near. */
   update(camera: THREE.Vector3): void {
+    this.eye = (this.eye ?? new THREE.Vector3()).copy(camera);
+    this.cells.drawMore(camera);
+    this.loops.drawMore(camera);
     this.cells.see(camera);
     this.loops.see(camera);
     this.loops.showWithin(camera, PARTS_SEEN_M);
@@ -62,6 +66,8 @@ function wireOf({ key, kind, points }: ServiceLine, name: string): HeldWire {
   const color = colors[numberOf(kind === "conduit" ? key : name) % colors.length];
   return {
     at: [points[0], points[1]],
-    geometry: makeSampledTubeGeometry(points, radiusM, kind === "conduit" ? PIPE_SIDES : undefined), color, opacity: 1, radiusM
+    geometry: null,
+    make: () => makeSampledTubeGeometry(points, radiusM, kind === "conduit" ? PIPE_SIDES : undefined),
+    color, opacity: 1, radiusM
   };
 }

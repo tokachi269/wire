@@ -1,19 +1,20 @@
 import type { HousePart } from "../houses";
+import type { BuiltPlant } from "./plantBuild";
 
-export interface Opening {
-  id: number;
-  packed: Blob;
-  part: HousePart;
-}
-
-export type Opened = { id: number; file: ArrayBuffer } | { id: number; failed: string };
+type Work = { packed: Blob; part: HousePart } | { plant: ArrayBuffer; outlined: boolean };
+export type Opening = Work & { id: number };
+export type Opened = { id: number; file: ArrayBuffer | BuiltPlant } | { id: number; failed: string };
 
 let worker: Worker | null = null;
 let asked = 0;
-const waiting = new Map<number, { resolve: (file: ArrayBuffer) => void; reject: (error: Error) => void }>();
+const waiting = new Map<number, { resolve: (file: ArrayBuffer | BuiltPlant) => void; reject: (error: Error) => void }>();
 
 /** What openHouseFile does, out of the way of the frames: houses come in while the camera moves. */
-export function openAside(packed: Blob, part: HousePart): Promise<ArrayBuffer> {
+export const openAside = (packed: Blob, part: HousePart) => aside({ packed, part }) as Promise<ArrayBuffer>;
+
+export const buildPlantAside = (plant: ArrayBuffer, outlined: boolean) => aside({ plant, outlined }) as Promise<BuiltPlant>;
+
+function aside(work: Work): Promise<ArrayBuffer | BuiltPlant> {
   if (worker === null) {
     worker = new Worker(new URL("./houseWorker.ts", import.meta.url), { type: "module" });
     worker.onmessage = ({ data }: MessageEvent<Opened>) => {
@@ -27,8 +28,8 @@ export function openAside(packed: Blob, part: HousePart): Promise<ArrayBuffer> {
       waiting.clear();
     };
   }
-  const opening: Opening = { id: asked++, packed, part };
-  const file = new Promise<ArrayBuffer>((resolve, reject) => waiting.set(opening.id, { resolve, reject }));
+  const opening: Opening = { id: asked++, ...work };
+  const file = new Promise<ArrayBuffer | BuiltPlant>((resolve, reject) => waiting.set(opening.id, { resolve, reject }));
   worker.postMessage(opening);
   return file;
 }

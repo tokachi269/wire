@@ -12,7 +12,7 @@ import { PUBLISHED_HOUSES, blockOf, markOf, type HouseAnswer, type SavedLots } f
 import { keepingKerbs } from "../src/kerb_slopes";
 import { readHouseFile } from "../src/render/houseMesh";
 import { bundled, packHouse } from "../src/render/housePack";
-import { sparsePlant } from "../src/render/plants";
+import { sparsePlant } from "../src/render/plantBuild";
 import { DRIVEWAY } from "../src/road_templates";
 import { ViewerStore } from "../src/store/viewer";
 

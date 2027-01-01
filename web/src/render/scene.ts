@@ -106,6 +106,7 @@ const DRAFT_DOT_PX: [number, number] = [14, 18];
 
 /** Right, ahead and turn for each key, by where it is on the keyboard. */
 const MOUSE_TURN_PER_PX = 0.0022;
+const LITTER_LASTS_MS = 5;
 const MOUSE_LEAP_PX = 400;
 const MOVE_KEYS: Record<string, [number, number, number]> = {
   KeyW: [0, 1, 0], ArrowUp: [0, 1, 0],
@@ -1643,7 +1644,7 @@ export class WireScene {
       this.rig.update(seconds);
     }
     this.keepDepthFine();
-    this.litter.update(this.camera.position);
+    this.litter.update(this.camera.position, LITTER_LASTS_MS);
     this.houses.update(this.camera.position, {
       towards: this.camera.getWorldDirection(this.towards),
       spreadRad: Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * Math.hypot(1, this.camera.aspect))

@@ -56,13 +56,15 @@ export class SampleActions {
     this.ctx.store.update((current) => ({ ...current, laying: { what: "streets", done: 0, of: 0 } }));
     await framePassed();
     const saved = await this.saved;
-    const known = saved !== null && this.workspace.openRoads(saved) ? saved : null;
+    const known = saved !== null && await this.workspace.openRoads(saved) ? saved : null;
     if (known === null) this.road.layStreets(TOWN, TOWN_SEED, TOWN_STREETS);
     this.ctx.store.update((current) => ({ ...current, laying: null }));
     const built = this.houses.build();
     const entrances = this.houses.entrances();
     await parts;
-    if (known === null || !this.workspace.openPoles(known)) await this.poles.layAlongAll(entrances);
+    // Another workspace may have been opened meanwhile.
+    if (entrances.gone()) return;
+    if (known === null || !await this.workspace.openPoles(known)) await this.poles.layAlongAll(entrances);
     await built;
   }
 }

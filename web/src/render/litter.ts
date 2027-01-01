@@ -327,9 +327,11 @@ export class Litter {
     this.laidAt.setX(Infinity);
   }
 
-  update(camera: THREE.Vector3): void {
+  /** What takes longer than this to find is left to the next time. */
+  update(camera: THREE.Vector3, lastsMs = Infinity): void {
     if (this.laidAt.distanceTo(camera) < STEP_M) return;
     this.laidAt.copy(camera);
+    const until = performance.now() + lastsMs;
     const furthest = Math.max(...Object.values(REACH_M));
     const laid = new Map<Kind, Item[]>(KINDS.map((kind) => [kind, []]));
     for (const data of this.wear) {
@@ -339,6 +341,10 @@ export class Litter {
         const [x, y, z] = chunk.middle;
         if (Math.hypot(x - camera.x, y - camera.y, z - camera.z) > furthest + CHUNK_M) {
           chunk.items = chunk.seen = undefined;
+          continue;
+        }
+        if (chunk.items === undefined && performance.now() > until) {
+          this.laidAt.setX(Infinity);
           continue;
         }
         chunk.items ??= litterIn(chunk, this.conditions);

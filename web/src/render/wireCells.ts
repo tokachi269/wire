@@ -6,7 +6,7 @@ import { THIN_LAYER, thinWire, thinWireShadow } from "./thinWire";
 const CELL_M = 32;
 
 /** From how far off a wire is drawn with fewer points, and how far off its line those may leave it: less than a point of the picture. */
-const FARTHER = [{ fromM: 35, offM: 0.02 }, { fromM: 120, offM: 0.07 }] as const;
+const FARTHER = [{ fromM: 10, offM: 0.006 }, { fromM: 35, offM: 0.02 }, { fromM: 120, offM: 0.07 }] as const;
 
 /** A new square nearer than this is drawn at once, and the others over the next frames. */
 const AT_ONCE_M = 40;

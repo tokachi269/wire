@@ -237,6 +237,9 @@ class DepthProbe {
   }
 }
 
+/** Of the points of the picture along each side, those the corners are darkened with. */
+const CORNER_SHARE = 0.5;
+
 /** The light of one day: a sky, its light on things, and the dark it leaves in corners. */
 export class Daylight {
   private readonly sun = new THREE.DirectionalLight();
@@ -375,6 +378,9 @@ export class Daylight {
   setSize(width: number, height: number): void {
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.composer.setSize(width, height);
+    // The dark of a corner has no edges of its own that as many points would show.
+    const px = this.renderer.getPixelRatio() * CORNER_SHARE;
+    this.corners.setSize(Math.ceil(width * px), Math.ceil(height * px));
   }
 
   /** Has the shaders of these things translated all at once and off the main thread. */

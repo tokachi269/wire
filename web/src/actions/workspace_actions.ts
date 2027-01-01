@@ -1,4 +1,5 @@
 import type { ViewerActionContext } from "./context";
+import { framePassed } from "../frames";
 import type { HouseActions } from "./house_actions";
 import {
   bundlePlacementDefault,
@@ -289,25 +290,35 @@ export class WorkspaceActions {
   }
 
   /** False where this build cannot read them. */
-  openRoads({ roadState }: WorkspaceDocument): boolean {
+  async openRoads({ roadState }: WorkspaceDocument): Promise<boolean> {
     if (roadState === undefined || !this.ctx.bridge.roadLoadState(roadState).ok) return false;
+    await framePassed();
     this.ctx.refreshRoadside();
-    this.refreshGroundAndRoads();
+    const read = this.readGroundAndRoads();
+    await framePassed();
+    this.showGroundAndRoads(read);
     return true;
   }
 
   /** For the roads they were saved with. False where this build cannot read them. */
-  openPoles({ coreState }: WorkspaceDocument): boolean {
+  async openPoles({ coreState }: WorkspaceDocument): Promise<boolean> {
     if (!this.ctx.bridge.loadStateBytes(coreState).ok) return false;
+    await framePassed();
     this.ctx.refreshCatalogs();
     this.ctx.refreshScene();
     return true;
   }
 
   private refreshGroundAndRoads(): void {
-    const scene = this.ctx.bridge.roadScene();
-    const tiles = this.ctx.bridge.groundTiles();
-    const fences = this.ctx.bridge.fences();
+    this.showGroundAndRoads(this.readGroundAndRoads());
+  }
+
+  private readGroundAndRoads() {
+    const { bridge } = this.ctx;
+    return { scene: bridge.roadScene(), tiles: bridge.groundTiles(), fences: bridge.fences() };
+  }
+
+  private showGroundAndRoads({ scene, tiles, fences }: ReturnType<WorkspaceActions["readGroundAndRoads"]>): void {
     this.ctx.store.update((current) => ({
       ...current,
       ground: { ...current.ground, tiles },

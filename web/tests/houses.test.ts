@@ -26,7 +26,8 @@ import { HOUSE_KINDS, houseKind } from "../src/render/houseSurface";
 import { ArrivingBundle, bundled, openHouseFile, packHouse } from "../src/render/housePack";
 import { Houses } from "../src/render/houses";
 import { plainPlace } from "../src/render/plainHouses";
-import { PLANT_LEVELS, readPlant, shareAt, sparsePlant, standing, type PlantShape } from "../src/render/plants";
+import { buildPlant, PLANT_LEVELS, sparsePlant, type BuiltPlant } from "../src/render/plantBuild";
+import { plantShape, readPlant, shareAt, standing, type PlantShape } from "../src/render/plants";
 import { DRIVEWAY, ROAD_TEMPLATE_PRESETS } from "../src/road_templates";
 import { RESIDENTIAL_STREETS } from "../src/street_kinds";
 import { ViewerStore } from "../src/store/viewer";
@@ -838,6 +839,18 @@ describe("the shapes of houses", () => {
       const last = Math.max(...drawn[level].map((corner) => order.getW(corner)));
       expect(last).toBeLessThan([1, 1, 0.4, 0.16, 0.064, 0.026, 0.01][level]);
     });
+  });
+
+  it("have plants that are seen without their outlines until these are made", async () => {
+    let finish = (_: BuiltPlant) => {};
+    let grown = 0;
+    const file = plantFile();
+    const { level } = plantShape(buildPlant(file, false), () => new Promise((resolve) => { finish = resolve; }), () => { grown += 1; });
+    expect(level(0)).toBe(level(1));
+    finish(buildPlant(file, true));
+    await Promise.resolve().then(() => undefined);
+    expect(grown).toBe(1);
+    expect(level(0).drawRange.count).toBeGreaterThan(level(1).drawRange.count);
   });
 
   it("have sparse plants that look from afar as the whole ones do", () => {

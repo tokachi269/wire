@@ -46,12 +46,13 @@ describe("meshes drawn together", () => {
     for (const size of [6, 8, 10]) sources.add(box(size));
     sources.remove(second);
     together.update();
-    expect(along(batches()[0])).toEqual([[-1, 1], [49, 51], [-3, 3], [-4, 4], [-5, 5]]);
+    const everywhere = () => batches().flatMap(along).sort(([a], [b]) => b - a);
+    expect(everywhere()).toEqual([[49, 51], [-1, 1], [-3, 3], [-4, 4], [-5, 5]]);
     const grown = first.geometry.getAttribute("position");
     for (let at = 0; at < grown.count; at += 1) grown.setX(at, grown.getX(at) * 2);
     grown.needsUpdate = true;
     together.update();
-    expect(along(batches()[0])[0]).toEqual([-2, 2]);
+    expect(everywhere()[1]).toEqual([-2, 2]);
     sources.clear();
     together.update();
     expect(batches()).toEqual([]);
@@ -60,14 +61,30 @@ describe("meshes drawn together", () => {
   it("need no more room for what comes in the place of something else", () => {
     sources.add(box(1), box(2), box(3));
     together.update();
-    const held = batches()[0].geometry;
+    const held = batches().map(({ geometry }) => geometry);
     for (let turn = 0; turn < 200; turn += 1) {
       sources.remove(sources.children[turn % 3]);
       sources.add(box(turn + 1));
       together.update();
     }
-    expect(batches()[0].geometry).toBe(held);
-    expect(along(batches()[0])).toHaveLength(3);
+    expect(batches().map(({ geometry }) => geometry)).toEqual(held);
+    expect(batches().flatMap(along)).toHaveLength(3);
+  });
+
+  it("send nothing again for what comes later, in a few calls only", () => {
+    const sent = new Set<THREE.BufferGeometry>();
+    for (let count = 1; count <= 300; count += 1) {
+      const before = new Map(batches().map(({ geometry }) => [geometry, geometry.getAttribute("position").array]));
+      sources.add(box(count));
+      together.update();
+      for (const { geometry } of batches()) {
+        sent.add(geometry);
+        if (before.has(geometry)) expect(geometry.getAttribute("position").array).toBe(before.get(geometry));
+      }
+    }
+    expect(batches().flatMap(along)).toHaveLength(300);
+    expect(sent.size).toBe(batches().length);
+    expect(batches().length).toBeLessThan(12);
   });
 
   it("keep the vertices of parts of one shape once", () => {

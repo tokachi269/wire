@@ -1,17 +1,20 @@
 import * as THREE from "three";
 import { blockOf, meshAddress, type HouseLevel, type HouseLot, type HousePart } from "../houses";
 import { joinFaces, readHouseFile, type HouseFaces, type HouseFile } from "./houseMesh";
-import { openAside } from "./houseOpener";
+import { buildPlantAside, openAside } from "./houseOpener";
 import { ArrivingBundle, unpackHouse } from "./housePack";
 import { PlainHouses } from "./plainHouses";
 import { drawnFirstAs } from "./standIns";
 import { onlyOnCard } from "./onlyOnCard";
-import { Plants, sparsePlant, standing, type Standing } from "./plants";
+import { sparsePlant } from "./plantBuild";
+import { Plants, standing, type Standing } from "./plants";
 import { weathered } from "./weathering";
 
 // Pieces of a roof are gone by here, and the pattern below them is seen.
 const PIECES_M = 45;
 const STEP_M = 4;
+// Houses come one after the other, and to go through all that grows for each of them would take every frame.
+const GROWN_LASTS_MS = 250;
 const TURN_RAD = 0.15;
 // From the coarsest on: how near a shape is asked for, and what is drawn as one.
 const LEVELS: ReadonlyArray<{ part: HouseLevel; reachM: number; together: (lot: HouseLot) => string }> = [
@@ -153,6 +156,8 @@ export class Houses {
   private readonly grown = new Map<string, { source: HouseLot; plants: Standing[] }>();
   private readonly blocks = new Map<string, Block>();
   private readonly seenFrom = new THREE.Vector3(Infinity, 0, 0);
+  private comeLately = false;
+  private lastMs = -Infinity;
   private readonly seenTowards = new THREE.Vector3();
   private disposed = false;
   private eye: THREE.Vector3 | null = null;
@@ -161,7 +166,8 @@ export class Houses {
 
   constructor(private readonly load: FetchHouse = fetchHouse) {
     Object.assign(this.fine, { defines: { STANDARD: "", HOUSE_FINE: "", PIECES_M: PIECES_M.toFixed(1) } });
-    this.plants = new Plants((file, part) => this.load(file, part), () => this.seenFrom.setX(Infinity));
+    this.plants = new Plants((file, part) => this.load(file, part), () => { this.comeLately = true; },
+      import.meta.env.PROD ? buildPlantAside : undefined);
     this.group.add(this.plain.group, this.plants.group);
   }
 
@@ -232,7 +238,7 @@ export class Houses {
     }
     const all = [...this.lots.values()];
     this.plain.show(all.filter(({ key }) => !this.covered.has(key) && !finest.has(key)), all.filter(({ key }) => this.covered.has(key)));
-    if (changed) this.seenFrom.setX(Infinity);
+    this.comeLately ||= changed;
   }
 
   private hide(lot: Lot, hidden: boolean): boolean {
@@ -380,7 +386,7 @@ export class Houses {
         first += count;
       });
     }
-    this.seenFrom.setX(Infinity);
+    this.comeLately = true;
     this.show();
   }
 
@@ -388,7 +394,10 @@ export class Houses {
   update(camera: THREE.Vector3, view?: View): void {
     this.plants.see(camera);
     const turned = view !== undefined && this.seenTowards.angleTo(view.towards) > TURN_RAD;
-    if (this.seenFrom.distanceTo(camera) < STEP_M && !turned) return;
+    const late = this.comeLately && performance.now() - this.lastMs > GROWN_LASTS_MS;
+    if (this.seenFrom.distanceTo(camera) < STEP_M && !turned && !late) return;
+    this.comeLately = false;
+    this.lastMs = performance.now();
     this.follow(camera);
     this.seenFrom.copy(camera);
     if (view !== undefined) this.seenTowards.copy(view.towards);

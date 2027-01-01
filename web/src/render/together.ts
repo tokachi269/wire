@@ -24,7 +24,7 @@ const noDraws = (room: number): Draws =>
 /** Free and used parts of a long array. */
 class Room {
   private free: Array<[at: number, length: number]> = [];
-  constructor(public size: number) {
+  constructor(size: number) {
     this.free.push([0, size]);
   }
 
@@ -55,12 +55,6 @@ class Room {
   largest(): number {
     return this.free.reduce((most, [, length]) => Math.max(most, length), 0);
   }
-
-  grow(size: number): void {
-    const from = this.size;
-    this.size = size;
-    this.give(from, size - from);
-  }
 }
 
 interface Held {
@@ -77,7 +71,13 @@ const isCut = (material: THREE.Material | THREE.Material[]) =>
 
 type Numbers = Float32Array | Uint8Array | Int8Array | Uint16Array | Int16Array | Uint32Array | Int32Array;
 
-/** One draw call for all meshes of a material, each in its place in one long set of vertices. */
+/**
+ * A buffer of the card cannot be made longer, and to send a long one again stops the view.
+ * So what comes later goes into another of no more than so many vertices.
+ */
+const PAGE_VERTICES = 1 << 17;
+
+/** One draw call for many meshes of a material, each in its place in one long set of vertices. */
 class Batch extends THREE.Mesh {
   readonly isBatchedMesh = true;
   readonly _colorsTexture = null;
@@ -90,14 +90,21 @@ class Batch extends THREE.Mesh {
   _multiDrawInstances!: Int32Array;
   _multiDrawCount = 0;
   private readonly held = new Map<string, Held>();
-  private readonly vertices = new Room(0);
-  private readonly corners = new Room(0);
+  private readonly vertices: Room;
+  private readonly corners: Room;
   private seen = noDraws(16);
   private shading = noDraws(16);
   private sources: THREE.Mesh[] = [];
 
-  constructor(like: THREE.Mesh) {
+  constructor(like: THREE.Mesh, readonly size: number, corners: number) {
     super(new THREE.BufferGeometry(), like.material);
+    this.vertices = new Room(size);
+    this.corners = new Room(corners);
+    for (const [name, from] of Object.entries(like.geometry.attributes)) {
+      const array = new (arrayOf(from).constructor as Float32ArrayConstructor)(size * from.itemSize);
+      this.geometry.setAttribute(name, new THREE.BufferAttribute(array, from.itemSize, from.normalized));
+    }
+    this.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(corners), 1));
     this.castShadow = like.castShadow;
     this.receiveShadow = like.receiveShadow;
     this.renderOrder = like.renderOrder;
@@ -126,18 +133,21 @@ class Batch extends THREE.Mesh {
     this._multiDrawCount = used;
   }
 
+  /** Lets go of every shape that is not among these as it is now, and tells which are left. */
+  keep(wanted: ReadonlyMap<string, THREE.BufferGeometry>): Iterable<string> {
+    for (const [shape, { written }] of [...this.held]) {
+      const geometry = wanted.get(shape);
+      if (geometry === undefined || versionOf(geometry) !== written) this.letGo(shape);
+    }
+    return this.held.keys();
+  }
+
+  fits(geometry: THREE.BufferGeometry): boolean {
+    return this.vertices.largest() >= verticesOf(geometry) && this.corners.largest() >= indicesOf(geometry);
+  }
+
   show(sources: THREE.Mesh[]): void {
     this.sources = sources;
-    const left = new Set(this.held.keys());
-    const fresh = new Map<string, THREE.BufferGeometry>();
-    for (const { geometry } of sources) {
-      const shape = shapeOf(geometry);
-      left.delete(shape);
-      if (this.held.get(shape)?.written !== versionOf(geometry)) fresh.set(shape, geometry);
-    }
-    for (const shape of [...left, ...fresh.keys()]) this.letGo(shape);
-    this.makeRoom([...fresh.values()]);
-    for (const [shape, geometry] of fresh) this.hold(shape, geometry);
     this.list();
   }
 
@@ -182,7 +192,7 @@ class Batch extends THREE.Mesh {
     this.use(this.seen);
   }
 
-  private hold(shape: string, geometry: THREE.BufferGeometry): void {
+  hold(shape: string, geometry: THREE.BufferGeometry): void {
     const written = versionOf(geometry);
     const vertices = verticesOf(geometry);
     const indices = indicesOf(geometry);
@@ -204,38 +214,10 @@ class Batch extends THREE.Mesh {
   }
 
   private letGo(shape: string): void {
-    const held = this.held.get(shape);
-    if (held === undefined) return;
+    const held = this.held.get(shape)!;
     this.vertices.give(held.vertexAt, held.vertices);
     this.corners.give(held.indexAt, held.indices);
     this.held.delete(shape);
-  }
-
-  /** A buffer of the card cannot be made longer, so there is a new one with the same in it: one for all that has come. */
-  private makeRoom(fresh: readonly THREE.BufferGeometry[]): void {
-    let short = false;
-    for (const [room, sizeOf] of [[this.vertices, verticesOf], [this.corners, indicesOf]] as const) {
-      const wanted = fresh.reduce((sum, geometry) => sum + sizeOf(geometry), 0);
-      if (room.largest() >= wanted) continue;
-      room.grow(Math.max(1024, Math.ceil((room.size + wanted) * 1.5)));
-      short = true;
-    }
-    if (!short) return;
-    const like = fresh[0];
-    const old = this.geometry;
-    const next = new THREE.BufferGeometry();
-    next.boundingSphere = old.boundingSphere;
-    for (const [name, from] of Object.entries(like.attributes)) {
-      const array = new (arrayOf(from).constructor as Float32ArrayConstructor)(this.vertices.size * from.itemSize);
-      const before = old.getAttribute(name);
-      if (before !== undefined) array.set(before.array as Float32Array);
-      next.setAttribute(name, new THREE.BufferAttribute(array, from.itemSize, from.normalized));
-    }
-    const corners = new Uint32Array(this.corners.size);
-    if (old.index !== null) corners.set(old.index.array);
-    next.setIndex(new THREE.BufferAttribute(corners, 1));
-    this.geometry = next;
-    old.dispose();
   }
 
   dispose(): void {
@@ -254,7 +236,7 @@ export class Together {
   static able = true;
   readonly group = new THREE.Group();
   private readonly apart: number[] = [];
-  private readonly batches = new Map<string, { batch: Batch; drawn: number[] }>();
+  private readonly batches = new Map<string, { batches: Batch[]; drawn: number[] }>();
   private readonly kinds = new WeakMap<THREE.Mesh, { key: string; material: unknown; geometry: THREE.BufferGeometry; casts: boolean }>();
 
   constructor(private readonly sources: THREE.Object3D) {}
@@ -274,23 +256,68 @@ export class Together {
     }
     for (const [key, held] of this.batches) {
       if (wanted.has(key)) continue;
-      held.batch.removeFromParent();
-      held.batch.dispose();
+      for (const batch of held.batches) this.remove(batch);
       this.batches.delete(key);
       changed = true;
     }
     for (const [key, meshes] of wanted) {
       let held = this.batches.get(key);
       if (held === undefined) {
-        held = { batch: new Batch(meshes[0]), drawn: [] };
+        held = { batches: [], drawn: [] };
         this.batches.set(key, held);
-        this.group.add(held.batch);
       }
       if (!noted(meshes, held.drawn)) continue;
-      held.batch.show(meshes);
+      held.batches = this.spread(meshes, held.batches);
       changed = true;
     }
     return changed;
+  }
+
+  private spread(meshes: THREE.Mesh[], before: readonly Batch[]): Batch[] {
+    const batches = [...before];
+    const fresh = new Map(meshes.map(({ geometry }) => [shapeOf(geometry), geometry]));
+    const home = new Map<string, Batch>();
+    const wanted = new Map(fresh);
+    for (const batch of batches) {
+      for (const shape of batch.keep(wanted)) {
+        home.set(shape, batch);
+        fresh.delete(shape);
+      }
+    }
+    let [vertices, corners] = [0, 0];
+    for (const geometry of fresh.values()) {
+      vertices += verticesOf(geometry);
+      corners += indicesOf(geometry);
+    }
+    for (const [shape, geometry] of fresh) {
+      let batch = batches.find((one) => one.fits(geometry));
+      if (batch === undefined) {
+        // As much again as there is already, or what comes one by one would each get its own.
+        const wantedSize = Math.max(1.5 * vertices, batches.reduce((sum, { size }) => sum + size, 0));
+        const share = Math.min(wantedSize, PAGE_VERTICES) / vertices;
+        const room = (all: number, own: number) => Math.max(own, Math.ceil(all * share));
+        batch = new Batch(meshes[0], room(vertices, verticesOf(geometry)), room(corners, indicesOf(geometry)));
+        batches.push(batch);
+        this.group.add(batch);
+      }
+      batch.hold(shape, geometry);
+      home.set(shape, batch);
+      vertices -= verticesOf(geometry);
+      corners -= indicesOf(geometry);
+    }
+    const shown = new Map<Batch, THREE.Mesh[]>(batches.map((batch) => [batch, []]));
+    for (const mesh of meshes) shown.get(home.get(shapeOf(mesh.geometry))!)!.push(mesh);
+    return batches.filter((batch) => {
+      const own = shown.get(batch)!;
+      if (own.length > 0) batch.show(own);
+      else this.remove(batch);
+      return own.length > 0;
+    });
+  }
+
+  private remove(batch: Batch): void {
+    batch.removeFromParent();
+    batch.dispose();
   }
 
   private updateApart(): boolean {
@@ -315,7 +342,7 @@ export class Together {
   }
 
   dispose(): void {
-    for (const { batch } of this.batches.values()) batch.dispose();
+    for (const { batches } of this.batches.values()) for (const batch of batches) batch.dispose();
     this.batches.clear();
     this.group.clear();
   }

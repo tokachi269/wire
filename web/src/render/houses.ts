@@ -119,7 +119,8 @@ const SHEET = {
   side: THREE.DoubleSide, shadowSide: THREE.BackSide
 };
 
-const PANE = { side: THREE.DoubleSide, transparent: true, depthWrite: false };
+// Drawn in one go: three.js would make the material anew for each side of each mesh, in every frame.
+const PANE = { side: THREE.DoubleSide, transparent: true, depthWrite: false, forceSinglePass: true };
 
 /** In the colours of its paint alone, which takes a shader a small part of what the surfaces do. */
 function painted(material: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial {
@@ -139,8 +140,8 @@ function painted(material: THREE.MeshLambertMaterial): THREE.MeshLambertMaterial
 export class Houses {
   readonly group = new THREE.Group();
   readonly solid = drawnFirstAs(weathered(new THREE.MeshStandardMaterial(SHEET), "house"), painted(new THREE.MeshLambertMaterial(SHEET)));
-  /** What casts no shadow, and the pieces of roofs that dissolve. */
-  readonly fine = weathered(new THREE.MeshStandardMaterial(SHEET), "house");
+  /** What casts no shadow, the pieces of roofs that dissolve, and nets, which are cut out and so need no order. */
+  readonly fine = weathered(new THREE.MeshStandardMaterial({ ...SHEET, alphaToCoverage: true }), "house");
   readonly clear = drawnFirstAs(
     weathered(new THREE.MeshStandardMaterial(PANE), "house"), painted(new THREE.MeshLambertMaterial({ ...PANE, opacity: 0.35 })));
   readonly plants: Plants;

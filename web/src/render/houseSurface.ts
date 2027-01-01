@@ -120,7 +120,7 @@ const MADE: Partial<Record<(typeof HOUSE_KINDS)[number], Made>> = {
   "sheet": { cover: [0.62, 0.62], rough: 0.25 },
   "net": { pattern: "net", second: 1, open: true, rough: 0.7 },
   // Folded film, with what is inside as a darker cloud.
-  "bag": { grain: "soft", cover: [0.88, 0.88], rough: 0.28 },
+  "bag": { grain: "soft", rough: 0.28 },
   "cloth": { grain: "soft", grainM: [1, 4.5], grainShade: 0, grainLean: 0.5, rough: 0.95 },
   "plastic": { rough: 0.45 },
   "ceramic": { rough: 0.2 },

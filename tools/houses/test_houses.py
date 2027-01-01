@@ -66,6 +66,9 @@ class Pack(unittest.TestCase):
 
     def test_keeps_everything_that_is_coarse(self):
         bar, pane = (('iron', '#111111'), wall(.006)), (('glass', 'clear'), wall(1.))
+        net = ('net', '#111111'), wall(1.)
+        for off, expected in ((0., 'narrow'), (.3, 'clear')):
+            self.assertEqual({name for name, g in self.packed(net, off=off)[1].items() if g['indices']}, {expected})
         for off, expected in ((0., {'narrow': 6, 'clear': 6}), (.3, {'big': 6, 'clear': 6})):
             with self.subTest(off=off):
                 _, groups = self.packed(bar, pane, off=off)

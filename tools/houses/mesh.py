@@ -19,7 +19,11 @@ KEPT = .15
 SPECK = .0055, .1
 # Round things have eight sides or more.
 SMOOTH = math.cos(math.radians(50))
-CLEAR = {'glass', 'screen', 'sheet', 'net', 'bag'}
+CLEAR = {'glass', 'screen', 'sheet'}
+# Holes the page cuts out from near by. From afar it only lets light through.
+HOLED = {'net'}
+# Below the size of what goes on a roof piece by piece, which the page lets dissolve.
+HELD = .08
 ROUND = {'car', 'car glass', 'headlamp'}
 # What a car's body goes on in.
 BODY = ROUND | {'rubber', 'plastic'}
@@ -73,15 +77,15 @@ def pack(parts, props, outline, plants=None, off=0.):
         counts.append(count)
         water.append(source)
         about.append((len(faces), (*rgb, round(255*min(grime, 1.))), kinds.setdefault(name, len(kinds)),
-                      key[0] in CLEAR and key != ('glass', 'dark'), key[0] in ROUND, of_courses(key), key == BELOW, at, key[0] in PATTERNED, key[0] in RUSTY))
+                      key[0] in CLEAR and key != ('glass', 'dark') or off > 0. and key[0] in HOLED, key[0] in ROUND, of_courses(key), key == BELOW, at, key[0] in PATTERNED, key[0] in RUSTY, off == 0. and key[0] in HOLED))
         start += len(own)
     if not start:
-        points, corners, counts, water, about = [np.zeros((0, 3))], [np.zeros(0, np.int64)], [np.zeros(0, np.int64)], [np.zeros(0)], [(0, (0,)*4, 0, *(False,)*4, 0, False, False)]
+        points, corners, counts, water, about = [np.zeros((0, 3))], [np.zeros(0, np.int64)], [np.zeros(0, np.int64)], [np.zeros(0)], [(0, (0,)*4, 0, *(False,)*4, 0, False, False, False)]
     points, corners, counts, water = (np.concatenate(each) for each in (points, corners, counts, water))
     reach = float(np.abs(points-(*origin, 0.)).max(initial=0.)) or 1.
     scale = max(.001, reach/32000, off/50)
     number = [a[0] for a in about]
-    paint, kind, clear, whole, course, below, sheet, patterned, rusty = (np.repeat(np.array([a[k] for a in about]), number, axis=0) for k in range(1, 10))
+    paint, kind, clear, whole, course, below, sheet, patterned, rusty, holed = (np.repeat(np.array([a[k] for a in about]), number, axis=0) for k in range(1, 11))
     faces = Faces(points, corners, counts)
     thing = things(faces, sheet, max(2e-4, reach/130000))
     size, low = extents(faces, thing)
@@ -92,7 +96,8 @@ def pack(parts, props, outline, plants=None, off=0.):
     # Pieces cut small at a hip are part of the slope, and stay as long as the dark face below them.
     slope = course | below & (faces.normal[:, 2] > STANDS*faces.size)
     size[slope] = KEPT
-    groups = surfaces(faces, water, clear, np.full_like(size, KEPT) if off else size, course, below, laid(faces, patterned, walls, origin), rise)
+    size[holed] = HELD
+    groups = surfaces(faces, water, clear, holed, np.full_like(size, KEPT) if off else size, course, below, laid(faces, patterned, walls, origin), rise)
     size = np.clip(np.rint(20*np.log2(np.maximum(size, LEAST)/LEAST)), 0, 255)
 
     data = {name: vertices(points, *group, paint, kind, size, (*origin, 0.), scale) for name, group in groups.items()}
@@ -182,13 +187,13 @@ def laid(faces, patterned, walls, origin):
     return np.where(mine[faces.of][:, None], np.clip(np.rint(1000*found), UNLAID+1, -UNLAID-1), UNLAID).astype(np.int64)
 
 
-def surfaces(faces, water, clear, size, course, below, laid, rise):
+def surfaces(faces, water, clear, holed, size, course, below, laid, rise):
     """For each group its corners as (point, normal, fall of the water, place on the pattern, height above the
     lower edge, face), and its triangles."""
     seen = faces.size > 1e-9
     thin = faces.size/2/np.maximum(faces.longest, 1e-12)
     seen &= (faces.longest >= SPECK[1]) | (thin >= SPECK[0])
-    slim = size < BIG
+    slim = (size < BIG) | holed
     if (course & seen).any() and (below & (faces.normal[:, 2] > STANDS*faces.size)).any():
         slim |= course | below & (faces.normal[:, 2] > STANDS*faces.size)
     washed = ~np.isnan(water) & (faces.top-faces.low > .02) & (np.abs(faces.unit[:, 2]) < .95)

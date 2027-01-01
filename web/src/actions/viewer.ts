@@ -28,7 +28,7 @@ import type { RoadSectionAdjustments, RoadSideKey } from "../road_templates";
 import type { District, HouseView } from "../houses";
 import { GroundActions } from "./ground_actions";
 import { HouseActions } from "./house_actions";
-import { SampleActions, type Sample } from "./sample_actions";
+import { dressedForSample, SampleActions, type Sample } from "./sample_actions";
 import { ServiceActions } from "./service_actions";
 import { LineActions } from "./line_actions";
 import { KerbSlopeActions } from "./kerb_slope_actions";
@@ -134,7 +134,7 @@ export class ViewerActions {
   /** Before anything is drawn. */
   dressFor(sample: Sample | null, saved: Promise<WorkspaceDocument | null>): void {
     if (sample === null) return;
-    this.samples.dress();
+    this.ctx.store.update(dressedForSample);
     this.samples.openFrom(saved);
   }
 

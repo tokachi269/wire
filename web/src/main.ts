@@ -1,6 +1,6 @@
 import { mount } from "svelte";
 import App from "./App.svelte";
-import { sampleIn } from "./actions/sample_actions";
+import { dressedForSample, sampleIn } from "./actions/sample_actions";
 import { ViewerActions } from "./actions/viewer";
 import { WireBridge } from "./bridge/wire";
 import { startConsoleLogging } from "./consoleLog";
@@ -39,6 +39,26 @@ async function main(): Promise<void> {
   ]));
   // Whoever waits for them later hears of the failure.
   models.catch(() => undefined);
+  if (sample !== null) store.update(dressedForSample);
+  let world: { bridge: WireBridge; actions: ViewerActions } | null = null;
+  // Made while the rest is still coming, as it takes a second.
+  const scene = new WireScene(
+    store,
+    (point, pick) => world?.actions.addViewportPoint(point, pick),
+    (point, pick) => world?.actions.previewViewportPoint(point, pick),
+    () => world?.actions.clearViewportPreview(),
+    () => world?.actions.cancelDrawSession(),
+    (deltaMs) => world?.actions.recordFrame(deltaMs),
+    (stats) => world?.actions.recordSceneContentSync(stats),
+    (handleIndex, point) => world?.actions.previewRoadEditHandle(handleIndex, point),
+    () => world?.actions.commitRoadEditHandle(),
+    {
+      pick: (origin, toward, aboveM) => world?.bridge.groundPick(origin, toward, aboveM) ?? null,
+      heightAt: (x, y) => world?.bridge.groundHeightAt(x, y) ?? null,
+      continueStroke: (point) => world?.actions.continueGroundStroke(point),
+      endStroke: () => world?.actions.endGroundStroke()
+    }
+  );
   const [bridge, runtimeBuildInfo, roadShapes] = await Promise.all([
     core,
     loadRuntimeBuildInfo(),
@@ -58,6 +78,7 @@ async function main(): Promise<void> {
         wasmVersion: wasmBuild.version
       }
     }));
+    scene.dispose();
     const actions = new ViewerActions(bridge, store);
     mountTarget.replaceChildren();
     mount(App, {
@@ -79,26 +100,9 @@ async function main(): Promise<void> {
     // A sample neither reads nor overwrites what the person has made.
     sample === null ? new WorkspaceCache(new IndexedDbWorkspaceStorage()) : null
   );
+  world = { bridge, actions };
   actions.initialize();
   actions.dressFor(sample, savedTown);
-  const scene = new WireScene(
-    store,
-    (point, pick) => actions.addViewportPoint(point, pick),
-    (point, pick) => actions.previewViewportPoint(point, pick),
-    () => actions.clearViewportPreview(),
-    () => actions.cancelDrawSession(),
-    (deltaMs) => actions.recordFrame(deltaMs),
-    (stats) => actions.recordSceneContentSync(stats),
-    (handleIndex, point) => actions.previewRoadEditHandle(handleIndex, point),
-    () => actions.commitRoadEditHandle(),
-    {
-      pick: (origin, toward, aboveM) => bridge.groundPick(origin, toward, aboveM),
-      heightAt: (x, y) => bridge.groundHeightAt(x, y),
-      continueStroke: (point) => actions.continueGroundStroke(point),
-      endStroke: () => actions.endGroundStroke()
-    }
-  );
-
   actions.buildHousesFrom(() => scene.viewFromAbove());
 
   mountTarget.replaceChildren();

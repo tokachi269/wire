@@ -23,7 +23,7 @@ import {
 import { isSloped } from "../src/kerb_slopes";
 import { joinFaces, readHouseFile } from "../src/render/houseMesh";
 import { HOUSE_KINDS, houseKind } from "../src/render/houseSurface";
-import { bundled, openBundle, openHouseFile, packHouse } from "../src/render/housePack";
+import { ArrivingBundle, bundled, openHouseFile, packHouse } from "../src/render/housePack";
 import { Houses } from "../src/render/houses";
 import { plainPlace } from "../src/render/plainHouses";
 import { PLANT_LEVELS, readPlant, shareAt, sparsePlant, standing, type PlantShape } from "../src/render/plants";
@@ -1095,11 +1095,45 @@ describe("the files of the published page", () => {
     expect(new Uint8Array(await pack(packHouse(file)))).toEqual(file);
   });
 
-  it("are found in the one file with the whole town", () => {
+  it("are had out of the one file with the whole town as soon as each has come", async () => {
     const houses = new Map([["one", 3], ["two", -4], ["three", 5]].map(([name, x]) => [String(name), new Uint8Array(houseFile([Number(x), 0], "big"))]));
-    const houseOf = openBundle(bundled(houses));
-    for (const [name, data] of houses) expect(houseOf(name)).toEqual(data);
-    expect(() => houseOf("four")).toThrow();
+    const all = bundled(houses);
+    const last = houses.get("three")!.length;
+    let send!: ReadableStreamDefaultController<Uint8Array>;
+    const bundle = new ArrivingBundle(new ReadableStream({ start: (controller) => { send = controller; } }));
+    const had: string[] = [];
+    const asked = new Map([...houses.keys()].reverse().map((name) => [name, bundle.file(name).then((data) => {
+      had.push(name);
+      return data;
+    })]));
+    const settled = () => new Promise((resolve) => setTimeout(resolve));
+    // In pieces that end within the numbers, the list and the files.
+    const pieces = [2, 3, 9, 50, all.length - last - 64, 1, last - 1];
+    let at = 0;
+    for (const [index, length] of pieces.entries()) {
+      send.enqueue(all.slice(at, at += length));
+      await settled();
+      if (index === 4) expect(had).toEqual(["two", "one"]);
+    }
+    expect(at).toBe(all.length);
+    for (const [name, data] of houses) expect(await asked.get(name)).toEqual(data);
+    await expect(bundle.file("four")).rejects.toThrow("four");
+    send.close();
+    await bundle.ended;
+    expect(await bundle.file("one")).toEqual(houses.get("one"));
+  });
+
+  it("are not waited for once the line is cut", async () => {
+    const all = bundled(new Map([["one", new Uint8Array(40)], ["two", new Uint8Array(40)]]));
+    for (const end of [1, 12, all.length - 20]) {
+      const bundle = new ArrivingBundle(new ReadableStream({
+        start: (controller) => {
+          controller.enqueue(all.slice(0, end));
+          controller.close();
+        }
+      }));
+      await expect(bundle.file("two")).rejects.toThrow("too early");
+    }
   });
 
   it("are not read where they are of another make", () => {

@@ -52,6 +52,10 @@ class Room {
     }
   }
 
+  largest(): number {
+    return this.free.reduce((most, [, length]) => Math.max(most, length), 0);
+  }
+
   grow(size: number): void {
     const from = this.size;
     this.size = size;
@@ -125,11 +129,15 @@ class Batch extends THREE.Mesh {
   show(sources: THREE.Mesh[]): void {
     this.sources = sources;
     const left = new Set(this.held.keys());
+    const fresh = new Map<string, THREE.BufferGeometry>();
     for (const { geometry } of sources) {
-      left.delete(shapeOf(geometry));
-      this.hold(geometry);
+      const shape = shapeOf(geometry);
+      left.delete(shape);
+      if (this.held.get(shape)?.written !== versionOf(geometry)) fresh.set(shape, geometry);
     }
-    for (const shape of left) this.letGo(shape);
+    for (const shape of [...left, ...fresh.keys()]) this.letGo(shape);
+    this.makeRoom([...fresh.values()]);
+    for (const [shape, geometry] of fresh) this.hold(shape, geometry);
     this.list();
   }
 
@@ -174,16 +182,12 @@ class Batch extends THREE.Mesh {
     this.use(this.seen);
   }
 
-  private hold(geometry: THREE.BufferGeometry): void {
-    const shape = shapeOf(geometry);
+  private hold(shape: string, geometry: THREE.BufferGeometry): void {
     const written = versionOf(geometry);
-    const before = this.held.get(shape);
-    if (before?.written === written) return;
-    if (before !== undefined) this.letGo(shape);
-    const vertices = geometry.getAttribute("position").count;
-    const indices = geometry.index?.count ?? vertices;
-    const vertexAt = this.vertices.take(vertices) ?? this.lengthen(this.vertices, vertices, geometry);
-    const indexAt = this.corners.take(indices) ?? this.lengthen(this.corners, indices, geometry);
+    const vertices = verticesOf(geometry);
+    const indices = indicesOf(geometry);
+    const vertexAt = this.vertices.take(vertices)!;
+    const indexAt = this.corners.take(indices)!;
     for (const [name, from] of Object.entries(geometry.attributes)) {
       const to = this.geometry.getAttribute(name) as THREE.BufferAttribute;
       copy(from, to.array as Numbers, vertexAt);
@@ -200,15 +204,24 @@ class Batch extends THREE.Mesh {
   }
 
   private letGo(shape: string): void {
-    const held = this.held.get(shape)!;
+    const held = this.held.get(shape);
+    if (held === undefined) return;
     this.vertices.give(held.vertexAt, held.vertices);
     this.corners.give(held.indexAt, held.indices);
     this.held.delete(shape);
   }
 
-  /** A buffer of the card cannot be made longer, so there is a new one with the same in it. */
-  private lengthen(room: Room, wanted: number, like: THREE.BufferGeometry): number {
-    room.grow(Math.max(1024, Math.ceil((room.size + wanted) * 1.5)));
+  /** A buffer of the card cannot be made longer, so there is a new one with the same in it: one for all that has come. */
+  private makeRoom(fresh: readonly THREE.BufferGeometry[]): void {
+    let short = false;
+    for (const [room, sizeOf] of [[this.vertices, verticesOf], [this.corners, indicesOf]] as const) {
+      const wanted = fresh.reduce((sum, geometry) => sum + sizeOf(geometry), 0);
+      if (room.largest() >= wanted) continue;
+      room.grow(Math.max(1024, Math.ceil((room.size + wanted) * 1.5)));
+      short = true;
+    }
+    if (!short) return;
+    const like = fresh[0];
     const old = this.geometry;
     const next = new THREE.BufferGeometry();
     next.boundingSphere = old.boundingSphere;
@@ -223,7 +236,6 @@ class Batch extends THREE.Mesh {
     next.setIndex(new THREE.BufferAttribute(corners, 1));
     this.geometry = next;
     old.dispose();
-    return room.take(wanted)!;
   }
 
   dispose(): void {
@@ -316,6 +328,8 @@ export function samplesTogether(meshes: readonly THREE.Mesh[]): THREE.Group {
   return together.group;
 }
 
+const verticesOf = (geometry: THREE.BufferGeometry) => geometry.getAttribute("position").count;
+const indicesOf = (geometry: THREE.BufferGeometry) => geometry.index?.count ?? verticesOf(geometry);
 const copiesOf = (mesh: THREE.Mesh) => mesh instanceof THREE.InstancedMesh ? mesh.count : 1;
 const shadedOf = (mesh: THREE.Mesh) => mesh.userData.shaded as Shaded | undefined;
 

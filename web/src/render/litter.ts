@@ -36,6 +36,8 @@ interface Chunk {
   inner: [Point, Point];
   drains: Point[];
   items?: Item[];
+  /** Those of them that nothing lies on. */
+  seen?: Item[];
 }
 
 export function hash(x: number, y: number, topic: number): number {
@@ -321,7 +323,7 @@ export class Litter {
   /** Nothing grows or gathers under what lies on the road. */
   setCovered(covered: (x: number, y: number) => boolean): void {
     this.covered = covered;
-    for (const chunks of this.chunks.values()) for (const chunk of chunks) chunk.items = undefined;
+    for (const chunks of this.chunks.values()) for (const chunk of chunks) chunk.seen = undefined;
     this.laidAt.setX(Infinity);
   }
 
@@ -336,11 +338,12 @@ export class Litter {
       for (const chunk of chunks) {
         const [x, y, z] = chunk.middle;
         if (Math.hypot(x - camera.x, y - camera.y, z - camera.z) > furthest + CHUNK_M) {
-          chunk.items = undefined;
+          chunk.items = chunk.seen = undefined;
           continue;
         }
-        chunk.items ??= litterIn(chunk, this.conditions).filter(({ at: [itemX, itemY] }) => !this.covered(itemX, itemY));
-        for (const item of chunk.items) {
+        chunk.items ??= litterIn(chunk, this.conditions);
+        chunk.seen ??= chunk.items.filter(({ at: [itemX, itemY] }) => !this.covered(itemX, itemY));
+        for (const item of chunk.seen) {
           const far = Math.hypot(item.at[0] - camera.x, item.at[1] - camera.y, item.at[2] - camera.z);
           if (far < REACH_M[item.kind]) laid.get(item.kind)!.push(item);
         }

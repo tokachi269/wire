@@ -8,7 +8,7 @@ import { get } from "svelte/store";
 import { expect, it, vi } from "vitest";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
-import { PUBLISHED_HOUSES, markOf, type HouseAnswer, type SavedLots } from "../src/houses";
+import { PUBLISHED_HOUSES, blockOf, markOf, type HouseAnswer, type SavedLots } from "../src/houses";
 import { keepingKerbs } from "../src/kerb_slopes";
 import { readHouseFile } from "../src/render/houseMesh";
 import { bundled, packHouse } from "../src/render/housePack";
@@ -47,7 +47,14 @@ function publish(saved: SavedLots): void {
     bytes += packed.length;
     writeFileSync(path.join(PUBLISHED, name), packed);
   };
-  const shapes = new Set(saved.sites.flatMap(({ mesh, service }) => [mesh, service?.stands?.mesh]).filter((mesh) => mesh != null));
+  // As the page opens it looks at the middle of the town, and a block is drawn once all of it is there.
+  const away = new Map<string, number>();
+  for (const { lot, ring } of saved.sites) {
+    away.set(blockOf(lot), Math.min(away.get(blockOf(lot)) ?? Infinity, ...ring.map(([x, y]) => Math.hypot(x, y))));
+  }
+  const nearest = [...saved.sites].sort(({ lot: a }, { lot: b }) =>
+    away.get(blockOf(a))! - away.get(blockOf(b))! || blockOf(a).localeCompare(blockOf(b)));
+  const shapes = new Set(nearest.flatMap(({ mesh, service }) => [mesh, service?.stands?.mesh]).filter((mesh) => mesh != null));
   for (const mesh of shapes) {
     for (const part of ["mesh", "mid", "far"] as const) {
       const file = path.join(BUILT, `${mesh}.${part}`);

@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { blockOf, meshAddress, type HouseLevel, type HouseLot, type HousePart } from "../houses";
 import { joinFaces, readHouseFile, type HouseFaces, type HouseFile } from "./houseMesh";
 import { openAside } from "./houseOpener";
-import { openBundle, opened, unpackHouse } from "./housePack";
+import { ArrivingBundle, unpackHouse } from "./housePack";
 import { PlainHouses } from "./plainHouses";
 import { drawnFirstAs } from "./standIns";
 import { onlyOnCard } from "./onlyOnCard";
@@ -29,8 +29,11 @@ const FILES_AT_ONCE = 8;
 
 export type FetchHouse = (mesh: string, part: HousePart) => Promise<ArrayBuffer>;
 
+/** All that the whole town takes from afar is in one file of the published page for each part, nearest first. */
+const bundledPart = (part: HousePart): boolean => import.meta.env.PROD && (part === "far" || part === "sparse");
+
 export const fetchHouse: FetchHouse = async (mesh, part) => {
-  if (import.meta.env.PROD && (part === "far" || part === "sparse")) return fromBundle(mesh, part);
+  if (bundledPart(part)) return fromBundle(mesh, part);
   const response = await fetch(meshAddress(mesh, part));
   if (!response.ok) throw new Error(`house ${mesh}: ${response.status}`);
   if (import.meta.env.PROD) return openAside(await response.blob(), part);
@@ -39,22 +42,21 @@ export const fetchHouse: FetchHouse = async (mesh, part) => {
 };
 
 // Tens of megabytes that nobody needs any more once the town stands.
-const bundles = new Map<HousePart, WeakRef<Promise<(name: string) => Uint8Array>>>();
+const bundles = new Map<HousePart, { deref(): Promise<ArrivingBundle> | undefined }>();
 
-/** All that the whole town takes from afar is in one file of the published page for each part. */
-async function fromBundle(name: string, part: "far" | "sparse"): Promise<ArrayBuffer> {
+async function fromBundle(name: string, part: HousePart): Promise<ArrayBuffer> {
   let bundle = bundles.get(part)?.deref();
   if (bundle === undefined) {
-    bundle = fetch(meshAddress("town", part)).then(async (response) => {
-      if (!response.ok) throw new Error(`town from afar: ${response.status}`);
-      return openBundle(new Uint8Array(await opened(await response.blob())));
+    const asked = bundle = fetch(meshAddress("town", part)).then((response) => {
+      if (!response.ok || response.body === null) throw new Error(`town from afar: ${response.status}`);
+      return new ArrivingBundle(response.body.pipeThrough(new DecompressionStream("gzip")));
     });
-    bundles.set(part, new WeakRef(bundle));
+    bundles.set(part, { deref: () => asked });
+    void asked.then(({ ended }) => ended).catch(() => undefined).then(() => bundles.set(part, new WeakRef(asked)));
   }
-  const open = await bundle;
+  const data = await (await bundle).file(name);
   // All at once they would stop the view.
   await new Promise((resolve) => setTimeout(resolve));
-  const data = open(name);
   return part === "far" ? unpackHouse(data).buffer : new Uint8Array(data).buffer;
 }
 
@@ -287,8 +289,11 @@ export class Houses {
   /** None where one of them cannot be had, or the block is left behind on the way. */
   private async read(block: Block, lots: readonly HouseLot[]): Promise<HouseFile[]> {
     try {
-      const files = await Promise.all(lots.map(({ mesh, groundM }) => this.inTurn(block, async () =>
-        block.within ? readHouseFile(await this.load(mesh!, LEVELS[block.level].part), groundM) : null)));
+      const { part } = LEVELS[block.level];
+      // What comes in one file comes in the order of that file.
+      const ask = <T>(load: () => Promise<T>) => bundledPart(part) ? load() : this.inTurn(block, load);
+      const files = await Promise.all(lots.map(({ mesh, groundM }) => ask(async () =>
+        block.within ? readHouseFile(await this.load(mesh!, part), groundM) : null)));
       return files.filter((file) => file !== null);
     } catch (error) {
       console.warn("[houses]", error);

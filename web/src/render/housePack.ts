@@ -60,7 +60,7 @@ export function unpackHouse(packed: Uint8Array): Uint8Array<ArrayBuffer> {
   return data;
 }
 
-export const opened = (packed: Blob) => new Response(packed.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+const opened = (packed: Blob) => new Response(packed.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
 
 export async function openHouseFile(packed: Blob, part: HousePart): Promise<ArrayBuffer> {
   const data = await opened(packed);
@@ -83,12 +83,70 @@ export function bundled(files: ReadonlyMap<string, Uint8Array>): Uint8Array {
   return data;
 }
 
-export function openBundle(data: Uint8Array): (name: string) => Uint8Array {
-  const start = 4 + new DataView(data.buffer, data.byteOffset).getUint32(0, true);
-  const places = JSON.parse(new TextDecoder().decode(data.subarray(4, start))) as Record<string, [from: number, to: number]>;
-  return (name) => {
-    if (!(name in places)) throw new Error(`nothing of ${name} from afar`);
-    const [from, to] = places[name];
-    return data.subarray(start + from, start + to);
-  };
+/** A bundle on its way: each file can be had as soon as it has come, without waiting for those behind it. */
+export class ArrivingBundle {
+  /** Settles when no more comes. */
+  readonly ended: Promise<void>;
+  private data = new Uint8Array(4);
+  private here = 0;
+  private start = 4;
+  private places: Record<string, [from: number, to: number]> | null = null;
+  private failed: unknown = null;
+  private readonly waiting = new Set<() => boolean>();
+
+  constructor(unpacked: ReadableStream<Uint8Array>) {
+    this.ended = this.take(unpacked.getReader()).catch((error) => { this.failed = error; }).then(() => {
+      this.failed ??= new Error("the bundle ends too early");
+      this.hand();
+    });
+  }
+
+  file(name: string): Promise<Uint8Array> {
+    return new Promise((resolve, reject) => {
+      const ready = () => {
+        const place = this.places?.[name];
+        if (place !== undefined && this.start + place[1] <= this.here) resolve(this.data.subarray(this.start + place[0], this.start + place[1]));
+        else if (this.places !== null && place === undefined) reject(new Error(`nothing of ${name} from afar`));
+        else if (this.failed !== null) reject(this.failed);
+        else return false;
+        return true;
+      };
+      if (!ready()) this.waiting.add(ready);
+    });
+  }
+
+  private hand(): void {
+    for (const ready of this.waiting) if (ready()) this.waiting.delete(ready);
+  }
+
+  private async take(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      let left = value;
+      // The first number tells how long the list is, and the list how long all of it.
+      while (left.length > 0) {
+        const taken = left.subarray(0, this.data.length - this.here);
+        if (taken.length === 0) throw new Error("more in the bundle than it says");
+        this.data.set(taken, this.here);
+        this.here += taken.length;
+        left = left.subarray(taken.length);
+        if (this.here === this.data.length) this.open();
+      }
+      this.hand();
+    }
+  }
+
+  private open(): void {
+    if (this.places !== null) return;
+    const from = this.data;
+    if (from.length === 4) {
+      this.start = 4 + new DataView(from.buffer).getUint32(0, true);
+      this.data = new Uint8Array(this.start);
+    } else {
+      this.places = JSON.parse(new TextDecoder().decode(from.subarray(4))) as Record<string, [number, number]>;
+      this.data = new Uint8Array(this.start + Math.max(0, ...Object.values(this.places).map(([, to]) => to)));
+    }
+    this.data.set(from);
+  }
 }

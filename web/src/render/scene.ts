@@ -335,13 +335,16 @@ export function makeTraceGeometries(data: RoadWearData): Map<Trace, THREE.Buffer
     own.push(data.indices[at], data.indices[at + 1], data.indices[at + 2]);
   }
   return new Map([...corners].map(([trace, own]) => {
-    const places = new Map<number, number>();
-    const indices = own.map((corner) => places.get(corner) ?? places.set(corner, places.size).get(corner)!);
-    const taken = [...places.keys()];
-    const pick = (from: ArrayLike<number>, size: number) =>
-      Float64Array.from({ length: taken.length * size }, (_, at) => from[taken[Math.floor(at / size)] * size + at % size]);
+    const places = new Int32Array(data.vertices.length / 3).fill(-1);
+    const taken: number[] = [];
+    const indices = own.map((corner) => places[corner] < 0 ? (places[corner] = taken.push(corner) - 1) : places[corner]);
+    const pick = (from: Float64Array, size: number) => {
+      const picked = new Float64Array(taken.length * size);
+      for (let at = 0; at < taken.length; at += 1) for (let part = 0; part < size; part += 1) picked[at * size + part] = from[taken[at] * size + part];
+      return picked;
+    };
     const geometry = makeRoadMeshGeometry({ vertices: pick(data.vertices, 3), indices: Uint32Array.from(indices), uv0: pick(data.uv0, 2) });
-    geometry.setAttribute("mark", new THREE.BufferAttribute(Float32Array.from(pick(data.marks, 4)), 4));
+    geometry.setAttribute("mark", new THREE.BufferAttribute(new Float32Array(pick(data.marks, 4)), 4));
     return [trace, geometry];
   }));
 }
@@ -606,7 +609,7 @@ export class WireScene {
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
   private readonly litter = new Litter();
   private readonly houses = new Houses((file, level) => this.loadHouse(file, level));
-  private plainly: Promise<void> = Promise.resolve();
+  private readonly plainly: Promise<void>;
   private refined: Promise<void> = Promise.resolve();
   private modelStock = new THREE.Group();
   private signModels: SignModels = new Map();
@@ -693,6 +696,7 @@ export class WireScene {
     private readonly onRoadEditCommit?: () => void,
     private readonly groundAccess?: GroundAccess
   ) {
+    Together.able = this.renderer.extensions.has("WEBGL_multi_draw");
     this.backbone.add(this.backboneLines.object, this.backboneMarks.object);
     this.scene.add(this.backbone);
     this.scene.add(this.content);
@@ -722,10 +726,10 @@ export class WireScene {
     this.camera.position.set(24, -30, 20);
     this.rig = new CameraRig(this.camera, this.cameraTarget, (x, y) => this.groundAccess?.heightAt(x, y) ?? 0);
     this.unsubscribe = this.store.value.subscribe((snapshot) => this.applySnapshot(snapshot));
+    this.plainly = this.prepare();
   }
 
   mount(host: HTMLElement): void {
-    Together.able = this.renderer.extensions.has("WEBGL_multi_draw");
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.domElement.tabIndex = 0;
     host.appendChild(this.renderer.domElement);
@@ -948,7 +952,9 @@ export class WireScene {
     this.resizeObserver.observe(host);
     this.resize(host);
     this.litter.update(this.camera.position);
-    void this.startDrawing();
+    void this.plainly.then(() => {
+      if (!this.disposed) this.frame = requestAnimationFrame(this.animate);
+    });
   }
 
   /** The models come after the view, and what was already laid without them is drawn again. */
@@ -1001,13 +1007,11 @@ export class WireScene {
     if (!this.disposed) this.scene.add(this.tracesTogether.group);
   }
 
-  private async startDrawing(): Promise<void> {
+  /** What the first view is drawn with. It needs neither a place on the page nor anything of the world. */
+  private async prepare(): Promise<void> {
     this.scene.remove(this.tracesTogether.group);
     this.daylight.translateLight(this.shadowStock());
-    this.plainly = Promise.all([this.scene, this.stock].map((things) =>
-      this.daylight.translatePlainly(things).catch(() => undefined))).then(() => undefined);
-    await this.plainly;
-    if (!this.disposed) this.frame = requestAnimationFrame(this.animate);
+    await Promise.all([this.scene, this.stock].map((things) => this.daylight.translatePlainly(things).catch(() => undefined)));
   }
 
   /** One of each thing a street can hold, so that drawing the first of its kind does not stop the view. */

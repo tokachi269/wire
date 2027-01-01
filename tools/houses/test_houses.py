@@ -53,17 +53,23 @@ OUTLINE = [(95., 45.), (110., 45.), (110., 55.), (95., 55.)]
 
 
 class Pack(unittest.TestCase):
-    def packed(self, *faces, props=()):
-        whole, near = (read(data) for data in mesh.pack(parts(*faces), list(props), OUTLINE))
-        return whole[0], {**whole[1], **near[1]}
+    def packed(self, *faces, props=(), off=0.):
+        return read(mesh.pack(parts(*faces), list(props), OUTLINE, off=off))[:2]
 
     def test_parts_faces_by_width_and_light(self):
-        cases = [(('mortar', '#ffffff'), 1., 'big'), (('mortar', '#ffffff'), .4, 'wide'), (('iron', '#111111'), .03, 'narrow'),
+        cases = [(('mortar', '#ffffff'), 1., 'big'), (('mortar', '#ffffff'), .4, 'big'), (('iron', '#111111'), .03, 'narrow'),
                  (('glass', 'clear'), 1., 'clear'), (('glass', 'dark'), 1., 'big'), (('car', '#223344'), .045, 'big')]
         for key, width, name in cases:
             with self.subTest(key=key, width=width):
                 _, groups = self.packed((key, wall(width)))
                 self.assertEqual({k: len(g['indices']) for k, g in groups.items() if g['indices']}, {name: 6})
+
+    def test_keeps_everything_that_is_coarse(self):
+        bar, pane = (('iron', '#111111'), wall(.006)), (('glass', 'clear'), wall(1.))
+        for off, expected in ((0., {'narrow': 6, 'clear': 6}), (.3, {'big': 6, 'clear': 6})):
+            with self.subTest(off=off):
+                _, groups = self.packed(bar, pane, off=off)
+                self.assertEqual({name: len(g['indices']) for name, g in groups.items() if g['indices']}, expected)
 
     def test_draws_a_thing_whole_or_not_at_all(self):
         """The narrow sides of a board go with it, and a loose bar beside it does not."""
@@ -104,15 +110,15 @@ class Pack(unittest.TestCase):
             with self.subTest(pieces):
                 head, groups = self.packed((mesh.BELOW, slope), ((pieces, '#805040', .5), piece), (mesh.BELOW, upright))
                 kinds = {name: {head['kinds'][k] for k in g['surfaces'][::4]} for name, g in groups.items()}
-                self.assertEqual(kinds, {'big': {pattern, 'paint'}, 'wide': set(), 'clear': set(), 'narrow': {pieces, 'paint'}})
-                self.assertEqual({name: len(g['indices']) for name, g in groups.items()}, {'big': 12, 'wide': 0, 'clear': 0, 'narrow': 12})
+                self.assertEqual(kinds, {'big': {pattern, 'paint'}, 'clear': set(), 'narrow': {pieces, 'paint'}})
+                self.assertEqual({name: len(g['indices']) for name, g in groups.items()}, {'big': 12, 'clear': 0, 'narrow': 12})
                 self.assertLess(min(groups['big']['points'][2::4])*head['scale'], 3.)
         # What lies along the edges of a slope has no other face in its place.
         head, groups = self.packed((mesh.BELOW, slope), (('kawara', '#805040', .5, 'edge'), piece), (('kawara', '#805040', .5), piece))
         kinds = {name: {head['kinds'][k] for k in g['surfaces'][::4]} for name, g in groups.items()}
-        self.assertEqual(kinds, {'big': {'tile'}, 'wide': {'kawara edge'}, 'clear': set(), 'narrow': {'kawara', 'paint'}})
+        self.assertEqual(kinds, {'big': {'tile', 'kawara edge'}, 'clear': set(), 'narrow': {'kawara', 'paint'}})
         _, groups = self.packed((('kawara', '#805040', .5), piece))
-        self.assertEqual(sum(len(groups[name]['indices']) for name in ('big', 'wide')), 6)
+        self.assertEqual(len(groups['big']['indices']), 6)
 
     def test_keeps_a_small_cut_piece_as_long_as_the_slope_below(self):
         slope = [(100., 50., 3.), (104., 50., 3.), (104., 52., 4.), (100., 52., 4.)]
@@ -123,7 +129,7 @@ class Pack(unittest.TestCase):
                 self.assertEqual(len(set(groups['narrow']['surfaces'][3::4])), 1)
 
     def test_keeps_place_colour_and_dirt(self):
-        head, groups = self.packed((('siding', 'tile', '#102030', .5), wall(3.)), props=[('ball', 1., 2., .12, 1., 0.)])
+        head, groups = self.packed((('siding', 'tile', '#102030', .5), wall(3.)), props=[('ball', 1.00004, 2., .12, 1., 0.)])
         points = groups['big']['points']
         at = {tuple(round(head['origin'][k]*(k < 2)+points[i+k]*head['scale'], 3) if k < 2 else round(points[i+2]*head['scale'], 3)
                     for k in range(3)) for i in range(0, len(points), 4)}
@@ -147,9 +153,9 @@ class Pack(unittest.TestCase):
                 self.assertNotIn((('rubber', '#111111'), 1), inward)
 
     def test_ends_where_the_head_says(self):
-        for data in mesh.pack(parts((('mortar', ''), wall(1.)), (('iron', ''), wall(.02))), [], OUTLINE):
-            self.assertEqual(read(data)[2], len(data))
-            self.assertEqual((4+struct.unpack_from('<I', data)[0]) % 4, 0)
+        data = mesh.pack(parts((('mortar', ''), wall(1.)), (('iron', ''), wall(.02))), [], OUTLINE)
+        self.assertEqual(read(data)[2], len(data))
+        self.assertEqual((4+struct.unpack_from('<I', data)[0]) % 4, 0)
 
     def test_fills_an_outline_that_turns_inwards(self):
         ring = [(100., 50., 0.), (104., 50., 0.), (104., 54., 0.), (102., 54., 0.), (102., 52., 0.), (100., 52., 0.)]
@@ -326,6 +332,18 @@ class Lots(unittest.TestCase):
         with self.assertRaises(serve.Gone):
             self.ask(lots, ('a/0', 9., None))
         self.assertEqual(self.pool.built, [])
+
+    def test_writes_each_shape_from_the_parts_as_built(self):
+        bar, asked = parts((('iron', '#111111'), wall(.006))), []
+        house = SimpleNamespace(parts=bar, props=[], place=SimpleNamespace(points=OUTLINE))
+        modules = {'street.coarse': SimpleNamespace(coarse=lambda of, off: asked.append((of is bar, off)) or of),
+                   'street.parts': SimpleNamespace(Parts=parts), 'street.town': SimpleNamespace(_house=lambda: (house, ''))}
+        with patch.dict(sys.modules, modules), patch.object(serve, 'replace', lambda built, **_: built), \
+                patch.object(serve, 'plants', SimpleNamespace(files=lambda *_: {})):
+            serve.build_lot(self.out, 'a', ())
+        self.assertEqual(asked, [(True, off) for off in serve.COARSE.values()])
+        found = {p.suffix: {name for name, g in read(p.read_bytes())[1].items() if g['indices']} for p in self.out.iterdir()}
+        self.assertEqual(found, {'.mesh': {'narrow'}, '.mid': {'big'}, '.far': {'big'}})
 
     def test_outlives_the_process_but_not_the_code_or_the_file(self):
         self.ask(self.lots(), ('a/0', 9., None))

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -10,7 +10,8 @@ import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
 import { PUBLISHED_HOUSES, markOf, type HouseAnswer, type SavedLots } from "../src/houses";
 import { readHouseFile } from "../src/render/houseMesh";
-import { packHouse } from "../src/render/housePack";
+import { bundled, packHouse } from "../src/render/housePack";
+import { sparsePlant } from "../src/render/plants";
 import { DRIVEWAY } from "../src/road_templates";
 import { ViewerStore } from "../src/store/viewer";
 
@@ -38,6 +39,7 @@ async function build(body: string): Promise<Omit<SavedLots, "roads"> | null> {
 
 function publish(saved: SavedLots): void {
   const plants = new Set<string>();
+  const far = new Map<string, Uint8Array>();
   let bytes = 0;
   const put = (name: string, data: Uint8Array) => {
     const packed = gzipSync(data, { level: 9 });
@@ -46,13 +48,24 @@ function publish(saved: SavedLots): void {
   };
   const shapes = new Set(saved.sites.flatMap(({ mesh, service }) => [mesh, service?.stands?.mesh]).filter((mesh) => mesh != null));
   for (const mesh of shapes) {
-    for (const part of ["mesh", "near"]) {
-      const data = new Uint8Array(readFileSync(path.join(BUILT, `${mesh}.${part}`)));
+    for (const part of ["mesh", "mid", "far"] as const) {
+      const file = path.join(BUILT, `${mesh}.${part}`);
+      // A small pole is the same from any distance.
+      if (!existsSync(file)) continue;
+      const data = new Uint8Array(readFileSync(file));
       for (const plant of Object.values(readHouseFile(data.buffer, 0).plants)) plants.add(plant);
-      put(`${mesh}.${part}`, packHouse(data));
+      if (part === "far") far.set(mesh, packHouse(data));
+      else put(`${mesh}.${part}`, packHouse(data));
     }
   }
-  for (const plant of plants) put(`${plant}.plant`, readFileSync(path.join(BUILT, `${plant}.plant`)));
+  put("town.far", bundled(far));
+  const sparse = new Map<string, Uint8Array>();
+  for (const plant of plants) {
+    const data = new Uint8Array(readFileSync(path.join(BUILT, `${plant}.plant`)));
+    put(`${plant}.plant`, data);
+    sparse.set(plant, new Uint8Array(sparsePlant(data.buffer)));
+  }
+  put("town.sparse", bundled(sparse));
   writeFileSync(path.join(PUBLISHED, "town.json"), JSON.stringify(saved));
   console.info(`published ${shapes.size} houses and ${plants.size} plants, ${(bytes / 1e6).toFixed(0)} MB`);
 }

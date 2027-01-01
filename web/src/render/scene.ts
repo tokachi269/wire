@@ -27,7 +27,7 @@ import {
 } from "./modelAssets";
 import { materializeWirePattern } from "./wirePatternAssets";
 import type { HouseLot, HouseView } from "../houses";
-import { Houses, PHONE_REACH_M, fetchHouse, type FetchHouse } from "./houses";
+import { Houses, fetchHouse, type FetchHouse } from "./houses";
 import { loadHousePictures } from "./housePatterns";
 import { OwnPoles } from "./ownPoles";
 import { ServiceLines } from "./serviceLines";
@@ -570,8 +570,7 @@ export class WireScene {
   private bareGrid: THREE.LineSegments | null = null;
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
   private readonly litter = new Litter();
-  private readonly houses = new Houses((file, level) => this.loadHouse(file, level),
-    window.matchMedia("(pointer: coarse)").matches ? PHONE_REACH_M : Infinity);
+  private readonly houses = new Houses((file, level) => this.loadHouse(file, level));
   private plainly: Promise<void> = Promise.resolve();
   private refined: Promise<void> = Promise.resolve();
   private modelStock = new THREE.Group();
@@ -869,6 +868,10 @@ export class WireScene {
     };
     const onKeyUp = (event: KeyboardEvent) => this.keysDown.delete(event.code);
     const releaseKeys = () => this.keysDown.clear();
+    const onRestored = () => {
+      this.houses.drawAgain();
+      this.ownPoles.drawAgain();
+    };
     canvas.addEventListener("pointerdown", onPointerDown);
     canvas.addEventListener("pointermove", onPointerMove);
     canvas.addEventListener("pointerleave", onPointerCancel);
@@ -876,6 +879,8 @@ export class WireScene {
     canvas.addEventListener("pointercancel", onPointerCancel);
     canvas.addEventListener("contextmenu", onContextMenu);
     canvas.addEventListener("wheel", onWheel, { passive: false });
+    // After the listener of three.js, which makes the card ready first.
+    canvas.addEventListener("webglcontextrestored", onRestored);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", releaseKeys);
@@ -890,6 +895,7 @@ export class WireScene {
       canvas.removeEventListener("pointercancel", onPointerCancel);
       canvas.removeEventListener("contextmenu", onContextMenu);
       canvas.removeEventListener("wheel", onWheel);
+      canvas.removeEventListener("webglcontextrestored", onRestored);
     };
     this.resizeObserver = new ResizeObserver(() => this.resize(host));
     this.resizeObserver.observe(host);
@@ -984,7 +990,7 @@ export class WireScene {
   /** The shaders of built houses take many times as long as all others, and many a page shows none. */
   private loadHouse: FetchHouse = async (file, level) => {
     this.houseShaders ??= this.translateHouses();
-    const [house] = await Promise.all([fetchHouse(file, level), level === "mesh" ? this.houseShaders.plain : this.houseShaders.own]);
+    const [house] = await Promise.all([fetchHouse(file, level), level === "mid" || level === "far" ? this.houseShaders.plain : this.houseShaders.own]);
     return house;
   };
 

@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { HouseProp } from "./houseMesh";
+import { onlyOnCard } from "./onlyOnCard";
 import { metresPerPixelAtOneMetre } from "./thinWire";
 
 // A leaf as long as this many points of the picture is worth drawing by itself.
@@ -26,6 +27,8 @@ type Point = [number, number, number];
 interface Head {
   height: number;
   leaves: number;
+  /** Of its leaves, where the file does not have them all. */
+  long?: number;
   unit: number;
   blades: Array<Array<[side: number, along: number]>>;
   stems: Array<[color: string, line: Point[], radii: number[], sides: number]>;
@@ -87,12 +90,11 @@ class Surface {
     geometry.setAttribute("tone", new THREE.BufferAttribute(new Uint8Array(this.colors), 4, true));
     geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(this.corners), 1));
     geometry.setDrawRange(first, count);
-    return geometry;
+    return onlyOnCard(geometry, new THREE.Sphere());
   }
 }
 
-/** Reads a file of tools/houses/plants.py. */
-export function readPlant(data: ArrayBuffer): PlantShape {
+function openPlant(data: ArrayBuffer) {
   const headLength = new DataView(data).getUint32(0, true);
   const head = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, headLength))) as Head;
   const count = head.leaves;
@@ -101,7 +103,35 @@ export function readPlant(data: ArrayBuffer): PlantShape {
   const towards = new Int8Array(data, start + count * 20, count * 3);
   const tones = new Uint8Array(data, start + count * 23, count * 3);
   const longs = Array.from({ length: count }, (_, at) => 2 * Math.hypot(rows[at * 10 + 3], rows[at * 10 + 4], rows[at * 10 + 5])).sort((a, b) => a - b);
-  const long = Math.min(32767, longs[Math.floor(count * 0.9)] ?? 0);
+  return { head, count, rows, towards, tones, long: head.long ?? longs[Math.floor(count * 0.9)] ?? 0 };
+}
+
+/** What a plant comes down to where it shows no more than this part of its leaves. */
+const SPARSE = 0.25;
+
+/** A plant with the first of its leaves alone, as large as shareAt and the shader would draw them. */
+export function sparsePlant(data: ArrayBuffer): ArrayBuffer {
+  const { head, count, rows, towards, tones, long } = openPlant(data);
+  const kept = Math.ceil(count * SPARSE);
+  let text = JSON.stringify({ ...head, leaves: kept, long: long * SPARSE ** (-1 / FEWER) });
+  text += " ".repeat(-text.length & 3);
+  const written = new TextEncoder().encode(text);
+  const sparse = new ArrayBuffer(4 + written.length + kept * 26);
+  new DataView(sparse).setUint32(0, written.length, true);
+  new Uint8Array(sparse, 4).set(written);
+  const start = 4 + written.length;
+  const larger = SPARSE ** -LARGER;
+  new Int16Array(sparse, start, kept * 10).set(
+    rows.subarray(0, kept * 10).map((value, at) => at % 10 > 2 && at % 10 < 9 ? Math.round(value * larger) : value));
+  new Int8Array(sparse, start + kept * 20, kept * 3).set(towards.subarray(0, kept * 3));
+  new Uint8Array(sparse, start + kept * 23, kept * 3).set(tones.subarray(0, kept * 3));
+  return sparse;
+}
+
+/** Reads a file of tools/houses/plants.py, or what sparsePlant made of it. */
+export function readPlant(data: ArrayBuffer): PlantShape {
+  const { head, count, rows, towards, tones, long: whole } = openPlant(data);
+  const long = Math.min(32767, whole);
 
   const build = (outlined: boolean) => {
     const surface = new Surface();
@@ -153,6 +183,7 @@ export function readPlant(data: ArrayBuffer): PlantShape {
       const geometry = new THREE.BufferGeometry();
       for (const [name, attribute] of Object.entries(whole.attributes)) geometry.setAttribute(name, attribute);
       geometry.setIndex(whole.index);
+      geometry.boundingSphere = whole.boundingSphere;
       geometry.setDrawRange(first, end(part) - first);
       return geometry;
     });
@@ -271,11 +302,12 @@ export class Plants {
   readonly material = leafy(new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide }), UNIT, true);
   private readonly shadow = leafy(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide }), UNIT, false);
   private readonly shapes = new Map<string, PlantShape | "loading">();
+  private readonly whole = new Set<string>();
   private readonly drawn = new Map<PlantShape, Array<THREE.InstancedMesh | undefined>>();
   private disposed = false;
   private lastRead: Promise<void> = Promise.resolve();
 
-  constructor(private readonly load: (file: string) => Promise<ArrayBuffer>, private readonly grew: () => void) {}
+  constructor(private readonly load: (file: string, part: "plant" | "sparse") => Promise<ArrayBuffer>, private readonly grew: () => void) {}
 
   /** Many come at the same moment, and read in one go they would stop the view. */
   private myTurn(): Promise<void> {
@@ -283,21 +315,40 @@ export class Plants {
     return this.lastRead;
   }
 
-  /** Asks for the shapes that are not here yet. */
-  want(files: Record<string, string>): void {
+  /** Asks for the shapes that are not here yet, with all of their leaves for those that are `near`. */
+  want(files: Record<string, string>, near: boolean): void {
     for (const [name, file] of Object.entries(files)) {
-      if (this.shapes.has(name)) continue;
-      this.shapes.set(name, "loading");
-      this.load(file).then(async (data) => {
+      if (near ? this.whole.has(name) : this.shapes.has(name)) continue;
+      if (near) this.whole.add(name);
+      if (!this.shapes.has(name)) this.shapes.set(name, "loading");
+      this.load(file, near ? "plant" : "sparse").then(async (data) => {
         await this.myTurn();
-        if (this.disposed) return;
+        const before = this.shapes.get(name);
+        if (this.disposed || (!near && before !== "loading")) return;
         this.shapes.set(name, readPlant(data));
+        if (before !== undefined && before !== "loading") this.forget(before);
         this.grew();
       }).catch((error: unknown) => {
-        this.shapes.delete(name);
+        if (near) this.whole.delete(name);
+        if (this.shapes.get(name) === "loading") this.shapes.delete(name);
         console.warn("[plants]", error);
       });
     }
+  }
+
+  clear(): void {
+    for (const shape of this.shapes.values()) if (shape !== "loading") this.forget(shape);
+    this.shapes.clear();
+    this.whole.clear();
+  }
+
+  private forget(shape: PlantShape): void {
+    for (const mesh of this.drawn.get(shape) ?? []) {
+      mesh?.removeFromParent();
+      mesh?.dispose();
+    }
+    this.drawn.delete(shape);
+    shape.dispose();
   }
 
   /** The eye may go `stepM` further before this is called again. What it does not see still casts its shadow. */
@@ -350,6 +401,7 @@ export class Plants {
       mesh.receiveShadow = true;
       // Lies all round the camera, so it is never all out of view.
       mesh.frustumCulled = false;
+      mesh.boundingSphere = new THREE.Sphere();
       meshes[level] = mesh;
       this.group.add(mesh);
     }

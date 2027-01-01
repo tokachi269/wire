@@ -322,8 +322,15 @@ const SERVICE = "/__wire_houses";
 /** Beside the published page, as tests/townLots.test.ts puts them there while it is built. */
 export const PUBLISHED_HOUSES = "houses";
 
-export const meshAddress = (mesh: string, part: "mesh" | "near" | "plant") =>
-  `${import.meta.env.PROD ? `${import.meta.env.BASE_URL}${PUBLISHED_HOUSES}` : SERVICE}/${mesh}.${part}`;
+/** The shape of a house as built, and as it looks from some way off and from afar. */
+export type HouseLevel = "mesh" | "mid" | "far";
+/** A plant is "sparse" from as far off as its house is "far"; the development server has only whole ones. */
+export type HousePart = HouseLevel | "plant" | "sparse";
+
+/** On the published page "town" stands for all houses; only its name is the same in every build. */
+export const meshAddress = (mesh: string, part: HousePart) => import.meta.env.PROD
+  ? `${import.meta.env.BASE_URL}${PUBLISHED_HOUSES}/${mesh}.${part}${mesh === "town" ? `?${encodeURIComponent(buildInfo.builtAt)}` : ""}`
+  : `${SERVICE}/${mesh}.${part === "sparse" ? "plant" : part}`;
 
 const LOOK_EVERY_MS = 1000;
 const MOVED_M = 5;

@@ -22,10 +22,10 @@ import {
 } from "../src/houses";
 import { joinFaces, readHouseFile } from "../src/render/houseMesh";
 import { HOUSE_KINDS, houseKind } from "../src/render/houseSurface";
-import { packHouse } from "../src/render/housePack";
-import { Houses, openHouseFile } from "../src/render/houses";
+import { bundled, openBundle, openHouseFile, packHouse } from "../src/render/housePack";
+import { Houses } from "../src/render/houses";
 import { plainPlace } from "../src/render/plainHouses";
-import { PLANT_LEVELS, readPlant, shareAt, standing } from "../src/render/plants";
+import { PLANT_LEVELS, readPlant, shareAt, sparsePlant, standing, type PlantShape } from "../src/render/plants";
 import { DRIVEWAY, ROAD_TEMPLATE_PRESETS } from "../src/road_templates";
 import { RESIDENTIAL_STREETS } from "../src/street_kinds";
 import { ViewerStore } from "../src/store/viewer";
@@ -752,9 +752,8 @@ describe("the height of a lot", () => {
 });
 
 /** A file as tools/houses/mesh.py writes it, with one triangle. */
-function houseFile(origin: Place, group: "big" | "wide" | "narrow", kind = "tile", props: unknown[] = []): ArrayBuffer {
-  const groups = group === "narrow" ? { narrow: [3, 3] }
-    : { big: [0, 0], wide: [0, 0], clear: [0, 0], [group]: [3, 3] };
+function houseFile(origin: Place, group: "big" | "narrow", kind = "tile", props: unknown[] = []): ArrayBuffer {
+  const groups = { big: [0, 0], narrow: [0, 0], clear: [0, 0], [group]: [3, 3] };
   let head = JSON.stringify({ origin, scale: 0.01, kinds: ["mortar", kind], props, plants: props.length > 0 ? { "azalea 1": "file" } : {}, groups });
   head += " ".repeat((4 - (head.length % 4)) % 4);
   const text = new TextEncoder().encode(head);
@@ -791,16 +790,23 @@ function plantFile(leaves = 64): ArrayBuffer {
 
 describe("the shapes of houses", () => {
   it("are set down on their ground", () => {
-    const { groups, props } = readHouseFile(houseFile([50, 60], "wide", "tile", [["azalea 1", 51, 61, 0.12, 1, 0, 0.1]]), 3);
-    expect([...groups.wide.positions]).toEqual([50, 60, 3, 51, 60, 3, 50, 60, 5]);
-    expect([...groups.wide.made.slice(0, 2)]).toEqual([houseKind("tile"), 7]);
-    expect([...groups.wide.made.slice(10, 12)]).toEqual([100, 90]);
-    expect([...groups.wide.laid]).toEqual([5, 6, 12, 0, 1005, 6, 12, 0, 5, 2006, 12, 0]);
+    const { groups, props } = readHouseFile(houseFile([50, 60], "big", "tile", [["azalea 1", 51, 61, 0.12, 1, 0, 0.1]]), 3);
+    expect([...groups.big.positions]).toEqual([50, 60, 3, 51, 60, 3, 50, 60, 5]);
+    expect([...groups.big.made.slice(0, 2)]).toEqual([houseKind("tile"), 7]);
+    expect([...groups.big.made.slice(10, 12)]).toEqual([100, 90]);
+    expect([...groups.big.laid]).toEqual([5, 6, 12, 0, 1005, 6, 12, 0, 5, 2006, 12, 0]);
     expect(props).toEqual([["azalea 1", 51, 61, 3.12, 1, 0, 0.1]]);
   });
 
+  it("are painted in their own colour where the generator gives none", () => {
+    const paintOf = (kind: string) => [...readHouseFile(houseFile([0, 0], "big", kind), 0).groups.big.paint.slice(0, 4)];
+    expect(paintOf("tile")).toEqual([10, 20, 30, 40]);
+    const [r, g, b, grime] = paintOf("soil earth");
+    expect([r > g, g > b, r < 150, b > 60, grime]).toEqual([true, true, true, true, 40]);
+  });
+
   it("are joined into one", () => {
-    const parts = [[0, 0], [10, 0]].map((at) => readHouseFile(houseFile(at as Place, "wide"), 0).groups.wide);
+    const parts = [[0, 0], [10, 0]].map((at) => readHouseFile(houseFile(at as Place, "big"), 0).groups.big);
     const joined = joinFaces(parts);
     expect([...joined.indices]).toEqual([0, 1, 2, 3, 4, 5]);
     expect(joined.positions[9]).toBe(10);
@@ -832,6 +838,24 @@ describe("the shapes of houses", () => {
     });
   });
 
+  it("have sparse plants that look from afar as the whole ones do", () => {
+    const [whole, sparse] = [plantFile(), sparsePlant(plantFile())].map(readPlant);
+    expect(sparse.height).toBe(whole.height);
+    const pixelM = 0.001;
+    for (const awayM of [3, 10, 100]) {
+      const [all, few] = [whole, sparse].map(({ leafM }) => shareAt(leafM, awayM, pixelM));
+      if (all > 0.03) expect(few * 0.25).toBeCloseTo(Math.min(all, 0.25), 2);
+    }
+    const leaves = ({ level, leavesFrom }: PlantShape) => {
+      const { index, drawRange, attributes } = level(1);
+      const from = index!.getX(leavesFrom);
+      return { count: (drawRange.start + drawRange.count - leavesFrom) / 6, long: attributes.position.getZ(from + 2), at: attributes.leaf.getX(from) };
+    };
+    expect(leaves(sparse).count).toBe(leaves(whole).count / 4);
+    expect(leaves(sparse).at).toBe(leaves(whole).at);
+    expect(leaves(sparse).long / leaves(whole).long).toBeCloseTo(0.25 ** -0.35, 1);
+  });
+
   it("have plants whose leaves go steadily", () => {
     const pixelM = 0.001;
     const shares = Array.from({ length: 300 }, (_, awayM) => shareAt(0.05, awayM, pixelM));
@@ -857,11 +881,11 @@ describe("the shapes of houses", () => {
       vi.useFakeTimers();
       asked = [];
       shown = new Houses(async (mesh, part) => {
-        if (part === "plant") return plantFile();
+        if (part === "plant" || part === "sparse") return plantFile();
         asked.push(`${mesh}.${part}`);
         if (mesh === "broken") throw new Error("no such file");
         const x = Number(mesh.split("@")[1] ?? 0);
-        return houseFile([x, 0], part === "near" ? "narrow" : "wide", "tile", part === "near" ? [] : [["azalea 1", x, 0, 0, 1, 0, 0]]);
+        return houseFile([x, 0], "big", "tile", [["azalea 1", x, 0, 0, 1, 0, 0]]);
       });
     });
     afterEach(() => {
@@ -873,22 +897,22 @@ describe("the shapes of houses", () => {
       shown.update(new THREE.Vector3(x, 0, 2));
       await load();
     };
-    const triangles = () => shown.group.children.filter((child) => child instanceof THREE.Mesh && !(child instanceof THREE.InstancedMesh))
-      .reduce((sum, child) => {
-        const at = (child as THREE.Mesh).geometry.index!.array;
-        return sum + Array.from({ length: at.length / 3 }, (_, index) => at[index * 3] !== at[index * 3 + 1]).filter(Boolean).length;
-      }, 0);
+    const meshes = () => shown.group.children.filter((child): child is THREE.Mesh => child instanceof THREE.Mesh && !(child instanceof THREE.InstancedMesh) && child.visible);
+    const triangles = () => meshes().reduce((sum, { geometry }) => {
+      const at = geometry.index!.array;
+      return sum + Array.from({ length: at.length / 3 }, (_, index) => at[index * 3] !== at[index * 3 + 1]).filter(Boolean).length;
+    }, 0);
     const plain = () => shown.plain.group.children.reduce((sum, child) => sum + (child instanceof THREE.InstancedMesh ? child.count / 2 : 0), 0);
 
     it("stand by the block, and only a changed block is loaded again", async () => {
       shown.sync([lot("a/0", 0), lot("a/1", 5), lot("b/0", 200)]);
       await load();
       expect(triangles()).toBe(3);
-      expect(asked.sort()).toEqual(["a/0.mesh", "a/1.mesh", "b/0.mesh"]);
+      expect(asked.sort()).toEqual(["a/0.far", "a/1.far", "b/0.far"]);
       asked.length = 0;
       shown.sync([lot("a/0", 0), lot("a/1", 5), lot("b/0", 200, "b/0 again")]);
       await load();
-      expect(asked).toEqual(["b/0 again.mesh"]);
+      expect(asked).toEqual(["b/0 again.far"]);
       shown.sync([lot("b/0", 200, "b/0 again")]);
       expect(triangles()).toBe(1);
       shown.sync([]);
@@ -908,14 +932,14 @@ describe("the shapes of houses", () => {
     });
 
     it("stand by themselves until their block is whole", async () => {
-      const drawn = () => shown.group.children.filter((child) => child instanceof THREE.Mesh && !(child instanceof THREE.InstancedMesh)).length;
+      const drawn = () => meshes().length;
       shown.sync([lot("a/0", 0), lot("a/1", 5, null), lot("a/2", 9, null)]);
       await load();
       expect([triangles(), plain(), drawn()]).toEqual([1, 2, 1]);
       shown.sync([lot("a/0", 0), lot("a/1", 5), lot("a/2", 9, null)]);
       await load();
       expect([triangles(), plain(), drawn()]).toEqual([2, 1, 2]);
-      expect(asked).toEqual(["a/0.mesh", "a/1.mesh"]);
+      expect(asked).toEqual(["a/0.far", "a/1.far"]);
       shown.sync([lot("a/0", 0, "a/0 again"), lot("a/1", 5), lot("a/2", 9, null)]);
       await load();
       expect([triangles(), plain()]).toEqual([2, 1]);
@@ -951,54 +975,52 @@ describe("the shapes of houses", () => {
       expect([triangles(), plain()]).toEqual([1, 1]);
     });
 
-    it("have their fine parts near the eye alone, but plants from afar", async () => {
-      shown.sync([lot("a@0/0", 0, "a@0"), lot("b@500/0", 500, "b@500")]);
-      await load();
-      await from(20);
-      expect(asked).toContain("a@0.near");
-      expect(asked).not.toContain("b@500.near");
-      expect(triangles()).toBe(3);
-      const plants = () => shown.plants.group.children.reduce((sum, child) => sum + (child as THREE.InstancedMesh).count, 0);
-      expect(plants()).toBe(2);
-      await from(55);
-      expect(triangles()).toBe(3);
-      await from(-450);
-      expect(triangles()).toBe(2);
-      expect(plants()).toBe(1);
-    });
-
-    it("are drawn on a phone only near the eye, and are plain again once it has gone", async () => {
-      shown.dispose();
-      const files: string[] = [];
-      shown = new Houses(async (mesh, part) => {
-        if (part === "mesh") files.push(mesh);
-        return part === "plant" ? plantFile() : houseFile([Number(mesh.split("@")[1]), 0], part === "near" ? "narrow" : "wide", "tile", []);
-      }, 40);
-      const lots = [lot("a@0/0", 0, "a@0"), lot("a@0/1", 60, "a@60"), lot("b@200/0", 200, "b@200")];
+    it("are in the finest shape for their distance, and never plain again", async () => {
+      const lots = [lot("a@0/0", 0, "a@0"), lot("a@0/1", 60, "a@60"), lot("b@200/0", 200, "b@200"), lot("c@900/0", 900, "c@900")];
       shown.sync(lots);
       await load();
-      expect([files, plain()]).toEqual([[], 3]);
-      await from(20);
-      expect([files, plain()]).toEqual([["a@0"], 2]);
-      await from(25);
-      expect([files, plain()]).toEqual([["a@0", "a@60"], 1]);
-      await from(60);
-      expect([files.length, plain()]).toEqual([2, 1]);
-      await from(170);
-      expect([files.at(-1), plain()]).toEqual(["b@200", 2]);
-      await from(25);
-      expect([files.length, plain()]).toEqual([5, 1]);
+      expect(asked.sort()).toEqual(["a@0.far", "a@60.far", "b@200.far", "c@900.far"]);
+      const plants = () => shown.plants.group.children.reduce((sum, child) => sum + (child as THREE.InstancedMesh).count, 0);
+      // From the eye at x: what is asked for on the way there. Shapes go at 1.4 times the distance they come at.
+      for (const [x, files] of [
+        [-88, ["a@0.mid", "a@60.mid"]], [-40, ["a@0.mesh"]], [-60, []], [-75, []], [-40, ["a@0.mesh"]],
+        [20, ["a@60.mesh"]], [115, ["b@200.mid"]], [160, ["b@200.mesh"]], [225, []], [240, []], [225, []],
+        [20, ["a@0.mesh", "a@0.mid", "a@60.mesh", "a@60.mid"]]
+      ] as Array<[number, string[]]>) {
+        asked.length = 0;
+        await from(x);
+        expect([x, asked.sort(), triangles(), plain()]).toEqual([x, files, 4, 0]);
+      }
+      expect(plants()).toBeGreaterThan(0);
+      shown.sync(lots, new Set(["a@0/0"]));
+      expect([triangles(), plain()]).toEqual([3, 1]);
+      shown.sync(lots);
+      expect([triangles(), plain()]).toEqual([4, 0]);
     });
 
-    it("come a few at a time, those of the nearest block first", async () => {
+    it("stay coarse where the finer file is gone", async () => {
+      shown.dispose();
+      const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      shown = new Houses(async (_, part) => {
+        if (part === "mesh") throw new Error("no such file");
+        return part === "plant" || part === "sparse" ? plantFile() : houseFile([0, 0], "big");
+      });
+      shown.sync([lot("a/0", 0)]);
+      await from(5);
+      expect([triangles(), plain()]).toEqual([1, 0]);
+      expect(warned).toHaveBeenCalled();
+      warned.mockRestore();
+    });
+
+    it("come a few at a time, those from afar first and the nearest block before others", async () => {
       shown.dispose();
       const files: string[] = [];
       const ready: Array<() => void> = [];
       shown = new Houses(async (mesh, part) => {
-        if (part !== "mesh") return part === "plant" ? plantFile() : houseFile([0, 0], "narrow", "tile", []);
-        files.push(mesh);
+        if (part === "plant" || part === "sparse") return plantFile();
+        files.push(`${mesh}.${part}`);
         await new Promise<void>((resolve) => ready.push(resolve));
-        return houseFile([0, 0], "wide", "tile", []);
+        return houseFile([0, 0], "big");
       });
       const block = (name: string, x: number) => Array.from({ length: 10 }, (_, index) => lot(`${name}/${index}`, x + index * 5, `${name}${index}`));
       shown.update(new THREE.Vector3(1000, 0, 2));
@@ -1009,10 +1031,37 @@ describe("the shapes of houses", () => {
         ready.shift()!();
         await vi.advanceTimersByTimeAsync(0);
       }
-      expect(files.length).toBe(30);
+      const far = files.filter((name) => name.endsWith(".far"));
+      expect(far.length).toBe(30);
+      expect(files.slice(0, 30)).toEqual(far);
+      // Once every lot has a shape the near ones get theirs as built, without waiting for all that are further off.
+      expect(files.slice(30).findIndex((name) => name.endsWith(".mesh"))).toBeLessThan(9);
       expect(files.slice(8, 18).every((name) => name.startsWith("near"))).toBe(true);
       expect(files.slice(18, 28).every((name) => name.startsWith("mid"))).toBe(true);
       expect(plain()).toBe(0);
+    });
+
+    it("come back after the card has lost them", async () => {
+      shown.sync([lot("a/0", 0), lot("a/1", 5)]);
+      await load();
+      await from(0);
+      await from(0);
+      const held = () => {
+        const all: THREE.Mesh[] = [];
+        shown.group.traverse((child) => { if (child instanceof THREE.Mesh && !shown.plain.group.children.includes(child)) all.push(child); });
+        return all.map(({ geometry }) => geometry.attributes.position.array.length);
+      };
+      const before = [triangles(), held().length];
+      for (const child of shown.group.children) child.traverse((each) => {
+        if (each instanceof THREE.Mesh) for (const attribute of Object.values(each.geometry.attributes)) (attribute as THREE.BufferAttribute).onUploadCallback();
+      });
+      expect(held().some((length) => length > 0)).toBe(false);
+      shown.drawAgain();
+      await load();
+      await from(0);
+      await from(0);
+      expect([triangles(), held().length]).toEqual(before);
+      expect(held().every((length) => length > 0)).toBe(true);
     });
 
     it("give way to a plain one when a file is gone", async () => {
@@ -1032,7 +1081,7 @@ describe("the files of the published page", () => {
   const pack = async (data: Uint8Array) => openHouseFile(new Blob([new Uint8Array(gzipSync(data))]), "mesh");
 
   it("come out as they went in", async () => {
-    for (const group of ["wide", "narrow"] as const) {
+    for (const group of ["big", "narrow"] as const) {
       const file = new Uint8Array(houseFile([3, -4], group, "tile", [["azalea 1", 1, 2, 0, 1, 0, 0]]));
       const packed = packHouse(file);
       expect(packed).not.toEqual(file);
@@ -1041,14 +1090,21 @@ describe("the files of the published page", () => {
   });
 
   it("keep numbers that jump over their whole range", async () => {
-    const file = new Uint8Array(houseFile([0, 0], "wide", "tile", []));
+    const file = new Uint8Array(houseFile([0, 0], "big", "tile", []));
     const from = 4 + new DataView(file.buffer).getUint32(0, true);
     for (let at = from; at < file.length; at += 1) file[at] = (at * 151 + (at % 3 === 0 ? 255 : 0)) & 255;
     expect(new Uint8Array(await pack(packHouse(file)))).toEqual(file);
   });
 
+  it("are found in the one file with the whole town", () => {
+    const houses = new Map([["one", 3], ["two", -4], ["three", 5]].map(([name, x]) => [String(name), new Uint8Array(houseFile([Number(x), 0], "big"))]));
+    const houseOf = openBundle(bundled(houses));
+    for (const [name, data] of houses) expect(houseOf(name)).toEqual(data);
+    expect(() => houseOf("four")).toThrow();
+  });
+
   it("are not read where they are of another make", () => {
-    const file = new Uint8Array(houseFile([0, 0], "wide", "tile", []));
+    const file = new Uint8Array(houseFile([0, 0], "big", "tile", []));
     expect(() => packHouse(file.slice(0, -1))).toThrow();
   });
 
@@ -1067,8 +1123,8 @@ describe("the files of the published page", () => {
       expect(asked).toHaveLength(1);
       expect(asked[0]).toContain("houses/town.json?");
       expect(heard.at(-1)).toMatchObject({ done: true, lots: [site] });
-      expect(meshAddress(site.mesh, "near")).toMatch(/\/houses\/0{32}\.near$/);
-      expect(meshAddress(site.mesh, "near")).not.toContain("__wire");
+      expect(meshAddress(site.mesh, "mid")).toMatch(/\/houses\/0{32}\.mid$/);
+      expect(meshAddress(site.mesh, "mid")).not.toContain("__wire");
       vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
       heard.length = 0;
       await askHouses({ roads, seed: 1, district: "suburb", areas: [], plan: null, after: null, view: () => null }, (answer) => heard.push(answer));
@@ -1267,7 +1323,7 @@ describe("the development server's way to the generator", () => {
     await mkdir(path.join(folder, "out", "houses"), { recursive: true });
     await writeFile(path.join(folder, "out", "houses", `${name}.mesh`), "shape");
     expect(await (await fetch(`${at}/${name}.mesh`)).text()).toBe("shape");
-    for (const other of [`${name}.near`, `${name}.lot`, "..%2f..%2fgenerator.cjs"]) {
+    for (const other of [`${name}.far`, `${name}.lot`, "..%2f..%2fgenerator.cjs"]) {
       expect((await fetch(`${at}/${other}`)).status, other).toBe(404);
     }
     expect((await fetch(at, { method: "POST", body: "{}" })).status).toBe(404);

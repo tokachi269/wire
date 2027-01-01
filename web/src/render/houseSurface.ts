@@ -127,6 +127,14 @@ const MADE: Partial<Record<(typeof HOUSE_KINDS)[number], Made>> = {
   "tarp": { grain: "soft", grainM: [2.25, 6], grainShade: 0, grainLean: 0.35, rough: 0.42 }
 };
 
+/** As on a screen, for the kinds that are not painted. */
+export const OWN_TONES: ReadonlyArray<Colour | null> = HOUSE_KINDS.map((kind) => {
+  const own = (MADE[kind] as Made | undefined)?.own;
+  if (own === undefined) return null;
+  const hex = new THREE.Color(...own).getHex();
+  return [hex >> 16, (hex >> 8) & 255, hex & 255];
+});
+
 const ROWS = 11;
 
 /** The table as the shader reads it, a line for every kind. */
@@ -265,10 +273,8 @@ export const HOUSE_SURFACE = /* glsl */ `
   if (kind == ${houseKind("car")}) at = p.xy + 0.7 * p.z;
   if (skin.w > 0.5) at = p.xy;
   #ifdef HOUSE_FINE
-    // A small thing goes as a whole, grain by grain, before it is thinner than a pixel.
-    float away = length(cameraPosition - p);
-    float covers = 0.0005 * exp2(vMade.w / 20.0) / max(uPixelM * away, 1e-6);
-    float left = min(smoothstep(0.35, 1.1, covers), 1.0 - smoothstep(30.0, FINE_M, away));
+    // Pieces of a roof, which alone are large here, go grain by grain: a pattern lies below them.
+    float left = vMade.w < 150.0 ? 1.0 : 1.0 - smoothstep(30.0, PIECES_M, length(cameraPosition - p));
     if (left < 1.0 && left <= fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
   #endif
   vec3 paint = fromScreen(vPaint.rgb);

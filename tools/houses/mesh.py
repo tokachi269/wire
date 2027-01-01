@@ -2,8 +2,7 @@
 """The shape of one lot for the web page: a header of JSON, then vertices and indices.
 
 ``web/src/render/houseMesh.ts`` reads it. What hangs together is one thing, and is drawn whole or
-not at all: big things from any distance, wide ones as long as they cover a point of the picture,
-and narrow ones, which have a file of their own, only nearby. What lets light through is apart.
+not at all. Narrow things are apart from big ones, and so is what lets light through.
 """
 from itertools import chain
 import json
@@ -12,8 +11,10 @@ import struct
 
 import numpy as np
 
-# How wide a thing is at least in a group.
-BIG, WIDE = .15, .045
+# How wide a big thing is at least.
+BIG = .045
+# As what counts all that may not go before the rest.
+KEPT = .15
 # Rims and ends of wires, too small to see from where a person stands.
 SPECK = .0055, .1
 # Round things have eight sides or more.
@@ -41,7 +42,8 @@ LOWER = .01
 STANDS = .3
 
 
-def pack(parts, props, outline, plants=None):
+def pack(parts, props, outline, plants=None, off=0.):
+    """Parts that are ``off`` by so many metres have nothing narrow: whatever is left in them stays."""
     origin = [sum(p[k] for p in outline)/len(outline) for k in (0, 1)]
     sheets = (*parts.faces.items(), *seen_from_afar(parts).items())
     kinds, inward = {}, inside_out(parts)
@@ -77,7 +79,7 @@ def pack(parts, props, outline, plants=None):
         points, corners, counts, water, about = [np.zeros((0, 3))], [np.zeros(0, np.int64)], [np.zeros(0, np.int64)], [np.zeros(0)], [(0, (0,)*4, 0, *(False,)*4, 0, False, False)]
     points, corners, counts, water = (np.concatenate(each) for each in (points, corners, counts, water))
     reach = float(np.abs(points-(*origin, 0.)).max(initial=0.)) or 1.
-    scale = max(.001, reach/32000)
+    scale = max(.001, reach/32000, off/50)
     number = [a[0] for a in about]
     paint, kind, clear, whole, course, below, sheet, patterned, rusty = (np.repeat(np.array([a[k] for a in about]), number, axis=0) for k in range(1, 10))
     faces = Faces(points, corners, counts)
@@ -86,21 +88,19 @@ def pack(parts, props, outline, plants=None):
     height = faces.points[faces.corners, 2]
     rise = np.clip(np.rint(100*(height-low[faces.of])), 0, 254)
     rise = np.where((rusty & (np.abs(faces.unit[:, 2]) < LEVEL))[faces.of], rise, 255).astype(np.int64)
-    size[whole] = BIG
+    size[whole] = KEPT
     # Pieces cut small at a hip are part of the slope, and stay as long as the dark face below them.
     slope = course | below & (faces.normal[:, 2] > STANDS*faces.size)
-    size[slope] = BIG
-    groups = surfaces(faces, water, clear, size, course, below, laid(faces, patterned, walls, origin), rise)
+    size[slope] = KEPT
+    groups = surfaces(faces, water, clear, np.full_like(size, KEPT) if off else size, course, below, laid(faces, patterned, walls, origin), rise)
     size = np.clip(np.rint(20*np.log2(np.maximum(size, LEAST)/LEAST)), 0, 255)
 
-    def file(names, **more):
-        data = [vertices(points, *groups[name], paint, kind, size, (*origin, 0.), scale) for name in names]
-        head = {'origin': origin, 'scale': scale, 'kinds': list(kinds), **more,
-                'groups': {name: [len(each[0]), len(each[-1])] for name, each in zip(names, data)}}
-        text = json.dumps(head).encode()
-        text += b' '*(-len(text) % 4)
-        return b''.join((struct.pack('<I', len(text)), text, *(part.tobytes() for each in data for part in each)))
-    return file(('big', 'wide', 'clear'), props=props, plants=plants or {}), file(('narrow',))
+    data = {name: vertices(points, *group, paint, kind, size, (*origin, 0.), scale) for name, group in groups.items()}
+    head = {'origin': origin, 'scale': scale, 'kinds': list(kinds), 'props': [[name, *(round(x, 3) for x in at)] for name, *at in props], 'plants': plants or {},
+            'groups': {name: [len(each[0]), len(each[-1])] for name, each in data.items()}}
+    text = json.dumps(head).encode()
+    text += b' '*(-len(text) % 4)
+    return b''.join((struct.pack('<I', len(text)), text, *(part.tobytes() for each in data.values() for part in each)))
 
 
 class Faces:
@@ -188,7 +188,7 @@ def surfaces(faces, water, clear, size, course, below, laid, rise):
     seen = faces.size > 1e-9
     thin = faces.size/2/np.maximum(faces.longest, 1e-12)
     seen &= (faces.longest >= SPECK[1]) | (thin >= SPECK[0])
-    slim = size < WIDE
+    slim = size < BIG
     if (course & seen).any() and (below & (faces.normal[:, 2] > STANDS*faces.size)).any():
         slim |= course | below & (faces.normal[:, 2] > STANDS*faces.size)
     washed = ~np.isnan(water) & (faces.top-faces.low > .02) & (np.abs(faces.unit[:, 2]) < .95)
@@ -201,7 +201,7 @@ def surfaces(faces, water, clear, size, course, below, laid, rise):
     found = {}
     # Corners at one place are only one where the pattern goes on.
     at = np.unique(faces.corners << 32 | (laid[:, 0]+32768) << 16 | laid[:, 1]+32768, return_inverse=True)[1].reshape(-1)
-    for name, mine in (('big', ~clear & ~slim & (size >= BIG)), ('wide', ~clear & ~slim & (size < BIG)), ('narrow', ~clear & slim), ('clear', clear)):
+    for name, mine in (('big', ~clear & ~slim), ('narrow', ~clear & slim), ('clear', clear)):
         flat = cut[mine[owner]].reshape(-1)
         # Of corners that are the same in everything one is enough.
         same = at[flat] << 40 | rise[flat] << 32 | (normal[flat, 0]+128) << 24 | (normal[flat, 1]+128) << 16 | (normal[flat, 2]+128) << 8 | fall[flat]

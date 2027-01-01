@@ -1,4 +1,4 @@
-import { houseKind } from "./houseSurface";
+import { houseKind, OWN_TONES } from "./houseSurface";
 
 /** A plant: its kind and the number of its shape, place, size, turn, and how far it leans before that. */
 export type HouseProp = [name: string, x: number, y: number, z: number, size: number, turn: number, lean: number];
@@ -56,7 +56,10 @@ export function readHouseFile(data: ArrayBuffer, groundM: number): HouseFile {
       positions[index * 3] = head.origin[0] + points[index * 4] * head.scale;
       positions[index * 3 + 1] = head.origin[1] + points[index * 4 + 1] * head.scale;
       positions[index * 3 + 2] = groundM + z;
-      made[index * 4] = kinds[surfaces[index * 4]];
+      const kind = kinds[surfaces[index * 4]];
+      // For the time before the surfaces are drawn, which know it themselves.
+      if (OWN_TONES[kind]) paint.set(OWN_TONES[kind], index * 4);
+      made[index * 4] = kind;
       made[index * 4 + 1] = surfaces[index * 4 + 1];
       made[index * 4 + 2] = Math.min(255, Math.max(0, z * 50));
       made[index * 4 + 3] = surfaces[index * 4 + 3];

@@ -181,6 +181,9 @@ describe("lines from the poles to the houses", () => {
     const [, kept] = drawing.group.children;
     drawing.sync([{ ...pole, key: "b/0", at: [50, 20, 3] }]);
     expect(drawing.group.children).toEqual([kept]);
+    drawing.drawAgain();
+    expect(drawing.group.children).toHaveLength(1);
+    expect(drawing.group.children[0]).not.toBe(kept);
     drawing.sync([]);
     expect(drawing.group.children).toEqual([]);
     drawing.dispose();

@@ -1,4 +1,5 @@
 /** The files of tools/houses/mesh.py, laid out so that gzip leaves a quarter of what it would of them. */
+import type { HousePart } from "../houses";
 
 type Column = [at: number, count: number, step: number, bytes: 1 | 2 | 4];
 
@@ -57,4 +58,37 @@ export function unpackHouse(packed: Uint8Array): Uint8Array<ArrayBuffer> {
     from += count * bytes;
   }
   return data;
+}
+
+export const opened = (packed: Blob) => new Response(packed.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+
+export async function openHouseFile(packed: Blob, part: HousePart): Promise<ArrayBuffer> {
+  const data = await opened(packed);
+  return part === "plant" ? data : unpackHouse(new Uint8Array(data)).buffer;
+}
+
+/** Files one after the other, with where each begins. */
+export function bundled(files: ReadonlyMap<string, Uint8Array>): Uint8Array {
+  let end = 0;
+  const places = [...files].map(([name, { length }]) => [name, [end, (end += length)]]);
+  const head = new TextEncoder().encode(JSON.stringify(Object.fromEntries(places)));
+  const data = new Uint8Array(4 + head.length + end);
+  new DataView(data.buffer).setUint32(0, head.length, true);
+  data.set(head, 4);
+  let at = 4 + head.length;
+  for (const file of files.values()) {
+    data.set(file, at);
+    at += file.length;
+  }
+  return data;
+}
+
+export function openBundle(data: Uint8Array): (name: string) => Uint8Array {
+  const start = 4 + new DataView(data.buffer, data.byteOffset).getUint32(0, true);
+  const places = JSON.parse(new TextDecoder().decode(data.subarray(4, start))) as Record<string, [from: number, to: number]>;
+  return (name) => {
+    if (!(name in places)) throw new Error(`nothing of ${name} from afar`);
+    const [from, to] = places[name];
+    return data.subarray(start + from, start + to);
+  };
 }

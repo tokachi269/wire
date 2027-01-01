@@ -37,6 +37,14 @@ export class OwnPoles {
     }
   }
 
+  /** As Houses.drawAgain. */
+  drawAgain(): void {
+    for (const block of this.blocks.values()) {
+      this.drop(block.mesh);
+      block.mesh = this.draw(block.poles);
+    }
+  }
+
   dispose(): void {
     this.disposed = true;
     for (const { mesh } of this.blocks.values()) this.drop(mesh);
@@ -46,9 +54,9 @@ export class OwnPoles {
   private want(mesh: string): void {
     if (this.shapes.has(mesh)) return;
     this.shapes.set(mesh, "loading");
-    Promise.all([this.load(mesh, "mesh"), this.load(mesh, "near")]).then((files) => {
+    this.load(mesh, "mesh").then((file) => {
       if (this.disposed) return;
-      this.shapes.set(mesh, laidRound(joinFaces(files.flatMap((file) => Object.values(readHouseFile(file, 0).groups)))));
+      this.shapes.set(mesh, laidRound(joinFaces(Object.values(readHouseFile(file, 0).groups))));
       for (const block of this.blocks.values()) {
         if (!block.poles.some((pole) => pole.mesh === mesh)) continue;
         this.drop(block.mesh);

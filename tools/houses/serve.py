@@ -46,6 +46,8 @@ BESIDE = 15.
 UNSEEN = 4.
 # The page lays out its plain houses anew for every answer.
 DIVIDED_EVERY = .4
+# How far the shapes for a distance may be off, in metres.
+COARSE = {'mid': .1, 'far': .3}
 
 
 def code_version():
@@ -113,9 +115,7 @@ def own_poles(out, version):
     for of in OWN_POLES:
         parts, name = Parts(), name_of(version, ['own pole', of])
         own_pole(parts, *ends, OWN_POLE, of)
-        whole, near = mesh.pack(parts, [], ends)
-        write(out/f'{name}.near', near)
-        write(out/f'{name}.mesh', whole)
+        write(out/f'{name}.mesh', mesh.pack(parts, [], ends))
         files[of] = name
     return files
 
@@ -163,12 +163,14 @@ def far_from(seen):
 
 
 def build_lot(out, name, args):
+    from street.coarse import coarse
     from street.parts import Parts
     from street.town import _house
     built, why = _house(*args)
-    whole, near = mesh.pack(built.parts, built.props, built.place.points, plants.files(out, {prop[0] for prop in built.props}))
-    write(out/f'{name}.near', near)
-    write(out/f'{name}.mesh', whole)
+    about = built.props, built.place.points, plants.files(out, {prop[0] for prop in built.props})
+    for level, off in COARSE.items():
+        write(out/f'{name}.{level}', mesh.pack(coarse(built.parts, off), *about, off=off))
+    write(out/f'{name}.mesh', mesh.pack(built.parts, *about))
     return replace(built, parts=Parts(), props=[]), why
 
 

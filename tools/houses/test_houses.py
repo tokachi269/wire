@@ -74,6 +74,14 @@ class Pack(unittest.TestCase):
                 _, groups = self.packed(bar, pane, off=off)
                 self.assertEqual({name: len(g['indices']) for name, g in groups.items() if g['indices']}, expected)
 
+    def test_draws_screens_whole_over_the_glass_behind(self):
+        """What is seen through writes no depth, so that the order alone tells which is in front."""
+        head, groups = self.packed(*((key, wall(1., x=x)) for key in (('screen',), ('glass', 'clear')) for x in (100., 104.)))
+        clear = groups['clear']
+        drawn = [(head['kinds'][clear['surfaces'][4*i]], clear['points'][4*i] > 0) for i in clear['indices'][::3]]
+        self.assertEqual([kind.split(' ')[0] for kind, _ in drawn], ['glass']*4+['screen']*4)
+        self.assertEqual([right for _, right in drawn[::2]], [right for _, right in drawn[1::2]], 'both halves of a face together')
+
     def test_draws_a_thing_whole_or_not_at_all(self):
         """The narrow sides of a board go with it, and a loose bar beside it does not."""
         def box(x, y, z, a, b, c):

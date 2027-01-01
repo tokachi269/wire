@@ -49,7 +49,8 @@ STANDS = .3
 def pack(parts, props, outline, plants=None, off=0.):
     """Parts that are ``off`` by so many metres have nothing narrow: whatever is left in them stays."""
     origin = [sum(p[k] for p in outline)/len(outline) for k in (0, 1)]
-    sheets = (*parts.faces.items(), *seen_from_afar(parts).items())
+    # What is seen through writes no depth, and a screen hangs before its glass.
+    sheets = (*sorted(parts.faces.items(), key=lambda sheet: sheet[0][0] == 'screen'), *seen_from_afar(parts).items())
     kinds, inward = {}, inside_out(parts)
     points, corners, counts, about, water, walls, start = [], [], [], [], [], [], 0
     for at, (key, (own, faces)) in enumerate(sheets):
@@ -202,6 +203,7 @@ def surfaces(faces, water, clear, holed, size, course, below, laid, rise):
     fall = np.where(washed[faces.of], fall, UNWASHED).astype(np.int64)
     normal = np.rint(127*rounded(faces)).astype(np.int64)
     cut = triangles(faces, np.flatnonzero(seen))
+    cut = cut[np.argsort(faces.of[cut[:, 0]], kind='stable')]
     owner = faces.of[cut[:, 0]]
     found = {}
     # Corners at one place are only one where the pattern goes on.

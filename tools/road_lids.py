@@ -31,6 +31,10 @@ def cut(number, part):
         middle = (rows.min() + rows.max()) / 2, (columns.min() + columns.max()) / 2
         return np.clip((rows.max() - rows.min()) / 2 + 0.5 - np.hypot(y - middle[0], x - middle[1]), 0, 1)
     mask = opened(f"manhole{number}_a.png").mean(-1)
+    if number == "06":
+        # Only the lid: the frame painted round it is left out.
+        y, x = np.mgrid[0:512, 0:512]
+        return mask * (np.abs(x - 253) < 92) * (np.abs(y - 255) < 62)
     if part is None:
         return mask
     columns = (mask > 0.5).any(0)

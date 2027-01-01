@@ -602,11 +602,11 @@ const SURFACES = {
       float turn = 6.2832 * turned;
       float square = 3.1416 * step(0.5, turned) + 0.10 * (turned - 0.5);
       if (hole) {
-        if (pick < 0.42) { cell = 0.0; side = 0.80; }
-        else if (pick < 0.64) { cell = 1.0; side = 0.70; }
-        else if (pick < 0.84) { cell = 2.0; side = 1.11; }
+        if (pick < 0.50) { cell = 0.0; side = 0.80; }
+        else if (pick < 0.79) { cell = 1.0; side = 0.70; }
+        else if (pick < 0.86) { cell = 2.0; side = 1.11; }
         else if (pick < 0.94) { cell = 3.0; side = 0.67; }
-        else { cell = 4.0; side = 1.27; turn = square; }
+        else { cell = 4.0; side = 0.69; turn = square; }
       } else if (share > 0.75) {
         if (pick < 0.44) { cell = 8.0; side = 0.18; turn = 1.5708 * floor(4.0 * turned) + 0.2 * fract(turned * 40.0) - 0.1; }
         else if (pick < 0.50) { cell = 9.0; side = 0.18; turn = square - 1.5708; }
@@ -625,12 +625,11 @@ const SURFACES = {
       worn = mix(worn, vec3(0.135, 0.118, 0.094), (cell < 8.0 ? 0.34 : 0.45) * dust);
       if (cell == 8.0 || cell == 9.0) worn = mix(worn, vec3(dot(worn, vec3(0.33))) * vec3(1.0, 0.97, 0.88), 0.15 + 0.45 * turned);
       if (cell == 8.0 || cell == 9.0) lid.a *= smoothstep(0.24, 0.32, fineNoise(at * 55.0) + 0.35 * layeredNoise(at * 20.0));
-      if (cell == 4.0) lid.a *= mix(1.0, smoothstep(0.22, 0.42, fineNoise(at * 45.0)), smoothstep(0.30, 0.34, max(abs(from.x) * 1.0, abs(from.y) * 1.45)));
       lidShare = lid.a * (cell < 8.0 || cell == 14.0 ? 1.0 : 0.4);
-      // The asphalt was cut round when the frame was last lifted.
+      // Round a few the asphalt was cut when the frame was last lifted.
       float r = length(from) + 0.030 * (layeredNoise(at * 5.0 + 21.0) - 0.5) + 0.008 * (fineNoise(at * 60.0) - 0.5);
       float edge = max(length(alongX), 1e-4);
-      float relaid = hole && cell != 2.0 && cell != 4.0 ? step(0.45, strength) * (1.0 - smoothstep(0.52, 0.52 + edge, r)) : 0.0;
+      float relaid = hole && cell < 2.0 ? step(0.86, hash21(vec2(floor(strength * 4093.0), 9.0))) * (1.0 - smoothstep(0.52, 0.52 + edge, r)) : 0.0;
       vec3 collar = asphaltTone(old * (1.0 - strength)) * mix(0.84, 1.16, grain);
       collar = mix(collar, vec3(0.04), 0.6 * (1.0 - smoothstep(0.008, 0.008 + edge, abs(r - 0.512))));
       tone = mix(collar, worn, lid.a);

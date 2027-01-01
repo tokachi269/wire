@@ -869,6 +869,7 @@ export class WireScene {
     const onKeyUp = (event: KeyboardEvent) => this.keysDown.delete(event.code);
     const releaseKeys = () => this.keysDown.clear();
     const onRestored = () => {
+      if (this.weather !== null) this.daylight.setWeather(WEATHERS[this.weather]);
       this.houses.drawAgain();
       this.ownPoles.drawAgain();
     };

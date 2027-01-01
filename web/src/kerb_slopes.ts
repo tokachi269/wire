@@ -45,7 +45,7 @@ function chance([road, side, fromM]: HouseOpening, salt: number): number {
 }
 
 /** Whether cars go over the kerb on slopes, as nobody had it lowered. */
-export const isSloped = (opening: HouseOpening): boolean => opening[4] !== "people" && chance(opening, 1) < SHARE;
+export const isSloped = (opening: HouseOpening): boolean => opening[4] !== "people" && opening[5] !== true && chance(opening, 1) < SHARE;
 
 /** The same openings, telling the road where its edge stays as it is. */
 export function keepingKerbs(openings: readonly HouseOpening[]): HouseOpening[] {
@@ -68,9 +68,9 @@ export function slopesBefore(opening: HouseOpening): LaidPiece[] {
   const careless = chance(opening, 4) ** 3;
   const shape = (index: number) => `${kind}_${Math.floor(chance(opening, 30 + index) * shapes)}`;
   const placed = (name: string, index: number, onM: number, steady: number): LaidPiece => ({
-    kind: name, onM: onM + (chance(opening, 90 + index) - 0.5) * 0.05 * careless * steady,
-    offM: 0.005 + (0.012 + 0.05 * careless) * steady * chance(opening, 50 + index),
-    turnRad: (chance(opening, 70 + index) - 0.5) * (0.02 + 0.13 * careless) * steady
+    kind: name, onM: onM + (chance(opening, 90 + index) - 0.5) * 0.02 * careless * steady,
+    offM: 0.004 + (0.006 + 0.02 * careless) * steady * chance(opening, 50 + index),
+    turnRad: (chance(opening, 70 + index) - 0.5) * (0.012 + 0.045 * careless) * steady
   });
   // Iron ones are bolted to each other.
   const steady = kind === "iron" ? 0.25 : 1;
@@ -85,7 +85,7 @@ export function slopesBefore(opening: HouseOpening): LaidPiece[] {
     return [...row(-apartM, pairM, 0), ...row(apartM, pairM, pairM)];
   }
   const count = most > 2 && chance(opening, 8) < 0.25 ? most - 1 : most;
-  const sideM = (chance(opening, 6) - 0.5) * 0.9 * Math.max(0, roomM - count * (eachM + 0.004));
+  const sideM = (chance(opening, 6) - 0.5) * 0.5 * Math.max(0, roomM - count * (eachM + 0.004));
   const all = row(sideM, count, 0);
   if (kind === "iron") {
     // Who stands on the kerb looks into the road; on its right side the edge runs the other way.

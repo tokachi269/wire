@@ -62,7 +62,7 @@ describe("slopes against a kerb", () => {
     const laid = openings(7, 400).filter(isSloped).map(slopesBefore);
     const turned = laid.map((row) => Math.max(...row.map(({ turnRad }) => Math.abs(turnRad)))).sort((a, b) => a - b);
     expect(turned[Math.floor(turned.length / 2)]).toBeLessThan(0.02);
-    expect(turned[turned.length - 1]).toBeGreaterThan(0.03);
+    expect(turned[turned.length - 1]).toBeGreaterThan(0.015);
     expect(new Set(laid.map((row) => row.map(({ kind, onM }) => `${kind} ${onM.toFixed(2)}`).join())).size).toBeGreaterThan(laid.length * 0.9);
   });
 

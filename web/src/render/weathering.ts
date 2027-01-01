@@ -190,7 +190,7 @@ float yearsPaved(vec2 at) {
 }
 float roadAge(vec2 at) { return clamp(yearsPaved(at) / 30.0, 0.0, 1.0); }
 // Binder is black when laid; sun and tyres bare the paler stone.
-vec3 asphaltTone(float old) { return mix(vec3(0.066, 0.065, 0.064), vec3(0.176, 0.168, 0.153), sqrt(old)); }
+vec3 asphaltTone(float old) { return mix(vec3(0.060, 0.059, 0.058), vec3(0.146, 0.140, 0.129), sqrt(old)); }
 // The binder goes first over the stones, so an old surface is the more speckled.
 vec3 laidStones(vec3 tone, vec2 at, float old) {
   // Stones lie closer in some hands' breadths than in others, which is what still shows from metres away.
@@ -533,17 +533,17 @@ const SURFACES = {
       float joint = (1.0 - smoothstep(half_m - 0.5 * pixel, half_m + 0.5 * pixel, abs(in_m))) * min(1.0, 2.0 * half_m / pixel);
       vec3 filling = mix(vec3(0.120, 0.106, 0.084), vec3(0.028, 0.026, 0.024), open);
       // Some joints were sealed with a band of tar.
-      float sealed = step(0.95, hash21(vec2(number, 4.0))) * (1.0 - smoothstep(0.040, 0.050 + pixel, abs(in_m) + 0.03 * layeredNoise(at * 9.0)));
+      float sealed = step(0.975, hash21(vec2(number, 4.0))) * (1.0 - smoothstep(0.022, 0.028 + pixel, abs(in_m) + 0.02 * layeredNoise(at * 9.0)));
       joint *= mix(0.45, 0.85, open);
       tone = mix(tone, filling, joint);
       tone = mix(tone, vec3(0.035, 0.034, 0.033), 0.70 * sealed);
       // Who filled it for the time being sprayed on whose it is.
-      if (strength > 0.4 && min(size.x, size.y) > 0.6 && (size.x < 6.0 || size.y < 1.4) && hash21(vec2(number, 9.0)) < 0.38) {
+      if (strength > 0.4 && min(size.x, size.y) > 0.6 && (size.x < 6.0 || size.y < 1.4) && hash21(vec2(number, 9.0)) < 0.09) {
         float pick = hash21(vec2(number, 10.0));
         float letter = pick < 0.56 ? 10.0 : pick < 0.84 ? 11.0 : pick < 0.95 ? 12.0 : 13.0;
         vec2 from = along - vec2(mix(0.45, max(0.45, min(size.x, 6.0) - 0.45), hash21(vec2(number, 11.0))), 0.5 * size.y);
         if (hash21(vec2(number, 12.0)) < 0.25 && size.x > 1.3 && from.x > 0.17) from.x -= 0.34;
-        float turn = 1.5708 * floor(4.0 * hash21(vec2(number, 13.0))) + 0.5 * (hash21(vec2(number, 14.0)) - 0.5);
+        float turn = 3.1416 * floor(2.0 * hash21(vec2(number, 13.0))) + 0.5 * (hash21(vec2(number, 14.0)) - 0.5);
         float sprayed = sheetAt(letter, from, 0.34, turn, alongX, alongY).a;
         sprayed *= smoothstep(0.20, 0.55, fineNoise(at * 75.0) + 0.5 * strength) * mix(0.30, 0.90, hash21(vec2(number, 15.0))) * smoothstep(0.15, 0.45, layeredNoise(at * 6.0 + 4.0) + 0.3 * strength);
         tone = mix(tone, vec3(0.56, 0.56, 0.53), sprayed * laid);
@@ -648,9 +648,9 @@ const SURFACES = {
         else if (pick < 0.94) { cell = 3.0; side = 0.67; }
         else { cell = 4.0; side = 0.69; turn = square; }
       } else if (share > 0.75) {
-        if (pick < 0.44) { cell = 8.0; side = 0.18; turn = 1.5708 * floor(4.0 * turned) + 0.2 * fract(turned * 40.0) - 0.1; }
-        else if (pick < 0.50) { cell = 9.0; side = 0.18; turn = square - 1.5708; }
-        else if (pick < 0.72) { cell = 14.0; side = 0.062; }
+        if (pick < 0.24) { cell = 8.0; side = 0.10; turn = 1.5708 * floor(4.0 * turned) + 0.2 * fract(turned * 40.0) - 0.1; }
+        else if (pick < 0.27) { cell = 9.0; side = 0.10; turn = square - 1.5708; }
+        else if (pick < 0.45) { cell = 14.0; side = 0.062; }
         else discard;
       } else if (pick < 0.34) { cell = 5.0; side = 0.33; }
       else if (pick < 0.58) { cell = 6.0; side = 0.34; turn = square; }

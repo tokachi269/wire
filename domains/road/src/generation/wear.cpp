@@ -315,7 +315,7 @@ void lay_relaid(WearBuilder &road) {
   constexpr double cell_m = 42.0;
   constexpr double shortest_m = 5.0;
   constexpr double longest_m = 34.0;
-  constexpr double stepped = 0.6;
+  constexpr double stepped = 0.2;
   // The cut is ragged, so the two must lie over each other.
   constexpr double joined_m = 0.2;
   for (const Slot &slot : road.slots(cell_m, Topic::kRelaid)) {
@@ -417,9 +417,21 @@ void lay_dug_places(WearBuilder &road, const std::vector<Pipe> &pipes) {
 }
 
 void lay_covers(WearBuilder &road) {
-  const auto cover = [&road](WearKind kind, const Slot &slot, Topic topic,
+  struct Laid {
+    Vec2d at{};
+    double size_m = 0.0;
+  };
+  std::vector<Laid> laid{};
+  const auto cover = [&road, &laid](WearKind kind, const Slot &slot, Topic topic,
                              double size_m, double lateral_m) {
     const double half_m = 0.5 * size_m;
+    const Vec2d at{slot.distance_m, lateral_m};
+    // Squares that meet may each have theirs at the same place.
+    if (std::ranges::any_of(laid, [&](const Laid &other) {
+          return std::hypot(other.at.x - at.x, other.at.y - at.y) < 0.5 * (other.size_m + size_m) + 0.1;
+        }))
+      return;
+    laid.push_back({at, size_m});
     road.lay(kind, chance(slot.column, slot.row, topic, 3),
              chance(slot.column, slot.row, topic, 4), slot.distance_m - half_m,
              slot.distance_m + half_m,

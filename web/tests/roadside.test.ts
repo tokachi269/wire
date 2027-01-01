@@ -379,16 +379,21 @@ const TURNED: StreetPattern = {
 };
 describe.each([["mirror_ahead", RESIDENTIAL_STREETS, 8], ["mirror_bend", TURNED, 2]] as const)("mirrors of a whole town: %s", (use, pattern, least) => {
   type Flat = [number, number];
+  type Edge = { segment: number; side: "left" | "right"; points: Flat[]; along: number[] };
+  let bridge: WireBridge;
   let signs: SignData[];
   let lines: Flat[][];
+  let edges: Edge[];
+  let corners: Array<{ from: [number, "start" | "end", "left" | "right"]; points: Flat[] }>;
+  const mirrors = () => bridge.signs().filter((sign) => sign.use === use);
 
   beforeAll(async () => {
-    const bridge = await WireBridge.create();
+    bridge = await WireBridge.create();
     const roads = new RoadActions(new ViewerActionContext(bridge, new ViewerStore()));
     roads.layStreets({ outline: [[-150, -150], [150, -150], [150, 150], [-150, 150]], beyondM: 0 }, 4, pattern);
-    signs = bridge.signs().filter((sign) => sign.use === use);
-    const found = JSON.parse(bridge.blockLines()) as { edges: Array<{ points: Flat[] }>; corners: Array<{ points: Flat[] }> };
-    lines = [...found.edges, ...found.corners].map(({ points }) => points);
+    signs = mirrors();
+    ({ edges, corners } = JSON.parse(bridge.blockLines()));
+    lines = [...edges, ...corners].map(({ points }) => points);
   });
 
   /** How far one can look until the edge of a plot is in the way. */
@@ -425,6 +430,35 @@ describe.each([["mirror_ahead", RESIDENTIAL_STREETS, 8], ["mirror_bend", TURNED,
       expect(clearM(from, toward)).toBeGreaterThan(5);
       expect(clearM(from, way)).toBeGreaterThan(9);
     }
+  });
+
+  it("leave the ways in free", () => {
+    const [hereM, near] = [1.2, 0.9];
+    const openings = signs.map(({ at }) => {
+      let best = { offM: Infinity, opening: [0, "left", 0, 0, "car"] as [number, "left" | "right", number, number, "car"] };
+      for (const { from: [segment, end, side], points } of corners) {
+        const edge = edges.find((one) => one.segment === segment && one.side === side)!;
+        const mouthM = end === "start" ? edge.along[0] : edge.along.at(-1)!;
+        let goneM = 0;
+        for (let index = 1; index < points.length; index += 1) {
+          const [from, to] = [points[index - 1], points[index]];
+          const longM = Math.hypot(to[0] - from[0], to[1] - from[1]);
+          for (let part = 0; part <= 1; part += 0.05) {
+            const offM = Math.hypot(at[0] - from[0] - part * (to[0] - from[0]), at[1] - from[1] - part * (to[1] - from[1]));
+            const alongM = mouthM + (end === "start" ? -1 : 1) * (goneM + part * longM);
+            if (offM < best.offM) best = { offM, opening: [segment, side, alongM - hereM, alongM + hereM, "car"] };
+          }
+          goneM += longM;
+        }
+      }
+      return best.opening;
+    });
+    bridge.setHouseOpenings(openings, DRIVEWAY);
+    const moved = mirrors().filter(({ seed, at }) => signs.some((before) =>
+      before.seed === seed && Math.hypot(before.at[0] - at[0], before.at[1] - at[1]) < near));
+    bridge.setHouseOpenings([], DRIVEWAY);
+    expect(moved).toEqual([]);
+    expect(mirrors()).toEqual(signs);
   });
 
   it("show what nobody sees without them", () => {

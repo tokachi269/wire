@@ -200,7 +200,7 @@ export function placeSigns(signs: readonly SignData[], conditions: StreetConditi
       stands.multiply(lean(0.008 + 0.055 * Math.abs(chance(seed, 3)) ** 3));
       const [post, postTopM] = mirror === undefined ? ["sign_post", POST_TOP_M] as const : ["mirror_post", MIRROR_POST_TOP_M] as const;
       const shape = share(seed, 14);
-      if (shape < 0.16) {
+      if (shape < 0.16 && mirror === undefined) {
         const inward = Math.atan2(outward[1], outward[0]);
         put(`${post}_offset`, chain(stands, turned(inward), scaled(1, 1, topM / postTopM)));
         stands = chain(stands, moved(Math.cos(inward) * OFFSET_M, Math.sin(inward) * OFFSET_M, 0));

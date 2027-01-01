@@ -4931,6 +4931,11 @@ private:
           edge.side = side == city::roadside::Side::kLeft ? city::road::RoadSide::kLeft : city::road::RoadSide::kRight;
           return walkway_m(edge);
         },
+        [this](auto id, auto side) {
+          city::road::RoadEdge edge{id};
+          edge.side = side == city::roadside::Side::kLeft ? city::road::RoadSide::kLeft : city::road::RoadSide::kRight;
+          return ways_in(edge);
+        },
         [this, &around](const auto& connection) {
           if (!around) around = surroundings();
           return around(connection);

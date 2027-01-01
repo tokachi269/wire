@@ -9,6 +9,7 @@
 #include <functional>
 #include <initializer_list>
 #include <optional>
+#include <utility>
 #include <vector>
 
 // Where the traffic has to be told something. docs/roadside/architecture.md has
@@ -44,6 +45,8 @@ struct SignRoads {
   std::function<const road::RoadLayoutTemplate*(road::RoadLayoutTemplateId)> layout;
   std::function<double(road::RoadSegmentId)> length_m;
   std::function<double(road::RoadSegmentId, roadside::Side)> walkway_m;
+  // Where cars and people come out of that edge, along the road.
+  std::function<std::vector<std::pair<double, double>>(road::RoadSegmentId, roadside::Side)> ways_in;
   std::function<Surroundings(const road::ResolvedConnection&)> around;
 };
 
@@ -71,7 +74,7 @@ struct SignRoads {
 class MirrorSight {
 public:
   MirrorSight(const road::ResolvedConnection& connection, const SignRoads& roads)
-      : roads_(roads), around_(roads.around(connection)) {}
+      : connection_(connection), roads_(roads), around_(roads.around(connection)) {}
 
   // Who waits behind the stop line, in the middle of the road.
   [[nodiscard]] static roadside::Point eye(const road::ResolvedApproach& mouth) {
@@ -133,13 +136,18 @@ public:
     // Beside a gutter a post stands further in than without one.
     constexpr double kLeastInM = 0.05;
     constexpr double kMostInM = 0.45;
+    // Worth less than one more road that is shown.
+    constexpr double kTurnWorth = 50.0;
     double best = 0.0;
     for (const auto* corner : around_.corners) {
       if (roads_.walkway_m(corner->from.road, corner->from.side) > 0.5 || roads_.walkway_m(corner->to.road, corner->to.side) > 0.5) continue;
       double long_m = 0.0;
       for (std::size_t index = 1; index < corner->points.size(); ++index) long_m += length(corner->points[index - 1], corner->points[index]);
+      const auto taken = taken_along(*corner, long_m);
+      const double worth = turns(*corner) ? kTurnWorth : 0.0;
       for (int step = 0; step < kTried; ++step) {
         double left_m = long_m * (step + 0.5) / kTried;
+        if (std::ranges::any_of(taken, [&](const auto& way) { return left_m > way.first && left_m < way.second; })) continue;
         for (std::size_t index = 1; index < corner->points.size(); ++index) {
           const auto& from = corner->points[index - 1];
           const auto& to = corner->points[index];
@@ -168,8 +176,9 @@ public:
             shown.push_back(there);
             good += 100.0 + 10.0 * open;
           }
-          if (!shown.empty() && good - off_m > best) {
-            best = good - off_m;
+          good += worth - off_m;
+          if (!shown.empty() && good > best) {
+            best = good;
             place.edge = corner->from;
             place.beyond = corner->to;
             place.corner = at;
@@ -185,6 +194,40 @@ public:
   }
 
 private:
+  // Whether two roads meet there, and not one that goes on past the mouth of another.
+  [[nodiscard]] static bool turns(const CornerEdge& corner) {
+    const auto& points = corner.points;
+    if (points.size() < 2) return false;
+    const auto& end = points.back();
+    const auto& before = points[points.size() - 2];
+    const double first_m = length(points[0], points[1]);
+    const double last_m = length(before, end);
+    if (first_m <= 0.0 || last_m <= 0.0) return false;
+    return ((points[1].x - points[0].x) * (end.x - before.x) + (points[1].y - points[0].y) * (end.y - before.y)) / (first_m * last_m) < 0.7;
+  }
+
+  // The parts of the line between two roads that lie before a way in; ways are measured along the roads.
+  [[nodiscard]] std::vector<std::pair<double, double>> taken_along(const CornerEdge& corner, double long_m) const {
+    constexpr double kFreeM = 0.6;
+    std::vector<std::pair<double, double>> taken{};
+    for (const auto& approach : connection_.approaches) {
+      const bool starts = approach.key.endpoint_role == road::EndpointRole::kStart;
+      for (const auto* key : {&corner.from, &corner.to}) {
+        if (key->road != approach.key.segment_id) continue;
+        for (const auto& [from_m, to_m] : roads_.ways_in(key->road, key->side)) {
+          // How far before the mouth of its road the way lies.
+          const double gate_m = approach.gate_segment_distance_m;
+          const double near_m = (starts ? gate_m - to_m : from_m - gate_m) - kFreeM;
+          const double far_m = (starts ? gate_m - from_m : to_m - gate_m) + kFreeM;
+          if (far_m <= 0.0) continue;
+          if (key == &corner.from) taken.emplace_back(near_m, far_m);
+          else taken.emplace_back(long_m - far_m, long_m - near_m);
+        }
+      }
+    }
+    return taken;
+  }
+
   [[nodiscard]] static double length(const roadside::Point& a, const roadside::Point& b) { return std::hypot(b.x - a.x, b.y - a.y); }
 
   template <typename P> [[nodiscard]] static bool cross(const roadside::Point& a, const roadside::Point& b, const P& c, const P& d) {
@@ -192,6 +235,7 @@ private:
     return side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0;
   }
 
+  const road::ResolvedConnection& connection_;
   const SignRoads& roads_;
   Surroundings around_;
 };
@@ -292,7 +336,7 @@ inline void add_sign_places(const road::ResolvedConnection& connection, const Si
 
     if (!mouth.gives_way || mouth.nearly_touches_next || !local_road) continue;
     const bool goes_on = std::ranges::any_of(connection.approaches, [&](const auto& beyond) { return away_dot(mouth, beyond) < -0.7; });
-    if (!may_have(mouth, SignUse::kMirrorAhead, goes_on ? 0.25 : 0.5)) continue;
+    if (!may_have(mouth, SignUse::kMirrorAhead, goes_on ? 0.25 : 0.3)) continue;
     const MirrorSight sight(connection, roads);
     const auto eye = MirrorSight::eye(mouth);
     std::vector<roadside::Point> hidden{};

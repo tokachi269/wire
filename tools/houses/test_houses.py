@@ -226,6 +226,15 @@ class Lots(unittest.TestCase):
         lots.each(_house, *zip(*rows))
         return self.pool.built[:]
 
+    def test_tells_ways_in_beside_a_junction_along_the_nearer_road(self):
+        roads = {'edges': [{'segment': n, 'side': 'left', 'along': [3., 20.]} for n in (1, 2)],
+                 'corners': [{'to': [1, 'end', 'left'], 'from': [2, 'start', 'left'], 'points': [[0., 0., 0.], [6., 0., 0.]]}]}
+        name = 'corner', 1, 'end', 'left', 2, 'start', 'left'
+        found = [(name, .5, 1.5, 'car'), (name, 3.5, 5., 'people')]
+        with patch.object(sys.modules['street.plan'], 'openings', lambda house, lot: found):
+            self.assertEqual(serve.openings_of(None, None, serve.corners_of(roads)),
+                             [(1, 'left', 20.5, 21.5, 'car', True), (2, 'left', .5, 2., 'people', True)])
+
     def test_builds_a_lot_once(self):
         lots = self.lots()
         self.assertEqual(self.ask(lots, ('a/0', 9., None), ('a/1', 9., None)), ['a/0', 'a/1'])

@@ -144,9 +144,29 @@ def service_of(house, files):
         'walls': flat(house.storeys[-1]), 'top': round(house.attachments[0].point[2]+ROOF_ABOVE_ENTRY, 3), 'stands': stands_of(house, files)}
 
 
-def openings_of(house, lot):
+def openings_of(house, lot, corners):
+    """Those on the edge between two roads are told along the nearer one, as if it went on; that edge is not lowered."""
     from street.plan import openings
-    return [(*name[1:3], a, b, kind) for name, a, b, kind in openings(house, lot) if name[0] == 'road']
+    result = []
+    for name, a, b, kind in openings(house, lot):
+        if name[0] == 'road':
+            result.append((*name[1:3], a, b, kind))
+        elif name[0] == 'corner' and name[1:4] in corners:
+            long, begins, ends = corners[name[1:4]]
+            road, role, side = name[1:4] if a+b < long else name[4:7]
+            near, far, mouth = (a, b, begins) if a+b < long else (long-b, long-a, ends)
+            result.append((road, side, *((mouth+near, mouth+far) if role == 'end' else (mouth-far, mouth-near)), kind, True))
+    return result
+
+
+def corners_of(roads):
+    """How long the edge between two roads is, and where along them it begins and ends."""
+    lines = {(e['segment'], e['side']): e['along'] for e in roads['edges']}
+
+    def mouth(road, role, side):
+        return lines[road, side][-1 if role == 'end' else 0]
+    return {tuple(c['to']): (sum(math.dist(p[:2], q[:2]) for p, q in zip(c['points'], c['points'][1:])), mouth(*c['to']), mouth(*c['from']))
+            for c in roads['corners'] if all((end[0], end[2]) in lines for end in (c['to'], c['from']))}
 
 
 def far_from(seen):
@@ -187,6 +207,7 @@ class Lots:
         self.seen = None
         self.gone = False
         self.kept = []
+        self.corners, self.at_corners = {}, {}
         self.last = None
 
     def each(self, work, *columns):
@@ -293,7 +314,9 @@ class Lots:
 
     def report(self, args, name, built, why):
         self.shown[args[1].key] = {'lot': args[1].key, 'mesh': name, 'ring': ring_of(args[1]), 'service': service_of(built, self.poles)}
-        self.tell({**self.shown[args[1].key], 'openings': openings_of(built, args[1])})
+        openings = openings_of(built, args[1], self.corners)
+        self.at_corners[args[1].key] = [opening for opening in openings if len(opening) > 5]
+        self.tell({**self.shown[args[1].key], 'openings': openings})
         return built, why
 
 
@@ -357,6 +380,7 @@ def answer(lots, request):
     blocks = {read: last['blocks'][read] for _, read in walked if read in last['blocks']}
     changed = {side for sides, read in walked if read not in blocks for side in sides}
     roads = {**request['roads'], 'edges': [e for e in request['roads']['edges'] if (e['segment'], e['side']) in changed]}
+    lots.corners, lots.at_corners = corners_of(roads), {}
     lots.shown, lots.kept = {}, sorted(key for key, _ in blocks.values())
     town = build(roads, request['seed'], zones({'like': request['district'], 'areas': request['areas']}), request.get('plan'), lots.each)
     round_of = {side: at for at, (sides, _) in enumerate(walked) for side in sides}
@@ -370,7 +394,7 @@ def answer(lots, request):
         # A block is named after one of its sides.
         name = key.rsplit('/', 1)[1]
         at = round_of[int(name[:-1]), {'l': 'left', 'r': 'right'}[name[-1]]]
-        blocks[walked[at][1]] = key, Block(openings[at], refused[key])
+        blocks[walked[at][1]] = key, Block(openings[at]+[o for lot, found in lots.at_corners.items() if lot.rsplit('/', 1)[0] == key for o in found], refused[key])
     lots.last = {'number': uuid.uuid4().hex, 'about': about, 'blocks': blocks}
     known = [block for _, block in sorted(blocks.values(), key=lambda named: named[0])]
     return {'done': True, 'number': lots.last['number'], 'kept': lots.kept, 'lots': list(lots.shown.values()), 'plan': town.plan,

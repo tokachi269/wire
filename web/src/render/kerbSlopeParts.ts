@@ -28,8 +28,7 @@ export function readKerbSlopes(scene: THREE.Object3D): KerbSlopeModels {
     if (!seen.has(coat)) {
       seen.add(coat);
       if (coat.map !== null) coat.map.anisotropy = 8;
-      // Hot mix is hot mix, on the road or against its kerb.
-      weathered(coat, coat.name === "slope_asphalt" ? "paving" : "slope");
+      weathered(coat, "slope");
       drawnFirstAs(coat, new THREE.MeshLambertMaterial({ map: coat.map, side: coat.side }));
     }
     models.shapes.set(node.name, [shape]);
@@ -49,10 +48,12 @@ export async function loadKerbSlopes(): Promise<KerbSlopeModels> {
 
 export const drawnSlopes = ({ shapes, coats }: KerbSlopeModels): ServiceParts => new ServiceParts(shapes, SEEN_M, coats);
 
-export function slopePart({ key, kind, at: [x, y, z], inward, dropM, offM, turnRad, longScale }: KerbSlope): PlacedPart {
+export function slopePart({ key, kind, at: [x, y, z], inward, dropM, offM, turnRad, rise, lean }: KerbSlope): PlacedPart {
   const way = new THREE.Vector2(...inward).rotateAround(new THREE.Vector2(), turnRad);
+  const out = new THREE.Vector3(way.x, way.y, lean).normalize();
+  const up = out.clone().cross(new THREE.Vector3(-way.y, way.x, rise)).normalize();
   return {
-    key, kind, scale: [1, longScale, (dropM - BELOW_KERB_M) / MADE_HIGH_M],
-    pose: new Float64Array([x + inward[0] * offM, y + inward[1] * offM, z - dropM, way.x, way.y, 0, 0, 0, 1])
+    key, kind, scale: [1, 1, (dropM - BELOW_KERB_M) / MADE_HIGH_M],
+    pose: new Float64Array([x + inward[0] * offM, y + inward[1] * offM, z - dropM, ...out, up.x, up.y, up.z])
   };
 }

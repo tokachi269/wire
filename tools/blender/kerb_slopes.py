@@ -7,13 +7,10 @@ x runs from the kerb into the road, y along the kerb and z up from the road.
 Every piece is 0.1 m high, to be scaled to the step it is laid against.
 """
 
-from functools import lru_cache
 from math import cos, pi, sin
 from pathlib import Path
-from random import Random
 import sys
 
-import bmesh
 import bpy
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,15 +25,10 @@ DEEP_M = 0.045
 CONCRETE = ((0.0, 0.1, 0.01), (0.346, 0.056, 0.374), (0.385, 0.032, 0.434), (0.396, 0.0, 0.508))
 RUBBER = ((0.0, 0.1, 0.048), (0.118, 0.087, 0.206), (0.236, 0.055, 0.37), (0.354, 0.0, 0.547))
 IRON = ((0.0, 0.1, 0.048), (0.396, 0.0, 0.547))
-RESIN = ((0.0, 0.1, 0.01), (0.03, 0.098, 0.1), (0.27, 0.006, 0.93), (0.275, 0.0, 0.99))
 ROUND = 7
-# What is laid by hand is made this long, and stretched to the opening.
-BY_HAND_M = 3.0
 PLATE_M = (0.43, 0.91)
-BOARD_M = (0.3, 2.0)
 
 
-@lru_cache
 def picture(name, colour=True):
     image = bpy.data.images.load(str(PICTURES / name))
     image.pack()
@@ -45,27 +37,25 @@ def picture(name, colour=True):
     return image
 
 
-def material(name, roughness, metallic=0.0, normal=False, coloured=True):
+def material(name, roughness, metallic=0.0, normal=False):
     made = bpy.data.materials.new(name)
     made.use_nodes = True
     nodes, links = made.node_tree.nodes, made.node_tree.links
     shader = nodes["Principled BSDF"]
     shader.inputs["Roughness"].default_value = roughness
     shader.inputs["Metallic"].default_value = metallic
-    if not coloured:
-        return made
     texture = nodes.new("ShaderNodeTexImage")
     texture.image = picture(f"{name.removeprefix('slope_')}.png")
     links.new(texture.outputs["Color"], shader.inputs["Base Color"])
     if normal:
         relief, turned = nodes.new("ShaderNodeTexImage"), nodes.new("ShaderNodeNormalMap")
-        relief.image = picture(f"{normal if isinstance(normal, str) else name.removeprefix('slope_')}_normal.png", False)
+        relief.image = picture(f"{name.removeprefix('slope_')}_normal.png", False)
         links.new(relief.outputs["Color"], turned.inputs["Color"])
         links.new(turned.outputs["Normal"], shader.inputs["Normal"])
     return made
 
 
-def make(name, faces, coat, smooth=False):
+def make(name, faces, coat):
     vertices, uvs, polygons = [], [], []
     for face in faces:
         polygons.append(tuple(range(len(vertices), len(vertices) + len(face))))
@@ -79,13 +69,6 @@ def make(name, faces, coat, smooth=False):
     for loop in mesh.loops:
         layer.data[loop.index].uv = uvs[loop.vertex_index]
     mesh.validate()
-    if smooth:
-        mesh.shade_smooth()
-        shape = bmesh.new()
-        shape.from_mesh(mesh)
-        bmesh.ops.remove_doubles(shape, verts=shape.verts, dist=1e-5)
-        shape.to_mesh(mesh)
-        shape.free()
     bpy.context.scene.collection.objects.link(bpy.data.objects.new(name, mesh))
 
 
@@ -125,24 +108,6 @@ def sheet(size_m, thick_m, rise_m, picture_m, bent_m=0.0):
     return faces
 
 
-def heaped(seed, reach_m, hollow):
-    """Put down wet or hot and drawn off with a trowel, so no line in it is straight."""
-    random = Random(seed)
-    waves = [(random.uniform(0.9, 2.2) * (n + 1), random.uniform(0, 2 * pi), 1 / (n + 1.3)) for n in range(5)]
-    wavy = lambda y, turn: sum(share * sin(y * pace + phase * (turn + 1)) for pace, phase, share in waves) / 2.2
-    along, across = 26, 6
-    half = BY_HAND_M / 2
-    def place(i, j):
-        y, part = -half + BY_HAND_M * i / along, j / across
-        end = min(1.0, (half - abs(y)) / (0.22 + 0.08 * wavy(y, 3)))
-        end = (max(end, 0.0) * (2 - max(end, 0.0))) ** 0.5
-        x = part * (reach_m * (1 + 0.16 * wavy(y * 2.3, 0)) * (0.45 + 0.55 * end))
-        high = HIGH_M * (0.97 + 0.05 * wavy(y * 1.7, 1)) * (1 - part) ** hollow + 0.005 * wavy(y * 5 + part * 7, 2) * sin(pi * part)
-        return (x, y, (high + DEEP_M) * end - DEEP_M if part < 1 else min(0.0, (0.0 + DEEP_M) * end - DEEP_M) - 0.004)
-    uv = lambda p: (p[0] / 1.2, p[1] / 1.2)
-    return [[(p, uv(p)) for p in (place(i, j), place(i, j + 1), place(i + 1, j + 1), place(i + 1, j))] for i in range(along) for j in range(across)]
-
-
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     concrete = material("slope_concrete", 0.92, normal=True)
@@ -154,17 +119,9 @@ def main():
         make(f"rubber_{index}", strip(RUBBER, 0.498, index / 2 + 0.003, (index + 1) / 2 - 0.003) + ends(RUBBER, 0.498), rubber)
     for index in range(4):
         make(f"iron_{index}", strip(IRON, 0.186, index / 4 + 0.003, (index + 1) / 4 - 0.003), iron)
-    for kind in ("resin", "black"):
-        make(f"{kind}_0", strip(RESIN, 0.298, 0.004, 0.996) + ends(RESIN, 0.298), material(f"slope_{kind}", 0.55, normal="resin"))
     plate = material("slope_plate", 0.62, 0.45, normal=True)
     for index, bent in enumerate((0.0, 0.012)):
         make(f"plate_{index}", sheet(PLATE_M, 0.0045, HIGH_M + 0.0045, (0.5, 0.5), bent), plate)
-    board = material("slope_board", 0.9, normal=True)
-    make("board_0", sheet(BOARD_M, 0.035, HIGH_M + 0.02, (0.3, 1.0)), board)
-    mortar, asphalt = material("slope_mortar", 0.95, normal=True), material("slope_asphalt", 0.95, coloured=False)
-    for index in range(3):
-        make(f"mortar_{index}", heaped(40 + index, 0.34 + 0.05 * index, 1.15), mortar, True)
-        make(f"asphalt_{index}", heaped(70 + index, 0.42 + 0.06 * index, 1.45), asphalt, True)
     reach = IRON[-1][0]
     for name, way in (("ironleft_0", 1), ("ironright_0", -1)):
         place = lambda part: ((reach * cos(pi / 2 * part), way * reach * sin(pi / 2 * part), 0.0),

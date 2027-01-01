@@ -43,12 +43,12 @@ describe("slopes against a kerb", () => {
     expect(share).toBeLessThan(0.5);
     expect(many.map((item) => [...item.slice(0, 4), "people"] as unknown as HouseOpening).some(isSloped)).toBe(false);
     expect(new Set(many.filter(isSloped).flatMap((item) => slopesBefore(item).map(({ kind }) => kind.replace(/_.*/, "")))))
-      .toEqual(new Set(["rubber", "iron", "ironleft", "ironright", "concrete", "resin", "black", "plate", "board", "mortar", "asphalt"]));
+      .toEqual(new Set(["rubber", "iron", "ironleft", "ironright", "concrete", "plate"]));
   });
 
   it("keep within the opening, side by side", () => {
-    const wide = { rubber: 1, iron: 0.375, concrete: 0.444, resin: 0.6, black: 0.6, plate: 0.91, board: 2, mortar: 3, asphalt: 3 } as Record<string, number>;
-    const halfOf = ({ kind, longScale }: { kind: string; longScale: number }) => (wide[kind.replace(/_.*/, "")] * longScale) / 2;
+    const wide = { rubber: 1, iron: 0.375, concrete: 0.444, plate: 0.91 } as Record<string, number>;
+    const halfOf = ({ kind }: { kind: string }) => wide[kind.replace(/_.*/, "")] / 2;
     for (const item of openings(5, 400)) {
       const row = slopesBefore(item).filter(({ kind }) => !kind.includes("left") && !kind.includes("right")).sort((a, b) => a.onM - b.onM);
       expect(row.length).toBeGreaterThan(0);
@@ -89,10 +89,33 @@ describe("slopes against a kerb", () => {
       expect(slope.dropM).toBeLessThan(0.13);
       const { pose, scale } = slopePart(slope);
       const top = new THREE.Vector3(0, 0, 0.1 * scale![2]).applyMatrix4(placeOf(pose));
-      expect(slope.at[2] - top.z).toBeCloseTo(0.006);
+      expect(Math.abs(slope.at[2] - top.z - 0.006)).toBeLessThan(0.002);
       const toe = new THREE.Vector3(0.4, 0, 0).applyMatrix4(placeOf(pose));
       const way = new THREE.Vector2(toe.x - slope.at[0], toe.y - slope.at[1]);
       expect(way.dot(new THREE.Vector2(...slope.inward))).toBeGreaterThan(0.38);
+    }
+  });
+
+  it("lie along a hill as the gutter does", () => {
+    const grade = 0.08;
+    const fall = 0.09;
+    const onHill = (asked: number[]) => Float64Array.from({ length: (asked.length / 5) * 6 }, (_, at) => {
+      const [, side, distanceM, onM, reachM] = asked.slice(Math.floor(at / 6) * 5);
+      const x = distanceM + onM;
+      return [x, side ? 3 : -3, 10 + x * grade, 0, side ? -1 : 1, 0.1 - reachM * fall][at % 6];
+    });
+    for (const side of ["left", "right"] as const) {
+      const laid = kerbSlopes(openings(9, 60).filter((item) => item[1] === side && isSloped(item)), onHill);
+      expect(laid.length).toBeGreaterThan(20);
+      for (const slope of laid) {
+        const place = placeOf(slopePart({ ...slope, turnRad: 0, offM: 0 }).pose);
+        for (const y of [-0.3, 0.3]) {
+          for (const inM of [0.03, 0.35]) {
+            const at = new THREE.Vector3(inM, y, 0).applyMatrix4(place);
+            expect(Math.abs(at.z - (9.9 + at.x * grade + (3 - Math.abs(at.y)) * fall))).toBeLessThan(0.004);
+          }
+        }
+      }
     }
   });
 

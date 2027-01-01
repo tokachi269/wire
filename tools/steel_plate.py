@@ -1,6 +1,6 @@
-"""Draw the pictures of the kerb slopes that have none of their own.
+"""Draw the picture of the steel plates laid against kerbs.
 
-  python tools/slope_pictures.py
+  python tools/steel_plate.py
 """
 
 from pathlib import Path
@@ -47,21 +47,6 @@ def step(low, high, value):
     return part * part * (3 - 2 * part)
 
 
-def resin():
-    """A moulded plastic one: ribs across the slope, and studs between them."""
-    rng = np.random.default_rng(5)
-    v, u = np.mgrid[0:SIZE, 0:SIZE] / SIZE
-    rib = step(0.30, 0.42, np.abs((u * 9) % 1 - 0.5))
-    stud = step(0.34, 0.24, np.hypot((u * 9) % 1 - 0.5, (v * 18) % 1 - 0.5))
-    border = step(0.035, 0.02, np.minimum.reduce([u, 1 - u, v, 1 - v]))
-    height = np.maximum.reduce([rib, 0.7 * stud, border])
-    dirt = noise(rng, (6, 6, 1), (24, 24, 0.6), (80, 80, 0.5))
-    tone = (0.54 + 0.08 * height) * (1 - 0.26 * step(0.25, 0.80, dirt) * (1 - 0.7 * height))
-    colour("resin", tone[..., None] * np.array([1.0, 0.99, 0.965]))
-    colour("black", tone[..., None] * np.array([0.19, 0.192, 0.196]))
-    normal("resin", height, 2.2)
-
-
 def plate():
     """Steel with raised lozenges, half a metre of it."""
     rng = np.random.default_rng(8)
@@ -80,27 +65,5 @@ def plate():
     normal("plate", height, 1.6)
 
 
-def mortar():
-    rng = np.random.default_rng(13)
-    broad = noise(rng, (3, 3, 1), (9, 9, 0.7), (30, 30, 0.4))
-    fine = noise(rng, (120, 120, 1), (64, 64, 0.6))
-    swept = noise(rng, (5, 60, 1), (9, 100, 0.6))
-    pits = step(0.90, 0.96, noise(rng, (70, 70, 1)))
-    tone = 0.56 * (0.72 + 0.56 * broad) * (0.90 + 0.20 * fine) * (0.95 + 0.10 * swept) * (1 - 0.35 * pits)
-    colour("mortar", tone[..., None] * np.array([1.0, 0.975, 0.92]))
-    normal("mortar", 0.5 * fine + 0.5 * swept - 0.5 * pits + broad, 1.1)
-
-
-def board():
-    """Cedar that has lain outside: grey, with the grain along v."""
-    rng = np.random.default_rng(34)
-    grain = noise(rng, (2, 34, 1), (4, 90, 0.7), (1, 12, 0.8))
-    crack = step(0.80, 0.90, noise(rng, (3, 120, 1)))
-    tone = mixed([0.30, 0.265, 0.22], [0.52, 0.48, 0.42], grain) * (1 - 0.5 * crack)[..., None]
-    colour("board", tone * (0.9 + 0.2 * noise(rng, (5, 5, 1), (40, 40, 0.4)))[..., None])
-    normal("board", grain - crack, 1.4)
-
-
 if __name__ == "__main__":
-    for draw in (resin, plate, mortar, board):
-        draw()
+    plate()

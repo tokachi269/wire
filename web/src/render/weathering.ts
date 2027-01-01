@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { SUBURB, type StreetConditions } from "../street_conditions";
 import { HOUSE_PARS, HOUSE_RELIEF, HOUSE_SURFACE, houseUniforms } from "./houseSurface";
+import { LAYERED_CELLS, NOISE_PX } from "./surfaceNoise";
 import { metresPerPixelAtOneMetre } from "./thinWire";
 
 // Direct3D unrolls a loop whose length it knows, and then takes seconds to
@@ -13,7 +14,7 @@ const conditions = {
   uNow: { value: SUBURB.now },
   uUpkeep: { value: SUBURB.upkeep },
   uGreen: { value: SUBURB.green },
-  uNoiseLayers: { value: NOISE_LAYERS },
+  uNoise: { value: null as THREE.Texture | null },
   uAsphalt: { value: null as THREE.Texture | null },
   uLids: { value: null as THREE.Texture | null },
   uLidReliefs: { value: null as THREE.Texture | null },
@@ -31,6 +32,11 @@ export function setLids(colours: THREE.Texture, reliefs: THREE.Texture): void {
   conditions.uLidReliefs.value = reliefs;
 }
 
+/** Until it is here every surface is as even as the middle of the noise. */
+export function setSurfaceNoise(noise: THREE.Texture): void {
+  conditions.uNoise.value = noise;
+}
+
 export function setWeatheringConditions(next: StreetConditions): void {
   conditions.uDeveloped.value = next.developed;
   conditions.uNow.value = next.now;
@@ -38,14 +44,18 @@ export function setWeatheringConditions(next: StreetConditions): void {
   conditions.uGreen.value = next.green;
 }
 
-export const NOISE_GLSL = /* glsl */ `
-uniform int uNoiseLayers;
+const HASH_GLSL = /* glsl */ `
 float hash21(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
   q += dot(q, q.yzx + 33.33);
   return fract((q.x + q.y) * q.z);
 }
-float valueNoise(vec2 p) {
+`;
+
+/** Worked out anew at each pixel, for what is seen so large that a picture would show its steps. */
+export const NOISE_GLSL = /* glsl */ `
+uniform int uNoiseLayers;
+${HASH_GLSL}float valueNoise(vec2 p) {
   vec2 cell = floor(p);
   vec2 t = fract(p);
   t = t * t * (3.0 - 2.0 * t);
@@ -64,8 +74,22 @@ float layeredNoise(vec2 p) {
 }
 `;
 
+// The same out of a picture: a fraction of the work, and above all of the time to translate it.
+const PICTURED_NOISE_GLSL = /* glsl */ `
+${HASH_GLSL}
+uniform sampler2D uNoise;
+float valueNoise(vec2 p) {
+  vec2 t = fract(p);
+  return textureLod(uNoise, (floor(p) + t * t * (3.0 - 2.0 * t) + 0.5) / ${NOISE_PX}.0, 0.0).r;
+}
+// Askew, so that it comes back to the same place only far along a road.
+float layeredNoise(vec2 p) {
+  return textureLod(uNoise, mat2(0.829, 0.559, -0.559, 0.829) * p / ${LAYERED_CELLS}.0, 0.0).g;
+}
+`;
+
 const SURFACE_GLSL = /* glsl */ `
-${NOISE_GLSL}
+${PICTURED_NOISE_GLSL}
 // Kerbs were laid and laid again in lengths: squares of the world, cut askew so
 // that hardly any street runs along them.
 vec2 stretchOf(vec2 at, float size) { return floor(mat2(0.83, 0.56, -0.56, 0.83) * at / size); }
@@ -202,7 +226,7 @@ float crackLine(vec2 p, float halfWidth) {
   float second = 9.0;
   for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
     vec2 c = cell + vec2(float(x), float(y));
-    float far = length(c + 0.15 + 0.7 * vec2(hash21(c), hash21(c + 57.0)) - p);
+    float far = length(c + 0.15 + 0.7 * vec2(texelFetch(uNoise, ivec2(c) & ${NOISE_PX - 1}, 0).r, texelFetch(uNoise, ivec2(c + 57.0) & ${NOISE_PX - 1}, 0).r) - p);
     if (far < first) { second = first; first = far; } else if (far < second) second = far;
   }
   float line = 1.0 - smoothstep(halfWidth - 0.5 * width, halfWidth + 0.5 * width, 0.5 * (second - first));
@@ -249,7 +273,7 @@ float poleRelief(vec2 at, vec2 off, float bare) {
 
 /** Runs once the normal is known, for surfaces whose unevenness catches the light. */
 const RELIEFS: Partial<Record<keyof typeof SURFACES, string>> = {
-  wear: /* glsl */ `
+  lids: /* glsl */ `
     if (lidShare > 0.0) {
       vec3 ax = dFdx(vSurfaceAt), ay = dFdy(vSurfaceAt);
       vec2 ux = dFdx(vSurfaceUv), uy = dFdy(vSurfaceUv);
@@ -315,6 +339,23 @@ const ZINC = /* glsl */ `
     diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.17, 0.085, 0.042),
       old * 0.75 * smoothstep(0.60, 0.78, spot * 0.65 + cloud * 0.35));
   `;
+
+// What lies on the asphalt. vMark is length, width, kind and share, strength.
+const TRACE = /* glsl */ `
+    vec2 at = vSurfaceAt.xy;
+    vec2 size = vMark.xy;
+    // Seen edge on, a pixel can be read from just outside the mark.
+    vec2 along = clamp(vSurfaceUv, vec2(0.0), size);
+    vec2 alongX = dFdx(vSurfaceUv), alongY = dFdy(vSurfaceUv);
+    float kind = floor(vMark.z + 0.001);
+    float share = fract(vMark.z + 0.001);
+    float strength = vMark.w;
+    float old = roadAge(at);
+    float grain = fineNoise(at * 90.0);
+    vec3 tone = asphaltTone(old);
+    float cover = 0.0;
+    vec2 inside = min(along, size - along);
+`;
 
 const SURFACES = {
   // Each has lain there for its own time, in the sun and under the dust of the road.
@@ -442,21 +483,9 @@ const SURFACES = {
     tone *= 1.0 - 0.5 * smoothstep(0.45, 1.0, old) * crackLine(vSurfaceAt.xy * 0.5 + 60.0, 0.0009) * smoothstep(0.50, 0.62, layeredNoise(vSurfaceAt.xy * 0.24 + 20.0));
     diffuseColor.rgb = tone;
   `,
-  // What lies on the asphalt. vMark is length, width, kind and share, strength.
-  wear: /* glsl */ `
-    vec2 at = vSurfaceAt.xy;
-    vec2 size = vMark.xy;
-    // Seen edge on, a pixel can be read from just outside the mark.
-    vec2 along = clamp(vSurfaceUv, vec2(0.0), size);
-    vec2 alongX = dFdx(vSurfaceUv), alongY = dFdy(vSurfaceUv);
-    float kind = floor(vMark.z + 0.001);
-    float share = fract(vMark.z + 0.001);
-    float strength = vMark.w;
-    float old = roadAge(at);
-    float grain = fineNoise(at * 90.0);
-    vec3 tone = asphaltTone(old);
-    float cover = 0.0;
-    vec2 inside = min(along, size - along);
+  // Where the road was opened and closed again.
+  dug: /* glsl */ `
+    ${TRACE}
     if (kind >= KIND_REFILLED) {
       float pixel = max(length(fwidth(along)), 1e-4);
       float number = floor(share * 997.0);
@@ -475,7 +504,7 @@ const SURFACES = {
       }
       tone = mix(tone, vec3(0.055, 0.050, 0.043), 0.6 * joint);
       cover = max(laid, 0.6 * joint);
-    } else if (kind == KIND_DUG || kind >= KIND_DUG_TO_RIGHT) {
+    } else {
       if (share > old * mix(1.1, 0.7, tended(at))) discard;
       float pixel = max(length(fwidth(along)), 1e-4);
       float number = floor(share * 997.0);
@@ -520,7 +549,13 @@ const SURFACES = {
         tone = mix(tone, vec3(0.56, 0.56, 0.53), sprayed * laid);
       }
       cover = max(cover, max(joint, 0.85 * sealed));
-    } else if (kind == KIND_DRIVEN || kind == KIND_DRIVEN_ACROSS) {
+    }
+    diffuseColor = vec4(tone, cover);
+  `,
+  // What wheels, water and brooms leave along it.
+  along: /* glsl */ `
+    ${TRACE}
+    if (kind == KIND_DRIVEN || kind == KIND_DRIVEN_ACROSS) {
       bool goesOn = kind == KIND_DRIVEN;
       float side = abs(along.y - 0.5 * size.y);
       float wheel = 1.0 - smoothstep(0.13, 0.36, abs(side - 0.74));
@@ -558,12 +593,17 @@ const SURFACES = {
       seam *= mix(0.60, 0.96, smoothstep(0.32, 0.46, layeredNoise(at * 1.6 + 120.0)));
       tone = mix(tone, vec3(0.030, 0.025, 0.020), seam);
       cover = max(cover, seam);
-    } else if (kind == KIND_RIGHT_VERGE || kind == KIND_LEFT_VERGE) {
+    } else {
       float out_m = kind == KIND_RIGHT_VERGE ? along.y : size.y - along.y;
       float soil = exp(-out_m * 40.0) * mix(0.6, 1.0, fineNoise(at * 45.0));
       tone = mix(vec3(0.075, 0.060, 0.038), vec3(0.150, 0.125, 0.085), fineNoise(at * 110.0));
       cover = 0.6 * soil;
-    } else if (kind == KIND_DRAIN) {
+    }
+    diffuseColor = vec4(tone, cover);
+  `,
+  lids: /* glsl */ `
+    ${TRACE}
+    if (kind == KIND_DRAIN) {
       // The mark reaches as far as the silt; the lid is in its middle.
       float beside_m = abs(along.x - 0.5 * size.x);
       float silt = exp(-max(beside_m - 0.25, 0.0) * 6.0) * step(0.5, strength) * mix(0.6, 1.0, fineNoise(at * 60.0));
@@ -754,21 +794,31 @@ const SURFACES = {
   `
 } as const;
 
+/** Each is drawn with a shader of its own: in one for all, the translation takes as long as they all multiplied. */
+export const TRACES = ["dug", "along", "lids"] as const;
+export type Trace = (typeof TRACES)[number];
+
 // In the order of the road's WearKind.
-const WEAR_KINDS = ["DUG", "DRIVEN", "DRIVEN_ACROSS", "RIGHT_EDGE", "LEFT_EDGE", "RIGHT_GUTTER", "LEFT_GUTTER", "RIGHT_VERGE", "LEFT_VERGE", "DRAIN", "MANHOLE", "LID",
-  "DUG_TO_RIGHT", "DUG_TO_LEFT", "DUG_ACROSS", "REFILLED", "MORTARED"]
-  .map((name, index) => `#define KIND_${name} ${index}.0`).join("\n");
+const WEAR_KINDS: ReadonlyArray<readonly [name: string, trace: Trace]> = [
+  ["DUG", "dug"], ["DRIVEN", "along"], ["DRIVEN_ACROSS", "along"], ["RIGHT_EDGE", "along"], ["LEFT_EDGE", "along"],
+  ["RIGHT_GUTTER", "along"], ["LEFT_GUTTER", "along"], ["RIGHT_VERGE", "along"], ["LEFT_VERGE", "along"],
+  ["DRAIN", "lids"], ["MANHOLE", "lids"], ["LID", "lids"],
+  ["DUG_TO_RIGHT", "dug"], ["DUG_TO_LEFT", "dug"], ["DUG_ACROSS", "dug"], ["REFILLED", "dug"], ["MORTARED", "dug"]
+];
+const WEAR_KINDS_GLSL = WEAR_KINDS.map(([name], index) => `#define KIND_${name} ${index}.0`).join("\n");
+
+export const traceOf = (kind: number): Trace => WEAR_KINDS[Math.floor(kind + 0.001)][1];
 // Average of the asphalt picture, so that the colour is decided here and the
 // picture only gives the stones.
 const ASPHALT_MEAN = "0.0615";
 
 export type Surface = keyof typeof SURFACES;
 
-const ROAD_SURFACES: ReadonlySet<Surface> = new Set<Surface>(["asphalt", "marking", "precast", "paving", "concrete", "wear"]);
+const ROAD_SURFACES: ReadonlySet<Surface> = new Set<Surface>(["asphalt", "marking", "precast", "paving", "concrete", ...TRACES]);
 
 /** Gives a flat colour the unevenness of the real thing, placed by where it stands in the world. */
 export function weathered<T extends THREE.MeshStandardMaterial>(material: T, surface: Surface): T {
-  const marks = surface === "wear";
+  const marks = (TRACES as readonly string[]).includes(surface);
   const paint = surface === "marking";
   const house = surface === "house";
   const kerb = surface === "precast";
@@ -826,12 +876,12 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         ${marks ? "varying vec4 vMark;" : ""}
         ${paint ? "varying float vDriven;" : ""}
         ${kerb ? "flat varying vec4 vLaidFrom; flat varying vec4 vLaidTo; varying float vFoot;" : ""}
-        ${WEAR_KINDS}
+        ${WEAR_KINDS_GLSL}
         #define ASPHALT_MEAN ${ASPHALT_MEAN}
         #define OVER_GUTTER_M 0.02
         uniform sampler2D uAsphalt;
         ${SURFACE_GLSL}
-        ${marks ? LIDS_GLSL : ""}`)
+        ${surface === "dug" || surface === "lids" ? LIDS_GLSL : ""}`)
       .replace("#include <map_pars_fragment>", `#include <map_pars_fragment>
         ${surface === "pole" ? POLE_GLSL : ""}
         ${house ? HOUSE_PARS : ""}`)

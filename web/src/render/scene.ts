@@ -48,7 +48,8 @@ import { Walker } from "./walker";
 import { CameraRig, wheelZoom, type KeyMoves } from "./cameraRig";
 import { GUIDE_COLORS, GuideMarks, GuideSegments, guideBand, guideDots, guideLine, moveGuideLine } from "./guides";
 import { WireCells, type HeldWire } from "./wireCells";
-import { setAsphaltScan, setLids, weathered } from "./weathering";
+import { makeSurfaceNoise } from "./surfaceNoise";
+import { setAsphaltScan, setLids, setSurfaceNoise, traceOf, TRACES, weathered, type Trace } from "./weathering";
 import { colorFromRgba } from "./wireColor";
 
 const POLE_TOP_DIAMETER_M = 0.190;
@@ -325,10 +326,24 @@ export function keepAs(geometry: THREE.BufferGeometry, condition: RoadCondition 
   geometry.setAttribute("kept", new THREE.BufferAttribute(values, 2));
 }
 
-function makeRoadWearGeometry(data: RoadWearData): THREE.BufferGeometry {
-  const geometry = makeRoadMeshGeometry(data);
-  geometry.setAttribute("mark", new THREE.BufferAttribute(new Float32Array(data.marks), 4));
-  return geometry;
+/** The traces on a road, apart for each of the shaders that draw them. */
+export function makeTraceGeometries(data: RoadWearData): Map<Trace, THREE.BufferGeometry> {
+  const corners = new Map<Trace, number[]>();
+  for (let at = 0; at < data.indices.length; at += 3) {
+    const trace = traceOf(data.marks[data.indices[at] * 4 + 2]);
+    const own = corners.get(trace) ?? corners.set(trace, []).get(trace)!;
+    own.push(data.indices[at], data.indices[at + 1], data.indices[at + 2]);
+  }
+  return new Map([...corners].map(([trace, own]) => {
+    const places = new Map<number, number>();
+    const indices = own.map((corner) => places.get(corner) ?? places.set(corner, places.size).get(corner)!);
+    const taken = [...places.keys()];
+    const pick = (from: ArrayLike<number>, size: number) =>
+      Float64Array.from({ length: taken.length * size }, (_, at) => from[taken[Math.floor(at / size)] * size + at % size]);
+    const geometry = makeRoadMeshGeometry({ vertices: pick(data.vertices, 3), indices: Uint32Array.from(indices), uv0: pick(data.uv0, 2) });
+    geometry.setAttribute("mark", new THREE.BufferAttribute(Float32Array.from(pick(data.marks, 4)), 4));
+    return [trace, geometry];
+  }));
 }
 
 export function roadSurfaceColor(material: string): number {
@@ -520,15 +535,16 @@ function loadLids(): void {
   setLids(...sheets);
 }
 
-function makeRoadWearMaterial(): THREE.MeshStandardMaterial {
-  loadLids();
+let surfaceNoise: Promise<void> | null = null;
+
+function makeTraceMaterial(trace: Trace): THREE.MeshStandardMaterial {
   return weathered(new THREE.MeshStandardMaterial({
     roughness: 0.9,
     transparent: true,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -1
-  }), "wear");
+  }), trace);
 }
 
 export class WireScene {
@@ -544,7 +560,8 @@ export class WireScene {
   private readonly snapPreview = new THREE.Group();
   private readonly road = new THREE.Group();
   private readonly roadTogether = new Together(this.road);
-  private readonly roadWear = new THREE.Group();
+  private readonly traces = new THREE.Group();
+  private readonly tracesTogether = new Together(this.traces);
   private readonly roadMaterials = new Map<string, THREE.Material>();
   private readonly stock: THREE.Group;
   private modelsReady = false;
@@ -633,7 +650,7 @@ export class WireScene {
   private roadMarkingMeshes: ViewerSnapshot["road"]["scene"]["markingMeshes"] | null = null;
   private brokenLines: ViewerSnapshot["roadside"]["brokenLines"] | null = null;
   private patches: ViewerSnapshot["roadside"]["patches"] | null = null;
-  private roadDrawn = new Map<RoadMeshData | RoadWearData, THREE.Mesh>();
+  private roadDrawn = new Map<RoadMeshData | RoadWearData, readonly THREE.Mesh[]>();
   private roadPiers: RoadPierData[] | null = null;
   private piersDrawn = new Map<RoadPierData, { feet: string; mesh: THREE.Mesh }>();
   private cameraFov: number | null = null;
@@ -682,7 +699,7 @@ export class WireScene {
     this.content.add(this.wireCells.group, this.fittingsTogether.group);
     this.scene.add(this.guide);
     this.scene.add(this.snapPreview);
-    this.scene.add(this.roadTogether.group, this.roadWear);
+    this.scene.add(this.roadTogether.group, this.tracesTogether.group);
     this.stock = this.makeStock();
     this.scene.add(this.litter.group, this.houses.group, this.ownPoles.group, this.services.group, this.stays.group);
     this.scene.add(this.roadPreview);
@@ -965,6 +982,7 @@ export class WireScene {
 
   /** The pictures of the roads weigh more than all else together, and what refines the view can wait for the rest. */
   loadTheRest(): void {
+    loadLids();
     for (const load of roadPictures.splice(0)) load();
     this.refined = this.refine();
   }
@@ -972,18 +990,19 @@ export class WireScene {
   /** What was drawn plainly gets its own look, the heaviest shaders last. */
   private async refine(): Promise<void> {
     await this.plainly;
+    await (surfaceNoise ??= makeSurfaceNoise().then(setSurfaceNoise));
     const translate = async (things: THREE.Object3D) => {
       if (!this.disposed) await this.daylight.translate(things).catch(() => undefined);
     };
     await Promise.all([this.scene, this.stock, this.modelStock].map(translate));
     this.daylight.allTranslated();
     if (!this.disposed) await this.daylight.darkenCorners().catch(() => undefined);
-    await translate(new THREE.Mesh(new THREE.PlaneGeometry(), this.roadMaterial("wear")));
-    if (!this.disposed) this.scene.add(this.roadWear);
+    await translate(samplesTogether(TRACES.map((trace) => new THREE.Mesh(new THREE.PlaneGeometry(), this.roadMaterial(trace)))));
+    if (!this.disposed) this.scene.add(this.tracesTogether.group);
   }
 
   private async startDrawing(): Promise<void> {
-    this.scene.remove(this.roadWear);
+    this.scene.remove(this.tracesTogether.group);
     this.daylight.translateLight(this.shadowStock());
     this.plainly = Promise.all([this.scene, this.stock].map((things) =>
       this.daylight.translatePlainly(things).catch(() => undefined))).then(() => undefined);
@@ -1072,10 +1091,9 @@ export class WireScene {
     this.backboneMarks.dispose();
     this.disposeGroup(this.guide);
     this.disposeGroup(this.snapPreview);
-    this.disposeGroup(this.roadWear);
-    for (const together of [this.roadTogether, this.fencesTogether, this.fittingsTogether]) together.dispose();
+    for (const together of [this.roadTogether, this.tracesTogether, this.fencesTogether, this.fittingsTogether]) together.dispose();
     this.disposeGroup(this.road);
-    this.disposeGroup(this.roadWear);
+    this.disposeGroup(this.traces);
     this.disposeGroup(this.roadPreview);
     this.disposeGroup(this.roadEditHandles);
     this.disposeGroup(this.ground);
@@ -1582,6 +1600,7 @@ export class WireScene {
     this.services.update(this.camera.position);
     this.stays.update(this.camera.position);
     this.slopes.update(this.camera.position);
+    this.tracesTogether.update();
     for (const together of [this.roadTogether, this.fencesTogether, this.fittingsTogether]) if (together.update()) this.daylight.stir();
     this.daylight.render(this.cameraTarget);
     this.frame = requestAnimationFrame(this.animate);
@@ -1857,12 +1876,12 @@ export class WireScene {
 
   // Core hands back the same object for a mesh it did not make again.
   private syncRoadContent(snapshot: ViewerSnapshot): void {
-    const drawn = new Map<RoadMeshData | RoadWearData, THREE.Mesh>();
-    const draw = (data: RoadMeshData | RoadWearData, make: () => THREE.Mesh, group = this.road) => {
+    const drawn = new Map<RoadMeshData | RoadWearData, readonly THREE.Mesh[]>();
+    const draw = (data: RoadMeshData | RoadWearData, make: () => THREE.Mesh | THREE.Mesh[], group = this.road) => {
       const kept = this.roadDrawn.get(data);
-      const mesh = kept ?? make();
-      if (kept === undefined) group.add(mesh);
-      drawn.set(data, mesh);
+      const meshes = kept ?? [make()].flat();
+      if (kept === undefined && meshes.length > 0) group.add(...meshes);
+      drawn.set(data, meshes);
     };
     for (const data of snapshot.road.scene.surfaceMeshes) {
       draw(data, () => {
@@ -1882,29 +1901,26 @@ export class WireScene {
       });
     }
     this.litter.setRoads(snapshot.road.scene.wearMeshes);
-    for (const data of snapshot.road.scene.wearMeshes) {
-      draw(data, () => {
-        const mesh = new THREE.Mesh(makeRoadWearGeometry(data), this.roadMaterial("wear"));
-        mesh.receiveShadow = true;
-        return mesh;
-      }, this.roadWear);
-    }
-    for (const data of snapshot.roadside.patches) {
-      draw(data, () => {
-        const mesh = new THREE.Mesh(makeRoadWearGeometry(data), this.roadMaterial("wear"));
-        mesh.receiveShadow = true;
-        mesh.renderOrder = 1;
-        return mesh;
-      }, this.roadWear);
-    }
+    for (const data of snapshot.road.scene.wearMeshes) draw(data, () => this.makeTraces(data, 0), this.traces);
+    for (const data of snapshot.roadside.patches) draw(data, () => this.makeTraces(data, TRACES.length), this.traces);
     const gone = new THREE.Group();
-    for (const [data, mesh] of this.roadDrawn) {
-      if (!drawn.has(data)) gone.add(mesh);
+    for (const [data, meshes] of this.roadDrawn) {
+      if (!drawn.has(data) && meshes.length > 0) gone.add(...meshes);
     }
     this.disposeGroup(gone);
     this.roadDrawn = drawn;
     const conditions = new Map(snapshot.road.scene.conditions.map((item) => [item.segmentId, item]));
-    for (const [data, mesh] of drawn) keepAs(mesh.geometry, conditions.get(data.ownerSegmentId));
+    for (const [data, meshes] of drawn) for (const { geometry } of meshes) keepAs(geometry, conditions.get(data.ownerSegmentId));
+  }
+
+  /** Lids lie in what was dug, and all of it under whatever else can be seen through. */
+  private makeTraces(data: RoadWearData, above: number): THREE.Mesh[] {
+    return [...makeTraceGeometries(data)].map(([trace, geometry]) => {
+      const mesh = new THREE.Mesh(geometry, this.roadMaterial(trace));
+      mesh.receiveShadow = true;
+      mesh.renderOrder = above + TRACES.indexOf(trace) - 2 * TRACES.length;
+      return mesh;
+    });
   }
 
   /** One for all meshes of a kind: a change of material costs more than a mesh. */
@@ -1912,7 +1928,8 @@ export class WireScene {
     const key = `${name} ${onTop}`;
     let material = this.roadMaterials.get(key);
     if (material === undefined) {
-      material = name === "wear" ? makeRoadWearMaterial() : makeRoadSurfaceMaterial(name);
+      const trace = TRACES.find((one) => one === name);
+      material = trace === undefined ? makeRoadSurfaceMaterial(name) : makeTraceMaterial(trace);
       if (onTop) {
         material.polygonOffset = true;
         material.polygonOffsetFactor = -2;

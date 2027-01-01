@@ -15,12 +15,20 @@ const conditions = {
   uGreen: { value: SUBURB.green },
   uNoiseLayers: { value: NOISE_LAYERS },
   uAsphalt: { value: null as THREE.Texture | null },
+  uLids: { value: null as THREE.Texture | null },
+  uLidReliefs: { value: null as THREE.Texture | null },
   uPixelM: metresPerPixelAtOneMetre
 };
 
 /** What patches and pavements show of the stones the road is laid with. */
 export function setAsphaltScan(scan: THREE.Texture): void {
   conditions.uAsphalt.value = scan;
+}
+
+/** What is let into the road or stuck on it: colours with how solid they are, and their relief. */
+export function setLids(colours: THREE.Texture, reliefs: THREE.Texture): void {
+  conditions.uLids.value = colours;
+  conditions.uLidReliefs.value = reliefs;
 }
 
 export function setWeatheringConditions(next: StreetConditions): void {
@@ -241,6 +249,19 @@ float poleRelief(vec2 at, vec2 off, float bare) {
 
 /** Runs once the normal is known, for surfaces whose unevenness catches the light. */
 const RELIEFS: Partial<Record<keyof typeof SURFACES, string>> = {
+  wear: /* glsl */ `
+    if (lidShare > 0.0) {
+      vec3 ax = dFdx(vSurfaceAt), ay = dFdy(vSurfaceAt);
+      vec2 ux = dFdx(vSurfaceUv), uy = dFdy(vSurfaceUv);
+      float turns = ux.x * uy.y - ux.y * uy.x;
+      vec3 lengthwise = (ax * uy.y - ay * ux.y) * sign(turns);
+      vec3 across = (ay * ux.x - ax * uy.x) * sign(turns);
+      vec3 sloped = normalize(lengthwise + vec3(1e-9)) * lidRelief.x + normalize(across + vec3(1e-9)) * lidRelief.y;
+      normal = normalize(normal * max(lidRelief.z, 0.2) + mat3(viewMatrix) * sloped * 1.3 * min(1.0, lidShare * 2.0));
+      roughnessFactor = mix(roughnessFactor, 0.58, lidShare);
+      metalnessFactor = mix(metalnessFactor, 0.25, lidShare);
+    }
+  `,
   house: HOUSE_RELIEF,
   pole: /* glsl */ `
     float bare = bareSand();
@@ -256,6 +277,25 @@ const RELIEFS: Partial<Record<keyof typeof SURFACES, string>> = {
     } else roughnessFactor = 0.5;
   `
 };
+
+// Written by the colour of what lies on the road, and read by its relief.
+const LIDS_GLSL = /* glsl */ `
+  uniform sampler2D uLids;
+  uniform sampler2D uLidReliefs;
+  vec3 lidRelief = vec3(0.0, 0.0, 1.0);
+  float lidShare = 0.0;
+  // One cell of the sheet that tools/road_lids.py makes, laid about a point.
+  vec4 sheetAt(float cell, vec2 from, float side, float turn, vec2 dx, vec2 dy) {
+    mat2 spin = mat2(cos(turn), -sin(turn), sin(turn), cos(turn));
+    vec2 on = spin * from / side + 0.5;
+    if (on.x <= 0.0 || on.y <= 0.0 || on.x >= 1.0 || on.y >= 1.0) return vec4(0.0);
+    vec2 at = (vec2(mod(cell, 4.0), 3.0 - floor(cell / 4.0)) + on) * 0.25;
+    vec2 gx = spin * dx / side * 0.25, gy = spin * dy / side * 0.25;
+    vec3 relief = textureGrad(uLidReliefs, at, gx, gy).xyz * 2.0 - 1.0;
+    lidRelief = vec3(relief.xy * spin, relief.z);
+    return textureGrad(uLids, at, gx, gy);
+  }
+`;
 
 const GLAZE = /* glsl */ `
     float old = smoothstep(8.0, 45.0, yearsStanding(vOrigin.xy, 7.0));
@@ -284,8 +324,8 @@ const SURFACES = {
     vec3 tone = diffuseColor.rgb;
     float light = dot(tone, vec3(0.30, 0.59, 0.11));
     tone = mix(tone, vec3(light) * 1.15 + 0.035, 0.45 * lain) * mix(0.82, 1.18, hash21(own + 3.0));
-    float dust = smoothstep(0.35, 0.75, layeredNoise(vSurfaceAt.xy * 4.0) + 0.25 * lain) * (0.4 + 0.6 * smoothstep(0.35, 0.65, fineNoise(vSurfaceAt.xy * 60.0)));
-    tone = mix(tone, vec3(0.205, 0.180, 0.145), 0.42 * lain * dust);
+    float dust = smoothstep(0.35, 0.75, layeredNoise(vSurfaceAt.xy * 4.0) + 0.25 * lain) * (0.75 + 0.25 * fineNoise(vSurfaceAt.xy * 120.0));
+    tone = mix(tone, vec3(0.205, 0.180, 0.145), 0.24 * lain * dust);
     tone *= mix(0.80, 1.12, layeredNoise(vSurfaceAt.xy * 1.7 + 30.0));
     diffuseColor.rgb = tone;
   `,
@@ -408,6 +448,7 @@ const SURFACES = {
     vec2 size = vMark.xy;
     // Seen edge on, a pixel can be read from just outside the mark.
     vec2 along = clamp(vSurfaceUv, vec2(0.0), size);
+    vec2 alongX = dFdx(vSurfaceUv), alongY = dFdy(vSurfaceUv);
     float kind = floor(vMark.z + 0.001);
     float share = fract(vMark.z + 0.001);
     float strength = vMark.w;
@@ -467,6 +508,17 @@ const SURFACES = {
       joint *= mix(0.45, 0.85, open);
       tone = mix(tone, filling, joint);
       tone = mix(tone, vec3(0.035, 0.034, 0.033), 0.70 * sealed);
+      // Who filled it for the time being sprayed on whose it is.
+      if (strength > 0.4 && min(size.x, size.y) > 0.6 && (size.x < 6.0 || size.y < 1.4) && hash21(vec2(number, 9.0)) < 0.38) {
+        float pick = hash21(vec2(number, 10.0));
+        float letter = pick < 0.56 ? 10.0 : pick < 0.84 ? 11.0 : pick < 0.95 ? 12.0 : 13.0;
+        vec2 from = along - vec2(mix(0.45, max(0.45, min(size.x, 6.0) - 0.45), hash21(vec2(number, 11.0))), 0.5 * size.y);
+        if (hash21(vec2(number, 12.0)) < 0.25 && size.x > 1.3 && from.x > 0.17) from.x -= 0.34;
+        float turn = 1.5708 * floor(4.0 * hash21(vec2(number, 13.0))) + 0.5 * (hash21(vec2(number, 14.0)) - 0.5);
+        float sprayed = sheetAt(letter, from, 0.34, turn, alongX, alongY).a;
+        sprayed *= smoothstep(0.20, 0.55, fineNoise(at * 75.0) + 0.5 * strength) * mix(0.30, 0.90, hash21(vec2(number, 15.0))) * smoothstep(0.15, 0.45, layeredNoise(at * 6.0 + 4.0) + 0.3 * strength);
+        tone = mix(tone, vec3(0.56, 0.56, 0.53), sprayed * laid);
+      }
       cover = max(cover, max(joint, 0.85 * sealed));
     } else if (kind == KIND_DRIVEN || kind == KIND_DRIVEN_ACROSS) {
       bool goesOn = kind == KIND_DRIVEN;
@@ -543,26 +595,46 @@ const SURFACES = {
       }
     } else {
       vec2 from = along - 0.5 * size;
-      float r = length(from);
+      float pick = hash21(vec2(floor(strength * 4093.0), 5.0));
+      float turned = hash21(vec2(floor(strength * 4093.0), 6.0));
       bool hole = kind == KIND_MANHOLE;
-      if (!hole && share > 0.75) discard;
-      float rim = hole ? 0.325 : 0.5 * size.x * mix(0.55, 0.95, strength);
-      float edge = max(fwidth(r), 1e-4);
-      float iron = 1.0 - smoothstep(rim - 0.5 * edge, rim + 0.5 * edge, r);
-      float gap = 1.0 - smoothstep(0.004, 0.004 + edge, abs(r - rim + (hole ? 0.028 : 0.018)));
-      float angle = atan(from.y, from.x);
-      float raised = hole
-        ? smoothstep(0.35, 0.65, valueNoise(vec2(angle * 9.55, r * 42.0))) * 0.6 + 0.4 * step(0.5, fract(r * 13.0))
-        : step(0.5, fract(from.x * 34.0)) * step(0.5, fract(from.y * 34.0));
-      raised = mix(raised, 0.5, smoothstep(0.004, 0.02, edge));
-      vec3 metal = mix(vec3(0.060, 0.056, 0.052), vec3(0.165, 0.152, 0.138), raised) * mix(0.85, 1.15, layeredNoise(at * 6.0));
-      tone = mix(metal, vec3(0.020), 0.85 * gap * min(1.0, 0.008 / edge));
+      float cell, side;
+      float turn = 6.2832 * turned;
+      float square = 3.1416 * step(0.5, turned) + 0.10 * (turned - 0.5);
+      if (hole) {
+        if (pick < 0.42) { cell = 0.0; side = 0.80; }
+        else if (pick < 0.64) { cell = 1.0; side = 0.70; }
+        else if (pick < 0.84) { cell = 2.0; side = 1.11; }
+        else if (pick < 0.94) { cell = 3.0; side = 0.67; }
+        else { cell = 4.0; side = 1.27; turn = square; }
+      } else if (share > 0.75) {
+        if (pick < 0.44) { cell = 8.0; side = 0.18; turn = 1.5708 * floor(4.0 * turned) + 0.2 * fract(turned * 40.0) - 0.1; }
+        else if (pick < 0.50) { cell = 9.0; side = 0.18; turn = square - 1.5708; }
+        else if (pick < 0.72) { cell = 14.0; side = 0.062; }
+        else discard;
+      } else if (pick < 0.34) { cell = 5.0; side = 0.33; }
+      else if (pick < 0.58) { cell = 6.0; side = 0.34; turn = square; }
+      else { cell = 7.0; side = 0.13; }
+      vec4 lid = sheetAt(cell, from, side, turn, alongX, alongY);
+      vec3 worn = lid.rgb * (cell < 8.0 ? 1.20 : 0.92);
+      // The pictures were taken of lids that had lost their paint to the same light.
+      if (cell == 3.0 || cell == 4.0) worn *= mix(vec3(1.0), vec3(1.55, 1.20, 0.55), smoothstep(0.02, 0.12, lid.r - lid.b));
+      if (cell == 6.0 || cell == 7.0) worn = mix(worn, vec3(dot(worn, vec3(0.33)) * 1.9 + 0.02), 0.25 + 0.55 * turned);
+      worn *= mix(0.78, 1.18, hash21(vec2(floor(strength * 4093.0), 8.0))) * mix(0.84, 1.12, layeredNoise(at * 7.0));
+      float dust = smoothstep(0.38, 0.72, layeredNoise(at * 5.0 + 11.0)) * mix(0.5, 1.0, grain);
+      worn = mix(worn, vec3(0.135, 0.118, 0.094), (cell < 8.0 ? 0.34 : 0.45) * dust);
+      if (cell == 8.0 || cell == 9.0) worn = mix(worn, vec3(dot(worn, vec3(0.33))) * vec3(1.0, 0.97, 0.88), 0.15 + 0.45 * turned);
+      if (cell == 8.0 || cell == 9.0) lid.a *= smoothstep(0.24, 0.32, fineNoise(at * 55.0) + 0.35 * layeredNoise(at * 20.0));
+      if (cell == 4.0) lid.a *= mix(1.0, smoothstep(0.22, 0.42, fineNoise(at * 45.0)), smoothstep(0.30, 0.34, max(abs(from.x) * 1.0, abs(from.y) * 1.45)));
+      lidShare = lid.a * (cell < 8.0 || cell == 14.0 ? 1.0 : 0.4);
       // The asphalt was cut round when the frame was last lifted.
-      float relaid = hole ? step(0.45, strength) * (1.0 - smoothstep(0.52, 0.52 + edge, r)) : 0.0;
+      float r = length(from) + 0.030 * (layeredNoise(at * 5.0 + 21.0) - 0.5) + 0.008 * (fineNoise(at * 60.0) - 0.5);
+      float edge = max(length(alongX), 1e-4);
+      float relaid = hole && cell != 2.0 && cell != 4.0 ? step(0.45, strength) * (1.0 - smoothstep(0.52, 0.52 + edge, r)) : 0.0;
       vec3 collar = asphaltTone(old * (1.0 - strength)) * mix(0.84, 1.16, grain);
       collar = mix(collar, vec3(0.04), 0.6 * (1.0 - smoothstep(0.008, 0.008 + edge, abs(r - 0.512))));
-      tone = mix(collar, tone, iron);
-      cover = max(iron, relaid);
+      tone = mix(collar, worn, lid.a);
+      cover = max(lid.a, relaid);
     }
     diffuseColor = vec4(tone, cover);
   `,
@@ -759,7 +831,8 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         #define ASPHALT_MEAN ${ASPHALT_MEAN}
         #define OVER_GUTTER_M 0.02
         uniform sampler2D uAsphalt;
-        ${SURFACE_GLSL}`)
+        ${SURFACE_GLSL}
+        ${marks ? LIDS_GLSL : ""}`)
       .replace("#include <map_pars_fragment>", `#include <map_pars_fragment>
         ${surface === "pole" ? POLE_GLSL : ""}
         ${house ? HOUSE_PARS : ""}`)

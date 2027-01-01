@@ -17,6 +17,8 @@ import type { FenceData, SignData } from "../roadside";
 import { buildSigns, isPrinted, type SignModels } from "./roadSigns";
 import { roadGuideEdges, roadGuideHalfWidth, type RoadCondition, type RoadMeshData, type RoadWearData } from "../road";
 import { pierFeet, pierMesh, type RoadPierData } from "../road_piers";
+import lidsUrl from "../assets/road/lids.webp";
+import lidReliefsUrl from "../assets/road/lids_normal.webp";
 import roadAlbedoUrl from "../assets/road/materials/Asphalt025A_2K_Color.webp";
 import roadNormalUrl from "../assets/road/materials/Asphalt025A_2K_NormalGL.jpg";
 import roadRoughnessUrl from "../assets/road/materials/Asphalt025A_2K_Roughness.webp";
@@ -46,7 +48,7 @@ import { Walker } from "./walker";
 import { CameraRig, wheelZoom, type KeyMoves } from "./cameraRig";
 import { GUIDE_COLORS, GuideMarks, GuideSegments, guideBand, guideDots, guideLine, moveGuideLine } from "./guides";
 import { WireCells, type HeldWire } from "./wireCells";
-import { setAsphaltScan, weathered } from "./weathering";
+import { setAsphaltScan, setLids, weathered } from "./weathering";
 import { colorFromRgba } from "./wireColor";
 
 const POLE_TOP_DIAMETER_M = 0.190;
@@ -511,7 +513,15 @@ export function makeRoadSurfaceMaterial(material: string): THREE.MeshPhysicalMat
   }), "asphalt"), new THREE.MeshLambertMaterial({ color: new THREE.Color(0.12, 0.116, 0.108) }));
 }
 
+/** Until they are here there is nothing in the road where they belong. */
+function loadLids(): void {
+  const nothing = () => makeDataTexture(new Uint8Array(64 * 64 * 4));
+  const sheets = [loadRoadTexture(lidsUrl, THREE.SRGBColorSpace, nothing()), loadRoadTexture(lidReliefsUrl, THREE.NoColorSpace, nothing())] as const;
+  setLids(...sheets);
+}
+
 function makeRoadWearMaterial(): THREE.MeshStandardMaterial {
+  loadLids();
   return weathered(new THREE.MeshStandardMaterial({
     roughness: 0.9,
     transparent: true,

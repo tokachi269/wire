@@ -55,7 +55,7 @@ const polesIn = ({ seen }: typeof laid) => [...seen.things.keys()].filter((key) 
 
 const onlyIn = (some: Map<string, ArrayLike<number>>, others: Map<string, ArrayLike<number>>) => [...some].filter(([key]) => !others.has(key));
 /** A line, a pole, a sign or a model of some family, whichever of them it is. */
-const kindOf = (key: string) => key.replace(/_[^_ ]* .*| .*/, "");
+const kindOf = (key: string) => key.replace(/^optical_splice /, "optical_closure_splice ").replace(/_[^_ ]* .*| .*/, "");
 
 beforeAll(async () => {
   vi.stubGlobal("self", globalThis);

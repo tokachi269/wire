@@ -306,7 +306,7 @@ try {
       pictures.push(await picture());
       writeFileSync(path.join(folder, `${i + 1}.jpg`), Buffer.from(pictures[i], "base64"));
       const [from, to] = place.map(({ x, y, z }) => [x, y, z].map((v) => v.toFixed(1)).join());
-      console.log(`${name} ${i + 1}: --at "${from} ${to}"`);
+      console.log(`${name} ${i + 1}: --at="${from} ${to}"`);
     }
     const sheet = path.join(OUT, `${name}.jpg`);
     writeFileSync(sheet, Buffer.from(await ask(`${SHEET}(${JSON.stringify(pictures)}, 3, 640)`), "base64"));

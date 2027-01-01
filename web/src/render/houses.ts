@@ -8,6 +8,7 @@ import { drawnFirstAs } from "./standIns";
 import { onlyOnCard } from "./onlyOnCard";
 import { sparsePlant } from "./plantBuild";
 import { Plants, standing, type Standing } from "./plants";
+import { THIN_LAYER } from "./thinWire";
 import { weathered } from "./weathering";
 
 // Pieces of a roof are gone by here, and the pattern below them is seen.
@@ -376,6 +377,8 @@ export class Houses {
       const mesh = new THREE.Mesh(houseGeometry(faces), material);
       mesh.castShadow = name === "big";
       mesh.receiveShadow = true;
+      // Glass writes no depth, so the dark corners behind it would be laid over it.
+      if (name === "clear") mesh.layers.set(THIN_LAYER);
       this.group.add(mesh);
       block.drawn.push(mesh);
       let first = 0;

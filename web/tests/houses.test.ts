@@ -27,6 +27,7 @@ import { ArrivingBundle, bundled, openHouseFile, packHouse } from "../src/render
 import { Houses } from "../src/render/houses";
 import { plainPlace } from "../src/render/plainHouses";
 import { buildPlant, PLANT_LEVELS, sparsePlant, type BuiltPlant } from "../src/render/plantBuild";
+import { THIN_LAYER } from "../src/render/thinWire";
 import { plantShape, readPlant, shareAt, standing, type PlantShape } from "../src/render/plants";
 import { DRIVEWAY, ROAD_TEMPLATE_PRESETS } from "../src/road_templates";
 import { RESIDENTIAL_STREETS } from "../src/street_kinds";
@@ -755,7 +756,7 @@ describe("the height of a lot", () => {
 });
 
 /** A file as tools/houses/mesh.py writes it, with one triangle. */
-function houseFile(origin: Place, group: "big" | "narrow", kind = "tile", props: unknown[] = []): ArrayBuffer {
+function houseFile(origin: Place, group: "big" | "narrow" | "clear", kind = "tile", props: unknown[] = []): ArrayBuffer {
   const groups = { big: [0, 0], narrow: [0, 0], clear: [0, 0], [group]: [3, 3] };
   let head = JSON.stringify({ origin, scale: 0.01, kinds: ["mortar", kind], props, plants: props.length > 0 ? { "azalea 1": "file" } : {}, groups });
   head += " ".repeat((4 - (head.length % 4)) % 4);
@@ -1011,6 +1012,20 @@ describe("the shapes of houses", () => {
       expect([triangles(), plain()]).toEqual([3, 1]);
       shown.sync(lots);
       expect([triangles(), plain()]).toEqual([4, 0]);
+    });
+
+    it("have their glass drawn after the corners are dark, or the dark behind would lie over it", async () => {
+      for (const [group, late] of [["big", false], ["narrow", false], ["clear", true]] as const) {
+        shown.dispose();
+        shown = new Houses(async () => houseFile([0, 0], group));
+        shown.sync([lot("a/0", 0)]);
+        await from(5);
+        const drawn = new Set<boolean>();
+        shown.group.traverse((mesh) => {
+          if (mesh instanceof THREE.Mesh && [shown.solid, shown.fine, shown.clear].includes(mesh.material)) drawn.add(mesh.layers.isEnabled(THIN_LAYER));
+        });
+        expect([group, [...drawn]]).toEqual([group, [late]]);
+      }
     });
 
     it("stay coarse where the finer file is gone", async () => {

@@ -371,6 +371,7 @@ describe("scene part reuse", () => {
     }]);
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
+    scene.fittings = new THREE.Group();
     scene.wireShapes = new Map();
     scene.wireCells = new WireCells();
     scene.camera = new THREE.PerspectiveCamera();
@@ -484,6 +485,7 @@ describe("scene part reuse", () => {
     }]);
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
+    scene.fittings = new THREE.Group();
     scene.wireShapes = new Map();
     scene.wireCells = new WireCells();
     scene.camera = new THREE.PerspectiveCamera();
@@ -627,6 +629,7 @@ describe("scene geometry from wasm", () => {
 
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
+    scene.fittings = new THREE.Group();
     scene.wireShapes = new Map();
     scene.wireCells = new WireCells();
     scene.camera = new THREE.PerspectiveCamera();
@@ -682,6 +685,7 @@ describe("scene model reuse", () => {
 
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
+    scene.fittings = new THREE.Group();
     scene.wireShapes = new Map();
     scene.wireCells = new WireCells();
     scene.camera = new THREE.PerspectiveCamera();
@@ -752,6 +756,7 @@ describe("scene model reuse", () => {
 
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
+    scene.fittings = new THREE.Group();
     scene.wireShapes = new Map();
     scene.wireCells = new WireCells();
     scene.camera = new THREE.PerspectiveCamera();
@@ -777,10 +782,10 @@ describe("scene model reuse", () => {
     snapshot.models = [model("pole:1:9201:1", 1), model("pole:2:9201:1", 2)];
 
     expect(scene.syncContent(snapshot)).toBe(true);
-    expect(scene.content.children).toHaveLength(1);
-    expect(scene.content.children[0]).toBeInstanceOf(THREE.InstancedMesh);
+    expect(scene.fittings.children).toHaveLength(1);
+    expect(scene.fittings.children[0]).toBeInstanceOf(THREE.InstancedMesh);
     expect(scene.modelBatches.get("pole_body")!.used).toBe(2);
-    expect((scene.content.children[0] as THREE.InstancedMesh).count).toBe(2);
+    expect((scene.fittings.children[0] as THREE.InstancedMesh).count).toBe(2);
     expect(scene.contentSyncStats).toMatchObject({
       total: 0, reused: 0, rebuilt: 0, removed: 0,
       modelTotal: 2, modelReused: 0, modelUpdated: 0, modelRebuilt: 2, modelRemoved: 0
@@ -800,6 +805,7 @@ describe("scene model reuse", () => {
     }]);
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
+    scene.fittings = new THREE.Group();
     scene.wireShapes = new Map();
     scene.wireCells = new WireCells();
     scene.camera = new THREE.PerspectiveCamera();
@@ -850,7 +856,7 @@ describe("scene model reuse", () => {
     expect(scene.syncContent(snapshot)).toBe(true);
     expect(scene.wireShapes.size).toBe(1);
     expect(scene.wireCells.group.children).toHaveLength(1);
-    expect(scene.content.children).toHaveLength(0);
+    expect(scene.fittings.children).toHaveLength(0);
     expect(scene.pendingModelKeys.size).toBe(0);
     expect(scene.modelObjects.size).toBe(0);
     expect(scene.modelBatches.size).toBe(0);
@@ -905,6 +911,7 @@ describe("scene model reuse", () => {
     };
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
+    scene.fittings = new THREE.Group();
     scene.wireShapes = new Map();
     scene.wireCells = new WireCells();
     scene.camera = new THREE.PerspectiveCamera();
@@ -947,6 +954,7 @@ describe("scene model reuse", () => {
 
     const scene = Object.create(WireScene.prototype) as any;
     scene.content = new THREE.Group();
+    scene.fittings = new THREE.Group();
     scene.wireShapes = new Map();
     scene.wireCells = new WireCells();
     scene.camera = new THREE.PerspectiveCamera();

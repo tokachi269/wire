@@ -9,6 +9,7 @@ import type { HouseLot } from "../src/houses";
 import { readHouseFile } from "../src/render/houseMesh";
 import { OwnPoles } from "../src/render/ownPoles";
 import { ServiceLines } from "../src/render/serviceLines";
+import { placed, type Drawn } from "./drawnTogether";
 import { THIN_LAYER } from "../src/render/thinWire";
 import { SERVICE_RULES } from "../src/service_lines";
 import { ViewerStore } from "../src/store/viewer";
@@ -124,8 +125,8 @@ describe("lines from the poles to the houses", () => {
     drawing.update(new THREE.Vector3(15, 5, 2));
     expect(meshes()).toBeGreaterThan(2);
     const hook = now().services.parts.filter(({ kind }) => kind === "line_hook").at(-1)!;
-    const box3 = new THREE.Box3().setFromObject(parts()!);
-    expect(box3.distanceToPoint(new THREE.Vector3(...hook.pose))).toBeLessThan(1e-5);
+    const at = new THREE.Vector3(...hook.pose);
+    expect(placed(parts() as Drawn).some((bounds) => bounds.distanceToPoint(at) < 1e-5)).toBe(true);
     drawing.update(new THREE.Vector3(500, 5, 2));
     expect(parts()).toBeUndefined();
     drawing.update(new THREE.Vector3(15, 5, 2));

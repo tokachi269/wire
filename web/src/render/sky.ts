@@ -42,8 +42,9 @@ THREE.ShaderChunk.fog_fragment = /* glsl */ `
   gl_FragColor.rgb = mix(fogColor, gl_FragColor.rgb, throughAir);
 #endif`;
 const SKY_CUBE_PX = 1024;
-// Of the fine map and of the coarse one.
-const SHADOWS_LAST_MS = [250, 1000];
+// Of the fine map and of the coarse one, while things come or move and when all is still.
+const SHADOWS_LAST_MS = { stirred: [250, 1000], still: [3000, 9000] };
+const STIRRED_MS = 1500;
 
 const skyVertex = /* glsl */ `
 varying vec3 vDirection;
@@ -213,7 +214,9 @@ export class Daylight {
   private readonly corners: GTAOPass;
   private readonly panini: PaniniPass;
   private readonly standIns = new StandIns();
-  private readonly shaded = [0, 1].map(() => ({ from: new THREE.Vector3(Infinity, 0, 0), ms: 0 }));
+  private readonly shaded = [0, 1].map(() => ({ from: new THREE.Vector3(Infinity, 0, 0), ms: -Infinity }));
+  private stirredMs = 0;
+  private shapes = 0;
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
@@ -391,16 +394,30 @@ export class Daylight {
 
   render(lookingAt: THREE.Vector3): void {
     this.camera.updateMatrixWorld();
+    // Houses come by themselves, each with shapes the card has not seen.
+    const { geometries } = this.renderer.info.memory;
+    if (geometries !== this.shapes) this.stir();
+    this.shapes = geometries;
     const [fine, coarse] = shadowSquares(this.camera, lookingAt.z);
-    this.shade(this.sun, fine, 0);
-    this.shade(this.farSun, coarse, 1);
+    // One in a frame: each draws the whole town.
+    if (!this.shade(this.sun, fine, 0)) this.shade(this.farSun, coarse, 1);
     this.standIns.during(this.scene, () => this.composer.render());
   }
 
-  private shade(light: THREE.DirectionalLight, { centre, halfM }: ShadowSquare, which: 0 | 1): void {
+  /** Tells that what casts shadows has changed. */
+  stir(): void {
+    this.stirredMs = performance.now();
+  }
+
+  private shade(light: THREE.DirectionalLight, { centre, halfM }: ShadowSquare, which: 0 | 1): boolean {
     const fromM = 40 + 1.5 * halfM;
+    const now = performance.now();
+    const last = this.shaded[which];
+    const from = centre.clone().addScaledVector(this.sunFrom, fromM);
+    const lasts = SHADOWS_LAST_MS[now - this.stirredMs < STIRRED_MS ? "stirred" : "still"][which];
+    if (now - last.ms <= lasts && last.from.equals(from)) return false;
     light.target.position.copy(centre);
-    light.position.copy(centre).addScaledVector(this.sunFrom, fromM);
+    light.position.copy(from);
     light.target.updateMatrixWorld();
     const { shadow } = light;
     const reach = shadow.camera;
@@ -414,14 +431,11 @@ export class Daylight {
       shadow.normalBias = Math.min(1.9 * texelM, 0.3);
       shadow.bias = -1.3 * texelM / reach.far;
     }
-    // Nothing tells when a thing moves or comes, so the shadows of those follow a moment later.
-    const now = performance.now();
-    const last = this.shaded[which];
-    if (now - last.ms <= SHADOWS_LAST_MS[which] && last.from.equals(light.position)) return;
     shadow.needsUpdate = true;
     this.renderer.shadowMap.needsUpdate = true;
     last.ms = now;
-    last.from.copy(light.position);
+    last.from.copy(from);
+    return true;
   }
 
   dispose(): void {

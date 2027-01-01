@@ -2,6 +2,7 @@ import * as THREE from "three";
 
 export const SHADOW_MAP_PX = 2048;
 const LEAST_HALF_M = 48;
+const STEP_TEXELS = 160;
 // How much further the coarse map reaches than the fine one.
 const FURTHER = 4;
 
@@ -29,9 +30,9 @@ export function shadowSquares(camera: THREE.PerspectiveCamera, groundZ: number):
   const times = Math.max(1, 1.2 * Math.hypot(nearestM, heightM) / LEAST_HALF_M);
   const halfM = LEAST_HALF_M * 2 ** (Math.ceil(2 * Math.log2(times)) / 2);
   const square = (size: number): ShadowSquare => {
-    const step = 2 * size / SHADOW_MAP_PX * 16;
+    const step = 2 * size / SHADOW_MAP_PX * STEP_TEXELS;
     const at = eye.clone().setZ(groundZ).addScaledVector(heading, nearestM + 0.7 * size);
-    // Whole texels only, or the edges of shadows crawl while the view moves.
+    // Whole texels only, or the edges of shadows crawl while the view moves. Many at once: for each step the town is drawn again.
     return { centre: at.divideScalar(step).round().multiplyScalar(step), halfM: size };
   };
   return [square(halfM), square(FURTHER * halfM)];

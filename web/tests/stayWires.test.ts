@@ -9,6 +9,7 @@ import { roadAreas, type HouseLot } from "../src/houses";
 import { readStayBead, StayWires } from "../src/render/stayWires";
 import { stayObstacles, type StayWire } from "../src/stay_wires";
 import { ViewerStore } from "../src/store/viewer";
+import { placed, type Drawn } from "./drawnTogether";
 
 const square = (x: number, y: number, half: number): Array<[number, number]> =>
   [[x - half, y - half], [x + half, y - half], [x + half, y + half], [x - half, y + half]];
@@ -147,7 +148,7 @@ describe("the drawn stay", () => {
     drawing.update(new THREE.Vector3(0, -5, 2));
     const beads = drawing.group.children[1].children;
     expect([before, beads.length]).toEqual([0, 1]);
-    const middle = new THREE.Box3().setFromObject(beads[0]).getCenter(new THREE.Vector3());
+    const middle = placed(beads[0] as Drawn)[0].getCenter(new THREE.Vector3());
     expect(middle.distanceTo(new THREE.Vector3(1.6, 0, 4.8))).toBeLessThan(0.01);
     drawing.sync([]);
     expect(boxOf(drawing).isEmpty()).toBe(true);

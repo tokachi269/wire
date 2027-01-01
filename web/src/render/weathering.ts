@@ -712,6 +712,9 @@ export function weathered<T extends THREE.MeshStandardMaterial>(material: T, sur
         #ifdef USE_INSTANCING
           surfaceFrame = modelMatrix * instanceMatrix;
         #endif
+        #ifdef USE_BATCHING
+          surfaceFrame = modelMatrix * batchingMatrix;
+        #endif
         vSurfaceAt = (surfaceFrame * vec4(position, 1.0)).xyz;
         vSurfaceNormal = normalize(mat3(surfaceFrame) * normal);
         vOrigin = surfaceFrame[3].xyz;

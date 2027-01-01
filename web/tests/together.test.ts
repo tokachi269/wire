@@ -1,0 +1,139 @@
+import * as THREE from "three";
+import { beforeEach, describe, expect, it } from "vitest";
+import { Together } from "../src/render/together";
+import { placed, type Drawn } from "./drawnTogether";
+
+describe("meshes drawn together", () => {
+  const stone = new THREE.MeshStandardMaterial();
+  const wood = new THREE.MeshStandardMaterial();
+  let sources: THREE.Group;
+  let together: Together;
+  beforeEach(() => {
+    sources = new THREE.Group();
+    together = new Together(sources);
+  });
+
+  const box = (size: number, material = stone) => new THREE.Mesh(new THREE.BoxGeometry(size, size, size), material);
+  const many = (size: number, places: number[], room = places.length) => {
+    const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(size, size, size), stone, room);
+    places.forEach((x, index) => mesh.setMatrixAt(index, new THREE.Matrix4().makeTranslation(x, 0, 0)));
+    mesh.count = places.length;
+    return mesh;
+  };
+  const batches = () => together.group.children as Drawn[];
+  const along = (batch: Drawn) => placed(batch).map(({ min, max }) => [min.x, max.x].map((x) => Math.round(x * 100) / 100));
+
+  it("take one call for each material, and stay where they are", () => {
+    const moved = box(2);
+    moved.position.x = 10;
+    sources.add(moved, many(4, [20, 30], 8), box(6, wood));
+    expect(together.update()).toBe(true);
+    expect(batches().map(({ material }) => material)).toEqual([stone, wood]);
+    expect(along(batches()[0])).toEqual([[9, 11], [18, 22], [28, 32]]);
+    expect(along(batches()[1])).toEqual([[-3, 3]]);
+    expect(together.update()).toBe(false);
+  });
+
+  it("follow what is added, changed and taken away", () => {
+    const first = many(2, [0, 10], 4);
+    const second = box(4);
+    sources.add(first, second);
+    together.update();
+    first.setMatrixAt(1, new THREE.Matrix4().makeTranslation(50, 0, 0));
+    first.instanceMatrix.needsUpdate = true;
+    expect(together.update()).toBe(true);
+    expect(along(batches()[0])).toEqual([[-1, 1], [49, 51], [-2, 2]]);
+    for (const size of [6, 8, 10]) sources.add(box(size));
+    sources.remove(second);
+    together.update();
+    expect(along(batches()[0])).toEqual([[-1, 1], [49, 51], [-3, 3], [-4, 4], [-5, 5]]);
+    const grown = first.geometry.getAttribute("position");
+    for (let at = 0; at < grown.count; at += 1) grown.setX(at, grown.getX(at) * 2);
+    grown.needsUpdate = true;
+    together.update();
+    expect(along(batches()[0])[0]).toEqual([-2, 2]);
+    sources.clear();
+    together.update();
+    expect(batches()).toEqual([]);
+  });
+
+  it("need no more room for what comes in the place of something else", () => {
+    sources.add(box(1), box(2), box(3));
+    together.update();
+    const held = batches()[0].geometry;
+    for (let turn = 0; turn < 200; turn += 1) {
+      sources.remove(sources.children[turn % 3]);
+      sources.add(box(turn + 1));
+      together.update();
+    }
+    expect(batches()[0].geometry).toBe(held);
+    expect(along(batches()[0])).toHaveLength(3);
+  });
+
+  it("keep the vertices of parts of one shape once", () => {
+    const whole = new THREE.BoxGeometry(2, 2, 2);
+    const parts = [[0, 6], [6, 12]].map(([start, count]) => {
+      const part = new THREE.BufferGeometry();
+      part.attributes = { ...whole.attributes };
+      part.setIndex(whole.index).setDrawRange(start, count);
+      return new THREE.Mesh(part, stone);
+    });
+    sources.add(...parts);
+    together.update();
+    const [batch] = batches();
+    expect([...batch._multiDrawStarts.slice(0, 2)]).toEqual([0, 24]);
+    expect([...batch._multiDrawCounts.slice(0, 2)]).toEqual([6, 12]);
+  });
+
+  it("cast other shadows than what is seen", () => {
+    const mesh = many(2, [0, 10, 20]);
+    mesh.count = 1;
+    mesh.userData.shaded = { copies: 3, indices: 12 };
+    sources.add(mesh);
+    together.update();
+    const [batch] = batches();
+    const now = () => [batch._multiDrawCounts[0], batch._multiDrawInstances[0]];
+    expect(now()).toEqual([36, 1]);
+    batch.onBeforeShadow(...([] as unknown as Parameters<THREE.Object3D["onBeforeShadow"]>));
+    expect(now()).toEqual([12, 3]);
+    batch.onAfterShadow(...([] as unknown as Parameters<THREE.Object3D["onAfterShadow"]>));
+    expect(now()).toEqual([36, 1]);
+  });
+
+  // Three.js works a material out anew at every draw where these are not what it looks for.
+  it("leave their material as it is from draw to draw", () => {
+    sources.add(box(2), many(2, [5]));
+    together.update();
+    expect(batches()[0]).toMatchObject({ isBatchedMesh: true, colorTexture: null });
+    expect(batches()[0].customDepthMaterial).toBeDefined();
+  });
+
+  it("leave out what is hidden or has no copy", () => {
+    const hidden = box(2);
+    hidden.visible = false;
+    sources.add(hidden, many(2, [], 4));
+    together.update();
+    expect(batches()).toEqual([]);
+  });
+
+  it("are drawn one by one where the browser cannot do otherwise", () => {
+    Together.able = false;
+    try {
+      const mesh = many(2, [0, 10, 20]);
+      mesh.count = 1;
+      mesh.userData.shaded = { copies: 3, indices: 12 };
+      sources.add(mesh);
+      expect(together.update()).toBe(true);
+      expect(together.update()).toBe(false);
+      expect(together.group.children).toEqual([sources]);
+      const now = () => [mesh.geometry.drawRange.count, mesh.count];
+      const seen = now();
+      mesh.onBeforeShadow(...([] as unknown as Parameters<THREE.Object3D["onBeforeShadow"]>));
+      expect(now()).toEqual([12, 3]);
+      mesh.onAfterShadow(...([] as unknown as Parameters<THREE.Object3D["onAfterShadow"]>));
+      expect(now()).toEqual(seen);
+    } finally {
+      Together.able = true;
+    }
+  });
+});

@@ -980,7 +980,7 @@ describe("the shapes of houses", () => {
       shown.sync(lots);
       await load();
       expect(asked.sort()).toEqual(["a@0.far", "a@60.far", "b@200.far", "c@900.far"]);
-      const plants = () => shown.plants.group.children.reduce((sum, child) => sum + (child as THREE.InstancedMesh).count, 0);
+      const plants = () => shown.plants.meshes.children.reduce((sum, child) => sum + (child as THREE.InstancedMesh).count, 0);
       // From the eye at x: what is asked for on the way there. Shapes go at 1.4 times the distance they come at.
       for (const [x, files] of [
         [-88, ["a@0.mid", "a@60.mid"]], [-40, ["a@0.mesh"]], [-60, []], [-75, []], [-40, ["a@0.mesh"]],
@@ -1046,11 +1046,8 @@ describe("the shapes of houses", () => {
       await load();
       await from(0);
       await from(0);
-      const held = () => {
-        const all: THREE.Mesh[] = [];
-        shown.group.traverse((child) => { if (child instanceof THREE.Mesh && !shown.plain.group.children.includes(child)) all.push(child); });
-        return all.map(({ geometry }) => geometry.attributes.position.array.length);
-      };
+      const held = () => shown.group.children.filter((child): child is THREE.Mesh => child instanceof THREE.Mesh)
+        .map(({ geometry }) => geometry.attributes.position.array.length);
       const before = [triangles(), held().length];
       for (const child of shown.group.children) child.traverse((each) => {
         if (each instanceof THREE.Mesh) for (const attribute of Object.values(each.geometry.attributes)) (attribute as THREE.BufferAttribute).onUploadCallback();

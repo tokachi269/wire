@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { HouseProp } from "./houseMesh";
-import { onlyOnCard } from "./onlyOnCard";
 import { metresPerPixelAtOneMetre } from "./thinWire";
+import { Together, type Shaded } from "./together";
 
 // A leaf as long as this many points of the picture is worth drawing by itself.
 const LEAF_PX = 9;
@@ -90,7 +90,7 @@ class Surface {
     geometry.setAttribute("tone", new THREE.BufferAttribute(new Uint8Array(this.colors), 4, true));
     geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(this.corners), 1));
     geometry.setDrawRange(first, count);
-    return onlyOnCard(geometry, new THREE.Sphere());
+    return geometry;
   }
 }
 
@@ -183,7 +183,6 @@ export function readPlant(data: ArrayBuffer): PlantShape {
       const geometry = new THREE.BufferGeometry();
       for (const [name, attribute] of Object.entries(whole.attributes)) geometry.setAttribute(name, attribute);
       geometry.setIndex(whole.index);
-      geometry.boundingSphere = whole.boundingSphere;
       geometry.setDrawRange(first, end(part) - first);
       return geometry;
     });
@@ -260,10 +259,20 @@ uniform vec3 uEye;
 uniform float uPixelM;
 `;
 
+// Drawn together, or apart where the browser cannot.
+const PLANT_FRAME = /* glsl */ `
+  #ifdef USE_BATCHING
+    mat4 plantFrame = batchingMatrix;
+  #else
+    mat4 plantFrame = instanceMatrix;
+  #endif
+`;
+
 const LEAF_VERTEX = /* glsl */ `
-  float plantSize = length(instanceMatrix[0].xyz);
+  ${PLANT_FRAME}
+  float plantSize = length(plantFrame[0].xyz);
   float full = leafLong * 32767.0 * PLANT_UNIT * plantSize / (${LEAF_PX.toFixed(1)} * uPixelM);
-  float share = clamp(PLANT_SHARE * pow(full / max(distance(uEye, instanceMatrix[3].xyz), 1e-3), ${FEWER.toFixed(2)}), ${LEAST.toFixed(4)}, PLANT_SHARE);
+  float share = clamp(PLANT_SHARE * pow(full / max(distance(uEye, plantFrame[3].xyz), 1e-3), ${FEWER.toFixed(2)}), ${LEAST.toFixed(4)}, PLANT_SHARE);
   // The last ones of those that are left are just going.
   float going = 0.25 * smoothstep(1.0, 0.7, share);
   float order = leaf.w;
@@ -278,7 +287,7 @@ function leafy<T extends THREE.Material>(material: T, unit: number, coloured: bo
       .replace("#include <common>", `#include <common>\n${LEAF_PARS}\nattribute float leafLong;\n${coloured ? "varying vec3 vTone;" : ""}`)
       .replace("#include <begin_vertex>", `${LEAF_VERTEX.replaceAll("PLANT_UNIT", unit.toFixed(5)).replaceAll("PLANT_SHARE", (coloured ? 1 : SHADED_SHARE).toFixed(2))}
         ${coloured ? `// No two plants of a kind are quite the same green.
-        vec3 own = fract(sin(dot(instanceMatrix[3].xy, vec2(12.9898, 78.233))) * vec3(43758.5453, 22578.1459, 19642.3490));
+        vec3 own = fract(sin(dot(plantFrame[3].xy, vec2(12.9898, 78.233))) * vec3(43758.5453, 22578.1459, 19642.3490));
         vTone = tone.rgb * (tone.rgb * (tone.rgb * 0.305306011 + 0.682171111) + 0.012522878);
         vTone = mix(vec3(dot(vTone, vec3(0.2126, 0.7152, 0.0722))), vTone, mix(0.78, 1.05, own.x));
         vTone *= mix(0.86, 1.14, own.y) * mix(vec3(1.05, 1.0, 0.95), vec3(0.95, 1.0, 1.05), own.z);` : ""}`);
@@ -298,7 +307,10 @@ const UNIT = 0.0002;
 
 /** All that grows: from further away a plant has fewer and larger leaves, but it is always there. */
 export class Plants {
-  readonly group = new THREE.Group();
+  /** A mesh for each shape and each share of its leaves. */
+  readonly meshes = new THREE.Group();
+  private readonly together = new Together(this.meshes);
+  readonly group = this.together.group;
   readonly material = leafy(new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide }), UNIT, true);
   private readonly shadow = leafy(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide }), UNIT, false);
   private readonly shapes = new Map<string, PlantShape | "loading">();
@@ -383,6 +395,7 @@ export class Plants {
   /** The leaves go on changing while the eye moves between two updates. */
   see(camera: THREE.Vector3): void {
     eye.value.copy(camera);
+    this.together.update();
   }
 
   private draw(shape: PlantShape, level: number, seen: readonly Standing[], shading: readonly Standing[]): void {
@@ -397,13 +410,10 @@ export class Plants {
       mesh?.dispose();
       mesh = new THREE.InstancedMesh(shape.level(level), this.material, Math.max(8, Math.ceil(total * 1.5)));
       mesh.customDepthMaterial = this.shadow;
-      mesh.castShadow = shades;
+      mesh.castShadow = true;
       mesh.receiveShadow = true;
-      // Lies all round the camera, so it is never all out of view.
-      mesh.frustumCulled = false;
-      mesh.boundingSphere = new THREE.Sphere();
       meshes[level] = mesh;
-      this.group.add(mesh);
+      this.meshes.add(mesh);
     }
     seen.forEach(({ matrix }, index) => mesh.setMatrixAt(index, matrix));
     if (shades) shading.forEach(({ matrix }, index) => mesh.setMatrixAt(seen.length + index, matrix));
@@ -413,20 +423,14 @@ export class Plants {
     const { start, count } = mesh.geometry.drawRange;
     const stems = shape.leavesFrom - start;
     const shaded = stems + Math.ceil(((count - stems) * SHADED_SHARE) / 3) * 3;
-    mesh.onBeforeShadow = () => {
-      mesh.count = total;
-      mesh.geometry.setDrawRange(start, shaded);
-    };
-    mesh.onAfterShadow = () => {
-      mesh.count = seen.length;
-      mesh.geometry.setDrawRange(start, count);
-    };
+    mesh.userData.shaded = { copies: shades ? total : 0, indices: shaded } satisfies Shaded;
   }
 
   dispose(): void {
     this.disposed = true;
     for (const meshes of this.drawn.values()) for (const mesh of meshes) mesh?.dispose();
     for (const shape of this.shapes.values()) if (shape !== "loading") shape.dispose();
+    this.together.dispose();
     this.material.dispose();
     this.shadow.dispose();
   }

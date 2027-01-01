@@ -154,7 +154,7 @@ def patterns():
         made('cells', .16, .16, cut(.003, 0.)),
         made('ribs', .06, .06, ribs),
         made('bars', .035, .035, lambda s: {'mask': s.line(s.x, .035, .007)}),
-        made('net', .018, .018, lambda s: {'mask': 1.-(abs(s.u-.5) < .34)*(abs(s.v-.5) < .34)}),
+        made('net', .018, .018, lambda s: {'mask': 1.-(abs(s.u-.5) < .41)*(abs(s.v-.5) < .41)}),
         made('folds', LAP, LAP, folds),
     ]
 

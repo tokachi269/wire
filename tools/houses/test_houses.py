@@ -198,7 +198,8 @@ class Now:
         out, name, args = given
         self.built.append(args[1].key)
         self.cars = {**getattr(self, 'cars', {}), args[1].key: args[0].cars}
-        (out/f'{name}.mesh').write_bytes(b'')
+        for level in (*serve.COARSE, 'mesh'):
+            (out/f'{name}.{level}').write_bytes(b'')
         built = SimpleNamespace(place=SimpleNamespace(points=[(0., 0.), (4., 0.), (4., 9.)], front=0), plan={'storeys': 2},
                                 storeys=(((0., 0.), (4., 0.), (4., 9.)),), attachments=[SimpleNamespace(point=(2., 0., 5.65), heading=0., arc=3.)])
         done = Future()
@@ -503,6 +504,23 @@ with ProcessPoolExecutor(1) as pool:
             os.utime(self.out/name, (1000-age, 1000-age))
         serve.forget_old(self.out, 20)
         self.assertEqual({p.name for p in self.out.iterdir()}, {'new', 'old'})
+
+    def test_forgets_all_shapes_of_a_lot_or_none(self):
+        import os
+        for age, name in enumerate(('new.mesh', 'new.far', 'old.mesh', 'old.far')):
+            (self.out/name).write_bytes(b'x'*10)
+            os.utime(self.out/name, (1000-age, 1000-age))
+        serve.forget_old(self.out, 30)
+        self.assertEqual({p.name for p in self.out.iterdir()}, {'new.mesh', 'new.far'})
+
+    def test_builds_a_lot_again_that_lacks_a_shape(self):
+        for level in serve.COARSE:
+            with self.subTest(level):
+                self.ask(self.lots(), ('a/0', 9., None))
+                self.assertEqual(self.ask(self.lots(), ('a/0', 9., None)), [])
+                for path in self.out.glob(f'*.{level}'):
+                    path.unlink()
+                self.assertEqual(self.ask(self.lots(), ('a/0', 9., None)), ['a/0'])
 
 
 if __name__ == '__main__':

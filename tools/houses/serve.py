@@ -306,7 +306,7 @@ class Lots:
                 self.built[name] = pickle.loads((self.out/f'{name}.lot').read_bytes())
             except (OSError, EOFError, pickle.UnpicklingError):
                 return None
-        return self.built[name] if (self.out/f'{self.built[name][0]}.mesh').exists() else None
+        return self.built[name] if all((self.out/f'{self.built[name][0]}.{level}').exists() for level in (*COARSE, 'mesh')) else None
 
     def remember(self, args, name, built, why):
         # The next request brings the plan made here and must find the same lot.
@@ -325,13 +325,18 @@ class Lots:
         return built, why
 
 
-def forget_old(out, most=1 << 30):
-    files = sorted(((p.stat().st_mtime, p.stat().st_size, p) for p in out.iterdir() if p.suffix != '.plant'), reverse=True)
+def forget_old(out, most=3 << 30):
+    """The sample town alone takes 1.3 GiB, and is built anew beside what older code made of it."""
+    lots = {}
+    for path in out.iterdir():
+        if path.suffix != '.plant':
+            lots.setdefault(path.stem, []).append((path.stat().st_mtime, path.stat().st_size, path))
     size = 0
-    for _, bytes_, path in files:
-        size += bytes_
+    for files in sorted(lots.values(), key=lambda files: max(at for at, _, _ in files), reverse=True):
+        size += sum(bytes_ for _, bytes_, _ in files)
         if size > most:
-            path.unlink(missing_ok=True)
+            for _, _, path in files:
+                path.unlink(missing_ok=True)
 
 
 def rounds(roads):

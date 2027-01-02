@@ -58,12 +58,13 @@ function publish(saved: SavedLots): void {
   }
   const nearest = [...saved.sites].sort(({ lot: a }, { lot: b }) =>
     away.get(blockOf(a))! - away.get(blockOf(b))! || blockOf(a).localeCompare(blockOf(b)));
+  const houses = new Set(saved.sites.map(({ mesh }) => mesh));
   const shapes = new Set(nearest.flatMap(({ mesh, service }) => [mesh, service?.stands?.mesh]).filter((mesh) => mesh != null));
   for (const mesh of shapes) {
     for (const part of ["mesh", "near", "mid", "far", "rough"] as const) {
       const file = path.join(BUILT, `${mesh}.${part}`);
       // A small pole is the same from any distance.
-      if (!existsSync(file)) continue;
+      if (!existsSync(file) && !houses.has(mesh)) continue;
       const data = new Uint8Array(readFileSync(file));
       for (const plant of Object.values(readHouseFile(data.buffer, 0).plants)) plants.add(plant);
       if (part === "far" || part === "rough") whole[part].set(mesh, packHouse(data));

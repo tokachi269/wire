@@ -177,6 +177,11 @@ public:
     return true;
   }
 
+  bool failed_in(const std::string& prefix, std::string_view name) {
+    if (error_.ends_with(" at " + prefix)) error_.append(".").append(name);
+    return false;
+  }
+
   [[nodiscard]] const std::string& error() const { return error_; }
   [[nodiscard]] bool has_pole_spaces() const { return has_pole_spaces_; }
   [[nodiscard]] bool has_socket_cables() const { return has_socket_cables_; }
@@ -297,8 +302,10 @@ public:
   template <typename T> bool value(const std::string& key, T& output) {
     return reader_.value(key, &output);
   }
+  // The whole key is only for the text of an error, and to build it for every
+  // field took longer than to read them.
   template <typename T> bool field(const std::string& prefix, std::string_view name, T& output) {
-    return value(child(prefix, name), output);
+    return value(prefix, output) || reader_.failed_in(prefix, name);
   }
   bool string_value(const std::string& key, std::string& output) {
     return reader_.string_value(key, &output);
@@ -307,13 +314,13 @@ public:
   bool count(const std::string& key, std::size_t& output) { return reader_.count(key, &output); }
   template <typename T> bool optional(const std::string& prefix, std::optional<T>& output) {
     bool has = false;
-    if (!reader_.value(child(prefix, "has"), &has)) return false;
+    if (!field(prefix, "has", has)) return false;
     if (!has) {
       output.reset();
       return true;
     }
     T parsed{};
-    if (!reader_.value(child(prefix, "value"), &parsed)) return false;
+    if (!field(prefix, "value", parsed)) return false;
     output = parsed;
     return true;
   }

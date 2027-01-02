@@ -321,8 +321,7 @@ bool LayAlong(const ProfileRun& run, const RunShape& shape, Mesh& mesh) {
     if (mirrored) std::swap(b, c);
     mesh.indices.insert(mesh.indices.end(), {a, b, c});
   };
-  const auto add = [&](const Vertex& vertex, const Leg& leg, const Row& a, const Row& b, double from_m) {
-    const Seat seat = seat_of(vertex.at, shape, contour);
+  const auto add = [&](const Vertex& vertex, const Seat& seat, const Leg& leg, const Row& a, const Row& b, double from_m) {
     const Placed before = place(a, contour, seat);
     const Placed after = place(b, contour, seat);
     const double begin_m = along_at(leg, a, before.at);
@@ -354,6 +353,11 @@ bool LayAlong(const ProfileRun& run, const RunShape& shape, Mesh& mesh) {
     return Vertex{shape.vertices[index], shape.normals[index], shape.uv0[index]};
   };
 
+  // A road lays hundreds of whole blocks, and all of them sit alike.
+  std::vector<Seat> seats{};
+  seats.reserve(shape.vertices.size());
+  for (const Vec3d& at : shape.vertices) seats.push_back(seat_of(at, shape, contour));
+
   const double start_m = rows.front().along_m;
   const double end_m = rows.back().along_m;
   for (std::size_t index = 0; index < legs.size(); ++index) {
@@ -375,7 +379,8 @@ bool LayAlong(const ProfileRun& run, const RunShape& shape, Mesh& mesh) {
       if (from_m >= high_m || (from_m > start_m && end_m - from_m <= kLeastPieceM && high_m <= end_m)) break;
       if (from_m >= begun_m - 1e-9 && from_m + shape.length_m <= ending_m + 1e-9) {
         const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
-        for (std::uint32_t vertex = 0; vertex < shape.vertices.size(); ++vertex) add(vertex_at(vertex), leg, a, b, from_m);
+        for (std::uint32_t vertex = 0; vertex < shape.vertices.size(); ++vertex)
+          add(vertex_at(vertex), seats[vertex], leg, a, b, from_m);
         for (std::size_t first = 0; first < shape.indices.size(); first += 3)
           triangle(base + shape.indices[first], base + shape.indices[first + 1], base + shape.indices[first + 2]);
         continue;
@@ -384,13 +389,30 @@ bool LayAlong(const ProfileRun& run, const RunShape& shape, Mesh& mesh) {
         return from_m + vertex.at.x - along_at(leg, row, leg.cut ? place(row, contour, seat_of(vertex.at, shape, contour)).at : Vec3d{});
       };
       for (std::size_t first = 0; first < shape.indices.size(); first += 3) {
+        // Most of a bend is laid in parts of blocks, and few of their triangles are cut.
+        const std::array<std::uint32_t, 3> whole{shape.indices[first], shape.indices[first + 1], shape.indices[first + 2]};
+        std::array<double, 3> since{};
+        std::array<double, 3> left{};
+        for (std::size_t corner = 0; corner < 3; ++corner) {
+          const Vertex vertex = vertex_at(whole[corner]);
+          since[corner] = beyond(vertex, a);
+          left[corner] = -beyond(vertex, b);
+        }
+        const auto outside = [](double m) { return m < 0.0; };
+        if (std::ranges::all_of(since, outside) || std::ranges::all_of(left, outside)) continue;
+        if (std::ranges::none_of(since, outside) && std::ranges::none_of(left, outside)) {
+          const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
+          for (const std::uint32_t vertex : whole) add(vertex_at(vertex), seats[vertex], leg, a, b, from_m);
+          triangle(base, base + 1, base + 2);
+          continue;
+        }
         std::vector<Vertex> kept{vertex_at(shape.indices[first]), vertex_at(shape.indices[first + 1]),
                                  vertex_at(shape.indices[first + 2])};
         kept = slice(kept, [&](const Vertex& vertex) { return beyond(vertex, a); });
         kept = slice(kept, [&](const Vertex& vertex) { return -beyond(vertex, b); });
         if (kept.size() < 3) continue;
         const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
-        for (const Vertex& vertex : kept) add(vertex, leg, a, b, from_m);
+        for (const Vertex& vertex : kept) add(vertex, seat_of(vertex.at, shape, contour), leg, a, b, from_m);
         for (std::uint32_t corner = 1; corner + 1 < kept.size(); ++corner)
           triangle(base, base + corner, base + corner + 1);
       }

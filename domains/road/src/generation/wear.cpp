@@ -645,6 +645,8 @@ Result<std::vector<double>> driven_middles(const RoadLayoutTemplate &layout, con
 std::optional<double> surface_height_at(const std::vector<Mesh> &meshes, Vec2d at) {
   // A mouth lies on the very edge of the surface.
   constexpr double kBesideM = 0.02;
+  // In a sharp corner a place can be farther from the triangle than from the lines of its sides.
+  constexpr double kFarM = 1.0;
   const RenderStyleRef asphalt = RenderStyleFromSurface(builtin_surface_styles::kAsphalt);
   for (const Mesh &mesh : meshes) {
     if (mesh.style != asphalt)
@@ -653,6 +655,9 @@ std::optional<double> surface_height_at(const std::vector<Mesh> &meshes, Vec2d a
       const Vec3d &a = mesh.vertices[mesh.indices[index]];
       const Vec3d &b = mesh.vertices[mesh.indices[index + 1]];
       const Vec3d &c = mesh.vertices[mesh.indices[index + 2]];
+      if (at.x < std::min({a.x, b.x, c.x}) - kFarM || at.x > std::max({a.x, b.x, c.x}) + kFarM ||
+          at.y < std::min({a.y, b.y, c.y}) - kFarM || at.y > std::max({a.y, b.y, c.y}) + kFarM)
+        continue;
       const double twice_m2 = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
       if (std::abs(twice_m2) <= distance_epsilon)
         continue;

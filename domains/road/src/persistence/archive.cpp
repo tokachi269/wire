@@ -7,15 +7,15 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <initializer_list>
 #include <iomanip>
 #include <limits>
 #include <locale>
-#include <map>
 #include <optional>
-#include <set>
 #include <sstream>
 #include <string_view>
+#include <unordered_map>
 
 // Key names in this file are the current on-disk format, not the type names.
 // The shared lateral layout is RoadLayoutTemplate in code and remains
@@ -96,31 +96,36 @@ std::optional<int> parse_int(std::string_view text) {
   return value;
 }
 
+// A town holds tens of thousands of these, and a stream for each took most of
+// the time to open it.
 std::optional<double> parse_double(std::string_view text) {
-  if (text.empty()) return std::nullopt;
-  double value = 0.0;
-  std::istringstream stream{std::string(text)};
-  stream.imbue(std::locale::classic());
-  stream >> std::noskipws >> value;
-  if (!stream || !stream.eof() || !finite(value)) return std::nullopt;
+  std::array<char, 64> digits{};
+  if (text.empty() || text.size() >= digits.size() ||
+      text.find_first_not_of("0123456789+-.eE") != std::string_view::npos)
+    return std::nullopt;
+  std::ranges::copy(text, digits.begin());
+  char* end = nullptr;
+  const double value = std::strtod(digits.data(), &end);
+  if (end != digits.data() + text.size() || !finite(value)) return std::nullopt;
   return value;
 }
 
+// Reads from `text`, which has to outlive it.
 class ArchiveReader {
 public:
   explicit ArchiveReader(std::string_view text) {
-    std::istringstream input{std::string(text)};
-    std::string line;
-    while (std::getline(input, line)) {
+    fields_.reserve(static_cast<std::size_t>(std::ranges::count(text, '\n')) + 1);
+    while (!text.empty()) {
+      const std::size_t length = std::min(text.find('\n'), text.size());
+      const std::string_view line = text.substr(0, length);
+      text.remove_prefix(std::min(length + 1, text.size()));
       if (line.empty()) continue;
       const std::size_t eq = line.find('=');
-      if (eq == std::string::npos || eq == 0) {
+      if (eq == std::string_view::npos || eq == 0) {
         error_ = "road archive line lacks key";
         return;
       }
-      const std::string key = line.substr(0, eq);
-      const std::string value = line.substr(eq + 1);
-      if (!fields_.emplace(key, value).second) {
+      if (!fields_.emplace(line.substr(0, eq), Field{line.substr(eq + 1)}).second) {
         error_ = "duplicate road archive key";
         return;
       }
@@ -133,19 +138,15 @@ public:
   }
 
   Result<std::string> RequireString(const std::string& key) {
-    auto found = fields_.find(key);
-    if (found == fields_.end()) {
-      return Result<std::string>::Fail(CommitFailureCategory::kInvalidInput,
-                                       "missing road archive key: " + key);
-    }
-    consumed_.insert(key);
-    return Result<std::string>::Ok(found->second);
+    const Result<std::string_view> text = Require(key);
+    return text.ok ? Result<std::string>::Ok(std::string(text.value))
+                   : Result<std::string>::Fail(text.failure_category, text.error);
   }
 
   bool Has(const std::string& key) const { return fields_.contains(key); }
 
   Result<std::uint64_t> RequireU64(const std::string& key) {
-    Result<std::string> text = RequireString(key);
+    const Result<std::string_view> text = Require(key);
     if (!text.ok) return Result<std::uint64_t>::Fail(text.failure_category, text.error);
     std::optional<std::uint64_t> parsed = parse_u64(text.value);
     if (!parsed.has_value()) {
@@ -156,7 +157,7 @@ public:
   }
 
   Result<int> RequireInt(const std::string& key) {
-    Result<std::string> text = RequireString(key);
+    const Result<std::string_view> text = Require(key);
     if (!text.ok) return Result<int>::Fail(text.failure_category, text.error);
     std::optional<int> parsed = parse_int(text.value);
     if (!parsed.has_value()) {
@@ -167,7 +168,7 @@ public:
   }
 
   Result<double> RequireDouble(const std::string& key) {
-    Result<std::string> text = RequireString(key);
+    const Result<std::string_view> text = Require(key);
     if (!text.ok) return Result<double>::Fail(text.failure_category, text.error);
     std::optional<double> parsed = parse_double(text.value);
     if (!parsed.has_value()) {
@@ -178,19 +179,32 @@ public:
   }
 
   Result<bool> Finish() const {
-    for (const auto& [key, value] : fields_) {
-      (void)value;
-      if (!consumed_.contains(key)) {
+    for (const auto& [key, field] : fields_) {
+      if (!field.used) {
         return Result<bool>::Fail(CommitFailureCategory::kInvalidInput,
-                                  "unknown road archive key: " + key);
+                                  "unknown road archive key: " + std::string(key));
       }
     }
     return Result<bool>::Ok(true);
   }
 
 private:
-  std::map<std::string, std::string> fields_{};
-  std::set<std::string> consumed_{};
+  struct Field {
+    std::string_view text{};
+    bool used = false;
+  };
+
+  Result<std::string_view> Require(const std::string& key) {
+    const auto found = fields_.find(key);
+    if (found == fields_.end()) {
+      return Result<std::string_view>::Fail(CommitFailureCategory::kInvalidInput,
+                                            "missing road archive key: " + key);
+    }
+    found->second.used = true;
+    return Result<std::string_view>::Ok(found->second.text);
+  }
+
+  std::unordered_map<std::string_view, Field> fields_{};
   std::string error_{};
 };
 

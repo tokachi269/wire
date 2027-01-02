@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import { CameraRig, wheelZoom } from "../src/render/cameraRig";
+import { CameraRig, Lens, nearFor, wheelZoom } from "../src/render/cameraRig";
+import { Flight } from "../src/render/flight";
 
 const flat = () => 0;
 const hill = (x: number) => Math.max(0, x) * 0.2;
@@ -83,6 +84,73 @@ describe("camera", () => {
     const down = rig([0, -10, 30], [0, 0, 0]).rig;
     for (let step = 0; step < 100; step += 1) down.zoom(-0.3, new THREE.Vector3(0, 0, 0));
     expect(down.goal.position.z).toBeGreaterThanOrEqual(1);
+  });
+
+  it.each([
+    ["the ground", new THREE.Vector3(0, 300, 0)],
+    ["nothing", null]
+  ])("still comes nearer once it has swung up from the street (%s)", (_name, anchor) => {
+    const { rig: one } = rig([0, 0, 1.7], [0, 2, 1.5]);
+    for (let step = 0; step < 12; step += 1) one.orbit(0, 15, new THREE.Vector3(0, 300, 0));
+    const before = one.goal.position.clone();
+    expect(before.z).toBeGreaterThan(100);
+    one.zoom(-0.3, anchor);
+    expect(one.goal.position.distanceTo(before)).toBeGreaterThan(20);
+  });
+
+  it("goes as far across the picture whatever the lens", () => {
+    const moved = (fov: number) => {
+      const { camera, rig: one } = rig([0, 0, 60], [60, 0, 0]);
+      camera.fov = fov;
+      one.update(0.1);
+      one.walk({ right: 0, ahead: 1, turn: 0, fast: false }, 1);
+      return one.goal.position.x / Math.tan(THREE.MathUtils.degToRad(fov) / 2);
+    };
+    expect(moved(100)).toBeCloseTo(moved(48));
+    expect(moved(20)).toBeCloseTo(moved(48));
+  });
+
+  it("tells a road from the ground 5 cm below it from wherever both are seen", () => {
+    for (const above of [1.5, 10, 60, 300, 1500]) {
+      const near = nearFor(above);
+      const away = above * 2;
+      expect((away * away) / (near * 2 ** 24)).toBeLessThan(0.05);
+    }
+    expect(nearFor(1.45)).toBe(0.05);
+  });
+
+  it("brings things closer for as long as it is asked to", () => {
+    const lens = new Lens();
+    const see = (closer: boolean) => {
+      let fov = 0;
+      for (let frame = 0; frame < 60; frame += 1) fov = lens.angle(48, closer, 1 / 60);
+      return fov;
+    };
+    const wide = (fov: number) => Math.tan(THREE.MathUtils.degToRad(fov) / 2);
+    expect(wide(48) / wide(see(true))).toBeCloseTo(3, 1);
+    expect(see(false)).toBe(48);
+  });
+
+  it.each([[[0, -60, 60], [0, 0, 1.5]], [[0, 0, 1.5], [0, -60, 60]]])("flies without a leap, and keeps high until it is above the place (%j)", (from, to) => {
+    const { camera, looksAt } = rig(from, [0, 20, 0]);
+    const end = new THREE.Vector3().fromArray(to);
+    const settle = () => {
+      camera.position.copy(end);
+      camera.lookAt(looksAt);
+    };
+    const flight = new Flight(camera, looksAt, settle);
+    let before = new THREE.Vector3().fromArray(from);
+    for (let frame = 0; frame < 200; frame += 1) {
+      flight.land(camera, looksAt);
+      settle();
+      const flying = flight.fly(camera, looksAt, 1 / 60);
+      expect(camera.position.distanceTo(before)).toBeLessThan(4);
+      // Above the straight way between the two.
+      expect(camera.position.z).toBeGreaterThanOrEqual(1.5 + (-camera.position.y / 60) * 58.5 - 1e-6);
+      before = camera.position.clone();
+      if (!flying) break;
+    }
+    expect(camera.position.toArray()).toEqual(to);
   });
 
   it("walks along the ground, and faster from afar", () => {

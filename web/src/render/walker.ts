@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { depthIn, type HouseLot } from "../houses";
 import type { RoadCenterlineSegmentData } from "../road";
 import type { WalkStyle } from "../store/viewer";
-import type { KeyMoves } from "./cameraRig";
+import { widthOf, type KeyMoves } from "./cameraRig";
 
 const EYE_M: Record<WalkStyle, number> = { steady: 1.45, handheld: 1.4 };
 const KEY_TURN_PER_S = 1.5;
@@ -15,10 +15,9 @@ const CLIMB_PER_S = 7;
 // How fast a hand brings the camera round to where it is to look.
 const HAND_PER_S = 16;
 const STRIDE_M = 1.72;
+/** How much faster it goes at most where the lens is wide and the way looks short. */
+const MOST_WIDE = 2;
 const BLOCKED_M = 8;
-/** How much nearer things come for whoever looks closer. */
-const CLOSER = 3;
-const CLOSER_PER_S = 14;
 // What lies this far off is looked through again after as many metres.
 const NEAR_M = 40;
 // A walkway lies beside what the width of a road is measured over.
@@ -86,6 +85,16 @@ const along = ({ startX, startY, endX, endY }: RoadCenterlineSegmentData, x: num
   return { part, x: startX + dx * part, y: startY + dy * part, offM: Math.hypot(startX + dx * part - x, startY + dy * part - y) };
 };
 
+/** The height of the road that is no further off than `withinM`, where there is one. */
+export function roadNear(roads: readonly RoadCenterlineSegmentData[], at: THREE.Vector3, withinM: number): number | null {
+  let [nearest, height] = [withinM, null as number | null];
+  for (const road of roads) {
+    const { part, offM } = along(road, at.x, at.y);
+    if (offM <= nearest) [nearest, height] = [offM, road.startZ + (road.endZ - road.startZ) * part];
+  }
+  return height;
+}
+
 /** Takes the camera along at eye height. Plots are not entered; the road, and land nobody lives on, are free. */
 export class Walker {
   private readonly foot = new THREE.Vector3();
@@ -93,7 +102,6 @@ export class Walker {
   private yaw = 0;
   private pitch = 0;
   private readonly shown = { yaw: 0, pitch: 0, yawPerS: 0, pitchPerS: 0 };
-  private zoom = 1;
   private eyeM: number;
   private seconds = 0;
   private strides = 0;
@@ -127,6 +135,15 @@ export class Walker {
     this.keepPlace();
   }
 
+  /** Right there, with the face as it was; on the road beside it where somebody lives, and along it rather than at a wall. */
+  startAt(at: THREE.Vector3, looking: THREE.Vector3): void {
+    this.start(at, looking);
+    if (this.around(at.x, at.y).lots.every(({ ring }) => depthIn(ring, at.x, at.y) === 0)) this.foot.copy(at);
+    const yaw = Math.atan2(looking.y, looking.x);
+    if (this.openAhead(yaw) >= BLOCKED_M) this.yaw = yaw;
+    this.keepPlace();
+  }
+
   private openAhead(yaw: number): number {
     for (let m = 1; m <= 3 * BLOCKED_M; m += 1) {
       if (this.wallAt(this.foot.x + m * Math.cos(yaw), this.foot.y + m * Math.sin(yaw)) !== null) return m;
@@ -137,12 +154,16 @@ export class Walker {
   /** Where another walker stands, as its other style goes on from there. */
   follow(other: Walker): void {
     this.foot.copy(other.foot);
-    [this.yaw, this.pitch, this.eyeM, this.zoom] = [other.yaw, other.pitch, other.eyeM, other.zoom];
+    [this.yaw, this.pitch, this.eyeM] = [other.yaw, other.pitch, other.eyeM];
     this.keepPlace();
   }
 
   get at(): THREE.Vector3 {
     return this.foot.clone();
+  }
+
+  get facing(): THREE.Vector3 {
+    return new THREE.Vector3(Math.cos(this.yaw), Math.sin(this.yaw), 0);
   }
 
   /** Radians to the left and up. */
@@ -151,19 +172,14 @@ export class Walker {
     this.pitch = THREE.MathUtils.clamp(this.pitch + up, -STEEPEST_RAD, STEEPEST_RAD);
   }
 
-  /** The angle of the lens that shows `fov` to the naked eye. */
-  lens(fov: number, closer: boolean, seconds: number): number {
-    this.zoom *= ((closer ? CLOSER : 1) / this.zoom) ** (1 - Math.exp(-CLOSER_PER_S * seconds));
-    if (Math.abs(this.zoom - 1) < 1e-3) return fov;
-    return THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(fov) / 2) / this.zoom));
-  }
-
-  update(moves: KeyMoves, seconds: number, camera: THREE.PerspectiveCamera, target: THREE.Vector3): void {
+  /** `fov` is that of the lens with nothing brought closer. */
+  update(moves: KeyMoves, seconds: number, camera: THREE.PerspectiveCamera, target: THREE.Vector3, fov = camera.fov): void {
     const gain = (perS: number) => 1 - Math.exp(-perS * seconds);
-    this.yaw -= moves.turn * KEY_TURN_PER_S / this.zoom * seconds;
+    this.yaw -= moves.turn * KEY_TURN_PER_S * seconds;
     const wanted = new THREE.Vector2(moves.ahead, -moves.right).rotateAround(new THREE.Vector2(), this.yaw);
     if (wanted.lengthSq() > 1) wanted.normalize();
-    wanted.multiplyScalar(SPEED_M_S[this.style] * (moves.fast ? FAST[this.style] : 1));
+    const wide = this.style === "steady" ? THREE.MathUtils.clamp(widthOf(fov), 1, MOST_WIDE) : 1;
+    wanted.multiplyScalar(SPEED_M_S[this.style] * wide * (moves.fast ? FAST[this.style] : 1));
     this.eyeM += (EYE_M[this.style] - this.eyeM) * gain(CLIMB_PER_S);
     this.speed.lerp(wanted, gain(GAIN_PER_S[this.style]));
     const [fromX, fromY] = [this.foot.x, this.foot.y];

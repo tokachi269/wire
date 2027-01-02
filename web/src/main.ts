@@ -57,7 +57,8 @@ async function main(): Promise<void> {
       heightAt: (x, y) => world?.bridge.groundHeightAt(x, y) ?? null,
       continueStroke: (point) => world?.actions.continueGroundStroke(point),
       endStroke: () => world?.actions.endGroundStroke()
-    }
+    },
+    (style) => world?.actions.setWalking(style)
   );
   const [bridge, runtimeBuildInfo, roadShapes] = await Promise.all([
     core,

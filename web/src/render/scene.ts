@@ -44,8 +44,9 @@ import { Daylight } from "./sky";
 import { setViewScale } from "./thinWire";
 import { samplesTogether, Together } from "./together";
 import { drawnFirstAs } from "./standIns";
-import { Walker } from "./walker";
-import { CameraRig, wheelZoom, type KeyMoves } from "./cameraRig";
+import { Flight } from "./flight";
+import { roadNear, Walker } from "./walker";
+import { CameraRig, Lens, nearFor, wheelZoom, type KeyMoves } from "./cameraRig";
 import { GUIDE_COLORS, GuideMarks, GuideSegments, guideBand, guideDots, guideLine, moveGuideLine } from "./guides";
 import { WireCells, type HeldWire } from "./wireCells";
 import { makeSurfaceNoise } from "./surfaceNoise";
@@ -100,6 +101,8 @@ const HORIZON_M = 1900;
 
 const BACKBONE_NODE_SNAP_PX = 24;
 const POLE_HOLD_PX = 12;
+/** Less than the camera comes to what it nears, which is to stay in hold. */
+const HOLDS_FROM_M = 1.4;
 const STEEP = 0.3;
 const MIDAIR_NODE = 1;
 const DRAFT_DOT_PX: [number, number] = [14, 18];
@@ -108,6 +111,14 @@ const DRAFT_DOT_PX: [number, number] = [14, 18];
 const MOUSE_TURN_PER_PX = 0.0022;
 const LITTER_LASTS_MS = 5;
 const MOUSE_LEAP_PX = 400;
+/** Whoever comes this near to a road, and nearer still, wants to stand on it. */
+const LANDS_M = { eye: 3.5, road: 8, ahead: 9, off: 1 };
+/** How high above the walk the view goes back to, and how steeply it looks down from there. */
+const OVER_M = 35;
+const OVER_DOWN = { least: 0.7, most: 1.3 };
+/** As wheelZoom() counts it: about two notches, so that a brush of the wheel does not end a walk. */
+const LEAVES_AT = 0.35;
+const LEAVES_WITHIN_MS = 600;
 const MOVE_KEYS: Record<string, [number, number, number]> = {
   KeyW: [0, 1, 0], ArrowUp: [0, 1, 0],
   KeyS: [0, -1, 0], ArrowDown: [0, -1, 0],
@@ -121,9 +132,10 @@ function lifted([x, y, z]: WorldPoint, byM = 0): [number, number, number] {
   return [x, y, z + 0.08 + byM];
 }
 
-function isTyping(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement &&
-    (target.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName));
+export function takesKey(target: EventTarget | null, code: string): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target instanceof HTMLInputElement && /^(range|checkbox|radio|color|button)$/.test(target.type)) return code.startsWith("Arrow");
+  return target.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName);
 }
 const BACKBONE_ENDPOINT_SNAP_PX = 40;
 const BACKBONE_EDGE_SNAP_PX = 16;
@@ -628,7 +640,13 @@ export class WireScene {
   private weather: WeatherName | null = null;
   private panini = false;
   /** Who goes through the town, and where the view was before. */
-  private walk: { walker: Walker; from: THREE.Vector3; offset: THREE.Vector3 } | null = null;
+  private walk: { walker: Walker; aboveM: number; down: number } | null = null;
+  private readonly lens = new Lens();
+  private flight: Flight | null = null;
+  /** Where the wheel was led to when it set off a walk. */
+  private landsAt: THREE.Vector3 | null = null;
+  private leaving = { amount: 0, ms: 0 };
+  private mouseLetGo = false;
   private disposed = false;
   private readonly unsubscribe: () => void;
   private frame = 0;
@@ -698,7 +716,8 @@ export class WireScene {
     private readonly onContentSync?: (stats: SceneContentSyncStats) => void,
     private readonly onRoadEditPreview?: (handleIndex: number, point: WorldPoint) => void,
     private readonly onRoadEditCommit?: () => void,
-    private readonly groundAccess?: GroundAccess
+    private readonly groundAccess?: GroundAccess,
+    private readonly onWalk?: (style: WalkStyle | null) => void
   ) {
     Together.able = this.renderer.extensions.has("WEBGL_multi_draw");
     this.backbone.add(this.backboneLines.object, this.backboneMarks.object);
@@ -816,7 +835,7 @@ export class WireScene {
       if (document.pointerLockElement === canvas) {
         // Now and then a browser reports a leap across the screen that no hand made.
         if (this.walk === null || Math.hypot(event.movementX, event.movementY) > MOUSE_LEAP_PX) return;
-        const perPx = MOUSE_TURN_PER_PX * this.camera.fov / this.cameraFov!;
+        const perPx = MOUSE_TURN_PER_PX / this.lens.times;
         this.walk.walker.look(-event.movementX * perPx, -event.movementY * perPx);
         return;
       }
@@ -839,10 +858,10 @@ export class WireScene {
       }
       if (activePointers.size >= 2) {
         const next = currentPinch();
-        if (pinch !== null && next !== null && this.walk === null) {
-          const anchor = this.anchorAt(pinch.centerX, pinch.centerY);
-          this.rig.zoom(-Math.log(next.distance / pinch.distance), anchor);
-          this.rig.grab(anchor, this.goalRay(next.centerX, next.centerY),
+        if (pinch !== null && next !== null) {
+          const anchor = this.walk === null ? this.anchorAt(pinch.centerX, pinch.centerY) : null;
+          this.zoom(-Math.log(next.distance / pinch.distance), anchor);
+          if (this.walk === null) this.rig.grab(anchor, this.goalRay(next.centerX, next.centerY),
             next.centerX - pinch.centerX, next.centerY - pinch.centerY, canvas.clientHeight);
         }
         pinch = next;
@@ -871,11 +890,11 @@ export class WireScene {
         return;
       }
       canvas.style.cursor = pointerDown.mode === "orbit" ? "move" : "grabbing";
-      if (pointerDown.mode === "orbit") this.rig.orbit(dx, dy, pointerDown.anchor);
+      if (pointerDown.mode === "orbit") this.rig.orbit(dx / this.lens.times, dy / this.lens.times, pointerDown.anchor);
       if (pointerDown.mode === "pan") {
         this.rig.grab(pointerDown.anchor, this.goalRay(event.clientX, event.clientY), dx, dy, canvas.clientHeight);
       }
-      if (pointerDown.mode === "dolly") this.rig.zoom(dy * 0.01, pointerDown.anchor);
+      if (pointerDown.mode === "dolly") this.zoom(dy * 0.01, pointerDown.anchor);
       event.preventDefault();
     };
     const onPointerUp = (event: PointerEvent) => {
@@ -922,18 +941,28 @@ export class WireScene {
     let wheel: { x: number; y: number; ms: number; anchor: THREE.Vector3 | null } | null = null;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
-      if (this.walk !== null) return;
+      if (this.walk !== null) {
+        this.zoom(wheelZoom(event), null);
+        return;
+      }
       const [x, y, now] = [event.clientX, event.clientY, performance.now()];
       // A wheel turns many times a second, and what it has hold of stays under the pointer.
       if (wheel === null || Math.hypot(wheel.x - x, wheel.y - y) > 2 || now - wheel.ms > 400) wheel = { x, y, ms: now, anchor: this.anchorAt(x, y) };
       wheel.ms = now;
-      this.rig.zoom(wheelZoom(event), wheel.anchor);
+      this.zoom(wheelZoom(event), wheel.anchor);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || isTyping(event.target)) return;
-      if (event.code === "Tab" && this.walk !== null) {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || takesKey(event.target, event.code)) return;
+      // Beside the view it goes on to the next button, as on any page.
+      if (event.code === "Tab" && (this.walk !== null || canvas.matches(":hover") || document.activeElement === canvas)) {
         event.preventDefault();
         this.looksCloser = true;
+        return;
+      }
+      if (event.code === "KeyM" && this.walk !== null && !event.repeat) {
+        event.preventDefault();
+        if (document.pointerLockElement === canvas) this.letMouseGo();
+        else this.holdMouse();
         return;
       }
       if (!(event.code in MOVE_KEYS)) return;
@@ -947,6 +976,14 @@ export class WireScene {
     const releaseKeys = () => {
       this.keysDown.clear();
       this.looksCloser = false;
+    };
+    // The browser takes the Esc that lets go of the mouse for itself. It lets go by itself too where another window comes up.
+    const onMouseHeld = () => {
+      if (document.pointerLockElement === canvas || this.walk === null) return;
+      if (this.mouseLetGo) this.mouseLetGo = false;
+      else setTimeout(() => {
+        if (this.walk !== null && document.hasFocus() && document.pointerLockElement !== canvas) this.onWalk?.(null);
+      }, 50);
     };
     const onRestored = () => {
       if (this.weather !== null) this.daylight.setWeather(WEATHERS[this.weather]);
@@ -962,10 +999,12 @@ export class WireScene {
     canvas.addEventListener("wheel", onWheel, { passive: false });
     // After the listener of three.js, which makes the card ready first.
     canvas.addEventListener("webglcontextrestored", onRestored);
+    document.addEventListener("pointerlockchange", onMouseHeld);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", releaseKeys);
     this.detachInput = () => {
+      document.removeEventListener("pointerlockchange", onMouseHeld);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", releaseKeys);
@@ -1187,7 +1226,8 @@ export class WireScene {
   // From afar, depth cannot tell a gutter from the ground a few millimetres
   // below it unless the near plane moves out as well.
   private keepDepthFine(): void {
-    const near = Math.max(0.05, this.camera.position.distanceTo(this.cameraTarget) * 0.01);
+    const { x, y, z } = this.camera.position;
+    const near = nearFor(z - (this.groundAccess?.heightAt(x, y) ?? 0));
     if (Math.abs(near - this.camera.near) < this.camera.near * 0.1) return;
     this.camera.near = near;
     this.camera.updateProjectionMatrix();
@@ -1260,14 +1300,16 @@ export class WireScene {
   /** What the pointer has hold of when it moves the view: a pole, whatever else is drawn there, or the ground. */
   private anchorAt(clientX: number, clientY: number): THREE.Vector3 | null {
     const { origin, direction } = this.goalRay(clientX, clientY);
-    const from = this.rig.goal.position.distanceTo(this.cameraTarget);
+    const from = Math.max(this.rig.goal.position.distanceTo(this.cameraTarget), this.rig.aboveGround());
     const hit = this.groundAccess?.pick(origin.toArray(), direction.toArray(), 0) ?? null;
     const level = new THREE.Vector3();
     const ground = hit !== null
       ? new THREE.Vector3(...hit)
       : new THREE.Ray(origin, direction).intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), level);
     const seen = this.pointerFromClient(clientX, clientY);
-    let anchor = this.daylight.drawnAt(seen.x, seen.y) ?? ground;
+    const drawn = this.daylight.drawnAt(seen.x, seen.y);
+    // A leaf or a wall right at the lens would have the view move by as little as it is away.
+    let anchor = drawn !== null && origin.distanceTo(drawn) > HOLDS_FROM_M ? drawn : ground;
     let nearest = anchor === null ? Infinity : origin.distanceTo(anchor);
     const perPx = 2 * Math.tan(THREE.MathUtils.degToRad(this.rig.goal.fov) / 2) /
       Math.max(1, this.renderer.domElement.clientHeight);
@@ -1278,7 +1320,7 @@ export class WireScene {
       for (const [base, top] of this.pickTargets(this.snapshot.supportNodes, this.snapshot.poles).axisByPoleId.values()) {
         const apart = Math.sqrt(ray.distanceSqToSegment(base, top, onRay, onPole));
         const away = origin.distanceTo(onRay);
-        if (away >= nearest || apart > perPx * away * POLE_HOLD_PX) continue;
+        if (away >= nearest || away < HOLDS_FROM_M || apart > perPx * away * POLE_HOLD_PX) continue;
         nearest = away;
         anchor = onPole.clone();
       }
@@ -1298,7 +1340,7 @@ export class WireScene {
       const turns = this.walk !== null && code.startsWith("Arrow");
       moves.right += turns ? 0 : right;
       moves.ahead += ahead;
-      moves.turn += turns ? right : turn;
+      moves.turn += (turns ? right : turn) / this.lens.times;
     }
     return moves;
   }
@@ -1589,13 +1631,12 @@ export class WireScene {
   private setWalking(style: WalkStyle | null): void {
     if (style === (this.walk?.walker.style ?? null)) return;
     if (style === null) {
-      const { walker, from, offset } = this.walk!;
+      const { walker, aboveM, down } = this.walk!;
       const at = walker.at;
       this.walk = null;
       if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
-      this.camera.fov = this.cameraFov!;
-      this.camera.updateProjectionMatrix();
-      this.rig.place(at.clone().add(offset), at.add(from));
+      const over = at.clone().addScaledVector(walker.facing, -aboveM / Math.tan(down)).add(new THREE.Vector3(0, 0, aboveM));
+      this.flight = new Flight(this.camera, this.cameraTarget, () => this.rig.place(over, at));
       return;
     }
     const walker = new Walker(style, () => ({
@@ -1609,11 +1650,43 @@ export class WireScene {
       return;
     }
     this.clearSnapPreview();
-    walker.start(this.cameraTarget, this.camera.getWorldDirection(new THREE.Vector3()));
-    const ground = new THREE.Vector3(this.cameraTarget.x, this.cameraTarget.y,
-      this.groundAccess?.heightAt(this.cameraTarget.x, this.cameraTarget.y) ?? 0);
-    this.walk = { walker, from: this.cameraTarget.clone().sub(ground), offset: this.camera.position.clone().sub(ground) };
+    const looking = this.camera.getWorldDirection(new THREE.Vector3());
+    if (this.landsAt === null) walker.start(this.cameraTarget, looking);
+    else walker.startAt(this.landsAt, looking);
+    this.landsAt = null;
+    this.leaving.amount = 0;
+    this.walk = {
+      walker, aboveM: Math.max(OVER_M, this.rig.aboveGround()),
+      down: THREE.MathUtils.clamp(Math.asin(-looking.z), OVER_DOWN.least, OVER_DOWN.most)
+    };
+    this.flight = new Flight(this.camera, this.cameraTarget, () =>
+      walker.update({ right: 0, ahead: 0, turn: 0, fast: false }, 0, this.camera, this.cameraTarget));
     if (window.matchMedia("(hover: hover) and (pointer: fine)").matches) this.holdMouse();
+  }
+
+  /** Nearer, as far as onto the road and into a walk, and out of that again. */
+  private zoom(amount: number, anchor: THREE.Vector3 | null): void {
+    if (this.walk !== null) {
+      const now = performance.now();
+      const before = now - this.leaving.ms < LEAVES_WITHIN_MS ? this.leaving.amount : 0;
+      this.leaving = { amount: Math.max(0, before + amount), ms: now };
+      if (this.leaving.amount > LEAVES_AT) this.onWalk?.(null);
+      return;
+    }
+    this.rig.zoom(amount, anchor);
+    if (amount >= 0 || anchor === null || this.snapshot === null || this.snapshot.pathPoints.length > 0) return;
+    const { position } = this.rig.goal;
+    if (position.z - anchor.z > LANDS_M.eye || position.distanceTo(anchor) > LANDS_M.ahead) return;
+    const road = roadNear(this.snapshot.road.scene.centerlineSegments, anchor, LANDS_M.road);
+    if (road === null || Math.abs(road - anchor.z) > LANDS_M.off) return;
+    this.landsAt = anchor.clone();
+    this.onWalk?.("steady");
+    this.landsAt = null;
+  }
+
+  private letMouseGo(): void {
+    this.mouseLetGo = true;
+    document.exitPointerLock();
   }
 
   /** From here on the mouse turns the head, until Esc lets go of it. */
@@ -1631,18 +1704,19 @@ export class WireScene {
     }
     const seconds = this.lastFrameTime === null ? 0 : Math.min(0.1, (time - this.lastFrameTime) / 1000);
     this.lastFrameTime = time;
+    const fov = this.lens.angle(this.cameraFov!, this.looksCloser, seconds);
+    if (fov !== this.camera.fov) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.flight?.land(this.camera, this.cameraTarget);
     if (this.walk !== null) {
-      const { walker } = this.walk;
-      const fov = walker.lens(this.cameraFov!, this.looksCloser, seconds);
-      if (fov !== this.camera.fov) {
-        this.camera.fov = fov;
-        this.camera.updateProjectionMatrix();
-      }
-      walker.update(this.keyMoves(), seconds, this.camera, this.cameraTarget);
+      this.walk.walker.update(this.keyMoves(), seconds, this.camera, this.cameraTarget, this.cameraFov!);
     } else {
       if (this.keysDown.size > 0) this.rig.walk(this.keyMoves(), seconds);
       this.rig.update(seconds);
     }
+    if (this.flight?.fly(this.camera, this.cameraTarget, seconds) === false) this.flight = null;
     this.keepDepthFine();
     this.litter.update(this.camera.position, LITTER_LASTS_MS);
     this.houses.update(this.camera.position, {

@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import type { HouseLot } from "../src/houses";
-import { handSway, Walker, type WalkedTown } from "../src/render/walker";
+import { handSway, roadNear, Walker, type WalkedTown } from "../src/render/walker";
 import type { RoadCenterlineSegmentData } from "../src/road";
 import type { WalkStyle } from "../src/store/viewer";
 
@@ -107,16 +107,33 @@ describe("someone who walks", () => {
     expect(looking.z).toBeLessThan(1);
   });
 
-  it("sees things larger for as long as it looks closer", () => {
-    const { walker } = walk({});
-    const see = (closer: boolean) => {
-      let fov = 0;
-      for (let frame = 0; frame < 60; frame += 1) fov = walker.lens(48, closer, 1 / 60);
-      return fov;
+  it("goes faster through a wide lens where it is to be easy, and by hand as people do", () => {
+    const far = (style: WalkStyle, fov: number) => {
+      const one = walk({}, style);
+      one.camera.fov = fov;
+      one.go(5);
+      return one.walker.at.x;
     };
-    const wide = (fov: number) => Math.tan(THREE.MathUtils.degToRad(fov) / 2);
-    expect(wide(48) / wide(see(true))).toBeCloseTo(3, 1);
-    expect(see(false)).toBe(48);
+    expect(far("steady", 80) / far("steady", 48)).toBeCloseTo(1.88, 1);
+    expect(far("steady", 20)).toBeCloseTo(far("steady", 48));
+    expect(far("handheld", 80)).toBeCloseTo(far("handheld", 48));
+  });
+
+  it.each([
+    ["with its face as it was", [0, 1, 0], [0.1, -1, -1], [0, 1, 0], [0.1, -1]],
+    ["along the road, not at a wall", [0, 1, 0], [0.1, 1, -1], [0, 1, 0], [1, 0]],
+    ["on the road, where somebody lives there", [0, 4, 0], [0.1, -1, -1], [0, 0, 0], [0.1, -1]]
+  ])("stands where it was led to %s", (_name, at, looking, stands, facing) => {
+    const { walker } = walk({ roads: [road([-50, 0, 0], [50, 0, 0])], lots: [lot(-9, 3, 9, 20)] });
+    walker.startAt(new THREE.Vector3().fromArray(at), new THREE.Vector3().fromArray(looking));
+    expect(walker.at.toArray()).toEqual(stands);
+    expect(Math.atan2(walker.facing.y, walker.facing.x)).toBeCloseTo(Math.atan2(facing[1], facing[0]));
+  });
+
+  it("finds a road only within reach", () => {
+    const roads = [road([-50, 0, 2], [50, 0, 2]), road([-50, 5, 7], [50, 5, 7])];
+    expect(roadNear(roads, new THREE.Vector3(0, 1, 0), 8)).toBe(2);
+    expect(roadNear(roads, new THREE.Vector3(0, 20, 0), 8)).toBeNull();
   });
 
   it("goes on from the same place in the other style", () => {

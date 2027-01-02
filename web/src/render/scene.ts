@@ -1676,7 +1676,8 @@ export class WireScene {
     const walker = new Walker(style, () => ({
       roads: this.snapshot?.road.scene.centerlineSegments ?? [],
       lots: this.snapshot?.houses.lots ?? [],
-      groundAt: (x, y) => this.groundAccess?.heightAt(x, y) ?? 0
+      groundAt: (x, y) => this.groundAccess?.heightAt(x, y) ?? 0,
+      footingOf: (lot) => this.houses.footingOf(lot)
     }));
     if (this.walk !== null) {
       walker.follow(this.walk.walker);

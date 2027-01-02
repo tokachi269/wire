@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import type { HouseLot } from "../src/houses";
+import { Footing, mapFooting } from "../src/render/footing";
 import { handSway, roadNear, Walker, type WalkedTown } from "../src/render/walker";
 import type { RoadCenterlineSegmentData } from "../src/road";
 import type { WalkStyle } from "../src/store/viewer";
@@ -11,11 +12,16 @@ const road = (from: [number, number, number], to: [number, number, number]): Roa
 });
 const lot = (x0: number, y0: number, x1: number, y1: number): HouseLot =>
   ({ key: "a", mesh: null, groundM: 0, ring: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
+/** Upright faces from one place to the next, from `lowM` to `highM` over the ground. */
+const fence = (places: Array<[number, number]>, lowM = 0, highM = 2) => ({
+  positions: new Float32Array(places.flatMap(([x, y]) => [x, y, lowM, x, y, highM])),
+  indices: new Uint32Array(places.slice(1).flatMap((_, index) => [0, 1, 2, 1, 2, 3].map((corner) => index * 2 + corner)))
+});
 const still = { right: 0, ahead: 0, turn: 0, fast: false };
 const ahead = { ...still, ahead: 1 };
 
 function walk(town: Partial<WalkedTown>, style: WalkStyle = "steady", at = [0, 0, 0], looking = [1, 0, 0]) {
-  const whole: WalkedTown = { roads: [], lots: [], groundAt: () => 0, ...town };
+  const whole: WalkedTown = { roads: [], lots: [], groundAt: () => 0, footingOf: () => null, ...town };
   const camera = new THREE.PerspectiveCamera(48, 1.5, 0.05, 2000);
   camera.up.set(0, 0, 1);
   const target = new THREE.Vector3();
@@ -65,6 +71,38 @@ describe("someone who walks", () => {
     expect(walker.at.y).toBeLessThanOrEqual(2);
     expect(walker.at.y).toBeGreaterThan(1.8);
     expect(walker.at.x).toBeGreaterThan(8);
+  });
+
+  it.each<[string, Array<ReturnType<typeof fence>>, [number, number], boolean]>([
+    ["through a gate", [fence([[-50, 2], [-0.6, 2]]), fence([[0.6, 2], [50, 2]])], [0, 1], true],
+    ["not through a gap that is too narrow", [fence([[-50, 2], [-0.2, 2]]), fence([[0.2, 2], [50, 2]])], [0, 1], false],
+    ["not through a fence", [fence([[-50, 2], [50, 2]])], [0, 1], false],
+    ["along a fence, and in where it ends", [fence([[-50, 2], [6, 2]])], [1, 1], true],
+    ["over a kerb and under a roof", [fence([[-50, 2], [50, 2]], 0, 0.3), fence([[-50, 3], [50, 3]], 2.1, 3)], [0, 1], true]
+  ])("goes onto a plot %s", (_, faces, looking, enters) => {
+    const place = lot(-50, 1.9, 50, 60);
+    const footing = new Footing(place.ring, 0.2, mapFooting(place.ring, 0.2, faces));
+    for (const [moves, perS] of [[ahead, 60], [{ ...ahead, fast: true }, 12]] as const) {
+      const { walker, go } = walk({ lots: [place], footingOf: () => footing }, "steady", [0, 0, 0], [...looking, 0]);
+      go(4, moves, perS);
+      expect([perS, walker.at.y > 3]).toEqual([perS, enters]);
+      expect(walker.at.z).toBeCloseTo(enters ? 0.2 : 0, 2);
+      if (!enters) expect(walker.at.y).toBeGreaterThan(1.5);
+    }
+  });
+
+  it("does not shake where it slides along a fence", () => {
+    const place = lot(-50, -50, 50, 50);
+    const footing = new Footing(place.ring, 0, mapFooting(place.ring, 0, [fence([[-40, -18], [40, 22]])]));
+    const { walker, go } = walk({ lots: [place], footingOf: () => footing }, "steady", [0, 0, 0], [0.2, 1, 0]);
+    go(1);
+    const offs: number[] = [];
+    for (let frame = 0; frame < 60; frame += 1) {
+      go(1 / 60);
+      offs.push((walker.at.y - 2 - walker.at.x / 2) / Math.hypot(1, 0.5));
+    }
+    expect(walker.at.x).toBeGreaterThan(2);
+    expect(Math.max(...offs) - Math.min(...offs)).toBeLessThan(0.06);
   });
 
   it("stops in a corner between plots", () => {

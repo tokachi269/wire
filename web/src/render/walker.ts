@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { depthIn, type HouseLot } from "../houses";
 import type { RoadCenterlineSegmentData } from "../road";
 import type { WalkStyle } from "../store/viewer";
+import type { Footing } from "./footing";
 import { widthOf, type KeyMoves } from "./cameraRig";
 
 const EYE_M: Record<WalkStyle, number> = { steady: 1.45, handheld: 1.4 };
@@ -23,6 +24,9 @@ const NEAR_M = 40;
 // A walkway lies beside what the width of a road is measured over.
 const BESIDE_M = 4;
 const STEP_UP_M = 1.5;
+/** What is this near is in the way. */
+const BODY_M = 0.3;
+const FEELS_M = 0.1;
 /** How far ahead lies what the shadows and the near plane are made for. */
 const LOOKS_M = 12;
 
@@ -31,6 +35,8 @@ export interface WalkedTown {
   roads: readonly RoadCenterlineSegmentData[];
   lots: readonly HouseLot[];
   groundAt: (x: number, y: number) => number;
+  /** Null where it is not known what stands on the lot, which is not entered then. */
+  footingOf: (lot: string) => Footing | null;
 }
 
 export interface Sway {
@@ -95,7 +101,7 @@ export function roadNear(roads: readonly RoadCenterlineSegmentData[], at: THREE.
   return height;
 }
 
-/** Takes the camera along at eye height. Plots are not entered; the road, and land nobody lives on, are free. */
+/** Takes the camera along at eye height, round what stands in the way. */
 export class Walker {
   private readonly foot = new THREE.Vector3();
   private readonly speed = new THREE.Vector2();
@@ -146,7 +152,7 @@ export class Walker {
 
   private openAhead(yaw: number): number {
     for (let m = 1; m <= 3 * BLOCKED_M; m += 1) {
-      if (this.wallAt(this.foot.x + m * Math.cos(yaw), this.foot.y + m * Math.sin(yaw)) !== null) return m;
+      if (this.wayOut(this.foot.x + m * Math.cos(yaw), this.foot.y + m * Math.sin(yaw)) !== null) return m;
     }
     return Infinity;
   }
@@ -231,38 +237,57 @@ export class Walker {
     [shown.pitch, shown.pitchPerS] = follow(shown.pitch, shown.pitchPerS, this.pitch);
   }
 
-  // Along the edge of a plot where that is in the way.
+  // Along whatever is in the way.
   private step(x: number, y: number): void {
-    if (x === 0 && y === 0) return;
-    const wall = this.wallAt(this.foot.x + x, this.foot.y + y);
-    if (wall === null) {
+    // Who goes fast would be past a fence between two frames.
+    const parts = Math.ceil(Math.hypot(x, y) / (0.5 * BODY_M));
+    for (let part = 0; part < parts; part += 1) this.stepOnce(x / parts, y / parts);
+  }
+
+  private stepOnce(x: number, y: number): void {
+    // Who already stands where something came to be can leave it.
+    if (this.wayOut(this.foot.x, this.foot.y) !== null) {
       this.foot.x += x;
       this.foot.y += y;
       return;
     }
-    const part = x * wall[0] + y * wall[1];
-    if (this.wallAt(this.foot.x + wall[0] * part, this.foot.y + wall[1] * part) !== null) return;
-    this.foot.x += wall[0] * part;
-    this.foot.y += wall[1] * part;
+    const to = new THREE.Vector2(this.foot.x + x, this.foot.y + y);
+    for (let push = 0; push < 4; push += 1) {
+      const out = this.wayOut(to.x, to.y);
+      if (out === null) {
+        this.foot.x = to.x;
+        this.foot.y = to.y;
+        return;
+      }
+      to.x += out[0];
+      to.y += out[1];
+    }
   }
 
-  /** The way the edge runs that is crossed to stand there. */
-  private wallAt(x: number, y: number): [number, number] | null {
-    for (const { ring } of this.around(x, y).lots) {
+  /** From a place where nobody can stand to one where they can, as the nearest thing there has it. */
+  private wayOut(x: number, y: number): [number, number] | null {
+    for (const { key, ring } of this.around(x, y).lots) {
+      const footing = this.town().footingOf(key);
+      if (footing !== null) {
+        const lacksM = BODY_M - footing.at(x, y);
+        if (lacksM <= 1e-6) continue;
+        const [dx, dy] = [footing.at(x + FEELS_M, y) - footing.at(x - FEELS_M, y), footing.at(x, y + FEELS_M) - footing.at(x, y - FEELS_M)];
+        const steep = Math.hypot(dx, dy);
+        return steep < 1e-6 ? [0, 0] : [dx / steep * (lacksM + 1e-3), dy / steep * (lacksM + 1e-3)];
+      }
       if (depthIn(ring, x, y) === 0) continue;
-      let wall: [number, number] = [0, 0];
+      let out: [number, number] = [0, 0];
       let least = Infinity;
       ring.forEach(([ax, ay], index) => {
         const [bx, by] = ring[(index + 1) % ring.length];
         const long = Math.hypot(bx - ax, by - ay);
         if (long < 1e-6) return;
-        const way: [number, number] = [(bx - ax) / long, (by - ay) / long];
-        const part = THREE.MathUtils.clamp((x - ax) * way[0] + (y - ay) * way[1], 0, long);
-        const offM = Math.hypot(ax + way[0] * part - x, ay + way[1] * part - y);
-        if (offM < least) [least, wall] = [offM, way];
+        const part = THREE.MathUtils.clamp(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / long ** 2, 0, 1);
+        const [offX, offY] = [ax + (bx - ax) * part - x, ay + (by - ay) * part - y];
+        const offM = Math.hypot(offX, offY);
+        if (offM < least) [least, out] = [offM, offM < 1e-9 ? [0, 0] : [offX * (1 + 1e-4 / offM), offY * (1 + 1e-4 / offM)]];
       });
-      // Who already stands on a plot that came to lie here can leave it.
-      return depthIn(ring, this.foot.x, this.foot.y) > 0 ? null : wall;
+      return out;
     }
     return null;
   }
@@ -272,6 +297,10 @@ export class Walker {
     const around = this.around(x, y);
     let nearest = Infinity;
     let height = around.town.groundAt(x, y);
+    for (const { key } of around.lots) {
+      const footing = this.town().footingOf(key);
+      if (footing?.within(x, y)) return footing.groundM;
+    }
     for (const road of around.roads) {
       const { part, offM } = along(road, x, y);
       const here = road.startZ + (road.endZ - road.startZ) * part;

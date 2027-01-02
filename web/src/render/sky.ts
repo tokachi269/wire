@@ -237,6 +237,24 @@ class DepthProbe {
   }
 }
 
+/**
+ * A depth belongs to the middle of its point of the picture. Taken for another place in it, level ground
+ * seemed shut in wherever the corners looked less than a point away: a dark band across the view from above.
+ */
+export function onPoints(corners: string): string {
+  const swap = (source: string, from: string, to: string) => {
+    if (!source.includes(from)) throw new Error(`The corner shader of three.js has no "${from}"`);
+    return source.replaceAll(from, to);
+  };
+  let source = swap(corners, "float getDepth(const vec2 uv)",
+    "vec2 onPoint(const vec2 uv) {\n\tvec2 size = vec2(textureSize(tDepth, 0));\n\treturn (floor(uv * size) + 0.5) / size;\n}\n\nfloat getDepth(const vec2 uv)");
+  source = swap(source, "sampleClipPos.xy / sampleClipPos.w * 0.5 + 0.5;", "onPoint(sampleClipPos.xy / sampleClipPos.w * 0.5 + 0.5);");
+  source = swap(source, "float depth = getDepth(vUv.xy);", "vec2 at = onPoint(vUv);\n\tfloat depth = getDepth(at);");
+  source = swap(source, "getViewPosition(vUv, depth)", "getViewPosition(at, depth)");
+  source = swap(source, "getViewNormal(vUv)", "getViewNormal(at)");
+  return swap(source, "if (abs(viewDelta.z) < thickness)", "if (abs(viewDelta.z) < thickness && dot(viewDelta, viewDelta) > 1e-6)");
+}
+
 /** Of the points of the picture along each side, those the corners are darkened with. */
 const CORNER_SHARE = 0.5;
 
@@ -296,6 +314,8 @@ export class Daylight {
       type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(1, 1)
     }));
     this.corners = new GTAOPass(scene, camera, 1, 1);
+    const { gtaoMaterial } = this.corners;
+    gtaoMaterial.fragmentShader = onPoints(gtaoMaterial.fragmentShader);
     this.corners.setGBuffer(this.composer.readBuffer.depthTexture!);
     this.corners.updateGtaoMaterial({ radius: 1.1, distanceExponent: 1.4, thickness: 1.2, scale: 1.25, samples: 16 });
     this.corners.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });

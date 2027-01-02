@@ -67,6 +67,19 @@ describe("road shapes", () => {
     }
   });
 
+  it("turns its rounded edges smoothly", () => {
+    for (const shape of shapes) {
+      const facing = new Map<string, number[]>();
+      for (let index = 0; index < shape.vertices.length; index += 3) {
+        const place = shape.vertices.slice(index, index + 3).map((value) => value.toFixed(4)).join();
+        const normal = shape.normals.slice(index, index + 3);
+        const met = facing.get(place) ?? normal;
+        facing.set(place, met);
+        expect(met[0] * normal[0] + met[1] * normal[1] + met[2] * normal[2], `${shape.name} ${place}`).toBeGreaterThan(0.99);
+      }
+    }
+  });
+
   it("replaces the swept kerb of roads, corners and junctions and keeps its outer lines", async () => {
     const bridge = await WireBridge.create();
     const sections: Array<{ id: number; divided: boolean; kerbed: boolean }> = [];

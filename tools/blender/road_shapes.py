@@ -122,8 +122,9 @@ def export():
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     options = bpy.ops.export_scene.gltf.get_rna_type().properties.keys()
     selected = "use_selection" if "use_selection" in options else "export_selected"
+    # With export_apply the exporter of Blender 2.8 works on a copy that has lost the smooth normals.
     bpy.ops.export_scene.gltf(filepath=str(OUTPUT), export_format="GLB", export_yup=True, export_extras=True,
-                              export_apply=True, **{selected: True})
+                              export_apply=False, **{selected: True})
 
 
 if "--create" in sys.argv:

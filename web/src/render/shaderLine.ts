@@ -1,7 +1,7 @@
 import * as THREE from "three";
 
 /** A view that has come to rest shows no stop, so a shader waits this long for that and then no longer. */
-const AT_MOST_MS = 1200;
+const AT_MOST_MS = 4000;
 const AT_REST_MS = 250;
 
 /**

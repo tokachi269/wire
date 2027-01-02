@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { oneForEachShader, ShaderLine } from "../src/render/shaderLine";
 
 it("makes one shader at a time with the view between, and goes on after one that fails", async () => {
@@ -14,12 +14,35 @@ it("makes one shader at a time with the view between, and goes on after one that
 });
 
 it("waits while the view moves, but not for ever", async () => {
-  const started = performance.now();
-  const line = new ShaderLine(() => new Promise((resolve) => setTimeout(() => { line.moved(); resolve(0); }, 5)), async () => undefined);
-  line.moved();
-  await line.add(() => undefined);
-  expect(performance.now() - started).toBeGreaterThan(1000);
-  expect(performance.now() - started).toBeLessThan(3000);
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout"] });
+  try {
+    const line = new ShaderLine(() => new Promise((resolve) => setTimeout(() => { line.moved(); resolve(0); }, 16)), async () => undefined);
+    line.moved();
+    const make = vi.fn();
+    void line.add(make);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(make).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(make).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("goes on as soon as the view rests", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout"] });
+  try {
+    const line = new ShaderLine(() => new Promise((resolve) => setTimeout(resolve, 16)), async () => undefined);
+    line.moved();
+    const make = vi.fn();
+    void line.add(make);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(make).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(make).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("asks once for what is drawn the same way, and by its material for what is not", () => {

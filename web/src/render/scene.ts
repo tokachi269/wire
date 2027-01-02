@@ -1092,7 +1092,7 @@ export class WireScene {
     const translate = async (things: THREE.Object3D) => {
       if (!this.disposed) await this.daylight.translate(things).catch(() => undefined);
     };
-    await Promise.all([this.scene, this.stock, this.modelStock].map(translate));
+    await Promise.all([this.stock, this.scene, this.modelStock].map(translate));
     this.daylight.allTranslated();
     if (!this.disposed) await this.daylight.darkenCorners().catch(() => undefined);
     await translate(samplesTogether(TRACES.map((trace) => new THREE.Mesh(new THREE.PlaneGeometry(), this.roadMaterial(trace)))));

@@ -98,6 +98,18 @@ describe("camera", () => {
     expect(one.goal.position.distanceTo(before)).toBeGreaterThan(20);
   });
 
+  it("comes down from the farthest view in a few turns of the wheel, and by small steps near the ground", () => {
+    const { rig: one } = rig([0, 0, 1600], [0, 1, 0]);
+    const ground = new THREE.Vector3(0, 0, 0);
+    const notch = wheelZoom({ deltaY: -100, deltaMode: 0, ctrlKey: false });
+    let turns = 0;
+    for (; one.goal.position.length() > 20; turns += 1) one.zoom(notch, ground);
+    expect(turns).toBeLessThan(15);
+    const before = one.goal.position.length();
+    one.zoom(notch, ground);
+    expect(one.goal.position.length() / before).toBeGreaterThan(0.8);
+  });
+
   it("goes as far across the picture whatever the lens", () => {
     const moved = (fov: number) => {
       const { camera, rig: one } = rig([0, 0, 60], [60, 0, 0]);
@@ -182,6 +194,9 @@ describe("camera", () => {
   it("reads a wheel, a touchpad and a pinch alike", () => {
     const notch = wheelZoom({ deltaY: 100, deltaMode: 0, ctrlKey: false });
     expect(wheelZoom({ deltaY: 3, deltaMode: 1, ctrlKey: false })).toBeCloseTo(notch, 1);
+    // As Firefox has it.
+    let asked = false;
+    expect(wheelZoom({ get deltaMode() { asked = true; return 1; }, get deltaY() { return asked ? 3 : 48; }, ctrlKey: false })).toBeCloseTo(notch, 1);
     expect(wheelZoom({ deltaY: -100, deltaMode: 0, ctrlKey: false })).toBeCloseTo(-notch);
     expect(wheelZoom({ deltaY: 4, deltaMode: 0, ctrlKey: true })).toBeGreaterThan(notch * 0.2);
     expect(wheelZoom({ deltaY: 9000, deltaMode: 0, ctrlKey: false })).toBeLessThan(0.6);

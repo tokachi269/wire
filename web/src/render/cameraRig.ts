@@ -3,6 +3,8 @@ import * as THREE from "three";
 // All chosen by hand.
 const TURN_PER_PX = 0.005;
 const ZOOM_PER_WHEEL_PX = 0.0019;
+// From high above a town there is a long way down and little to aim at, so a turn of the wheel goes further.
+const ZOOMS_MORE = { fromM: 40, toM: 400, times: 2.6 } as const;
 const NEAREST_M = 1.5;
 const FARTHEST_M = 1600;
 const EYE_M = 1;
@@ -32,10 +34,17 @@ export interface KeyMoves {
 }
 
 export function wheelZoom(event: Pick<WheelEvent, "deltaY" | "deltaMode" | "ctrlKey">): number {
-  const px = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1);
+  // Firefox tells of lines only whoever asks for the unit first, and of half as many pixels as others to the rest.
+  const { deltaMode } = event;
+  const px = event.deltaY * (deltaMode === 1 ? 33 : deltaMode === 2 ? 400 : 1);
   // A pinch on a touchpad arrives as a wheel with control held, in small steps.
   return THREE.MathUtils.clamp(event.ctrlKey ? px * 6 : px, -300, 300) * ZOOM_PER_WHEEL_PX;
 }
+
+const zoomsAt = (awayM: number): number => {
+  const { fromM, toM, times } = ZOOMS_MORE;
+  return 1 + (times - 1) * THREE.MathUtils.clamp(Math.log(awayM / fromM) / Math.log(toM / fromM), 0, 1);
+};
 
 const tangent = (fov: number) => Math.tan(THREE.MathUtils.degToRad(fov) / 2);
 
@@ -121,7 +130,7 @@ export class CameraRig {
     const from = this.goal.position.clone().sub(about);
     const now = from.length();
     if (!(now > 0)) return;
-    const next = THREE.MathUtils.clamp(now * Math.exp(amount), Math.min(now, NEAREST_M), Math.max(now, FARTHEST_M));
+    const next = THREE.MathUtils.clamp(now * Math.exp(amount * zoomsAt(now)), Math.min(now, NEAREST_M), Math.max(now, FARTHEST_M));
     const position = from.multiplyScalar(next / now).add(about);
     this.go(position, looking, this.depthTo(about, position, looking));
   }

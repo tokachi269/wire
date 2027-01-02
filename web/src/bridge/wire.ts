@@ -665,6 +665,7 @@ export class WireBridge {
   // The scene lists are kept across edits and written in place, so their
   // identity cannot say whether the viewer has to draw again.
   private sceneRevision = 0;
+  private lines = { version: 0, text: "" };
 
   scene(): SceneData {
     const visual = this.state.visualSceneUpdate();
@@ -969,7 +970,9 @@ export class WireBridge {
 
   /** The roads as JSON for what is built on the blocks between them. */
   blockLines(): string {
-    return this.roadState.blockLines();
+    const version = this.roadState.roadsVersion();
+    if (this.lines.version !== version) this.lines = { version, text: this.roadState.blockLines() };
+    return this.lines.text;
   }
 
   /** Six numbers for each road, side (1 the left), distance, metres on along its edge and reach into the road, as bindings.cpp has them. */

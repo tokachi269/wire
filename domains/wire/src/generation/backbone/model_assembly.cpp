@@ -837,7 +837,7 @@ static std::vector<PoleDecorationPlacement> pole_decorations_for(const CoreView&
 std::vector<ObjectId> poles_to_dress_again(const CoreState& state, const std::vector<ObjectId>& pole_ids) {
   const CoreView view = state.view();
   const PoleDevices spaces = pole_devices(view);
-  const auto& worn = view.visual_model_instances().pole_decorations;
+  const auto& worn = view.cache_state().visual_model_instance_cache.pole_decorations;
   static const std::vector<PoleDecorationPlacement> bare{};
   std::vector<ObjectId> changed{};
   for (const ObjectId id : pole_ids) {

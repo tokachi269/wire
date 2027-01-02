@@ -1348,6 +1348,11 @@ bool C962_surroundings_weigh_what_a_pole_carries() {
   WIRE_TEST_EXPECT_ORACLE(state.SetPoleSurroundings(around(1.0, 0.0, 0, 60)).value.empty(), "the same again changed a pole");
 
   WIRE_TEST_EXPECT(state.SetPoleSurroundings(around(3.0, 1.0, 0, poles.size())).ok, "light the street");
+  const auto read_whole = [] { return instrumentation::snapshot().graph_scan_visit_count; };
+  const std::size_t read_before = read_whole();
+  WIRE_TEST_EXPECT(state.SetPoleSurroundings(around(3.0, 1.0, 3, poles.size())).ok, "forget three poles");
+  WIRE_TEST_EXPECT(state.SetPoleSurroundings(around(3.0, 1.0, 0, poles.size())).ok, "light them again");
+  WIRE_TEST_EXPECT_ORACLE(read_whole() == read_before, "three poles had every model of the town put in order");
   now = carried();
   WIRE_TEST_EXPECT_ORACLE(now["rack"] == before.at("rack") && now["poster"] == before.at("poster"), "the lamps moved something else");
   WIRE_TEST_EXPECT_ORACLE(std::ranges::includes(now["lamp"], before.at("lamp")), "a lamp went out where there should be more");

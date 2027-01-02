@@ -3,6 +3,7 @@
 #include "city/wire/core_view.hpp"
 #include "../generation/backbone/curve_parts.hpp"
 #include "../generation/backbone/out.hpp"
+#include "../support/instrumentation.hpp"
 #include <algorithm>
 #include <chrono>
 #include <iterator>
@@ -573,6 +574,7 @@ void VisualModelInstanceCache::order() {
   if (ordered) {
     return;
   }
+  instrumentation::count_graph_scan_visit();
   std::sort(instances.begin(), instances.end(),
             [](const VisualModelInstance& a, const VisualModelInstance& b) {
               return a.stable_key < b.stable_key;

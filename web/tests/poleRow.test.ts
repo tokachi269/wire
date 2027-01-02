@@ -197,6 +197,47 @@ describe("poles along a road", () => {
     }
   });
 
+  it("finds the same after each edit, undo and redo as in a town just opened", async () => {
+    /** All a row of poles asks of the town round these places. */
+    const answers = (of: WireBridge) => {
+      const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (_, item) => ArrayBuffer.isView(item) ? [...item as Float64Array] : item));
+      const kinds = of.bundleTemplates().map(({ id }) => id);
+      const nodes = of.scene().supportNodes;
+      return plain({
+        rows: [10, 50, 100, 150, 190].flatMap((x) => [-8, 8, 50, 90].map((y) => of.poleRow(x, y, 30))),
+        joins: nodes.flatMap(({ x, y, z }) => [[25, 0], [-25, 0], [0, 25], [0, -25]].map(([dx, dy]) =>
+          of.poleRowJoin([x, y, z], [x + dx, y + dy, z], [], kinds.slice(0, 1)))),
+        trunks: nodes.filter(({ poleId }) => poleId !== "0").flatMap(({ x, y, z }) => kinds.map((kind) =>
+          of.poleRowTrunk({ points: Float64Array.of(x, y, z), before: Float64Array.of(x - 20, y, z), after: Float64Array.of(x, y + 20, z), awaits: false }, kind))),
+        tails: of.poleRowTails(nodes.slice(0, 6).map(({ id }) => id))
+      });
+    };
+    const check = async (after: string): Promise<void> => {
+      const fresh = await WireBridge.create();
+      expect(fresh.roadLoadState(bridge.roadSaveState())).toMatchObject({ ok: true });
+      expect(fresh.loadStateBytes(bridge.saveStateBytes())).toMatchObject({ ok: true });
+      fresh.settlePoles();
+      expect({ after, ...answers(bridge) }).toEqual({ after, ...answers(fresh) });
+    };
+    road("urban-two-lane", [0, 0], [200, 0]);
+    road("local-street", [0, 90], [200, 90]);
+    for (const x of [40, 100]) road("local-street", [x, 91], [x, -1]);
+    for (const at of [[20, 8], [20, 95], [43, 50]] as Place[]) {
+      expect(lay(...at).kind).toBe("operation-applied");
+      await check(`laid at ${at}`);
+    }
+    for (const way of ["undoLastEdit", "undoLastEdit", "redoLastEdit"] as const) {
+      expect(bridge[way]()).toMatchObject({ ok: true });
+      ctx.refreshScene();
+      await check(way);
+    }
+    road("local-street", [160, 91], [160, -1]);
+    ctx.refreshRoadside();
+    await check("another road");
+    expect(lay(163, 50).kind).toBe("operation-applied");
+    await check("laid there");
+  });
+
   it.each(["elevated", "tunnel", "cutting"] as const)("stops before a road that is %s", (carrier) => {
     road("urban-two-lane", [0, 0], [100, 0], [200, 0]);
     const deck = bridge.roadScene().editableSegments.find((segment) => segment.points.some((point) => point.x > 150))!;

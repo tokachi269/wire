@@ -38,6 +38,8 @@
 #include "city/wire/coord_utils.hpp"
 #include "pole_surroundings.hpp"
 #include "kerb_step.hpp"
+#include "roads_by_place.hpp"
+#include "wires_by_place.hpp"
 #include "sign_places.hpp"
 
 namespace {
@@ -2285,8 +2287,10 @@ public:
 
   [[nodiscard]] CoreState& core() { return *state_; }
   [[nodiscard]] const CoreState& core() const { return *state_; }
-  [[nodiscard]] std::vector<city::wire::SupportNode> nodes() const { return state_->SavedBackboneResult().nodes; }
-  [[nodiscard]] std::vector<city::wire::BackboneEdge> edges() const { return state_->SavedBackboneEdges(); }
+  [[nodiscard]] const city::web::WiresByPlace& by_place() const {
+    by_place_.Follow(city::wire::CoreView(*state_).backbone());
+    return by_place_;
+  }
 
   [[nodiscard]] city::roadside::OwnerStep step() const {
     const std::size_t dropped = state_->dropped_steps();
@@ -2366,6 +2370,7 @@ private:
   std::uint64_t travelled_ = 0;
   std::uint64_t loaded_ = 0;
   std::unique_ptr<CoreState> state_;
+  mutable city::web::WiresByPlace by_place_{};
   std::vector<double> sample_buffer_{};
   // Two buffers per list: building an object per item was most of the read.
   std::vector<double> part_fields_{};
@@ -2901,63 +2906,91 @@ public:
   std::vector<city::road::RoadCornerEdge> corners_and_joints() const {
     const auto& derived = state_->derived();
     std::vector<city::road::RoadCornerEdge> corners{derived.corner_edges.begin(), derived.corner_edges.end()};
-    std::unordered_set<city::road::RoadNodeId> turned{};
-    std::set<std::tuple<city::road::RoadSegmentId, city::road::EndpointRole, city::road::RoadSide>> joined{};
-    for (const auto& corner : corners) {
-      turned.insert(corner.from.node_id);
-      joined.emplace(corner.from.segment_id, corner.from.endpoint_role, corner.from_side);
-      joined.emplace(corner.to.segment_id, corner.to.endpoint_role, corner.to_side);
-    }
-    std::map<city::road::RoadNodeId, std::vector<city::road::ApproachKey>> meeting{};
-    for (const auto& segment : state_->graph().segments) {
-      meeting[segment.node_a].push_back({segment.node_a, segment.id, city::road::EndpointRole::kStart});
-      meeting[segment.node_b].push_back({segment.node_b, segment.id, city::road::EndpointRole::kEnd});
-    }
-    std::map<std::pair<city::road::RoadSegmentId, city::road::RoadSide>, const city::road::RoadEdge*> edges{};
-    for (const auto& edge : derived.edges) edges.emplace(std::pair{edge.segment_id, edge.side}, &edge);
-    const auto tip = [&edges](const city::road::ApproachKey& key, city::road::RoadSide side) -> std::optional<city::road::Vec3d> {
-      const auto found = edges.find({key.segment_id, side});
-      if (found == edges.end() || found->second->points.empty()) return std::nullopt;
-      return key.endpoint_role == city::road::EndpointRole::kStart ? found->second->points.front() : found->second->points.back();
-    };
-    // The edges of a sharp corner may meet or cross before it, and leave no edge between them.
-    for (const auto& [node, ends] : meeting) {
-      if (ends.size() != 2 && !turned.contains(node)) continue;
-      for (const auto& from : ends) {
-        const auto from_side = from.endpoint_role == city::road::EndpointRole::kEnd ? city::road::RoadSide::kRight
-                                                                                    : city::road::RoadSide::kLeft;
-        const auto a = tip(from, from_side);
-        if (!a.has_value() || joined.contains({from.segment_id, from.endpoint_role, from_side})) continue;
-        std::optional<city::road::RoadCornerEdge> nearest{};
-        double nearest_m = std::numeric_limits<double>::infinity();
-        for (const auto& to : ends) {
-          if (&from == &to) continue;
-          const auto to_side = to.endpoint_role == city::road::EndpointRole::kEnd ? city::road::RoadSide::kLeft
-                                                                                  : city::road::RoadSide::kRight;
-          const auto b = tip(to, to_side);
-          if (!b.has_value() || joined.contains({to.segment_id, to.endpoint_role, to_side})) continue;
-          const double off_m = std::hypot(b->x - a->x, b->y - a->y);
-          if (off_m >= nearest_m) continue;
-          nearest_m = off_m;
-          nearest = city::road::RoadCornerEdge{from, from_side, to, to_side, {*a, *b}};
-        }
-        if (nearest.has_value()) corners.push_back(std::move(*nearest));
-      }
-    }
+    for (const auto& node : state_->graph().nodes) joints_at(node.id, corners);
     return corners;
   }
 
-  // Where the land beside the roads begins.
-  std::vector<std::vector<city::roadside::Point>> land_edges_of() const {
-    std::vector<std::vector<city::roadside::Point>> edges{};
-    const auto add = [&edges](const auto& points) {
-      auto& edge = edges.emplace_back();
-      for (const auto& at : points) edge.push_back({at.x, at.y, at.z});
+  // The edges of a sharp corner may meet or cross before it, and leave no edge between them.
+  void joints_at(city::road::RoadNodeId node, std::vector<city::road::RoadCornerEdge>& corners) const {
+    std::vector<city::road::ApproachKey> ends{};
+    for (const auto* segment : state_->graph().segments.referring(node)) {
+      if (segment->node_a == node) ends.push_back({node, segment->id, city::road::EndpointRole::kStart});
+      if (segment->node_b == node) ends.push_back({node, segment->id, city::road::EndpointRole::kEnd});
+    }
+    const auto* turned = state_->derived().corner_edges.of({city::road::PartOwner::Kind::kConnection, node});
+    if (ends.size() != 2 && turned == nullptr) return;
+    std::set<std::tuple<city::road::RoadSegmentId, city::road::EndpointRole, city::road::RoadSide>> joined{};
+    if (turned != nullptr) {
+      for (const auto& corner : *turned) {
+        joined.emplace(corner.from.segment_id, corner.from.endpoint_role, corner.from_side);
+        joined.emplace(corner.to.segment_id, corner.to.endpoint_role, corner.to_side);
+      }
+    }
+    const auto tip = [this](const city::road::ApproachKey& key, city::road::RoadSide side) -> std::optional<city::road::Vec3d> {
+      for (const auto* edge : edges_of(key.segment_id))
+        if (edge->side == side && !edge->points.empty())
+          return key.endpoint_role == city::road::EndpointRole::kStart ? edge->points.front() : edge->points.back();
+      return std::nullopt;
     };
-    for (const auto& edge : state_->derived().edges) add(edge.points);
-    for (const auto& corner : corners_and_joints()) add(corner.points);
+    for (const auto& from : ends) {
+      const auto from_side = from.endpoint_role == city::road::EndpointRole::kEnd ? city::road::RoadSide::kRight
+                                                                                  : city::road::RoadSide::kLeft;
+      const auto a = tip(from, from_side);
+      if (!a.has_value() || joined.contains({from.segment_id, from.endpoint_role, from_side})) continue;
+      std::optional<city::road::RoadCornerEdge> nearest{};
+      double nearest_m = std::numeric_limits<double>::infinity();
+      for (const auto& to : ends) {
+        if (&from == &to) continue;
+        const auto to_side = to.endpoint_role == city::road::EndpointRole::kEnd ? city::road::RoadSide::kLeft
+                                                                                : city::road::RoadSide::kRight;
+        const auto b = tip(to, to_side);
+        if (!b.has_value() || joined.contains({to.segment_id, to.endpoint_role, to_side})) continue;
+        const double off_m = std::hypot(b->x - a->x, b->y - a->y);
+        if (off_m >= nearest_m) continue;
+        nearest_m = off_m;
+        nearest = city::road::RoadCornerEdge{from, from_side, to, to_side, {*a, *b}};
+      }
+      if (nearest.has_value()) corners.push_back(std::move(*nearest));
+    }
+  }
+
+  std::vector<const city::road::RoadEdge*> edges_of(city::road::RoadSegmentId segment_id) const {
+    std::vector<const city::road::RoadEdge*> edges{};
+    if (const auto* part = state_->derived().edges.of({city::road::PartOwner::Kind::kSegment, segment_id}))
+      for (const auto& edge : *part) edges.push_back(&edge);
     return edges;
   }
+
+  // Where the land beside the roads near there begins.
+  std::vector<std::vector<city::roadside::Point>> land_edges_near(const city::web::Box& box) const {
+    std::vector<std::vector<city::roadside::Point>> lines{};
+    const auto add = [&lines](const auto& points) {
+      auto& line = lines.emplace_back();
+      for (const auto& at : points) line.push_back({at.x, at.y, at.z});
+    };
+    std::set<city::road::RoadNodeId> nodes{};
+    for (const auto segment_id : roads_near(box)) {
+      for (const auto* edge : edges_of(segment_id)) add(edge->points);
+      const auto* segment = state_->graph().segments.find(segment_id);
+      nodes.insert({segment->node_a, segment->node_b});
+    }
+    for (const auto node : nodes) {
+      std::vector<city::road::RoadCornerEdge> corners{};
+      if (const auto* turned = state_->derived().corner_edges.of({city::road::PartOwner::Kind::kConnection, node}))
+        corners.assign(turned->begin(), turned->end());
+      joints_at(node, corners);
+      for (const auto& corner : corners) add(corner.points);
+    }
+    return lines;
+  }
+
+  std::vector<city::road::RoadSegmentId> roads_near(const city::web::Box& box) const {
+    roads_by_place_.Follow(state_->derived());
+    return roads_by_place_.SegmentsNear(box);
+  }
+
+  // The same for as long as nothing about the roads has changed.
+  double roads_version() const { return static_cast<double>(from_roads().version); }
 
   // The roads as the houses beside them are told of them, in JSON. The other
   // side's TOWN.md says what is in it.
@@ -3184,16 +3217,16 @@ public:
     if (!start.has_value()) return refuse("no road edge is here", "pole_row_no_road");
     const auto* first = state_->graph().segments.find(start->first->segment_id);
     if (first->structure != 0) return refuse("the road here is carried by a structure", "pole_row_structure");
-    const std::vector<city::roadside::Line> lines = lines_of(wire);
-    if (has_line(*start->first, lines)) return refuse("this side already has a line", "pole_row_has_line");
+    const city::web::WiresByPlace& wires = wire.by_place();
+    if (has_line(*start->first, wires)) return refuse("this side already has a line", "pole_row_has_line");
 
     std::vector<Walked> row{{start->first, true}};
     bool open_before = false;
     bool open_after = false;
-    walk_on(row, lines, open_after);
+    walk_on(row, wires, open_after);
     std::ranges::reverse(row);
     for (Walked& step : row) step.forward = !step.forward;
-    walk_on(row, lines, open_before);
+    walk_on(row, wires, open_before);
     std::ranges::reverse(row);
     for (Walked& step : row) step.forward = !step.forward;
 
@@ -3211,13 +3244,17 @@ public:
     for (const auto& standing : roadside_.standings())
       if (std::ranges::any_of(row, [&](const Walked& step) { return step.edge->segment_id == standing.edge.road; }))
         on_row.insert(standing.object);
+    city::web::Box about{};
+    for (const Walked& step : row)
+      for (const auto& at : step.edge->points) about.take(at);
+    about = about.grown(kRowLooksM);
     std::vector<city::roadside::Point> facing{};
     std::vector<city::roadside::Point> others{};
-    for (const auto& node : wire.nodes()) {
-      if (node.pole_id == 0) continue;
-      const city::roadside::Point at{node.position.x, node.position.y, node.position.z};
-      others.push_back(at);
-      if (on_row.contains(node.pole_id)) facing.push_back(at);
+    for (const auto id : wires.SupportsNear(about)) {
+      const auto& support = wires.support(id);
+      if (support.pole == 0) continue;
+      others.push_back(support.at);
+      if (on_row.contains(support.pole)) facing.push_back(support.at);
     }
     const auto looking = [](const Walked& step, bool on) {
       const auto& points = step.edge->points;
@@ -3229,9 +3266,10 @@ public:
     const auto from = [](const city::roadside::Point& post, const city::roadside::Point& way) {
       return city::roadside::Point{post.x + way.x, post.y + way.y, post.z};
     };
-    const auto holders = holders_of(wire);
-    const auto land_edges = land_edges_of();
-    const Grounded grounded = grounded_of(wire);
+    const auto lines = lines_in(about, wires);
+    const auto holders = holders_in(about, wires);
+    const auto land_edges = land_edges_near(about);
+    const Grounded grounded = grounded_in(about, wire);
     struct Laid {
       std::vector<city::roadside::RowPart> parts{};
       std::size_t faults = 0;
@@ -3322,14 +3360,16 @@ public:
       const auto found = view.bundle_templates().find(static_cast<city::wire::BundleTemplateId>(id));
       return found == view.bundle_templates().end() || !found->second.allow_midair_branch;
     });
-    const std::vector<city::roadside::Line> lines = lines_of(wire, [&](const auto& edge) {
-      return std::ranges::all_of(templates, [&](const int id) { return carries(view, edge, id); });
+    const city::web::WiresByPlace& wires = wire.by_place();
+    const city::web::Box about = city::web::box_of(std::array{point(from), point(toward)}).grown(kRowLooksM);
+    const std::vector<city::roadside::Line> lines = lines_in(about, wires, [&](const auto& line) {
+      return std::ranges::all_of(templates, [&](const int id) { return carries(view, line, id); });
     });
-    std::vector<city::roadside::Post> holders = holders_of(wire);
+    std::vector<city::roadside::Post> holders = holders_in(about, wires);
     std::vector<city::roadside::Post> others = holders;
     const auto row = node_ids(own);
     std::erase_if(others, [&row](const auto& holder) { return row.contains(holder.object); });
-    const auto land_edges = land_edges_of();
+    const auto land_edges = land_edges_near(about);
     auto join = city::roadside::join_ahead(point(from), point(toward), lines, others, land_edges, kPoleJoin);
     if (!join.has_value()) join = city::roadside::join_ahead(point(from), point(toward), lines, holders, land_edges, kPoleJoin);
     return join.has_value() ? join_value(*join, lines) : val::null();
@@ -3342,17 +3382,19 @@ public:
     const city::wire::CoreView view(wire.core());
     std::vector<city::roadside::Post> carriers{};
     std::vector<city::roadside::Post> poles{};
-    std::unordered_set<std::uint64_t> carrying{};
-    for (const auto& edge : wire.edges())
-      if (carries(view, edge, bundle_template_id)) carrying.insert({edge.node_a, edge.node_b});
-    for (const auto& node : wire.nodes()) {
-      if (node.pole_id == 0) continue;
-      const city::roadside::Post post{node.node_id, {node.position.x, node.position.y, node.position.z}};
-      poles.push_back(post);
-      if (carrying.contains(node.node_id)) carriers.push_back(post);
+    const city::web::WiresByPlace& wires = wire.by_place();
+    const auto numbers = emscripten::convertJSArrayToNumberVector<double>(posts);
+    city::web::Box about{};
+    for (std::size_t at = 0; at + 2 < numbers.size(); at += 3) about.take(city::roadside::Point{numbers[at], numbers[at + 1], 0.0});
+    about = about.grown(kRowLooksM);
+    const auto carried_here = [&](const auto& line) { return carries(view, line, bundle_template_id); };
+    for (const auto id : wires.SupportsNear(about)) {
+      const auto& support = wires.support(id);
+      if (support.pole == 0) continue;
+      poles.push_back({id, support.at});
+      if (std::ranges::any_of(wires.LinesAt(id), [&](const auto* line) { return carried_here(*line); })) carriers.push_back(poles.back());
     }
     std::vector<city::roadside::Post> way{};
-    const auto numbers = emscripten::convertJSArrayToNumberVector<double>(posts);
     for (std::size_t at = 0; at + 2 < numbers.size(); at += 3) {
       const auto found = std::ranges::find_if(poles, [&](const auto& pole) {
         return std::hypot(pole.at.x - numbers[at], pole.at.y - numbers[at + 1]) < 0.05;
@@ -3361,10 +3403,14 @@ public:
       way.push_back(*found);
     }
     if (way.empty()) return val::null();
-    const bool first_of_kind = carriers.empty();
+    const auto first_of_kind = [&] {
+      return !wires.AnyLine([&](const auto& line) {
+        return carried_here(line) && (wires.support(line.a).pole != 0 || wires.support(line.b).pole != 0);
+      });
+    };
     const bool carried = std::ranges::find(carriers, way.front()) != carriers.end();
     std::erase_if(carriers, [&way](const auto& post) { return std::ranges::find(way, post) != way.end(); });
-    const auto land_edges = land_edges_of();
+    const auto land_edges = land_edges_near(about);
     const auto feeder = [&](const city::roadside::Post& end, const val& toward) -> std::optional<city::roadside::Post> {
       if (toward.isNull()) return std::nullopt;
       return fed_from(end.at, city::roadside::Point{toward[0].as<double>(), toward[1].as<double>(), toward[2].as<double>()},
@@ -3383,7 +3429,7 @@ public:
       };
       (turn(way.front(), before, *first) <= turn(way.back(), after, *last) ? last : first).reset();
     }
-    if (!first.has_value() && !last.has_value() && !((awaits || first_of_kind) && way.size() > 1)) return val::null();
+    if (!first.has_value() && !last.has_value() && !(way.size() > 1 && (awaits || first_of_kind()))) return val::null();
     if (first.has_value()) way.insert(way.begin(), *first);
     if (last.has_value()) way.push_back(*last);
     std::vector<city::roadside::Point> points{};
@@ -3402,33 +3448,30 @@ public:
   // The lines that used to end at a mouth and can now reach the row just put up.
   val pole_row_tails(const val& new_nodes, const WireState& wire) const {
     const auto fresh = node_ids(new_nodes);
-    const std::vector<city::roadside::Line> lines = lines_of(wire);
+    const city::web::WiresByPlace& wires = wire.by_place();
+    city::web::Box about{};
+    for (const auto id : fresh)
+      if (!wires.LinesAt(id).empty()) about.take(wires.support(id).at);
+    about = about.grown(kRowLooksM);
     std::vector<city::roadside::Line> row{};
-    std::unordered_map<std::uint64_t, std::vector<const city::roadside::Line*>> held{};
-    for (const auto& line : lines) {
-      held[line.a.object].push_back(&line);
-      held[line.b.object].push_back(&line);
+    for (const auto& line : lines_in(about, wires))
       if (fresh.contains(line.a.object) && fresh.contains(line.b.object)) row.push_back(line);
-    }
     val tails = val::array();
-    for (const auto& node : wire.nodes()) {
-      const auto at = held.find(node.node_id);
-      if (at == held.end() || at->second.size() != 1 || fresh.contains(node.node_id) || !at_a_mouth(node.pole_id)) continue;
-      const auto& only = *at->second.front();
-      const bool is_a = only.a.object == node.node_id;
-      const city::roadside::Point end = is_a ? only.a.at : only.b.at;
-      const city::roadside::Point other = is_a ? only.b.at : only.a.at;
+    for (const auto id : wires.SupportsNear(about)) {
+      const auto held = wires.LinesAt(id);
+      if (held.size() != 1 || fresh.contains(id) || !at_a_mouth(wires.support(id).pole)) continue;
+      const auto& only = *held.front();
+      const city::roadside::Point end = wires.support(id).at;
+      const city::roadside::Point other = wires.support(only.a == id ? only.b : only.a).at;
       const city::roadside::Point toward{2.0 * end.x - other.x, 2.0 * end.y - other.y, end.z};
       const auto join = city::roadside::join_ahead(end, toward, row, {}, {}, kPoleJoin);
       if (!join.has_value()) continue;
       val item = val::object();
-      item.set("nodeId", std::to_string(node.node_id));
+      item.set("nodeId", std::to_string(id));
       item.set("from", road_point_array(std::vector{end}));
       item.set("toward", road_point_array(std::vector{toward}));
       val bundles = val::array();
-      for (const auto& edge : wire.edges())
-        if (edge.node_a == node.node_id || edge.node_b == node.node_id)
-          for (const auto id : edge.bundles) bundles.call<void>("push", std::to_string(id));
+      for (const auto bundle : std::set(only.bundles.begin(), only.bundles.end())) bundles.call<void>("push", std::to_string(bundle));
       item.set("bundleIds", bundles);
       tails.call<void>("push", item);
     }
@@ -3474,8 +3517,10 @@ public:
       }
       return posts;
     };
+    const FromRoads& roads = from_roads();
+    if (!roads.edges_with_room) roads.edges_with_room = post_edges(kRoomForPoleM);
     std::vector<city::wire::PoleMove> moves{};
-    for (const auto& post : posts_.Settle(roadside_, wire.step(), standing(), post_edges(kRoomForPoleM), kPoleRules))
+    for (const auto& post : posts_.Settle(roadside_, wire.step(), standing(), *roads.edges_with_room, kPoleRules))
       moves.push_back({post.object, {post.at.x, post.at.y, post.at.z}});
     const bool moved = !moves.empty() && !wire.core().CarryPoles(moves).value.empty();
     posts_.Keep(roadside_, standing());
@@ -4664,6 +4709,8 @@ private:
   static constexpr city::roadside::JoinRules kPoleJoin{30.0, 3.0};
   // docs/roadside/architecture.md: a trunk turns no more than 20 degrees off its road.
   static constexpr double kTrunkAhead = 0.94;
+  // Past the longest span, and so past all a row or the end of a line looks for.
+  static constexpr double kRowLooksM = 80.0;
 
   struct Walked {
     const city::road::RoadEdge* edge = nullptr;
@@ -4677,15 +4724,14 @@ private:
     return ids;
   }
 
-  static std::vector<city::roadside::Post> holders_of(const WireState& wire) {
+  static std::vector<city::roadside::Post> holders_in(const city::web::Box& box, const city::web::WiresByPlace& wires) {
     std::vector<city::roadside::Post> holders{};
-    for (const auto& node : wire.nodes())
-      holders.push_back({node.node_id, {node.position.x, node.position.y, node.position.z}});
+    for (const auto id : wires.SupportsNear(box)) holders.push_back({id, wires.support(id).at});
     return holders;
   }
 
-  static bool carries(const city::wire::CoreView& view, const city::wire::BackboneEdge& edge, int bundle_template_id) {
-    return std::ranges::any_of(edge.bundles, [&](const auto id) {
+  static bool carries(const city::wire::CoreView& view, const city::web::WiresByPlace::Line& line, int bundle_template_id) {
+    return std::ranges::any_of(line.bundles, [&](const auto id) {
       const auto* bundle = view.bundles().find(id);
       return bundle != nullptr && static_cast<int>(bundle->bundle_template_id) == bundle_template_id;
     });
@@ -4698,38 +4744,25 @@ private:
     std::vector<std::pair<city::roadside::Point, city::roadside::Point>> ends{};
   };
 
-  Grounded grounded_of(const WireState& wire) const {
+  Grounded grounded_in(const city::web::Box& box, const WireState& wire) const {
     const city::wire::CoreView view(wire.core());
-    std::unordered_map<std::uint64_t, city::roadside::Point> places{};
-    for (const auto& node : wire.nodes()) places[node.node_id] = {node.position.x, node.position.y, node.position.z};
-    struct Held {
-      std::size_t lines = 0;
-      std::uint64_t other = 0;
-      bool grounded = false;
+    const city::web::WiresByPlace& wires = wire.by_place();
+    const auto only_poles_hold = [&view](const auto id) {
+      const auto* bundle = view.bundles().find(id);
+      const auto kind = bundle == nullptr ? view.bundle_templates().end() : view.bundle_templates().find(bundle->bundle_template_id);
+      return kind != view.bundle_templates().end() && !kind->second.allow_midair_branch;
     };
-    std::unordered_map<std::uint64_t, Held> held{};
-    for (const auto& edge : wire.edges()) {
-      const bool carried = std::ranges::any_of(edge.bundles, [&](const auto id) {
-        const auto* bundle = view.bundles().find(id);
-        const auto kind = bundle == nullptr ? view.bundle_templates().end() : view.bundle_templates().find(bundle->bundle_template_id);
-        return kind != view.bundle_templates().end() && !kind->second.allow_midair_branch;
-      });
-      for (const auto& [here, there] : {std::pair{edge.node_a, edge.node_b}, std::pair{edge.node_b, edge.node_a}}) {
-        Held& at = held[here];
-        ++at.lines;
-        at.other = there;
-        at.grounded = at.grounded || carried;
-      }
-    }
     Grounded found{};
-    for (const auto& node : wire.nodes()) {
-      const auto at = held.find(node.node_id);
-      if (node.pole_id == 0 || at == held.end() || !at->second.grounded) continue;
-      const city::roadside::Point here = places[node.node_id];
-      found.carriers.push_back({node.node_id, here});
-      if (at->second.lines != 1 || !at_a_mouth(node.pole_id)) continue;
-      const city::roadside::Point back = places[at->second.other];
-      found.ends.emplace_back(here, city::roadside::Point{2.0 * here.x - back.x, 2.0 * here.y - back.y, here.z});
+    for (const auto id : wires.SupportsNear(box)) {
+      const auto& support = wires.support(id);
+      const auto held = wires.LinesAt(id);
+      if (support.pole == 0 ||
+          !std::ranges::any_of(held, [&](const auto* line) { return std::ranges::any_of(line->bundles, only_poles_hold); }))
+        continue;
+      found.carriers.push_back({id, support.at});
+      if (held.size() != 1 || !at_a_mouth(support.pole)) continue;
+      const auto& back = wires.support(held.front()->a == id ? held.front()->b : held.front()->a).at;
+      found.ends.emplace_back(support.at, city::roadside::Point{2.0 * support.at.x - back.x, 2.0 * support.at.y - back.y, support.at.z});
     }
     return found;
   }
@@ -4746,20 +4779,15 @@ private:
     return *std::ranges::find(carriers, *join->object, &city::roadside::Post::object);
   }
 
-  static std::vector<city::roadside::Line> lines_of(const WireState& wire) {
-    return lines_of(wire, [](const auto&) { return true; });
+  static std::vector<city::roadside::Line> lines_in(const city::web::Box& box, const city::web::WiresByPlace& wires) {
+    return lines_in(box, wires, [](const auto&) { return true; });
   }
 
-  static std::vector<city::roadside::Line> lines_of(const WireState& wire, const auto& wanted) {
-    std::unordered_map<std::uint64_t, city::roadside::Post> holders{};
-    for (const auto& holder : holders_of(wire)) holders.emplace(holder.object, holder);
+  static std::vector<city::roadside::Line> lines_in(const city::web::Box& box, const city::web::WiresByPlace& wires,
+                                                    const auto& wanted) {
     std::vector<city::roadside::Line> lines{};
-    for (const auto& edge : wire.edges()) {
-      if (!wanted(edge)) continue;
-      const auto a = holders.find(edge.node_a);
-      const auto b = holders.find(edge.node_b);
-      if (a != holders.end() && b != holders.end()) lines.push_back({a->second, b->second});
-    }
+    for (const auto* line : wires.LinesNear(box))
+      if (wanted(*line)) lines.push_back({{line->a, wires.support(line->a).at}, {line->b, wires.support(line->b).at}});
     return lines;
   }
 
@@ -4785,12 +4813,12 @@ private:
   }
 
   // Whether poles or wires already run along this side of the road.
-  bool has_line(const city::road::RoadEdge& edge, const std::vector<city::roadside::Line>& lines) const {
+  bool has_line(const city::road::RoadEdge& edge, const city::web::WiresByPlace& wires) const {
     const auto key = edge_key(edge.segment_id, edge.side);
     if (std::ranges::any_of(roadside_.standings(), [&](const auto& standing) { return standing.edge == key; })) return true;
     constexpr double kBesideM = 2.5;
     const auto& middle = edge.points[edge.points.size() / 2];
-    return std::ranges::any_of(lines, [&](const auto& line) {
+    return std::ranges::any_of(lines_in(city::web::box_of(std::array{middle}).grown(kBesideM), wires), [&](const auto& line) {
       const double dx = line.b.at.x - line.a.at.x;
       const double dy = line.b.at.y - line.a.at.y;
       const double square = std::max(dx * dx + dy * dy, 1e-9);
@@ -4811,16 +4839,16 @@ private:
 
   // Where the step walks off its road.
   const city::road::ResolvedConnection* connection_after(const Walked& step) const {
-    const auto& connections = state_->derived().connections;
-    const auto found = std::ranges::find_if(connections, [&](const auto& item) {
-      return std::ranges::any_of(item.approaches, [&](const auto& approach) { return leaves_by(step, approach); });
-    });
-    return found == connections.end() ? nullptr : &*found;
+    const auto* segment = state_->graph().segments.find(step.edge->segment_id);
+    const auto* found = city::road::FindResolvedConnection(state_->derived(), step.forward ? segment->node_b : segment->node_a);
+    if (found == nullptr || std::ranges::none_of(found->approaches, [&](const auto& approach) { return leaves_by(step, approach); }))
+      return nullptr;
+    return found;
   }
 
   // Goes on from the last road of the row for as long as it is one road.
   // `meets` says whether others are there where it stops.
-  void walk_on(std::vector<Walked>& row, const std::vector<city::roadside::Line>& lines, bool& meets) const {
+  void walk_on(std::vector<Walked>& row, const city::web::WiresByPlace& wires, bool& meets) const {
     constexpr double kStraight = 0.94; // the cosine of 20 degrees
     while (true) {
       const Walked last = row.back();
@@ -4847,16 +4875,14 @@ private:
       const auto side = forward == last.forward ? last.edge->side
                         : last.edge->side == city::road::RoadSide::kLeft ? city::road::RoadSide::kRight
                                                                          : city::road::RoadSide::kLeft;
-      const auto& edges = state_->derived().edges;
-      const auto edge = std::ranges::find_if(edges, [&](const auto& item) {
-        return item.segment_id == next->key.segment_id && item.side == side;
-      });
+      const auto edges = edges_of(next->key.segment_id);
+      const auto found = std::ranges::find(edges, side, &city::road::RoadEdge::side);
       const auto* segment = state_->graph().segments.find(next->key.segment_id);
-      if (edge == edges.end() || segment == nullptr || segment->structure != 0 ||
-          std::ranges::any_of(edges, [&](const auto& item) { return item.segment_id == edge->segment_id && has_line(item, lines); }) ||
-          std::ranges::any_of(row, [&](const Walked& step) { return step.edge->segment_id == edge->segment_id; }))
+      if (found == edges.end() || segment == nullptr || segment->structure != 0 ||
+          std::ranges::any_of(edges, [&](const auto* edge) { return has_line(*edge, wires); }) ||
+          std::ranges::any_of(row, [&](const Walked& step) { return step.edge->segment_id == next->key.segment_id; }))
         return;
-      row.push_back({&*edge, forward});
+      row.push_back({*found, forward});
     }
   }
 
@@ -4865,12 +4891,14 @@ private:
     constexpr double kNearM = 25.0;
     const auto standing = std::ranges::find(roadside_.standings(), pole, &city::roadside::Standing::object);
     if (standing == roadside_.standings().end() || standing->at.value_m > kNearM) return false;
-    return std::ranges::any_of(state_->derived().connections, [&](const auto& connection) {
-      return connection.approaches.size() > 1 &&
-             std::ranges::any_of(connection.approaches, [&](const auto& approach) {
-               return approach.key.segment_id == standing->edge.road && end_of(approach.key) == standing->at.from;
-             });
-    });
+    const auto* road = state_->graph().segments.find(standing->edge.road);
+    if (road == nullptr) return false;
+    const auto* connection = city::road::FindResolvedConnection(
+        state_->derived(), standing->at.from == city::roadside::End::kStart ? road->node_a : road->node_b);
+    return connection != nullptr && connection->approaches.size() > 1 &&
+           std::ranges::any_of(connection->approaches, [&](const auto& approach) {
+             return approach.key.segment_id == standing->edge.road && end_of(approach.key) == standing->at.from;
+           });
   }
 
   // Where a road lets cars or people through its edge.
@@ -4949,8 +4977,42 @@ private:
     return places;
   }
 
-  std::vector<city::roadside::RoadSign> signs_standing() const {
-    return city::roadside::derive_signs(roadside_, sign_places(state_->derived().connections), post_edges(0.0), kSignRules);
+  const std::vector<city::roadside::RoadSign>& signs_standing() const {
+    const FromRoads& roads = from_roads();
+    if (!roads.sign_places) roads.sign_places = sign_places(state_->derived().connections);
+    if (!roads.edges) roads.edges = post_edges(0.0);
+    if (!roads.signs || roads.signs_of != roadside_.standings() || roads.signs_down != roadside_.signs_down()) {
+      roads.signs = city::roadside::derive_signs(roadside_, *roads.sign_places, *roads.edges, kSignRules);
+      roads.signs_of = roadside_.standings();
+      roads.signs_down = roadside_.signs_down();
+    }
+    return *roads.signs;
+  }
+
+  // Of the houses, also where the edge has no step that could be lowered.
+  using WaysIn = std::map<std::pair<city::road::RoadSegmentId, city::road::RoadSide>, std::vector<std::pair<double, double>>>;
+
+  // What follows from the roads alone, for as long as they stay as they are.
+  struct FromRoads {
+    std::uint64_t version = 0;
+    city::road::SavedRoadGraph graph{};
+    city::road::DerivedRoad derived{};
+    WaysIn ways_in{};
+    mutable std::optional<std::vector<city::roadside::PostEdge>> edges{};
+    mutable std::optional<std::vector<city::roadside::PostEdge>> edges_with_room{};
+    mutable std::optional<std::vector<city::roadside::SignPlace>> sign_places{};
+    mutable std::optional<std::vector<city::roadside::RoadSign>> signs{};
+    mutable std::vector<city::roadside::Standing> signs_of{};
+    mutable std::vector<city::roadside::SignKey> signs_down{};
+  };
+
+  const FromRoads& from_roads() const {
+    const auto& derived = state_->derived();
+    if (from_roads_.version == 0 || !(from_roads_.graph == state_->graph()) || from_roads_.derived.edges != derived.edges ||
+        from_roads_.derived.connections != derived.connections || from_roads_.derived.corner_edges != derived.corner_edges ||
+        from_roads_.derived.segments != derived.segments || from_roads_.ways_in != ways_in_)
+      from_roads_ = {from_roads_.version + 1, state_->graph(), derived, ways_in_};
+    return from_roads_;
   }
 
   // Taken down or not.
@@ -4989,22 +5051,24 @@ private:
                                                                             double reach_m = 5.0) const {
     double nearest_m2 = reach_m * reach_m;
     std::optional<std::pair<const city::road::RoadEdge*, double>> found{};
-    for (const auto& edge : state_->derived().edges) {
-      for (std::size_t index = 1; index < edge.points.size(); ++index) {
-        const auto& a = edge.points[index - 1];
-        const auto& b = edge.points[index];
-        const double dx = b.x - a.x;
-        const double dy = b.y - a.y;
-        const double length_m2 = dx * dx + dy * dy;
-        if (length_m2 <= 0.0) continue;
-        const double t = std::clamp(((x - a.x) * dx + (y - a.y) * dy) / length_m2, 0.0, 1.0);
-        const double off_x = x - a.x - dx * t;
-        const double off_y = y - a.y - dy * t;
-        const double square_m2 = off_x * off_x + off_y * off_y;
-        if (square_m2 >= nearest_m2) continue;
-        nearest_m2 = square_m2;
-        const double from = edge.segment_distances_m[index - 1];
-        found.emplace(&edge, from + (edge.segment_distances_m[index] - from) * t);
+    for (const auto segment_id : roads_near(city::web::box_of(std::array{city::roadside::Point{x, y, 0.0}}).grown(reach_m))) {
+      for (const auto* edge : edges_of(segment_id)) {
+        for (std::size_t index = 1; index < edge->points.size(); ++index) {
+          const auto& a = edge->points[index - 1];
+          const auto& b = edge->points[index];
+          const double dx = b.x - a.x;
+          const double dy = b.y - a.y;
+          const double length_m2 = dx * dx + dy * dy;
+          if (length_m2 <= 0.0) continue;
+          const double t = std::clamp(((x - a.x) * dx + (y - a.y) * dy) / length_m2, 0.0, 1.0);
+          const double off_x = x - a.x - dx * t;
+          const double off_y = y - a.y - dy * t;
+          const double square_m2 = off_x * off_x + off_y * off_y;
+          if (square_m2 >= nearest_m2) continue;
+          nearest_m2 = square_m2;
+          const double from = edge->segment_distances_m[index - 1];
+          found.emplace(edge, from + (edge->segment_distances_m[index] - from) * t);
+        }
       }
     }
     return found;
@@ -5174,12 +5238,12 @@ private:
   }
 
   std::deque<Moment> undo_{};
+  mutable city::web::RoadsByPlace roads_by_place_{};
   std::unique_ptr<city::road::RoadState> state_;
   city::roadside::RoadsideState roadside_{};
   city::roadside::PostHistory posts_{};
-  // Of the houses, also where the edge has no step that could be lowered.
-  using WaysIn = std::map<std::pair<city::road::RoadSegmentId, city::road::RoadSide>, std::vector<std::pair<double, double>>>;
   WaysIn ways_in_{};
+  mutable FromRoads from_roads_{};
   std::vector<DrawnFence> drawn_fences_{};
   std::map<city::road::PartOwner, std::pair<std::vector<city::road::Mesh>, val>> broken_{};
   struct Patched {
@@ -5237,6 +5301,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("settlePoles", &RoadStateBinding::settle_poles)
       .function("poleRow", &RoadStateBinding::pole_row)
       .function("blockLines", &RoadStateBinding::block_lines)
+      .function("roadsVersion", &RoadStateBinding::roads_version)
       .function("kerbSteps", &RoadStateBinding::kerb_steps)
       .function("setHouseOpenings", &RoadStateBinding::set_house_openings)
       .function("poleRowJoin", &RoadStateBinding::pole_row_join)

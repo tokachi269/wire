@@ -36,6 +36,8 @@ export class PoleRowActions {
   /** Parts laid without what only a pole can hold, for want of a pole that has it. */
   private unfed: Array<{ part: PoleRowPart; kind: number; lines: Lines }> = [];
 
+  private read = { lines: "", roads: [] as Road[] };
+
   constructor(private readonly ctx: ViewerActionContext) {}
 
   preview(point: WorldPoint): void {
@@ -103,7 +105,13 @@ export class PoleRowActions {
   }
 
   private roads(): Road[] {
-    const { edges, segments } = JSON.parse(this.ctx.bridge.blockLines()) as {
+    const lines = this.ctx.bridge.blockLines();
+    if (lines !== this.read.lines) this.read = { lines, roads: this.readRoads(lines) };
+    return this.read.roads;
+  }
+
+  private readRoads(lines: string): Road[] {
+    const { edges, segments } = JSON.parse(lines) as {
       edges: Array<{ segment: number; side: RoadEdge[1]; points: WorldPoint[] }>;
       segments: Array<{ id: number; width: number }>;
     };

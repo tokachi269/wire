@@ -144,12 +144,13 @@ export class ViewerActions {
    */
   async open(
     sample: Sample | null, parts: Promise<void>,
-    drawn: () => Promise<void> = () => Promise.resolve(), opened: () => void = () => undefined
+    drawn: () => Promise<void> = () => Promise.resolve(), opened: () => void = () => undefined,
+    stood: () => void = () => undefined
   ): Promise<void> {
     this.sample = sample;
     const opening = (value: boolean) => this.ctx.store.update((current) => ({ ...current, opening: value }));
     opening(true);
-    const laid = sample === null ? null : this.samples.open(sample, parts);
+    const laid = sample === null ? null : this.samples.open(sample, parts, stood).finally(stood);
     try {
       await parts;
       if (sample === null) await this.restoreWorkspace();
@@ -158,6 +159,7 @@ export class ViewerActions {
       await framePassed();
     } finally {
       opened();
+      if (laid === null) stood();
     }
     await laid;
   }

@@ -1077,6 +1077,11 @@ export class WireScene {
     if (this.snapshot !== null) this.applySnapshot(this.snapshot);
   }
 
+  /** Where making a shader stops the view, what is still to be seen goes before how it looks. */
+  makeShadersAfter(standing: Promise<void>): void {
+    this.daylight.makeShadersAfter(standing);
+  }
+
   /** The pictures of the roads weigh more than all else together, and what refines the view can wait for the rest. */
   loadTheRest(): void {
     loadLids();

@@ -18,6 +18,11 @@ export class ShaderLine {
     this.movedMs = performance.now();
   }
 
+  /** Holds back what is added from now on. */
+  after(other: Promise<unknown>): void {
+    this.last = Promise.allSettled([this.last, other]);
+  }
+
   add(make: () => void): Promise<void> {
     const own = this.last.then(async () => {
       await this.frame();

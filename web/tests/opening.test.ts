@@ -46,7 +46,19 @@ describe("opening the page", { timeout: 40_000 }, () => {
     expect(seen()).toEqual({ roads: false, poles: false, opening: false });
   });
 
+  it("tells when the poles stand, and where there are none to wait for", async () => {
+    arrive();
+    const stood = vi.fn(() => expect(seen().poles).toBe(true));
+    await actions.open("town", parts, undefined, undefined, stood);
+    expect(stood).toHaveBeenCalled();
+    const empty = vi.fn();
+    await actions.open(null, parts, undefined, undefined, empty);
+    expect(empty).toHaveBeenCalled();
+  });
+
   it("says why it could not open", async () => {
-    await expect(actions.open(null, Promise.reject(new Error("a part is missing")))).rejects.toThrow("a part is missing");
+    const stood = vi.fn();
+    await expect(actions.open(null, Promise.reject(new Error("a part is missing")), undefined, undefined, stood)).rejects.toThrow("a part is missing");
+    expect(stood).toHaveBeenCalled();
   });
 });

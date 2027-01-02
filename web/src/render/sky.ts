@@ -485,6 +485,10 @@ export class Daylight {
     await this.standIns.readyAfter(ready, things);
   }
 
+  makeShadersAfter(other: Promise<unknown>): void {
+    this.line?.after(other);
+  }
+
   private async translateInLine(line: ShaderLine, things: THREE.Object3D, litBy: THREE.Scene): Promise<void> {
     await Promise.all([...oneForEachShader(things)].map(async ([material, ways]) => {
       const made = Promise.all(ways.map((thing) => line.add(() => {

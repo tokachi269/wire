@@ -123,6 +123,8 @@ async function main(): Promise<void> {
   });
 
   let drawn = Promise.resolve();
+  let stood = () => {};
+  scene.makeShadersAfter(new Promise((resolve) => { stood = resolve; }));
   await actions.open(sample, models.then(([bootstrap, wirePatternFailures, roadSigns, serviceModels, slopeModels]) => {
     const configured = bridge.configureModelAssemblies(bootstrap);
     if (!configured.ok) throw new Error(`Model bootstrap failed: ${configured.error}`);
@@ -131,7 +133,7 @@ async function main(): Promise<void> {
     if (wirePatternFailures.length > 0) {
       store.setError(`Wire pattern asset load failed: ${wirePatternFailures.join("; ")}`);
     }
-  }), () => drawn, () => scene.loadTheRest());
+  }), () => drawn, () => scene.loadTheRest(), () => stood());
 }
 
 main().catch((error: unknown) => {

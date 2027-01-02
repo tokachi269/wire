@@ -50,7 +50,7 @@ export class SampleActions {
   }
 
   /** The streets and the houses come without waiting for the parts of the poles. */
-  async open(_sample: Sample, parts: Promise<void> = Promise.resolve()): Promise<void> {
+  async open(_sample: Sample, parts: Promise<void> = Promise.resolve(), stood: () => void = () => undefined): Promise<void> {
     if (this.ctx.readSnapshot().road.scene.segmentCount > 0) return;
     this.ctx.store.update(dressedForSample);
     this.ctx.store.update((current) => ({ ...current, laying: { what: "streets", done: 0, of: 0 } }));
@@ -65,6 +65,7 @@ export class SampleActions {
     // Another workspace may have been opened meanwhile.
     if (entrances.gone()) return;
     if (known === null || !await this.workspace.openPoles(known)) await this.poles.layAlongAll(entrances);
+    stood();
     await built;
   }
 }

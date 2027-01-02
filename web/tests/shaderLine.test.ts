@@ -13,6 +13,19 @@ it("makes one shader at a time with the view between, and goes on after one that
   expect(log).toEqual(["frame", "a", "made", "frame", "frame", "c", "made"]);
 });
 
+it("is held back until other work is done, also where that fails", async () => {
+  const line = new ShaderLine(async () => undefined, async () => undefined);
+  let fail = () => {};
+  line.after(new Promise((_, reject) => { fail = () => reject(new Error("gone")); }));
+  const make = vi.fn();
+  const made = line.add(make);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(make).not.toHaveBeenCalled();
+  fail();
+  await made;
+  expect(make).toHaveBeenCalledOnce();
+});
+
 it("waits while the view moves, but not for ever", async () => {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout"] });
   try {

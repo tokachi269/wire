@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Together } from "../src/render/together";
 import { placed, type Drawn } from "./drawnTogether";
 
@@ -58,16 +58,34 @@ describe("meshes drawn together", () => {
     expect(batches()).toEqual([]);
   });
 
-  it("need no more room for what comes in the place of something else", () => {
+  it("send nothing again for what comes back into view", () => {
+    const meshes = Array.from({ length: 8 }, (_, size) => box(size + 1));
+    sources.add(...meshes);
+    together.update();
+    const taken = vi.spyOn(THREE.BufferAttribute.prototype, "addUpdateRange");
+    for (const gone of meshes) {
+      gone.visible = false;
+      together.update();
+      expect(batches().flatMap(along)).toHaveLength(7);
+      gone.visible = true;
+      together.update();
+      expect(batches().flatMap(along)).toHaveLength(8);
+    }
+    expect(taken).not.toHaveBeenCalled();
+    taken.mockRestore();
+  });
+
+  it("need hardly more room for what comes in the place of something else", () => {
     sources.add(box(1), box(2), box(3));
     together.update();
-    const held = batches().map(({ geometry }) => geometry);
+    const room = () => batches().reduce((sum, { geometry }) => sum + geometry.getAttribute("position").count, 0);
+    const first = room();
     for (let turn = 0; turn < 200; turn += 1) {
       sources.remove(sources.children[turn % 3]);
       sources.add(box(turn + 1));
       together.update();
     }
-    expect(batches().map(({ geometry }) => geometry)).toEqual(held);
+    expect(room()).toBeLessThan(6 * first);
     expect(batches().flatMap(along)).toHaveLength(3);
   });
 
@@ -161,7 +179,7 @@ describe("meshes drawn together", () => {
         sources.add(next);
         together.update();
       }
-      expect(batches().flatMap(along)).toEqual(sources.children.map(({ position: { x } }) => [x - 1, x + 1]).sort(([a], [b]) => a - b));
+      expect(batches().flatMap(along).sort(([a], [b]) => a - b)).toEqual(sources.children.map(({ position: { x } }) => [x - 1, x + 1]).sort(([a], [b]) => a - b));
     });
 
     it("cast other shadows than what is seen", () => {

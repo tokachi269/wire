@@ -910,8 +910,11 @@ describe("the shapes of houses", () => {
     });
     const load = () => vi.advanceTimersByTimeAsync(1000);
     const from = async (x: number) => {
-      shown.update(new THREE.Vector3(x, 0, 2));
-      await load();
+      // The view goes on being drawn after it has come to rest.
+      for (let look = 0; look < 2; look += 1) {
+        shown.update(new THREE.Vector3(x, 0, 2));
+        await load();
+      }
     };
     const meshes = () => shown.group.children.filter((child): child is THREE.Mesh => child instanceof THREE.Mesh && !(child instanceof THREE.InstancedMesh) && child.visible);
     const triangles = () => meshes().reduce((sum, { geometry }) => {
@@ -945,6 +948,20 @@ describe("the shapes of houses", () => {
       await load();
       expect([asked.length, plain()]).toEqual([3, 0]);
       expect(triangles()).toBe(3);
+    });
+
+    it("are not loaded while the view swings past them, and are once it rests", async () => {
+      shown.sync([lot("a/0", 0), lot("b/0", 400)]);
+      await from(1000);
+      asked.length = 0;
+      for (let x = 900; x >= 0; x -= 60) {
+        shown.update(new THREE.Vector3(x, 0, 2));
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(asked).toEqual([]);
+      await from(0);
+      await from(0);
+      expect(asked.sort()).toEqual(["a/0.mesh", "a/0.mid"]);
     });
 
     it("stand by themselves until their block is whole", async () => {

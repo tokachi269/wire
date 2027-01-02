@@ -41,11 +41,15 @@ export class ServiceLines {
     this.parts.sync(parts);
   }
 
+  /** Draws what a change left for the next frames. */
+  drawMore(camera: THREE.Vector3): void {
+    this.cells.drawMore(camera);
+    this.loops.drawMore(camera);
+  }
+
   /** Shows what is small only where the camera is near. */
   update(camera: THREE.Vector3): void {
     this.eye = (this.eye ?? new THREE.Vector3()).copy(camera);
-    this.cells.drawMore(camera);
-    this.loops.drawMore(camera);
     this.cells.see(camera);
     this.loops.see(camera);
     this.loops.showWithin(camera, PARTS_SEEN_M);

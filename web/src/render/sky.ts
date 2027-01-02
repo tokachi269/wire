@@ -48,6 +48,8 @@ const SURROUNDINGS_PX = 256;
 // Of the fine map and of the coarse one, while things come or move and when all is still.
 const SHADOWS_LAST_MS = { stirred: [250, 1000], still: [3000, 9000] };
 const STIRRED_MS = 1500;
+/** A view that swings round leaves its maps behind at every frame, and to draw them takes as long as the view. */
+const SHADOWS_APART_MS = [120, 400];
 
 const skyVertex = /* glsl */ `
 varying vec3 vDirection;
@@ -567,7 +569,7 @@ export class Daylight {
     const last = this.shaded[which];
     const from = centre.clone().addScaledVector(this.sunFrom, fromM);
     const lasts = SHADOWS_LAST_MS[now - this.stirredMs < STIRRED_MS ? "stirred" : "still"][which];
-    if (now - last.ms <= lasts && last.from.equals(from)) return false;
+    if (now - last.ms <= (last.from.equals(from) ? lasts : SHADOWS_APART_MS[which])) return false;
     light.target.position.copy(centre);
     light.position.copy(from);
     light.target.updateMatrixWorld();

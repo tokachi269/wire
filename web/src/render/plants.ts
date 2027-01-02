@@ -156,7 +156,10 @@ export class Plants {
   private readonly shapes = new Map<string, PlantShape | "loading">();
   private readonly whole = new Set<string>();
   private readonly drawn = new Map<PlantShape, Array<THREE.InstancedMesh | undefined>>();
+  /** What each mesh shows, the seen ones first. */
+  private readonly standing = new WeakMap<THREE.InstancedMesh, { plants: readonly Standing[]; seen: number }>();
   private disposed = false;
+  private changed = false;
   private lastRead: Promise<void> = Promise.resolve();
 
   constructor(
@@ -200,6 +203,7 @@ export class Plants {
   }
 
   private forget(shape: PlantShape): void {
+    this.changed = true;
     for (const mesh of this.drawn.get(shape) ?? []) {
       mesh?.removeFromParent();
       mesh?.dispose();
@@ -247,7 +251,8 @@ export class Plants {
   /** The leaves go on changing while the eye moves between two updates. */
   see(camera: THREE.Vector3): void {
     eye.value.copy(camera);
-    this.together.update();
+    if (this.changed) this.together.update();
+    this.changed = false;
   }
 
   private draw(shape: PlantShape, level: number, seen: readonly Standing[], shading: readonly Standing[]): void {
@@ -256,20 +261,26 @@ export class Plants {
     const shades = shape.height > SHADED_M && level < PLANT_LEVELS - 1;
     const total = seen.length + (shades ? shading.length : 0);
     let mesh = meshes[level];
+    const geometry = shape.level(level);
+    const plants = shades ? [...seen, ...shading] : seen;
+    const before = mesh === undefined ? undefined : this.standing.get(mesh);
+    if (mesh?.geometry === geometry && before!.seen === seen.length && before!.plants.length === plants.length &&
+      plants.every((plant, index) => plant === before!.plants[index])) return;
+    this.changed = true;
     if (mesh === undefined || mesh.instanceMatrix.count < total) {
       if (total === 0) return;
       mesh?.removeFromParent();
       mesh?.dispose();
-      mesh = new THREE.InstancedMesh(shape.level(level), this.material, Math.max(8, Math.ceil(total * 1.5)));
+      mesh = new THREE.InstancedMesh(geometry, this.material, Math.max(8, Math.ceil(total * 1.5)));
       mesh.customDepthMaterial = this.shadow;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       meshes[level] = mesh;
       this.meshes.add(mesh);
     }
-    mesh.geometry = shape.level(level);
-    seen.forEach(({ matrix }, index) => mesh.setMatrixAt(index, matrix));
-    if (shades) shading.forEach(({ matrix }, index) => mesh.setMatrixAt(seen.length + index, matrix));
+    mesh.geometry = geometry;
+    this.standing.set(mesh, { plants, seen: seen.length });
+    plants.forEach(({ matrix }, index) => mesh.setMatrixAt(index, matrix));
     mesh.count = seen.length;
     mesh.visible = total > 0;
     mesh.instanceMatrix.needsUpdate = true;

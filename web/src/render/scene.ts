@@ -109,6 +109,7 @@ const DRAFT_DOT_PX: [number, number] = [14, 18];
 /** Right, ahead and turn for each key, by where it is on the keyboard. */
 const MOUSE_TURN_PER_PX = 0.0022;
 const LITTER_LASTS_MS = 5;
+const FOLLOWING_LASTS_MS = 2;
 const MOUSE_LEAP_PX = 400;
 /** Whoever comes this near to a road, and nearer still, wants to stand on it. */
 const LANDS_M = { eye: 3.5, road: 8, ahead: 9, off: 1 };
@@ -282,9 +283,9 @@ export function makeGroundGridGeometry(tile: GroundTileData): THREE.BufferGeomet
     .setAttribute("position", new THREE.BufferAttribute(points, 3));
 }
 
-export function makeRoadMeshGeometry(data: {
 const asDrawn = (values: MeshNumbers) => values instanceof Float32Array ? values : new Float32Array(values);
 
+export function makeRoadMeshGeometry(data: {
   vertices: MeshNumbers;
   indices: Uint32Array;
   normals?: MeshNumbers;
@@ -1741,16 +1742,9 @@ export class WireScene {
     }
     if (this.flight?.fly(this.camera, this.cameraTarget, seconds) === false) this.flight = null;
     this.keepDepthFine();
-    this.litter.update(this.camera.position, LITTER_LASTS_MS);
-    this.houses.update(this.camera.position, {
-      towards: this.camera.getWorldDirection(this.towards),
-      spreadRad: Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * Math.hypot(1, this.camera.aspect))
-    });
-    this.wireCells.drawMore(this.camera.position);
+    this.followEye();
+    this.houses.see(this.camera.position);
     this.wireCells.see(this.camera.position);
-    this.services.update(this.camera.position);
-    this.stays.update(this.camera.position);
-    this.slopes.update(this.camera.position);
     for (const together of this.regrouped) {
       if (together.update() && together !== this.tracesTogether) this.daylight.stir();
     }
@@ -1758,6 +1752,33 @@ export class WireScene {
     this.daylight.render(this.cameraTarget);
     this.frame = requestAnimationFrame(this.animate);
   };
+
+  private readonly following: ReadonlyArray<{ apartMs: number; lastMs: number; follow: (eye: THREE.Vector3) => void }> = [
+    { apartMs: 120, lastMs: 0, follow: (eye) => this.houses.update(eye, {
+      towards: this.camera.getWorldDirection(this.towards),
+      spreadRad: Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * Math.hypot(1, this.camera.aspect))
+    }) },
+    { apartMs: 250, lastMs: 0, follow: (eye) => this.litter.update(eye, LITTER_LASTS_MS) },
+    { apartMs: 0, lastMs: 0, follow: (eye) => this.wireCells.drawMore(eye) },
+    { apartMs: 0, lastMs: 0, follow: (eye) => this.services.drawMore(eye) },
+    { apartMs: 200, lastMs: 0, follow: (eye) => this.services.update(eye) },
+    { apartMs: 200, lastMs: 0, follow: (eye) => this.stays.update(eye) },
+    { apartMs: 200, lastMs: 0, follow: (eye) => this.slopes.update(eye) }
+  ];
+
+  /**
+   * Each lays out anew what is near the eye. At every frame that takes longer than to draw the view, and all
+   * of them in one frame would make it stutter, so each waits a while and then for its turn.
+   */
+  private followEye(): void {
+    const from = performance.now();
+    for (const one of [...this.following].sort((a, b) => a.lastMs + a.apartMs - b.lastMs - b.apartMs)) {
+      if (from - one.lastMs < one.apartMs) continue;
+      one.lastMs = from;
+      one.follow(this.camera.position);
+      if (performance.now() - from > FOLLOWING_LASTS_MS) return;
+    }
+  }
 
   private applySnapshot(snapshot: ViewerSnapshot): void {
     this.snapshot = snapshot;

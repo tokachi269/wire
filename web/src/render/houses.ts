@@ -17,6 +17,8 @@ const STEP_M = 4;
 // Houses come one after the other, and to go through all that grows for each of them would take every frame.
 const GROWN_LASTS_MS = 250;
 const TURN_RAD = 0.15;
+// The view may have turned on by the time the plants to the side are put there.
+const ASIDE_RAD = 0.3;
 // From the coarsest on: how near a shape is asked for, and what is drawn as one.
 const LEVELS: ReadonlyArray<{ part: HouseLevel; reachM: number; together: (lot: HouseLot) => string }> = [
   { part: "far", reachM: Infinity, together: ({ key }) => blockOf(key) },
@@ -29,6 +31,8 @@ const NEIGHBOURS = 8;
 const LET_GO = 1.4;
 // Lots of a block come one after the other while it is being built.
 const SETTLE_MS = 200;
+// What the eye is past again so soon is not asked for.
+const PASSED_MS = 2000;
 const FILES_AT_ONCE = 8;
 
 export type FetchHouse = (mesh: string, part: HousePart) => Promise<ArrayBuffer>;
@@ -337,12 +341,18 @@ export class Houses {
     return reachM === Infinity || this.awayM(block) < reachM * (block.within ? LET_GO : 1);
   }
 
-  private follow(camera: THREE.Vector3): void {
+  private follow(camera: THREE.Vector3, afterMs: number): void {
+    const goneM = this.eye === null ? 0 : this.eye.distanceTo(camera);
     this.eye = (this.eye ?? new THREE.Vector3()).copy(camera);
     let left = false;
     for (const block of this.blocks.values()) {
       const within = this.reaches(block);
       if (within === block.within) continue;
+      // A view that swings round is past it again before it is drawn.
+      if (goneM * PASSED_MS > LEVELS[block.level].reachM * afterMs) {
+        this.comeLately = true;
+        continue;
+      }
       block.within = within;
       if (within) {
         void this.settle(block);
@@ -393,15 +403,20 @@ export class Houses {
     this.show();
   }
 
+  /** The leaves go on changing while the eye moves between two updates. */
+  see(camera: THREE.Vector3): void {
+    this.plants.see(camera);
+  }
+
   /** Without a view the eye is taken to see all round. */
   update(camera: THREE.Vector3, view?: View): void {
-    this.plants.see(camera);
     const turned = view !== undefined && this.seenTowards.angleTo(view.towards) > TURN_RAD;
     const late = this.comeLately && performance.now() - this.lastMs > GROWN_LASTS_MS;
     if (this.seenFrom.distanceTo(camera) < STEP_M && !turned && !late) return;
     this.comeLately = false;
-    this.lastMs = performance.now();
-    this.follow(camera);
+    const now = performance.now();
+    this.follow(camera, now - this.lastMs);
+    this.lastMs = now;
     this.seenFrom.copy(camera);
     if (view !== undefined) this.seenTowards.copy(view.towards);
     const grown: Array<{ plants: readonly Standing[]; awayM: number; seen: boolean }> = [];
@@ -441,7 +456,7 @@ function sees(eye: THREE.Vector3, { towards, spreadRad }: View, { middle, reachM
   const roomM = reachM + STEP_M + 3;
   if (farM <= roomM) return true;
   const along = ((middle[0] - eye.x) * towards.x + (middle[1] - eye.y) * towards.y + (source.groundM - eye.z) * towards.z) / farM;
-  return Math.acos(THREE.MathUtils.clamp(along, -1, 1)) < spreadRad + TURN_RAD + Math.asin(roomM / farM);
+  return Math.acos(THREE.MathUtils.clamp(along, -1, 1)) < spreadRad + ASIDE_RAD + Math.asin(roomM / farM);
 }
 
 function reachOf({ ring }: HouseLot, [x, y]: [number, number]): number {

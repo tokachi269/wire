@@ -17,6 +17,7 @@ const FINE_M = { withinM: 170, beyondM: 200 } as const;
 /** A new square nearer than this is drawn at once, and the others over the next frames. */
 const AT_ONCE_M = 40;
 const DRAWING_LASTS_MS = 8;
+const REFITTING_LASTS_MS = 2;
 
 /** One wire, and what the drawing takes from it. */
 export interface HeldWire {
@@ -99,7 +100,7 @@ export class WireCells {
   /** Draws what was left, the nearest first and only as much as a frame has time for. */
   drawMore(eye: THREE.Vector3): void {
     if (this.stale.size + this.misfit.size === 0) return;
-    const until = performance.now() + DRAWING_LASTS_MS;
+    const until = performance.now() + (this.stale.size > 0 ? DRAWING_LASTS_MS : REFITTING_LASTS_MS);
     for (const place of [...new Set([...this.stale, ...this.misfit])].sort((a, b) => awayM(a, eye) - awayM(b, eye))) {
       this.draw(place, eye);
       if (performance.now() > until) return;

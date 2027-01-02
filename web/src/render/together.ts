@@ -98,6 +98,8 @@ type Numbers = Float32Array | Uint8Array | Int8Array | Uint16Array | Int16Array 
  * So what comes later goes into another of no more than so many vertices.
  */
 const PAGE_VERTICES = 1 << 17;
+/** How many times the room that is needed may be taken before what is out of view has to go. */
+const SPARE = 2.5;
 
 /** One draw call for many meshes of a material, each in its place in one long set of vertices. */
 class Batch extends THREE.Mesh {
@@ -117,6 +119,10 @@ class Batch extends THREE.Mesh {
   private seen = noDraws(16);
   private shading = noDraws(16);
   private sources: THREE.Mesh[] = [];
+  private places: string[] = [];
+  private readonly listed: number[] = [];
+  /** Whether a shape lies elsewhere than when the list was made. */
+  private moved = false;
   private parts = 0;
   private readonly freeParts: number[] = [];
 
@@ -159,21 +165,36 @@ class Batch extends THREE.Mesh {
     this._multiDrawCount = used;
   }
 
-  /** Lets go of every shape that is not among these as it is now, and tells which are left. */
-  keep(wanted: ReadonlyMap<string, THREE.BufferGeometry>): Iterable<string> {
-    for (const [shape, { written }] of [...this.held]) {
+  /** Which of these it has as they are now. */
+  kept(wanted: ReadonlyMap<string, THREE.BufferGeometry>): string[] {
+    return [...this.held].flatMap(([shape, { written }]) => {
       const geometry = wanted.get(shape);
-      if (geometry === undefined || versionOf(geometry) !== written) this.letGo(shape);
-    }
-    return this.held.keys();
+      if (geometry === undefined) return [];
+      if (versionOf(geometry) === written) return [shape];
+      this.letGo(shape);
+      return [];
+    });
+  }
+
+  /**
+   * Lets go of every shape that is not among these. Most of them come back as the eye moves, and sending
+   * them anew each time takes longer than all the drawing, so they stay until there is no room.
+   */
+  clearFor(wanted: ReadonlyMap<string, THREE.BufferGeometry>): void {
+    for (const shape of [...this.held.keys()]) if (!wanted.has(shape)) this.letGo(shape);
   }
 
   fits(geometry: THREE.BufferGeometry): boolean {
     return this.vertices.largest() >= verticesOf(geometry) && this.corners.largest() >= indicesOf(geometry);
   }
 
-  show(sources: THREE.Mesh[]): void {
+  show(sources: THREE.Mesh[], places: string[]): void {
+    const same = places.length === this.places.length && places.every((place, index) => place === this.places[index]);
+    // The list goes to the card whole, and of many of them most stay as they were.
+    if (!noted(sources, this.listed) && same && !this.moved) return;
+    this.moved = false;
     this.sources = sources;
+    this.places = places;
     this.list();
   }
 
@@ -195,7 +216,7 @@ class Batch extends THREE.Mesh {
     const first = this._indirectTexture.image.data as unknown as Uint32Array;
     let at = 0;
     this.sources.forEach((mesh, draw) => {
-      const held = this.held.get(placeOf(mesh))!;
+      const held = this.held.get(this.places[draw])!;
       const { start, count } = mesh.geometry.drawRange;
       const shown = copiesOf(mesh);
       const shaded = shadedOf(mesh);
@@ -221,6 +242,7 @@ class Batch extends THREE.Mesh {
   }
 
   hold(shape: string, geometry: THREE.BufferGeometry): void {
+    this.moved = true;
     const written = versionOf(geometry);
     const vertices = verticesOf(geometry);
     const indices = indicesOf(geometry);
@@ -309,15 +331,18 @@ export class Together {
 
   private spread(meshes: THREE.Mesh[], before: readonly Batch[]): Batch[] {
     const batches = [...before];
-    const fresh = new Map(meshes.map((mesh) => [placeOf(mesh), mesh.geometry]));
+    const places = placesOf(meshes);
+    const wanted = new Map(meshes.map((mesh, index) => [places[index], mesh.geometry]));
+    const fresh = new Map(wanted);
     const home = new Map<string, Batch>();
-    const wanted = new Map(fresh);
     for (const batch of batches) {
-      for (const shape of batch.keep(wanted)) {
+      for (const shape of batch.kept(wanted)) {
         home.set(shape, batch);
         fresh.delete(shape);
       }
     }
+    let cleared = false;
+    const all = [...wanted.values()].reduce((sum, geometry) => sum + verticesOf(geometry), 0);
     let [vertices, corners] = [0, 0];
     for (const geometry of fresh.values()) {
       vertices += verticesOf(geometry);
@@ -325,6 +350,11 @@ export class Together {
     }
     for (const [shape, geometry] of fresh) {
       let batch = batches.find((one) => one.fits(geometry));
+      if (batch === undefined && !cleared && batches.reduce((sum, { size }) => sum + size, 0) > SPARE * all) {
+        cleared = true;
+        for (const one of batches) one.clearFor(wanted);
+        batch = batches.find((one) => one.fits(geometry));
+      }
       if (batch === undefined) {
         // As much again as there is already, or what comes one by one would each get its own.
         const wantedSize = Math.max(1.5 * vertices, batches.reduce((sum, { size }) => sum + size, 0));
@@ -339,13 +369,18 @@ export class Together {
       vertices -= verticesOf(geometry);
       corners -= indicesOf(geometry);
     }
-    const shown = new Map<Batch, THREE.Mesh[]>(batches.map((batch) => [batch, []]));
-    for (const mesh of meshes) shown.get(home.get(placeOf(mesh))!)!.push(mesh);
+    const shown = new Map(batches.map((batch) => [batch, { meshes: [] as THREE.Mesh[], places: [] as string[] }]));
+    meshes.forEach((mesh, index) => {
+      const own = shown.get(home.get(places[index])!)!;
+      own.meshes.push(mesh);
+      own.places.push(places[index]);
+    });
+    for (const [batch, own] of shown) batch.show(own.meshes, own.places);
+    if (!cleared) return batches;
     return batches.filter((batch) => {
-      const own = shown.get(batch)!;
-      if (own.length > 0) batch.show(own);
-      else this.remove(batch);
-      return own.length > 0;
+      if (shown.get(batch)!.meshes.length > 0) return true;
+      this.remove(batch);
+      return false;
     });
   }
 
@@ -421,11 +456,16 @@ const numberOf = (thing: object) => {
   return numbers.get(thing)!;
 };
 
-/** Vertices that have a number of their own can lie in one place only. */
-function placeOf(mesh: THREE.Mesh): string {
-  const shape = shapeOf(mesh.geometry);
-  if (Together.numbered) return shape;
-  return `${shape}@${mesh instanceof THREE.InstancedMesh ? mesh.id : mesh.matrixWorld.elements.join()}`;
+/** What each of these needs to have vertices for. Those that have a number of their own can be used by one draw only. */
+function placesOf(meshes: readonly THREE.Mesh[]): string[] {
+  const used = new Map<string, number>();
+  return meshes.map(({ geometry }) => {
+    const shape = shapeOf(geometry);
+    if (Together.numbered) return shape;
+    const before = used.get(shape) ?? 0;
+    used.set(shape, before + 1);
+    return `${shape}@${before}`;
+  });
 }
 
 /** Parts of one shape have the same vertices and corners, and differ in which of them they draw. */

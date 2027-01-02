@@ -38,6 +38,21 @@ export function shadowSquares(camera: THREE.PerspectiveCamera, groundZ: number):
   return [square(halfM), square(FURTHER * halfM)];
 }
 
+// Three.js reads the map seventeen times one after the other, and for that alone Direct3D takes as long as for
+// all the rest of a common shader. As a loop whose end it cannot know it is translated once.
+THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment
+  .replace(/shadow = \(\s*texture2DCompare[^;]*?\) \* \( 1\.0 \/ 17\.0 \);/, `
+    int reads = shadowRadius < 0.0 ? 0 : 17;
+    shadow = 0.0;
+    for (int read = 0; read < reads; read++) {
+      // Nine over the whole width, and eight round the middle over half of it.
+      int at = read < 9 ? read : read < 13 ? read - 9 : read - 8;
+      vec2 off = vec2(at % 3 - 1, at / 3 - 1) * (read < 9 ? 1.0 : 0.5);
+      float lies = unpackRGBAToDepth(textureLod(shadowMap, shadowCoord.xy + off * shadowRadius * texelSize, 0.0));
+      shadow += step(shadowCoord.z, lies);
+    }
+    shadow /= 17.0;`);
+
 // The second light only carries the coarse map of the first.
 THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin
   .replace("directionalLight = directionalLights[ i ];", `

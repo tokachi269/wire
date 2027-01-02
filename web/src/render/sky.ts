@@ -71,31 +71,45 @@ uniform float uDisc;
 uniform vec3 uThrownBack;
 uniform vec2 uHillsLeft;
 ${NOISE_GLSL}
-float ridge(float bearing, float waves, float seed) {
-  vec2 round = vec2(cos(bearing), sin(bearing)) * waves + seed;
-  return layeredNoise(round);
-}
 void main() {
   vec3 direction = normalize(vDirection);
   float up = max(direction.z, 0.0);
   // Seen as a flat sheet of cloud, so that it crowds together far away.
   vec2 sheet = direction.xy / (up + 0.18);
-  vec2 drift = vec2(layeredNoise(sheet * 0.7 + 3.1), layeredNoise(sheet * 0.7 + 17.7)) - 0.5;
-  float broad = layeredNoise(sheet * 0.55 + drift * 1.3 + 41.0);
-  float billow = layeredNoise(sheet * 1.7 + drift * 2.2 + 9.0);
+  // Heaps have a hard edge above and spread toward the horizon, where they are seen from the side.
+  vec2 field = direction.xy / (up + 0.30);
+  float bearing = atan(direction.y, direction.x);
+  vec2 round = vec2(cos(bearing), sin(bearing));
+  vec2 drift = vec2(0.0);
+  float broad = 0.0, billow = 0.0, heaps = 0.0, far = 0.022, near = 0.004;
+  // Written out one after the other, Direct3D translates the noise nine times. It must not know how often this runs.
+  int noises = uNoiseLayers > 0 ? 9 : 0;
+  for (int noise = 0; noise < noises; noise++) {
+    vec2 where = noise == 0 ? sheet * 0.7 + 3.1
+      : noise == 1 ? sheet * 0.7 + 17.7
+      : noise == 2 ? sheet * 0.55 + drift * 1.3 + 41.0
+      : noise == 3 ? sheet * 1.7 + drift * 2.2 + 9.0
+      : noise == 4 ? field * 1.15 + 23.0
+      : noise == 5 ? field * 3.9 + drift + 57.0
+      : noise == 6 ? field * 11.0 + drift * 2.0 + 5.0
+      : noise == 7 ? round * 2.2 + 5.0 : round * 3.4 + 23.0;
+    float found = layeredNoise(where);
+    if (noise == 0) drift.x = found - 0.5;
+    else if (noise == 1) drift.y = found - 0.5;
+    else if (noise == 2) broad = found;
+    else if (noise == 3) billow = found;
+    else if (noise < 7) heaps += found * (noise == 4 ? 0.60 : noise == 5 ? 0.27 : 0.13);
+    else if (noise == 7) far += 0.055 * found;
+    else near += 0.045 * found;
+  }
   float thin = smoothstep(0.3, 0.72, broad * 0.62 + billow * 0.38);
   vec3 cloud = mix(vec3(0.82, 0.865, 0.925), vec3(1.12, 1.14, 1.16), thin);
   // An overcast sky is brightest overhead (CIE), less so where haze lifts the edge.
   cloud *= mix(0.86, 1.06, up);
-  float bearing = atan(direction.y, direction.x);
   vec2 clearAt = vec2(bearing / 6.2831853, sqrt(up) * (1.0 - 1.0 / ${SKY_ROWS}.0) + 0.5 / ${SKY_ROWS}.0);
   vec3 clear = texture2D(uClear, clearAt).rgb;
   vec3 low = mix(texture2D(uClear, vec2(clearAt.x, 1.0 / ${SKY_ROWS}.0)).rgb, uHaze, uVeiled);
   float body = broad * 0.62 + billow * 0.38;
-  // Heaps have a hard edge above and spread toward the horizon, where they are seen from the side.
-  vec2 field = direction.xy / (up + 0.30);
-  float heaps = layeredNoise(field * 1.15 + 23.0) * 0.60 + layeredNoise(field * 3.9 + drift + 57.0) * 0.27
-    + layeredNoise(field * 11.0 + drift * 2.0 + 5.0) * 0.13;
   float least = mix(0.72, 0.30, uCloud);
   float covered = smoothstep(least, least + 0.07, heaps);
   float wisps = 0.35 * smoothstep(0.50, 0.75, body) * uCloud;
@@ -109,8 +123,6 @@ void main() {
     * (30.0 * smoothstep(0.0062, 0.0046, away) + 2.2 * exp(-away * 60.0) + 0.35 * exp(-away * 9.0));
   vec3 fair = mix(clear, heap, max(0.94 * covered, wisps) * smoothstep(0.01, 0.16, up));
   vec3 sky = mix(fair, mix(uHaze, cloud, smoothstep(0.0, 0.32, up)), uVeiled);
-  float far = 0.022 + 0.055 * ridge(bearing, 2.2, 5.0);
-  float near = 0.004 + 0.045 * ridge(bearing, 3.4, 23.0);
   // Mist lies at the foot of the hills.
   float lifted = smoothstep(0.0, 0.045, direction.z);
   sky = mix(sky, low * mix(vec3(1.0), vec3(0.735, 0.803, 0.877), (0.55 + 0.25 * lifted) * uHillsLeft.x),

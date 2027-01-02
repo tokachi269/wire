@@ -47,6 +47,13 @@ describe("shadow maps", () => {
     expect(new Set(places).size).toBeLessThanOrEqual(2);
   });
 
+  it("are read in a loop, which takes a fraction of the time to make a shader of", () => {
+    const chunk = THREE.ShaderChunk.shadowmap_pars_fragment;
+    const own = chunk.slice(chunk.indexOf("defined( SHADOWMAP_TYPE_PCF )"), chunk.indexOf("SHADOWMAP_TYPE_PCF_SOFT"));
+    expect(own).toContain("read < reads");
+    expect(own.match(/texture2DCompare|textureLod/g)).toHaveLength(1);
+  });
+
   it("are both read where the sun shines", () => {
     const chunk = THREE.ShaderChunk.lights_fragment_begin;
     expect(chunk).toContain("directionalShadowMap[1]");

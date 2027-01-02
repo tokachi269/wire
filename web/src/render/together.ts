@@ -4,6 +4,10 @@ import * as THREE from "three";
 const chunks = THREE.ShaderChunk as Record<string, string>;
 chunks.batching_vertex = chunks.batching_vertex
   .replace("getIndirectIndex( gl_DrawID )", "getIndirectIndex( gl_DrawID ) + float( gl_InstanceID )");
+// Where a draw has no number, its vertices have: to tell the card before each takes longer than the draw.
+chunks.batching_pars_vertex = chunks.batching_pars_vertex
+  .replace("#define gl_DrawID _gl_DrawID", "#define gl_DrawID int( partIndex )")
+  .replace("uniform int _gl_DrawID;", "attribute float partIndex;");
 
 /** What of a mesh casts its shadow, where that is not what is seen of it. */
 export interface Shaded {
@@ -20,6 +24,23 @@ interface Draws {
 
 const noDraws = (room: number): Draws =>
   ({ starts: new Int32Array(room), counts: new Int32Array(room), copies: new Int32Array(room), used: 0 });
+
+/** The same with one draw for all that lie side by side, which only those of a single copy can share. */
+function joined({ starts, counts, copies, used }: Draws): Draws {
+  const all = noDraws(starts.length);
+  const order = Array.from({ length: used }, (_, draw) => draw)
+    .filter((draw) => counts[draw] > 0 && copies[draw] > 0).sort((a, b) => starts[a] - starts[b]);
+  for (const draw of order) {
+    const last = all.used - 1;
+    if (last >= 0 && copies[draw] === 1 && all.copies[last] === 1 && all.starts[last] + all.counts[last] * 4 === starts[draw]) {
+      all.counts[last] += counts[draw];
+      continue;
+    }
+    [all.starts[all.used], all.counts[all.used], all.copies[all.used]] = [starts[draw], counts[draw], copies[draw]];
+    all.used += 1;
+  }
+  return all;
+}
 
 /** Free and used parts of a long array. */
 class Room {
@@ -63,6 +84,7 @@ interface Held {
   indexAt: number;
   indices: number;
   written: number;
+  part: number;
 }
 
 const SHADOW = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
@@ -95,6 +117,8 @@ class Batch extends THREE.Mesh {
   private seen = noDraws(16);
   private shading = noDraws(16);
   private sources: THREE.Mesh[] = [];
+  private parts = 0;
+  private readonly freeParts: number[] = [];
 
   constructor(like: THREE.Mesh, readonly size: number, corners: number) {
     super(new THREE.BufferGeometry(), like.material);
@@ -104,6 +128,7 @@ class Batch extends THREE.Mesh {
       const array = new (arrayOf(from).constructor as Float32ArrayConstructor)(size * from.itemSize);
       this.geometry.setAttribute(name, new THREE.BufferAttribute(array, from.itemSize, from.normalized));
     }
+    if (!Together.numbered) this.geometry.setAttribute("partIndex", new THREE.BufferAttribute(new Float32Array(size), 1));
     this.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(corners), 1));
     this.castShadow = like.castShadow;
     this.receiveShadow = like.receiveShadow;
@@ -127,9 +152,10 @@ class Batch extends THREE.Mesh {
   override onAfterShadow = (): void => this.use(this.seen);
 
   private use({ starts, counts, copies, used }: Draws): void {
-    this._multiDrawStarts = starts;
-    this._multiDrawCounts = counts;
-    this._multiDrawInstances = copies;
+    // Three.js draws all there are where it has to do so one by one.
+    this._multiDrawStarts = starts.subarray(0, used);
+    this._multiDrawCounts = counts.subarray(0, used);
+    this._multiDrawInstances = copies.subarray(0, used);
     this._multiDrawCount = used;
   }
 
@@ -157,8 +183,9 @@ class Batch extends THREE.Mesh {
       this._matricesTexture.dispose();
       this._matricesTexture = matrices(Math.ceil(copies * 1.5));
     }
-    if (this.sources.length > this.seen.starts.length) {
-      const room = Math.ceil(this.sources.length * 1.5);
+    const wanted = Math.max(this.sources.length, this.parts);
+    if (wanted > this.seen.starts.length) {
+      const room = Math.ceil(wanted * 1.5);
       this.seen = noDraws(room);
       this.shading = noDraws(room);
       this._indirectTexture.dispose();
@@ -168,12 +195,12 @@ class Batch extends THREE.Mesh {
     const first = this._indirectTexture.image.data as unknown as Uint32Array;
     let at = 0;
     this.sources.forEach((mesh, draw) => {
-      const held = this.held.get(shapeOf(mesh.geometry))!;
+      const held = this.held.get(placeOf(mesh))!;
       const { start, count } = mesh.geometry.drawRange;
       const shown = copiesOf(mesh);
       const shaded = shadedOf(mesh);
       const all = Math.max(shown, shaded?.copies ?? 0);
-      first[draw] = at;
+      first[Together.numbered ? draw : held.part] = at;
       if (mesh instanceof THREE.InstancedMesh) places.set((mesh.instanceMatrix.array as Float32Array).subarray(0, all * 16), at * 16);
       else mesh.matrixWorld.toArray(places, at * 16);
       at += all;
@@ -186,6 +213,7 @@ class Batch extends THREE.Mesh {
       this.shading.copies[draw] = shaded === undefined ? shown : shaded.copies;
     });
     this.seen.used = this.shading.used = this.sources.length;
+    if (!Together.numbered) [this.seen, this.shading] = [joined(this.seen), joined(this.shading)];
     this._matricesTexture.needsUpdate = true;
     this._indirectTexture.needsUpdate = true;
     this.visible = this.sources.length > 0;
@@ -204,19 +232,27 @@ class Batch extends THREE.Mesh {
       to.addUpdateRange(vertexAt * to.itemSize, vertices * to.itemSize);
       to.needsUpdate = true;
     }
+    const part = this.freeParts.pop() ?? this.parts++;
+    const parts = this.geometry.getAttribute("partIndex") as THREE.BufferAttribute | undefined;
+    if (parts !== undefined) {
+      (parts.array as Float32Array).fill(part, vertexAt, vertexAt + vertices);
+      parts.addUpdateRange(vertexAt, vertices);
+      parts.needsUpdate = true;
+    }
     const to = this.geometry.index!;
     for (let index = 0; index < indices; index += 1) {
       (to.array as Uint32Array)[indexAt + index] = vertexAt + (geometry.index === null ? index : geometry.index.array[index]);
     }
     to.addUpdateRange(indexAt, indices);
     to.needsUpdate = true;
-    this.held.set(shape, { vertexAt, vertices, indexAt, indices, written });
+    this.held.set(shape, { vertexAt, vertices, indexAt, indices, written, part });
   }
 
   private letGo(shape: string): void {
     const held = this.held.get(shape)!;
     this.vertices.give(held.vertexAt, held.vertices);
     this.corners.give(held.indexAt, held.indices);
+    this.freeParts.push(held.part);
     this.held.delete(shape);
   }
 
@@ -232,10 +268,9 @@ class Batch extends THREE.Mesh {
  * the browser spends its time on calls, not on triangles.
  */
 export class Together {
-  /** Firefox cannot draw many in one call. Then each mesh is drawn by itself. */
-  static able = true;
+  /** Firefox cannot draw many parts in one call and tell them apart by their number. */
+  static numbered = true;
   readonly group = new THREE.Group();
-  private readonly apart: number[] = [];
   private readonly batches = new Map<string, { batches: Batch[]; drawn: number[] }>();
   private readonly kinds = new WeakMap<THREE.Mesh, { key: string; material: unknown; geometry: THREE.BufferGeometry; casts: boolean }>();
 
@@ -243,7 +278,6 @@ export class Together {
 
   /** Cheap where nothing has changed, so nobody has to tell. Says whether something has. */
   update(): boolean {
-    if (!Together.able) return this.updateApart();
     let changed = false;
     const wanted = new Map<string, THREE.Mesh[]>();
     for (const child of this.sources.children) {
@@ -275,7 +309,7 @@ export class Together {
 
   private spread(meshes: THREE.Mesh[], before: readonly Batch[]): Batch[] {
     const batches = [...before];
-    const fresh = new Map(meshes.map(({ geometry }) => [shapeOf(geometry), geometry]));
+    const fresh = new Map(meshes.map((mesh) => [placeOf(mesh), mesh.geometry]));
     const home = new Map<string, Batch>();
     const wanted = new Map(fresh);
     for (const batch of batches) {
@@ -306,7 +340,7 @@ export class Together {
       corners -= indicesOf(geometry);
     }
     const shown = new Map<Batch, THREE.Mesh[]>(batches.map((batch) => [batch, []]));
-    for (const mesh of meshes) shown.get(home.get(shapeOf(mesh.geometry))!)!.push(mesh);
+    for (const mesh of meshes) shown.get(home.get(placeOf(mesh))!)!.push(mesh);
     return batches.filter((batch) => {
       const own = shown.get(batch)!;
       if (own.length > 0) batch.show(own);
@@ -318,13 +352,6 @@ export class Together {
   private remove(batch: Batch): void {
     batch.removeFromParent();
     batch.dispose();
-  }
-
-  private updateApart(): boolean {
-    this.group.add(this.sources);
-    const meshes = (this.sources.children as THREE.Mesh[]).filter(({ visible }) => visible);
-    for (const mesh of meshes) if (shadedOf(mesh) !== undefined) shadeApart(mesh);
-    return noted(meshes, this.apart);
   }
 
   private kindOf(mesh: THREE.Mesh): string {
@@ -360,24 +387,6 @@ const indicesOf = (geometry: THREE.BufferGeometry) => geometry.index?.count ?? v
 const copiesOf = (mesh: THREE.Mesh) => mesh instanceof THREE.InstancedMesh ? mesh.count : 1;
 const shadedOf = (mesh: THREE.Mesh) => mesh.userData.shaded as Shaded | undefined;
 
-function shadeApart(mesh: THREE.Mesh): void {
-  const { geometry } = mesh;
-  let seen = copiesOf(mesh);
-  let count = geometry.drawRange.count;
-  const use = (copies: number, indices: number) => {
-    if (mesh instanceof THREE.InstancedMesh) mesh.count = copies;
-    geometry.drawRange.count = indices;
-  };
-  // Lies all over the town.
-  mesh.frustumCulled = false;
-  mesh.onBeforeShadow = () => {
-    const shaded = shadedOf(mesh)!;
-    [seen, count] = [copiesOf(mesh), geometry.drawRange.count];
-    use(shaded.copies, shaded.indices);
-  };
-  mesh.onAfterShadow = () => use(seen, count);
-}
-
 /** Writes down how these meshes are, and tells whether that is new. */
 function noted(meshes: readonly THREE.Mesh[], drawn: number[]): boolean {
   let changed = false;
@@ -411,6 +420,13 @@ const numberOf = (thing: object) => {
   if (!numbers.has(thing)) numbers.set(thing, last += 1);
   return numbers.get(thing)!;
 };
+
+/** Vertices that have a number of their own can lie in one place only. */
+function placeOf(mesh: THREE.Mesh): string {
+  const shape = shapeOf(mesh.geometry);
+  if (Together.numbered) return shape;
+  return `${shape}@${mesh instanceof THREE.InstancedMesh ? mesh.id : mesh.matrixWorld.elements.join()}`;
+}
 
 /** Parts of one shape have the same vertices and corners, and differ in which of them they draw. */
 function shapeOf(geometry: THREE.BufferGeometry): string {

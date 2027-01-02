@@ -91,12 +91,16 @@ export function plainPlace(ring: LotRing): PlainPlace | null {
   )) >= GAP_M - 1e-6));
   for (let l = 0; l < parts; l += 1) {
     for (let r = l + 1; r <= parts; r += 1) {
+      const u0 = Math.max(us[l], left + GAP_M);
+      const u1 = Math.min(us[r], right - GAP_M);
+      const widthM = u1 - u0;
+      if (widthM < LEAST_M) continue;
       for (let n = 0; n < parts; n += 1) {
+        const v0 = Math.max(vs[n], GAP_M);
+        if (!free[l][n] || !free[r][n]) continue;
         for (let f = n + 1; f <= parts; f += 1) {
-          const [u0, u1] = [Math.max(us[l], left + GAP_M), Math.min(us[r], right - GAP_M)];
-          const [v0, v1] = [Math.max(vs[n], GAP_M), Math.min(vs[f], far - GAP_M)];
-          const [widthM, depthM] = [u1 - u0, v1 - v0];
-          if (Math.min(widthM, depthM) < LEAST_M || widthM * depthM <= most) continue;
+          const depthM = Math.min(vs[f], far - GAP_M) - v0;
+          if (depthM < LEAST_M || widthM * depthM <= most) continue;
           let fits = true;
           for (let u = l; u <= r && fits; u += 1) fits = free[u][n] && free[u][f];
           for (let v = n; v <= f && fits; v += 1) fits = free[l][v] && free[r][v];

@@ -7,6 +7,7 @@ import { FullScreenQuad, Pass } from "three/examples/jsm/postprocessing/Pass.js"
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { clearSky, dustPerKm, type Light, type Weather } from "../daylight";
 import { SHADOW_MAP_PX, shadowSquares, type ShadowSquare } from "./shadowMap";
+import { oneForEachShader, ShaderLine } from "./shaderLine";
 import { setPlainSkylight, StandIns } from "./standIns";
 import { THIN_LAYER } from "./thinWire";
 import { NOISE_GLSL, NOISE_LAYERS } from "./weathering";
@@ -42,6 +43,7 @@ THREE.ShaderChunk.fog_fragment = /* glsl */ `
   gl_FragColor.rgb = mix(fogColor, gl_FragColor.rgb, throughAir);
 #endif`;
 const SKY_CUBE_PX = 1024;
+const SURROUNDINGS_PX = 256;
 // Of the fine map and of the coarse one, while things come or move and when all is still.
 const SHADOWS_LAST_MS = { stirred: [250, 1000], still: [3000, 9000] };
 const STIRRED_MS = 1500;
@@ -258,6 +260,25 @@ export function onPoints(corners: string): string {
 /** Of the points of the picture along each side, those the corners are darkened with. */
 const CORNER_SHARE = 0.5;
 
+/** What three.js blurs a picture of the surroundings with; it offers no way to have that prepared ahead. */
+function blurOf(prefilter: THREE.PMREMGenerator): THREE.Mesh {
+  const own = prefilter as unknown as {
+    _setSize(px: number): void; _allocateTargets(): THREE.WebGLRenderTarget; _blurMaterial: THREE.Material;
+  };
+  own._setSize(SURROUNDINGS_PX);
+  own._allocateTargets().dispose();
+  return new THREE.Mesh(new THREE.PlaneGeometry(), own._blurMaterial);
+}
+
+/** When the card has done all it was asked for up to now. */
+async function cardDone(gl: WebGL2RenderingContext): Promise<void> {
+  const mark = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (mark === null) return;
+  gl.flush();
+  while (!gl.isContextLost() && gl.getSyncParameter(mark, gl.SYNC_STATUS) !== gl.SIGNALED) await new Promise((resolve) => setTimeout(resolve, 15));
+  gl.deleteSync(mark);
+}
+
 /** The light of one day: a sky, its light on things, and the dark it leaves in corners. */
 export class Daylight {
   private readonly sun = new THREE.DirectionalLight();
@@ -269,10 +290,16 @@ export class Daylight {
     type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter
   });
   private environment: THREE.WebGLRenderTarget | null = null;
+  /** Which of several weathers chosen one after the other is the last. */
+  private turn = 0;
+  private asked: Promise<unknown> = Promise.resolve();
   private readonly composer: EffectComposer;
   private readonly corners: GTAOPass;
   private readonly panini: PaniniPass;
   private readonly standIns = new StandIns();
+  /** Nothing where shaders are made beside all else. */
+  private readonly line: ShaderLine | null;
+  private readonly seenFrom = new THREE.Matrix4();
   private readonly shaded = [0, 1].map(() => ({ from: new THREE.Vector3(Infinity, 0, 0), ms: -Infinity }));
   private stirredMs = 0;
   private shapes = 0;
@@ -284,6 +311,8 @@ export class Daylight {
     private readonly camera: THREE.PerspectiveCamera
   ) {
     this.probe = new DepthProbe(renderer);
+    this.line = renderer.extensions.has("KHR_parallel_shader_compile") ? null
+      : new ShaderLine(() => new Promise(requestAnimationFrame), () => cardDone(renderer.getContext() as WebGL2RenderingContext));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.toneMappingExposure = 0.92;
@@ -292,7 +321,7 @@ export class Daylight {
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.type = THREE.PCFShadowMap;
 
-    scene.background = this.skyTarget.texture;
+    scene.background = this.fog.color;
     scene.fog = this.fog;
     for (const light of [this.sun, this.farSun]) {
       light.castShadow = true;
@@ -352,6 +381,16 @@ export class Daylight {
     const clearPerM = dustPerKm(weather.humidity)[1] / 1000;
     this.fog.density = clearPerM * (CLOUDED_HAZE_PER_M / clearPerM) ** veiled;
 
+    void this.paint(weather, air, scale, level, veiled, clearPerM);
+  }
+
+  /** The picture of the sky takes longest of all lights to prepare, and until then the haze stands for it. */
+  private async paint(
+    weather: Weather, air: ReturnType<typeof clearSky>, scale: THREE.Color, level: number, veiled: number, clearPerM: number
+  ): Promise<void> {
+    const turn = ++this.turn;
+    await new Promise((resolve) => setTimeout(resolve));
+    if (turn !== this.turn) return;
     const clear = clearSkyTexture(air.seen, scale);
     const material = new THREE.ShaderMaterial({
       vertexShader: skyVertex,
@@ -378,14 +417,28 @@ export class Daylight {
     const sky = new THREE.Scene();
     sky.add(dome);
     const prefilter = new THREE.PMREMGenerator(this.renderer);
-    this.environment?.dispose();
-    this.environment = prefilter.fromScene(sky, 0, 0.1, 100);
+    const blur = blurOf(prefilter);
+    const needed = new THREE.Scene().add(new THREE.Mesh(dome.geometry, material), blur);
+    const compile = () => {
+      this.renderer.setRenderTarget(this.skyTarget);
+      const ready = this.renderer.compileAsync(needed, this.camera);
+      this.renderer.setRenderTarget(null);
+      return ready;
+    };
+    await (this.line === null ? compile() : this.line.add(compile)).catch(() => undefined);
+    // Each first use of a shader stands in line behind all that the card was asked to prepare.
+    for (let asked; this.line === null && asked !== this.asked;) await (asked = this.asked);
+    if (turn === this.turn) {
+      this.environment?.dispose();
+      this.environment = prefilter.fromScene(sky, 0, 0.1, 100, { size: SURROUNDINGS_PX });
+      this.scene.environment = this.environment.texture;
+      this.scene.environmentIntensity = THREE.MathUtils.lerp(1, 1.12, veiled);
+      // The sun itself is a light of its own, so only the picture of the sky shows it.
+      material.uniforms.uDisc.value = 1;
+      new THREE.CubeCamera(0.1, 100, this.skyTarget).update(this.renderer, sky);
+      this.scene.background = this.skyTarget.texture;
+    }
     prefilter.dispose();
-    this.scene.environment = this.environment.texture;
-    this.scene.environmentIntensity = THREE.MathUtils.lerp(1, 1.12, veiled);
-    // The sun itself is a light of its own, so only the picture of the sky shows it.
-    material.uniforms.uDisc.value = 1;
-    new THREE.CubeCamera(0.1, 100, this.skyTarget).update(this.renderer, sky);
     dome.geometry.dispose();
     material.dispose();
     clear.dispose();
@@ -405,11 +458,24 @@ export class Daylight {
 
   /** Has the shaders of these things translated all at once and off the main thread. */
   async translate(things: THREE.Object3D, litBy: THREE.Scene = this.scene): Promise<void> {
+    if (this.line !== null) return this.translateInLine(this.line, things, litBy);
     // A shader is made for the target it draws to.
     this.renderer.setRenderTarget(this.composer.readBuffer);
     const ready = this.renderer.compileAsync(things, this.camera, litBy);
     this.renderer.setRenderTarget(null);
+    this.wait(ready);
     await this.standIns.readyAfter(ready, things);
+  }
+
+  private async translateInLine(line: ShaderLine, things: THREE.Object3D, litBy: THREE.Scene): Promise<void> {
+    await Promise.all([...oneForEachShader(things)].map(async ([material, ways]) => {
+      const made = Promise.all(ways.map((thing) => line.add(() => {
+        this.renderer.setRenderTarget(this.composer.readBuffer);
+        this.renderer.compile(thing, this.camera, litBy);
+        this.renderer.setRenderTarget(null);
+      })));
+      await this.standIns.readyAfter(made, new THREE.Mesh(undefined, material));
+    }));
   }
 
   /** Has what these things are drawn with until their own shaders are ready. */
@@ -417,7 +483,12 @@ export class Daylight {
     this.renderer.setRenderTarget(this.composer.readBuffer);
     const ready = this.standIns.during(things, () => this.renderer.compileAsync(things, this.camera, this.scene));
     this.renderer.setRenderTarget(null);
+    this.wait(ready);
     await ready;
+  }
+
+  private wait(ready: Promise<unknown>): void {
+    this.asked = Promise.allSettled([this.asked, ready]);
   }
 
   /** As above, for what comes after the rest of the view. */
@@ -462,6 +533,10 @@ export class Daylight {
 
   render(lookingAt: THREE.Vector3): void {
     this.camera.updateMatrixWorld();
+    if (this.line !== null && !this.seenFrom.equals(this.camera.matrixWorld)) {
+      this.seenFrom.copy(this.camera.matrixWorld);
+      this.line.moved();
+    }
     // Houses come by themselves, each with shapes the card has not seen.
     const { geometries } = this.renderer.info.memory;
     if (geometries !== this.shapes) this.stir();
@@ -515,6 +590,7 @@ export class Daylight {
   }
 
   dispose(): void {
+    this.turn += 1;
     for (const pass of this.composer.passes) pass.dispose();
     this.composer.dispose();
     this.probe.dispose();

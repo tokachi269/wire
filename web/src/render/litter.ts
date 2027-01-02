@@ -391,6 +391,8 @@ export class Litter {
       this.group.add(mesh);
     }
     mesh.count = items.length;
+    // Even for no copies the renderer makes a shader, one that no other draw uses, and stops the view for it.
+    mesh.visible = items.length > 0;
     items.forEach((item, index) => {
       mesh.setMatrixAt(index, item.matrix);
       mesh.setColorAt(index, item.color);

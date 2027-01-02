@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Together } from "../src/render/together";
 import { placed, type Drawn } from "./drawnTogether";
 
@@ -133,24 +133,47 @@ describe("meshes drawn together", () => {
     expect(batches()).toEqual([]);
   });
 
-  it("are drawn one by one where the browser cannot do otherwise", () => {
-    Together.able = false;
-    try {
+  describe("where a draw has no number", () => {
+    beforeEach(() => { Together.numbered = false; });
+    afterEach(() => { Together.numbered = true; });
+    const draws = (batch: Drawn) => [...batch._multiDrawStarts].map((start, draw) => [start / 4, batch._multiDrawCounts[draw], batch._multiDrawInstances[draw]]);
+
+    it("share a call with what lies beside them, each where its own number says", () => {
+      const moved = box(2);
+      moved.position.x = 10;
+      const twin = new THREE.Mesh(moved.geometry, stone);
+      twin.position.x = 60;
+      sources.add(moved, box(4), many(2, [20, 30]), twin);
+      expect(together.update()).toBe(true);
+      expect(together.update()).toBe(false);
+      const [batch] = batches();
+      expect(draws(batch)).toEqual([[0, 72, 1], [72, 36, 2], [108, 36, 1]]);
+      expect(along(batch)).toEqual([[-2, 2], [9, 11], [19, 21], [29, 31], [59, 61]]);
+    });
+
+    it("keep their numbers apart while others come and go", () => {
+      sources.add(box(2), box(4), box(6));
+      together.update();
+      for (let turn = 0; turn < 50; turn += 1) {
+        sources.remove(sources.children[turn % 3]);
+        const next = box(2);
+        next.position.x = 10 * (turn + 1);
+        sources.add(next);
+        together.update();
+      }
+      expect(batches().flatMap(along)).toEqual(sources.children.map(({ position: { x } }) => [x - 1, x + 1]).sort(([a], [b]) => a - b));
+    });
+
+    it("cast other shadows than what is seen", () => {
       const mesh = many(2, [0, 10, 20]);
       mesh.count = 1;
       mesh.userData.shaded = { copies: 3, indices: 12 };
-      sources.add(mesh);
-      expect(together.update()).toBe(true);
-      expect(together.update()).toBe(false);
-      expect(together.group.children).toEqual([sources]);
-      const now = () => [mesh.geometry.drawRange.count, mesh.count];
-      const seen = now();
-      mesh.onBeforeShadow(...([] as unknown as Parameters<THREE.Object3D["onBeforeShadow"]>));
-      expect(now()).toEqual([12, 3]);
-      mesh.onAfterShadow(...([] as unknown as Parameters<THREE.Object3D["onAfterShadow"]>));
-      expect(now()).toEqual(seen);
-    } finally {
-      Together.able = true;
-    }
+      sources.add(mesh, box(4));
+      together.update();
+      const [batch] = batches();
+      expect(draws(batch)).toEqual([[0, 72, 1]]);
+      batch.onBeforeShadow(...([] as unknown as Parameters<THREE.Object3D["onBeforeShadow"]>));
+      expect(draws(batch)).toEqual([[0, 12, 3], [36, 36, 1]]);
+    });
   });
 });

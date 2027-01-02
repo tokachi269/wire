@@ -16,13 +16,20 @@ export function placed(batch: Drawn): THREE.Box3[] {
   const position = batch.geometry.getAttribute("position");
   const matrices = batch._matricesTexture.image.data as unknown as Float32Array;
   const firsts = batch._indirectTexture.image.data as unknown as Uint32Array;
-  return Array.from({ length: batch._multiDrawCount }, (_, draw) =>
-    Array.from({ length: batch._multiDrawInstances[draw] }, (_, copy) => {
-      const matrix = new THREE.Matrix4().fromArray(matrices, (firsts[draw] + copy) * 16);
-      const bounds = new THREE.Box3();
-      for (let at = 0; at < batch._multiDrawCounts[draw]; at += 1) {
-        bounds.expandByPoint(new THREE.Vector3().fromBufferAttribute(position, index[batch._multiDrawStarts[draw] / 4 + at]).applyMatrix4(matrix));
+  const part = batch.geometry.getAttribute("partIndex");
+  const found: THREE.Box3[] = [];
+  for (let draw = 0; draw < batch._multiDrawCount; draw += 1) {
+    const corners = index.slice(batch._multiDrawStarts[draw] / 4).slice(0, batch._multiDrawCounts[draw]);
+    const numbers = part === undefined ? [draw] : [...new Set([...corners].map((corner) => part.getX(corner)))];
+    for (const number of numbers) {
+      const own = part === undefined ? corners : corners.filter((corner) => part.getX(corner) === number);
+      for (let copy = 0; copy < batch._multiDrawInstances[draw]; copy += 1) {
+        const matrix = new THREE.Matrix4().fromArray(matrices, (firsts[number] + copy) * 16);
+        const bounds = new THREE.Box3();
+        for (const corner of own) bounds.expandByPoint(new THREE.Vector3().fromBufferAttribute(position, corner).applyMatrix4(matrix));
+        found.push(bounds);
       }
-      return bounds;
-    })).flat();
+    }
+  }
+  return part === undefined ? found : found.sort((a, b) => a.min.x - b.min.x);
 }

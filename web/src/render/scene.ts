@@ -37,7 +37,7 @@ import { tanToEdge, toDrawn, toSeen } from "./panini";
 import { readStayBead, StayWires } from "./stayWires";
 import { coveredBy } from "../kerb_slopes";
 import { drawnSlopes, slopePart, type KerbSlopeModels } from "./kerbSlopeParts";
-import { ServiceParts, type ServiceModels } from "./serviceParts";
+import { partCoat, ServiceParts, type ServiceModels } from "./serviceParts";
 import { Litter } from "./litter";
 import { WEATHERS, type WeatherName } from "../daylight";
 import { Daylight } from "./sky";
@@ -719,7 +719,7 @@ export class WireScene {
     private readonly groundAccess?: GroundAccess,
     private readonly onWalk?: (style: WalkStyle | null) => void
   ) {
-    Together.able = this.renderer.extensions.has("WEBGL_multi_draw");
+    Together.numbered = this.renderer.extensions.has("WEBGL_multi_draw");
     this.backbone.add(this.backboneLines.object, this.backboneMarks.object);
     this.scene.add(this.backbone);
     this.scene.add(this.content);
@@ -1029,6 +1029,8 @@ export class WireScene {
   /** The models come after the view, and what was already laid without them is drawn again. */
   async useModels(signModels: SignModels, serviceModels: ServiceModels, slopeModels: KerbSlopeModels): Promise<void> {
     this.modelStock = this.makeModelStock(signModels);
+    const [held] = [...serviceModels.values()].flat();
+    if (held !== undefined) this.modelStock.add(samplesTogether([new THREE.Mesh(held, partCoat())]));
     for (const [shape, coat] of slopeModels.coats) this.modelStock.add(new THREE.InstancedMesh(shape, coat, 1));
     await this.plainly;
     if (this.disposed) return;
@@ -1102,9 +1104,10 @@ export class WireScene {
     const front = new THREE.MeshStandardMaterial();
     const both = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide });
     const cut = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, map: new THREE.Texture(), alphaToCoverage: true });
-    const coloured = [both, cut].map((material) => new THREE.InstancedMesh(shape, material, 1));
+    const printed = new THREE.MeshStandardMaterial({ map: new THREE.Texture() });
+    const coloured = [both, cut, printed.clone()].map((material) => new THREE.InstancedMesh(shape, material, 1));
     for (const mesh of coloured) mesh.setColorAt(0, new THREE.Color());
-    stock.add(new THREE.Mesh(shape, front), ...coloured,
+    stock.add(new THREE.Mesh(shape, front), new THREE.InstancedMesh(shape, printed, 1), ...coloured,
       samplesTogether([front, both, cut].map((material) => new THREE.Mesh(shape, material))));
     stock.add(this.wireCells.sample());
     stock.traverse((thing) => {
@@ -1138,7 +1141,7 @@ export class WireScene {
     for (const asset of modelAssetCache.loadedModels()) {
       for (const { geometry, material } of this.modelMeshSources(asset)) fitted.set(material, geometry);
     }
-    stock.add(samplesTogether([...fitted].map(([material, geometry]) => new THREE.Mesh(geometry, material))));
+    stock.add(samplesTogether([...fitted].map(([material, geometry]) => new THREE.InstancedMesh(geometry, material, 1))));
     for (const { geometry, material } of [...signModels.values()].flat()) {
       const mesh = new THREE.InstancedMesh(geometry, material, 1);
       if (isPrinted(material as THREE.Material)) mesh.setColorAt(0, new THREE.Color());

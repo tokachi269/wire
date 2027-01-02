@@ -1,0 +1,37 @@
+import * as THREE from "three";
+import { expect, it } from "vitest";
+import { oneForEachShader, ShaderLine } from "../src/render/shaderLine";
+
+it("makes one shader at a time with the view between, and goes on after one that fails", async () => {
+  const log: string[] = [];
+  const line = new ShaderLine(async () => { log.push("frame"); }, async () => { log.push("made"); });
+  const first = line.add(() => { log.push("a"); });
+  const broken = line.add(() => { throw new Error("no shader"); });
+  const last = line.add(() => { log.push("c"); });
+  await expect(broken).rejects.toThrow("no shader");
+  await Promise.all([first, last]);
+  expect(log).toEqual(["frame", "a", "made", "frame", "frame", "c", "made"]);
+});
+
+it("waits while the view moves, but not for ever", async () => {
+  const started = performance.now();
+  const line = new ShaderLine(() => new Promise((resolve) => setTimeout(() => { line.moved(); resolve(0); }, 5)), async () => undefined);
+  line.moved();
+  await line.add(() => undefined);
+  expect(performance.now() - started).toBeGreaterThan(1000);
+  expect(performance.now() - started).toBeLessThan(3000);
+});
+
+it("asks once for what is drawn the same way, and by its material for what is not", () => {
+  const shape = new THREE.PlaneGeometry();
+  const [stone, tin] = [new THREE.MeshStandardMaterial(), new THREE.MeshStandardMaterial()];
+  const coloured = new THREE.InstancedMesh(shape, stone, 1);
+  coloured.setColorAt(0, new THREE.Color());
+  const one = new THREE.Mesh(shape, stone);
+  const many = new THREE.InstancedMesh(shape, stone, 2);
+  const both = new THREE.Mesh(shape, [stone, tin]);
+  both.receiveShadow = true;
+  const found = oneForEachShader(new THREE.Group().add(one, new THREE.Mesh(shape, stone), many, coloured, both));
+  expect(found.get(stone)).toEqual([one, many, coloured, both]);
+  expect(found.get(tin)).toEqual([both]);
+});

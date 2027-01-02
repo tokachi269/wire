@@ -45,6 +45,8 @@ export function placeOf(pose: Float64Array): THREE.Matrix4 {
   return new THREE.Matrix4().makeBasis(along, side, up).setPosition(pose[0], pose[1], pose[2]);
 }
 
+export const partCoat = () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.1 });
+
 /** One thing at its place. The pose is where it is, the way it faces, and its upper side. */
 export interface PlacedPart { key: string; kind: string; pose: Float64Array; scale?: readonly [number, number, number] }
 
@@ -59,7 +61,7 @@ export class ServiceParts {
   private readonly meshes = new THREE.Group();
   private readonly together = new Together(this.meshes);
   readonly group = this.together.group;
-  readonly material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.1 });
+  readonly material = partCoat();
   private cells = new Map<string, Cell>();
   private shown: string | null = null;
 

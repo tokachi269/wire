@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { materializeFixedWiring } from "./fixedWiring";
+import { drawnFirstAs } from "./standIns";
 import { weathered, type Surface } from "./weathering";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
@@ -851,6 +852,9 @@ const FINISH: Partial<Record<Surface, { roughness: number; metalness: number }>>
   capped_porcelain: { roughness: 0.3, metalness: 0 }
 };
 
+/** Zinc of middling age. The models have these parts white, and their shaders give them their colour. */
+const plainZinc = () => new THREE.MeshLambertMaterial({ color: new THREE.Color(0.31, 0.32, 0.32) });
+
 // The square steel every arm is cut from.
 function isArm(geometry: THREE.BufferGeometry): boolean {
   geometry.computeBoundingBox();
@@ -871,7 +875,7 @@ function ageParts(scene: THREE.Group, url: string): void {
       node.matrix.identity().decompose(node.position, node.quaternion, node.scale);
     }
     if (node.material instanceof THREE.MeshStandardMaterial && node.material.name === ARM_MATERIAL && isArm(node.geometry)) {
-      node.material = arm ??= Object.assign(weathered(node.material.clone(), "arm"), { map: null }, FINISH.galvanized);
+      node.material = arm ??= drawnFirstAs(Object.assign(weathered(node.material.clone(), "arm"), { map: null }, FINISH.galvanized), plainZinc());
       return;
     }
     for (const material of [node.material].flat() as THREE.Material[]) {
@@ -880,6 +884,7 @@ function ageParts(scene: THREE.Group, url: string): void {
       const surface = whole ?? AGEING.find(([name]) => name.test(material.name))?.[1];
       if (surface === undefined) continue;
       weathered(material, surface);
+      if (surface === "galvanized") drawnFirstAs(material, plainZinc());
       if (material.name.startsWith("mat_concrete")) {
         if (surface !== "pole") material.map = null;
         Object.assign(material, FINISH[surface]);

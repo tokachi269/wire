@@ -3973,7 +3973,7 @@ describe("road wasm smoke", () => {
     const crossY = vertices[last + 1] - vertices[first + 1];
     const tangentLength = Math.hypot(24, 12);
     const dot = crossX * 24 / tangentLength + crossY * 12 / tangentLength;
-    expect(Math.abs(dot)).toBeLessThan(1e-6);
+    expect(Math.abs(dot)).toBeLessThan(1e-5);
   });
 
   it("derives a curved degree-two connector without junction markings", () => {

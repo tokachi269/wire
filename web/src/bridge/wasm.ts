@@ -27,7 +27,7 @@ import type {
   VisualSettings,
   VariationSettings
 } from "../model";
-import type { CornerCut, JunctionPriority, RoadLowPlaceData, RoadMeshData, RoadSegmentInput, RoadWearData } from "../road";
+import type { CornerCut, JunctionPriority, MeshNumbers, RoadLowPlaceData, RoadMeshData, RoadSegmentInput, RoadWearData } from "../road";
 import type { RoadPierData } from "../road_piers";
 import type { PlannedQuarter, RefusedStreet, StreetPlanInput } from "../street_kinds";
 import type { HouseOpening } from "../houses";
@@ -254,10 +254,10 @@ export interface RoadMeshPayload {
   ownerSegmentId: number;
   material: string;
   uvMapping: "world" | "along_profile";
-  vertices: Float64Array;
+  vertices: MeshNumbers;
   indices: Uint32Array;
-  normals: Float64Array;
-  uv0: Float64Array;
+  normals: MeshNumbers;
+  uv0: MeshNumbers;
   materialGroups: Array<{
     material: string;
     indexStart: number;

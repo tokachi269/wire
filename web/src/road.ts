@@ -55,27 +55,30 @@ export interface RoadSegmentInput extends RoadSpanInput {
   structure?: RoadStructureInput | null;
 }
 
+/** The core hands them over as they are drawn. */
+export type MeshNumbers = Float32Array | Float64Array;
+
 /** What use and repairs leave on one road. `marks` holds length, width, kind and share, strength. */
 export interface RoadWearData {
   ownerSegmentId: number;
-  vertices: Float64Array;
+  vertices: MeshNumbers;
   indices: Uint32Array;
-  uv0: Float64Array;
-  marks: Float64Array;
+  uv0: MeshNumbers;
+  marks: MeshNumbers;
 }
 
 export interface RoadMeshData {
   ownerSegmentId: number;
   material: string;
   uvMapping: "world" | "along_profile";
-  vertices: Float64Array;
+  vertices: MeshNumbers;
   indices: Uint32Array;
-  normals: Float64Array;
-  uv0: Float64Array;
+  normals: MeshNumbers;
+  uv0: MeshNumbers;
   /** Eight numbers a vertex, as `LaidLength` in the core has them. */
-  laid?: Float64Array;
+  laid?: MeshNumbers;
   /** Of paint: how far each vertex is from the middle of a lane, negative where no wheels run. */
-  besideM?: Float64Array;
+  besideM?: MeshNumbers;
   materialGroups: Array<{
     material: string;
     indexStart: number;

@@ -251,6 +251,19 @@ template <typename Point>
                            points.size() * (sizeof(Point) / sizeof(double)));
 }
 
+// As the page draws them: it keeps the meshes of the whole town, and would copy any other kind.
+[[nodiscard]] val drawn_array(const double* data, std::size_t size) {
+  static std::vector<float> drawn{};
+  drawn.assign(data, data + size);
+  return road_number_array(drawn.data(), drawn.size());
+}
+
+template <typename Point>
+[[nodiscard]] val drawn_array(const std::vector<Point>& points) {
+  static_assert(sizeof(Point) % sizeof(double) == 0);
+  return drawn_array(reinterpret_cast<const double*>(points.data()), points.size() * (sizeof(Point) / sizeof(double)));
+}
+
 [[nodiscard]] val road_mesh_value(const city::road::Mesh& mesh) {
   val material_groups = val::array();
   for (const auto& group : mesh.material_groups) {
@@ -265,12 +278,12 @@ template <typename Point>
              static_cast<double>(mesh.owner_segment_id));
   result.set("material", road_material_key(mesh.style));
   result.set("uvMapping", road_uv_mapping_key(mesh.uv_mapping));
-  result.set("vertices", road_point_array(mesh.vertices));
+  result.set("vertices", drawn_array(mesh.vertices));
   result.set("indices", road_number_array(mesh.indices.data(), mesh.indices.size()));
-  result.set("normals", road_point_array(mesh.normals));
-  result.set("uv0", road_point_array(mesh.uv0));
-  if (!mesh.laid.empty()) result.set("laid", road_point_array(mesh.laid));
-  if (!mesh.beside_m.empty()) result.set("besideM", road_number_array(mesh.beside_m.data(), mesh.beside_m.size()));
+  result.set("normals", drawn_array(mesh.normals));
+  result.set("uv0", drawn_array(mesh.uv0));
+  if (!mesh.laid.empty()) result.set("laid", drawn_array(mesh.laid));
+  if (!mesh.beside_m.empty()) result.set("besideM", drawn_array(mesh.beside_m));
   result.set("materialGroups", material_groups);
   return result;
 }
@@ -288,10 +301,10 @@ template <typename Point>
   }
   val result = val::object();
   result.set("ownerSegmentId", static_cast<double>(mesh.owner_segment_id));
-  result.set("vertices", road_point_array(mesh.vertices));
+  result.set("vertices", drawn_array(mesh.vertices));
   result.set("indices", road_number_array(mesh.indices.data(), mesh.indices.size()));
-  result.set("uv0", road_point_array(mesh.uv0));
-  result.set("marks", road_number_array(marks.data(), marks.size()));
+  result.set("uv0", drawn_array(mesh.uv0));
+  result.set("marks", drawn_array(marks));
   return result;
 }
 
@@ -2395,15 +2408,15 @@ private:
 template <typename Mesh>
 [[nodiscard]] val plain_mesh_value(const Mesh& mesh) {
   val value = val::object();
-  value.set("vertices", road_point_array(mesh.vertices));
-  value.set("normals", road_point_array(mesh.normals));
+  value.set("vertices", drawn_array(mesh.vertices));
+  value.set("normals", drawn_array(mesh.normals));
   value.set("indices", road_number_array(mesh.triangles.data(), mesh.triangles.size()));
   return value;
 }
 
 [[nodiscard]] val fence_mesh_value(const city::roadside::Mesh& mesh) {
   val value = plain_mesh_value(mesh);
-  value.set("uv0", road_point_array(mesh.surface));
+  value.set("uv0", drawn_array(mesh.surface));
   return value;
 }
 

@@ -1,10 +1,12 @@
+import type { MeshNumbers } from "./road";
+
 export type GroundOperation = "raise" | "lower" | "level" | "smooth";
 
 export interface GroundMeshData {
-  vertices: Float64Array;
-  normals: Float64Array;
+  vertices: MeshNumbers;
+  normals: MeshNumbers;
   indices: Uint32Array;
-  uv0?: Float64Array;
+  uv0?: MeshNumbers;
 }
 
 export interface GroundTileData {

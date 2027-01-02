@@ -15,7 +15,7 @@ import type { RoadSnapInfo } from "../road";
 import { areaHandles } from "../road_areas";
 import type { FenceData, SignData } from "../roadside";
 import { buildSigns, isPrinted, type SignModels } from "./roadSigns";
-import { roadGuideEdges, roadGuideHalfWidth, type RoadCondition, type RoadMeshData, type RoadWearData } from "../road";
+import { roadGuideEdges, roadGuideHalfWidth, type MeshNumbers, type RoadCondition, type RoadMeshData, type RoadWearData } from "../road";
 import { pierFeet, pierMesh, type RoadPierData } from "../road_piers";
 import lidsUrl from "../assets/road/lids.webp";
 import lidReliefsUrl from "../assets/road/lids_normal.webp";
@@ -283,30 +283,32 @@ export function makeGroundGridGeometry(tile: GroundTileData): THREE.BufferGeomet
 }
 
 export function makeRoadMeshGeometry(data: {
-  vertices: Float64Array;
+const asDrawn = (values: MeshNumbers) => values instanceof Float32Array ? values : new Float32Array(values);
+
+  vertices: MeshNumbers;
   indices: Uint32Array;
-  normals?: Float64Array;
-  uv0?: Float64Array;
-  laid?: Float64Array;
-  besideM?: Float64Array;
+  normals?: MeshNumbers;
+  uv0?: MeshNumbers;
+  laid?: MeshNumbers;
+  besideM?: MeshNumbers;
   materialGroups?: Array<{ material: string; indexStart: number; indexCount: number }>;
 }): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
-  const positions = new Float32Array(data.vertices);
+  const positions = asDrawn(data.vertices);
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(data.indices), 1));
+  geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
   const vertexCount = Math.floor(data.vertices.length / 3);
   if (data.normals !== undefined && data.normals.length === vertexCount * 3) {
-    geometry.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(data.normals), 3));
+    geometry.setAttribute("normal", new THREE.BufferAttribute(asDrawn(data.normals), 3));
   } else {
     geometry.computeVertexNormals();
   }
   if (data.uv0 !== undefined && data.uv0.length === vertexCount * 2) {
-    geometry.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(data.uv0), 2));
+    geometry.setAttribute("uv", new THREE.BufferAttribute(asDrawn(data.uv0), 2));
     geometry.setAttribute("uv0", geometry.getAttribute("uv"));
   }
   if (data.laid !== undefined) {
-    const laid = new THREE.InterleavedBuffer(new Float32Array(data.laid), 8);
+    const laid = new THREE.InterleavedBuffer(asDrawn(data.laid), 8);
     geometry.setAttribute("laidFrom", new THREE.InterleavedBufferAttribute(laid, 4, 0));
     geometry.setAttribute("laidTo", new THREE.InterleavedBufferAttribute(laid, 4, 4));
   }
@@ -352,13 +354,13 @@ export function makeTraceGeometries(data: RoadWearData): Map<Trace, THREE.Buffer
     const places = new Int32Array(data.vertices.length / 3).fill(-1);
     const taken: number[] = [];
     const indices = own.map((corner) => places[corner] < 0 ? (places[corner] = taken.push(corner) - 1) : places[corner]);
-    const pick = (from: Float64Array, size: number) => {
-      const picked = new Float64Array(taken.length * size);
+    const pick = (from: MeshNumbers, size: number) => {
+      const picked = new Float32Array(taken.length * size);
       for (let at = 0; at < taken.length; at += 1) for (let part = 0; part < size; part += 1) picked[at * size + part] = from[taken[at] * size + part];
       return picked;
     };
     const geometry = makeRoadMeshGeometry({ vertices: pick(data.vertices, 3), indices: Uint32Array.from(indices), uv0: pick(data.uv0, 2) });
-    geometry.setAttribute("mark", new THREE.BufferAttribute(new Float32Array(pick(data.marks, 4)), 4));
+    geometry.setAttribute("mark", new THREE.BufferAttribute(pick(data.marks, 4), 4));
     return [trace, geometry];
   }));
 }
@@ -1901,7 +1903,7 @@ export class WireScene {
   }
 
   private sceneRoadOverlaySignature(snapshot: ViewerSnapshot): string {
-    const arrayKey = (values?: Float64Array | Uint32Array) => {
+    const arrayKey = (values?: MeshNumbers | Uint32Array) => {
       if (values === undefined || values.length === 0) return "0:0";
       const samples = Math.min(16, values.length);
       let hash = 2166136261;
@@ -1911,7 +1913,7 @@ export class WireScene {
       }
       return `${values.length}:${hash >>> 0}`;
     };
-    const meshKey = (mesh: { ownerSegmentId: number; material: string; vertices: Float64Array; indices: Uint32Array; normals?: Float64Array; uv0?: Float64Array }) =>
+    const meshKey = (mesh: { ownerSegmentId: number; material: string; vertices: MeshNumbers; indices: Uint32Array; normals?: MeshNumbers; uv0?: MeshNumbers }) =>
       `${mesh.ownerSegmentId}:${mesh.material}:${arrayKey(mesh.vertices)}:${arrayKey(mesh.indices)}:${arrayKey(mesh.normals)}:${arrayKey(mesh.uv0)}`;
     return [
       ...snapshot.road.previewMeshes.map(meshKey),

@@ -165,7 +165,7 @@ describe("junction mouths", () => {
         const along = b.map((value, axis) => value - a[axis]);
         const t = along.reduce((sum, value, axis) => sum + value * (point[axis] - a[axis]), 0) /
           along.reduce((sum, value) => sum + value * value, 0);
-        return t >= 0 && t <= 1 && Math.hypot(...point.map((value, axis) => value - a[axis] - along[axis] * t)) < 1e-4;
+        return t > -1e-5 && t < 1 + 1e-5 && Math.hypot(...point.map((value, axis) => value - a[axis] - along[axis] * t)) < 1e-4;
       };
       const gaps = open.filter((edge) => [0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95].some((t) => {
         const point = edge.at[0].map((value, axis) => value + (edge.at[1][axis] - value) * t);

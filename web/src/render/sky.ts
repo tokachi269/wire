@@ -8,6 +8,7 @@ import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { clearSky, dustPerKm, type Light, type Weather } from "../daylight";
 import { SHADOW_MAP_PX, shadowSquares, type ShadowSquare } from "./shadowMap";
 import { oneForEachShader, ShaderLine } from "./shaderLine";
+import { compiled } from "./compiled";
 import { setPlainSkylight, StandIns } from "./standIns";
 import { THIN_LAYER } from "./thinWire";
 import { NOISE_GLSL, NOISE_LAYERS } from "./weathering";
@@ -421,7 +422,7 @@ export class Daylight {
     const needed = new THREE.Scene().add(new THREE.Mesh(dome.geometry, material), blur);
     const compile = () => {
       this.renderer.setRenderTarget(this.skyTarget);
-      const ready = this.renderer.compileAsync(needed, this.camera);
+      const ready = compiled(this.renderer, needed, this.camera);
       this.renderer.setRenderTarget(null);
       return ready;
     };
@@ -461,7 +462,7 @@ export class Daylight {
     if (this.line !== null) return this.translateInLine(this.line, things, litBy);
     // A shader is made for the target it draws to.
     this.renderer.setRenderTarget(this.composer.readBuffer);
-    const ready = this.renderer.compileAsync(things, this.camera, litBy);
+    const ready = compiled(this.renderer, things, this.camera, litBy);
     this.renderer.setRenderTarget(null);
     this.wait(ready);
     await this.standIns.readyAfter(ready, things);
@@ -481,7 +482,7 @@ export class Daylight {
   /** Has what these things are drawn with until their own shaders are ready. */
   async translatePlainly(things: THREE.Object3D): Promise<void> {
     this.renderer.setRenderTarget(this.composer.readBuffer);
-    const ready = this.standIns.during(things, () => this.renderer.compileAsync(things, this.camera, this.scene));
+    const ready = this.standIns.during(things, () => compiled(this.renderer, things, this.camera, this.scene));
     this.renderer.setRenderTarget(null);
     this.wait(ready);
     await ready;

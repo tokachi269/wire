@@ -29,6 +29,8 @@ import { createGroundToolState, type GroundToolState } from "../ground";
 import { createRoadsideState, type RoadsideState } from "../roadside";
 import { createRoadToolState, type RoadToolState } from "../road";
 
+export type { ChangedSince, SceneChanges } from "../bridge/sceneChanges";
+
 export type WorldPoint = [number, number, number];
 export type SelectionKind =
   | "pole"

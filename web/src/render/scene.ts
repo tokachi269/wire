@@ -1,4 +1,3 @@
-import type { ChangedSince, SceneChanges } from "../bridge/sceneChanges";
 import * as THREE from "three";
 export { makeSampledTubeGeometry, WIRE_RADIAL_SEGMENTS } from "./sampledTube";
 import type {
@@ -8,7 +7,7 @@ import type {
   SupportNodeInfo,
   VisualModelInstanceInfo
 } from "../model";
-import type { ViewerSnapshot, ViewerStore, VisualPart, WalkStyle } from "../store/viewer";
+import type { ChangedSince, SceneChanges, ViewerSnapshot, ViewerStore, VisualPart, WalkStyle } from "../store/viewer";
 import type { WorldPoint } from "../store/viewer";
 import { GROUND_TILE_CELLS, GROUND_TILE_M, type GroundTileData } from "../ground";
 import type { RoadSnapInfo } from "../road";

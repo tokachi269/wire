@@ -88,7 +88,7 @@
     },
     {
       "name": "roadside_domain",
-      "patterns": ["domains/roadside/include/city/roadside/*.hpp", "domains/roadside/src/*.cpp"],
+      "patterns": ["domains/roadside/include/city/roadside/*.hpp", "domains/roadside/src/*.cpp", "domains/roadside/src/*.hpp"],
       "forbidden_tokens": ["city/wire", "domains/wire", "city/road/", "domains/road/", "city/terrain", "domains/terrain"]
     },
     {

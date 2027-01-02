@@ -653,13 +653,15 @@ const SURFACES = {
         else if (pick < 0.45) { cell = 14.0; side = 0.062; }
         else discard;
       } else if (pick < 0.34) { cell = 5.0; side = 0.33; }
-      else if (pick < 0.58) { cell = 6.0; side = 0.34; turn = square; }
-      else { cell = 7.0; side = 0.13; }
+      // The blue ones of water meters lie on the lots, not in the road.
+      else discard;
       vec4 lid = sheetAt(cell, from, side, turn, alongX, alongY);
       vec3 worn = lid.rgb * (cell < 8.0 ? 1.20 : 0.92);
       // The pictures were taken of lids that had lost their paint to the same light.
-      if (cell == 3.0 || cell == 4.0) worn *= mix(vec3(1.0), vec3(1.55, 1.20, 0.55), smoothstep(0.02, 0.12, lid.r - lid.b));
-      if (cell == 6.0 || cell == 7.0) worn = mix(worn, vec3(dot(worn, vec3(0.33)) * 1.9 + 0.02), 0.25 + 0.55 * turned);
+      if (cell == 3.0 || cell == 4.0) {
+        float yellow = smoothstep(0.02, 0.12, lid.r - lid.b);
+        worn = mix(vec3(dot(worn, vec3(0.33))) * vec3(1.03, 1.0, 0.94), worn * vec3(1.55, 1.20, 0.55), yellow);
+      }
       worn *= mix(0.78, 1.18, hash21(vec2(floor(strength * 4093.0), 8.0))) * mix(0.84, 1.12, layeredNoise(at * 7.0));
       float dust = smoothstep(0.38, 0.72, layeredNoise(at * 5.0 + 11.0)) * mix(0.5, 1.0, grain);
       worn = mix(worn, vec3(0.135, 0.118, 0.094), (cell < 8.0 ? 0.34 : 0.45) * dust);

@@ -243,6 +243,13 @@ class Lots(unittest.TestCase):
             self.assertEqual(serve.openings_of(None, None, serve.corners_of(roads)),
                              [(1, 'left', 20.5, 21.5, 'car', True), (2, 'left', .5, 2., 'people', True)])
 
+    def test_tells_the_year_of_the_house_last(self):
+        found = [(('road', 7, 'left'), 1., 2.5, 'car'), (('corner', 1, 'end', 'left', 2, 'start', 'left'), .5, 1.5, 'car')]
+        corners = {(1, 'end', 'left'): (6., 20., 3.)}
+        with patch.object(sys.modules['street.plan'], 'openings', lambda house, lot: found):
+            self.assertEqual(serve.openings_of(SimpleNamespace(year=1987), None, corners),
+                             [(7, 'left', 1., 2.5, 'car', False, 1987), (1, 'left', 20.5, 21.5, 'car', True, 1987)])
+
     def test_builds_a_lot_once(self):
         lots = self.lots()
         self.assertEqual(self.ask(lots, ('a/0', 9., None), ('a/1', 9., None)), ['a/0', 'a/1'])

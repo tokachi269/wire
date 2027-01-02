@@ -251,7 +251,7 @@ export function depthIn(ring: LotRing, x: number, y: number): number {
   return inside ? nearest : 0;
 }
 
-export type HouseOpening = [road: number, side: "left" | "right", fromM: number, toM: number, use?: "car" | "people", keepsEdge?: boolean];
+export type HouseOpening = [road: number, side: "left" | "right", fromM: number, toM: number, use?: "car" | "people", keepsEdge?: boolean, builtIn?: number];
 
 /** `front` is where cars and people come in; null at the corner of two roads. */
 export interface HouseSite {

@@ -29,7 +29,6 @@ const KINDS = {
 } as const;
 type Kind = keyof typeof KINDS;
 const NAMES = Object.keys(KINDS) as Kind[];
-const ALL = NAMES.reduce((sum, name) => sum + KINDS[name].weight, 0);
 const SHARE = 0.34;
 const CORNER_M = 0.396;
 const NUMBERS = 6;
@@ -49,14 +48,18 @@ export const isSloped = (opening: HouseOpening): boolean => opening[4] !== "peop
 
 /** The same openings, telling the road where its edge stays as it is. */
 export function keepingKerbs(openings: readonly HouseOpening[]): HouseOpening[] {
-  return openings.map((opening) => (isSloped(opening) ? [opening[0], opening[1], opening[2], opening[3], opening[4] ?? "car", true] : opening));
+  return openings.map((opening) => (isSloped(opening) ? [opening[0], opening[1], opening[2], opening[3], opening[4] ?? "car", true, opening[6]] : opening));
 }
 
 export interface LaidPiece { kind: string; onM: number; offM: number; turnRad: number }
 
+/** Checkered plate lies there until it is brown, and before a new house it looks out of place. */
+const PLATE_BEFORE = 1988;
+
 function kindOf(opening: HouseOpening): Kind {
-  let left = chance(opening, 2) * ALL;
-  return NAMES.find((name) => (left -= KINDS[name].weight) < 0) ?? "rubber";
+  const names = (opening[6] ?? 0) >= PLATE_BEFORE ? NAMES.filter((name) => name !== "plate") : NAMES;
+  let left = chance(opening, 2) * names.reduce((sum, name) => sum + KINDS[name].weight, 0);
+  return names.find((name) => (left -= KINDS[name].weight) < 0) ?? "rubber";
 }
 
 /** What lies side by side before an opening, from its middle. */

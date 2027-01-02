@@ -145,17 +145,19 @@ def service_of(house, files):
 
 
 def openings_of(house, lot, corners):
-    """Those on the edge between two roads are told along the nearer one, as if it went on; that edge is not lowered."""
+    """Those on the edge between two roads are told along the nearer one, as if it went on; that edge is not lowered.
+    Last comes the year of the house, where it is known."""
     from street.plan import openings
     result = []
+    year = getattr(house, 'year', None)
     for name, a, b, kind in openings(house, lot):
         if name[0] == 'road':
-            result.append((*name[1:3], a, b, kind))
+            result.append((*name[1:3], a, b, kind, *(() if year is None else (False, year))))
         elif name[0] == 'corner' and name[1:4] in corners:
             long, begins, ends = corners[name[1:4]]
             road, role, side = name[1:4] if a+b < long else name[4:7]
             near, far, mouth = (a, b, begins) if a+b < long else (long-b, long-a, ends)
-            result.append((road, side, *((mouth+near, mouth+far) if role == 'end' else (mouth-far, mouth-near)), kind, True))
+            result.append((road, side, *((mouth+near, mouth+far) if role == 'end' else (mouth-far, mouth-near)), kind, True, *(() if year is None else (year,))))
     return result
 
 
@@ -207,7 +209,7 @@ class Lots:
         self.seen = None
         self.gone = False
         self.kept = []
-        self.corners, self.at_corners = {}, {}
+        self.corners, self.at_corners, self.dated = {}, {}, {}
         self.last = None
 
     def each(self, work, *columns):
@@ -315,7 +317,8 @@ class Lots:
     def report(self, args, name, built, why):
         self.shown[args[1].key] = {'lot': args[1].key, 'mesh': name, 'ring': ring_of(args[1]), 'service': service_of(built, self.poles)}
         openings = openings_of(built, args[1], self.corners)
-        self.at_corners[args[1].key] = [opening for opening in openings if len(opening) > 5]
+        self.at_corners[args[1].key] = [opening for opening in openings if opening[5:6] == (True,)]
+        self.dated.update((opening[:4], opening) for opening in openings if opening[5:6] == (False,))
         self.tell({**self.shown[args[1].key], 'openings': openings})
         return built, why
 
@@ -380,13 +383,13 @@ def answer(lots, request):
     blocks = {read: last['blocks'][read] for _, read in walked if read in last['blocks']}
     changed = {side for sides, read in walked if read not in blocks for side in sides}
     roads = {**request['roads'], 'edges': [e for e in request['roads']['edges'] if (e['segment'], e['side']) in changed]}
-    lots.corners, lots.at_corners = corners_of(roads), {}
+    lots.corners, lots.at_corners, lots.dated = corners_of(roads), {}, {}
     lots.shown, lots.kept = {}, sorted(key for key, _ in blocks.values())
     town = build(roads, request['seed'], zones({'like': request['district'], 'areas': request['areas']}), request.get('plan'), lots.each)
     round_of = {side: at for at, (sides, _) in enumerate(walked) for side in sides}
     openings, refused = defaultdict(list), defaultdict(list)
     for opening in town.openings:
-        openings[round_of[tuple(opening[:2])]].append(opening)
+        openings[round_of[tuple(opening[:2])]].append(lots.dated.get(tuple(opening[:4]), opening))
     for why in town.refused:
         what, lot = why.split(' ', 2)[:2]
         refused[lot.rsplit('/', 1)[0] if what == 'lot' else None].append(why)

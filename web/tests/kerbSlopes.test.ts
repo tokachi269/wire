@@ -46,6 +46,14 @@ describe("slopes against a kerb", () => {
       .toEqual(new Set(["rubber", "iron", "ironleft", "ironright", "concrete", "plate"]));
   });
 
+  it("are never of plate before a newer house, whose year goes on with its opening", () => {
+    const built = (year: number) => openings(3, 300).map((item) => [...item.slice(0, 4), "car", false, year] as unknown as HouseOpening).filter(isSloped);
+    const kinds = (items: HouseOpening[]) => new Set(items.flatMap((item) => slopesBefore(item).map(({ kind }) => kind.replace(/_.*/, ""))));
+    expect(kinds(built(1987))).toContain("plate");
+    expect(kinds(built(1988))).not.toContain("plate");
+    expect(kinds(keepingKerbs(built(2015)))).not.toContain("plate");
+  });
+
   it("keep within the opening, side by side", () => {
     const wide = { rubber: 1, iron: 0.375, concrete: 0.444, plate: 0.91 } as Record<string, number>;
     const halfOf = ({ kind }: { kind: string }) => wide[kind.replace(/_.*/, "")] / 2;

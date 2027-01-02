@@ -1,3 +1,4 @@
+import { SceneChanges } from "../src/bridge/sceneChanges";
 import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import {
@@ -83,6 +84,24 @@ describe("sampled wire curve", () => {
     expect(geometry.getIndex()?.count).toBe(3 * WIRE_RADIAL_SEGMENTS * 6);
   });
 });
+
+/** As much of the scene as draws wires, fittings and poles. */
+function contentScene(): any {
+  return Object.assign(Object.create(WireScene.prototype), {
+    content: new THREE.Group(),
+    fittings: new THREE.Group(),
+    wireShapes: new Map(),
+    wireCells: new WireCells(),
+    camera: new THREE.PerspectiveCamera(),
+    modelObjects: new Map(),
+    modelBatches: new Map(),
+    regrouped: new Set(),
+    pendingModelKeys: new Set(),
+    poleMeshes: new Map(),
+    modeledPoles: new Map(),
+    synced: null
+  });
+}
 
 describe("road rendering", () => {
   it("keeps authoritative road content stable across transient pointer updates", () => {
@@ -370,17 +389,7 @@ describe("scene part reuse", () => {
     const patternSpy = vi.spyOn(wirePatternAssetCache, "variants").mockReturnValue([{
       points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)), length: 4
     }]);
-    const scene = Object.create(WireScene.prototype) as any;
-    scene.content = new THREE.Group();
-    scene.fittings = new THREE.Group();
-    scene.wireShapes = new Map();
-    scene.wireCells = new WireCells();
-    scene.camera = new THREE.PerspectiveCamera();
-    scene.modelObjects = new Map();
-    scene.modelBatches = new Map();
-    scene.regrouped = new Set();
-    scene.pendingModelKeys = new Set();
-    scene.poleMeshes = new Map();
+    const scene = contentScene();
     const snapshot = createViewerSnapshot();
     snapshot.parts = [{
       info: {
@@ -485,17 +494,7 @@ describe("scene part reuse", () => {
     const patternSpy = vi.spyOn(wirePatternAssetCache, "variants").mockReturnValue([{
       points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)), length: 4
     }]);
-    const scene = Object.create(WireScene.prototype) as any;
-    scene.content = new THREE.Group();
-    scene.fittings = new THREE.Group();
-    scene.wireShapes = new Map();
-    scene.wireCells = new WireCells();
-    scene.camera = new THREE.PerspectiveCamera();
-    scene.modelObjects = new Map();
-    scene.modelBatches = new Map();
-    scene.regrouped = new Set();
-    scene.pendingModelKeys = new Set();
-    scene.poleMeshes = new Map();
+    const scene = contentScene();
     const snapshot = createViewerSnapshot();
     const part = (partKey: string, supplementalKind: number, colorRgba: number, y: number) => ({
       info: {
@@ -630,17 +629,7 @@ describe("scene geometry from wasm", () => {
     snapshot.parts = bridgeScene.parts;
     snapshot.models = bridgeScene.models;
 
-    const scene = Object.create(WireScene.prototype) as any;
-    scene.content = new THREE.Group();
-    scene.fittings = new THREE.Group();
-    scene.wireShapes = new Map();
-    scene.wireCells = new WireCells();
-    scene.camera = new THREE.PerspectiveCamera();
-    scene.modelObjects = new Map();
-    scene.modelBatches = new Map();
-    scene.regrouped = new Set();
-    scene.pendingModelKeys = new Set();
-    scene.poleMeshes = new Map();
+    const scene = contentScene();
 
     expect(scene.syncContent(snapshot)).toBe(true);
     const hvKeys = snapshot.parts
@@ -671,6 +660,68 @@ describe("scene geometry from wasm", () => {
   });
 });
 
+describe("drawing only what changed", () => {
+  const box = new THREE.Group();
+  box.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()));
+  const shown = (scene: any) => {
+    const fittings = new Map<string, number[]>();
+    for (const [modelKey, batch] of scene.modelBatches) {
+      const [mesh] = batch.meshes as THREE.InstancedMesh[];
+      for (const [key, slot] of batch.slots) {
+        fittings.set(`${modelKey}/${key}`, [...mesh.instanceMatrix.array.slice(slot * 16, slot * 16 + 16)]);
+      }
+      const free = Array.from({ length: batch.used }, (_, slot) => mesh.instanceMatrix.array[slot * 16 + 15] * mesh.instanceMatrix.array[slot * 16 + 10]);
+      expect(free.filter((size) => size !== 0)).toHaveLength(batch.slots.size);
+      expect(mesh.count).toBe(batch.used);
+    }
+    return {
+      wires: new Map([...scene.wireShapes].map(([key, { drawn }]: any) => [key, drawn] as const).sort()),
+      fittings: new Map([...fittings].sort()),
+      poles: [...scene.poleMeshes.keys()].sort(),
+      modeled: [...scene.modeledPoles.keys()].sort()
+    };
+  };
+
+  it("shows the same as drawing all there is, after each edit and after several at once", async () => {
+    const pattern = vi.spyOn(wirePatternAssetCache, "variants").mockReturnValue([{
+      points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)), length: 4
+    }]);
+    const loaded = vi.spyOn(modelAssetCache, "loadedModel")
+      .mockImplementation((modelKey: string) => ({ modelKey, source: box }) as any);
+    const bridge = await WireBridge.create();
+    expect(bridge.configureModelAssemblies(modelBootstrap()).ok).toBe(true);
+    const [followed, late] = [contentScene(), contentScene()];
+    const snapshot = createViewerSnapshot();
+    const draw = (scene: any) => scene.syncContent(snapshot);
+    const line = (y: number, length: number) => {
+      bridge.pushUndoSnapshot();
+      return bridge.generate(new Float64Array([0, y, 0, length, y, 0]), defaultHvPlacement(), 0, 1, 0, 0, []);
+    };
+    const edits = [
+      () => line(0, 90), () => line(30, 300), () => line(60, 60),
+      () => bridge.undoLastEdit(), () => bridge.undoLastEdit(), () => bridge.redoLastEdit(), () => line(90, 400),
+      () => bridge.updateGeometrySettings({ ...bridge.geometrySettings(), curveSamples: 9 }),
+      () => bridge.undoLastEdit(), () => bridge.undoLastEdit()
+    ];
+    const whole = vi.spyOn(SceneChanges.prototype, "since");
+    edits.forEach((edit, index) => {
+      expect(edit().ok).toBe(true);
+      const { parts, models, poles, sceneRevision, changes } = bridge.scene();
+      Object.assign(snapshot, { parts, models, poles, sceneRevision, sceneChanges: changes });
+      draw(followed);
+      const fresh = contentScene();
+      draw(fresh);
+      expect(shown(followed)).toEqual(shown(fresh));
+      if (index % 3 !== 2) return;
+      draw(late);
+      expect(shown(late)).toEqual(shown(fresh));
+    });
+    expect(whole.mock.results.filter(({ value }) => value !== null).length).toBeGreaterThan(5);
+    for (const spy of [pattern, loaded, whole]) spy.mockRestore();
+    bridge.dispose();
+  });
+});
+
 describe("scene model reuse", () => {
   it("reuses the model batch for the same stable key and updates only its Core transform", () => {
     const source = new THREE.Group();
@@ -687,17 +738,7 @@ describe("scene model reuse", () => {
       adapter: { modelKey: "pole_body", url: "test", mountRule: "center" }
     });
 
-    const scene = Object.create(WireScene.prototype) as any;
-    scene.content = new THREE.Group();
-    scene.fittings = new THREE.Group();
-    scene.wireShapes = new Map();
-    scene.wireCells = new WireCells();
-    scene.camera = new THREE.PerspectiveCamera();
-    scene.modelObjects = new Map();
-    scene.modelBatches = new Map();
-    scene.regrouped = new Set();
-    scene.pendingModelKeys = new Set();
-    scene.poleMeshes = new Map();
+    const scene = contentScene();
     const snapshot = createViewerSnapshot();
     snapshot.models = [{
       stableKey: "pole:1:9201:1",
@@ -759,17 +800,7 @@ describe("scene model reuse", () => {
       adapter: { modelKey: "pole_body", url: "test", mountRule: "center" }
     });
 
-    const scene = Object.create(WireScene.prototype) as any;
-    scene.content = new THREE.Group();
-    scene.fittings = new THREE.Group();
-    scene.wireShapes = new Map();
-    scene.wireCells = new WireCells();
-    scene.camera = new THREE.PerspectiveCamera();
-    scene.modelObjects = new Map();
-    scene.modelBatches = new Map();
-    scene.regrouped = new Set();
-    scene.pendingModelKeys = new Set();
-    scene.poleMeshes = new Map();
+    const scene = contentScene();
     const model = (stableKey: string, x: number) => ({
       stableKey,
       modelKey: "pole_body",
@@ -809,17 +840,7 @@ describe("scene model reuse", () => {
     const patternSpy = vi.spyOn(wirePatternAssetCache, "variants").mockReturnValue([{
       points: [0, 1, 2, 3, 4].map((x) => new THREE.Vector3(x, 0, 0)), length: 4
     }]);
-    const scene = Object.create(WireScene.prototype) as any;
-    scene.content = new THREE.Group();
-    scene.fittings = new THREE.Group();
-    scene.wireShapes = new Map();
-    scene.wireCells = new WireCells();
-    scene.camera = new THREE.PerspectiveCamera();
-    scene.modelObjects = new Map();
-    scene.modelBatches = new Map();
-    scene.regrouped = new Set();
-    scene.pendingModelKeys = new Set();
-    scene.poleMeshes = new Map();
+    const scene = contentScene();
     const snapshot = createViewerSnapshot();
     snapshot.parts = [{
       info: {
@@ -916,17 +937,7 @@ describe("scene model reuse", () => {
       scaleY: 1,
       scaleZ: 1
     };
-    const scene = Object.create(WireScene.prototype) as any;
-    scene.content = new THREE.Group();
-    scene.fittings = new THREE.Group();
-    scene.wireShapes = new Map();
-    scene.wireCells = new WireCells();
-    scene.camera = new THREE.PerspectiveCamera();
-    scene.modelObjects = new Map();
-    scene.modelBatches = new Map();
-    scene.regrouped = new Set();
-    scene.pendingModelKeys = new Set();
-    scene.poleMeshes = new Map();
+    const scene = contentScene();
     const snapshot = createViewerSnapshot();
     snapshot.poles = [pole];
     snapshot.solidSupportRender = true;
@@ -960,17 +971,7 @@ describe("scene model reuse", () => {
     asset("poleBody", "pole_body");
     asset("strainBead", "strain_bead");
 
-    const scene = Object.create(WireScene.prototype) as any;
-    scene.content = new THREE.Group();
-    scene.fittings = new THREE.Group();
-    scene.wireShapes = new Map();
-    scene.wireCells = new WireCells();
-    scene.camera = new THREE.PerspectiveCamera();
-    scene.modelObjects = new Map();
-    scene.modelBatches = new Map();
-    scene.regrouped = new Set();
-    scene.pendingModelKeys = new Set();
-    scene.poleMeshes = new Map();
+    const scene = contentScene();
     const model = (stableKey: string, modelKey: string, x: number) => ({
       stableKey,
       modelKey,

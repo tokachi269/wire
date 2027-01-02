@@ -1,3 +1,4 @@
+import type { ChangedSince, SceneChanges } from "../bridge/sceneChanges";
 import * as THREE from "three";
 import { makeSampledTubeGeometry, writeSampledTubeBuffers, WIRE_RADIAL_SEGMENTS } from "./sampledTube";
 export { makeSampledTubeGeometry, WIRE_RADIAL_SEGMENTS } from "./sampledTube";
@@ -74,7 +75,6 @@ interface ModelBatch {
   slots: Map<string, number>;
   free: number[];
   used: number;
-  drawn: Array<VisualModelInstanceInfo | null>;
 }
 
 interface ModelMeshSource {
@@ -689,6 +689,14 @@ export class WireScene {
   }>();
   private readonly modelBatches = new Map<string, ModelBatch>();
   private readonly pendingModelKeys = new Set<string>();
+  private readonly modeledPoles = new Map<string, Set<string>>();
+  private drawnPoles: ViewerSnapshot["poles"] | null = null;
+  private synced: {
+    changes: SceneChanges;
+    parts: ViewerSnapshot["parts"];
+    models: ViewerSnapshot["models"];
+    revision: number;
+  } | null = null;
   private readonly poleMeshes = new Map<string, {
     object: THREE.Object3D;
     version: string;
@@ -2293,31 +2301,19 @@ export class WireScene {
 
   private syncContent(snapshot: ViewerSnapshot): boolean {
     const syncStart = performance.now();
+    const { parts, models } = this.contentChanges(snapshot);
     let changed = false;
-    let reused = 0;
     let rebuilt = 0;
     let removed = 0;
-    let visiblePartCount = 0;
-    const nextPartKeys = new Set<string>();
-    for (const part of snapshot.parts) {
-      visiblePartCount += 1;
-      const key = part.info.partKey;
-      nextPartKeys.add(key);
-      const previous = this.wireShapes.get(key);
-      // A part the core did not rebuild arrives as the object it drew before.
-      if (previous?.drawn === part) {
-        reused += 1;
-        continue;
-      }
-      if (part.samples.length < 6) {
+    for (const [key, part] of parts) {
+      if (part === null || part.samples.length < 6) {
         this.wireCells.drop(key);
-        this.wireShapes.delete(key);
+        if (this.wireShapes.delete(key)) removed += 1;
         changed = true;
         continue;
       }
-
       const radius = THREE.MathUtils.clamp(part.info.wireRadius, 0.003, 0.08);
-      const held = previous?.geometry ?? null;
+      const held = this.wireShapes.get(key)?.geometry ?? null;
       const wire = {
         at: [part.samples[0], part.samples[1]] as const,
         geometry: null,
@@ -2331,113 +2327,123 @@ export class WireScene {
       rebuilt += 1;
       changed = true;
     }
-    for (const key of [...this.wireShapes.keys()]) {
-      if (nextPartKeys.has(key)) continue;
-      this.wireCells.drop(key);
-      this.wireShapes.delete(key);
-      removed += 1;
-      changed = true;
-    }
     this.wireCells.update(this.camera.position);
 
-    let modelReused = 0;
     let modelUpdated = 0;
     let modelRebuilt = 0;
     let modelRemoved = 0;
-    const modeledPoleIds = new Set<string>();
-    const touchedModelKeys = new Set<string>();
-    const nextModelKeys = new Set<string>();
-    const modelsByKey = new Map<string, VisualModelInstanceInfo[]>();
-    let visibleModelCount = 0;
-    for (const model of snapshot.models) {
-      if (HIDDEN_SUPPORT_DETAIL_MODEL_KEYS.has(model.modelKey)) continue;
-      visibleModelCount += 1;
-      nextModelKeys.add(model.stableKey);
-      if (model.stableKey.startsWith("pole:")) {
-        const separator = model.stableKey.indexOf(":", 5);
-        if (separator > 5) modeledPoleIds.add(model.stableKey.slice(5, separator));
+    let polesChanged = this.drawnPoles !== snapshot.poles || this.poleSupportRender !== snapshot.solidSupportRender;
+    const touched = new Set<string>();
+    for (const [key, model] of models) {
+      const previous = this.modelObjects.get(key);
+      const shown = model !== null && !HIDDEN_SUPPORT_DETAIL_MODEL_KEYS.has(model.modelKey);
+      if (this.notePoleModel(key, shown)) polesChanged = true;
+      if (!shown) {
+        if (previous === undefined) continue;
+        this.takeModel(previous.modelKey, key);
+        touched.add(previous.modelKey);
+        this.modelObjects.delete(key);
+        modelRemoved += 1;
+        continue;
       }
-      const group = modelsByKey.get(model.modelKey) ?? [];
-      group.push(model);
-      modelsByKey.set(model.modelKey, group);
-      const previous = this.modelObjects.get(model.stableKey);
-      if (previous?.modelKey === model.modelKey) {
-        if (previous.version === model.contentVersion) {
-          modelReused += 1;
-        } else {
-          previous.version = model.contentVersion;
-          touchedModelKeys.add(model.modelKey);
-          modelUpdated += 1;
-          changed = true;
+      if (previous !== undefined && previous.modelKey === model.modelKey) {
+        if (previous.version === model.contentVersion) continue;
+        modelUpdated += 1;
+      } else {
+        if (modelAssetCache.loadedModel(model.modelKey) === null) {
+          this.awaitModel(model.modelKey);
+          continue;
         }
-        continue;
-      }
-      const asset = modelAssetCache.loadedModel(model.modelKey);
-      if (asset === null) {
-        if (!this.pendingModelKeys.has(model.modelKey)) {
-          this.pendingModelKeys.add(model.modelKey);
-          void modelAssetCache.loadModel(model.modelKey).then(() => {
-            this.pendingModelKeys.delete(model.modelKey);
-            if (this.snapshot !== null) this.syncContent(this.snapshot);
-          }).catch((error: unknown) => {
-            this.pendingModelKeys.delete(model.modelKey);
-            console.error(`[wire] model asset unavailable: ${model.modelKey}: ${String(error)}`);
-          });
+        if (previous !== undefined) {
+          this.takeModel(previous.modelKey, key);
+          touched.add(previous.modelKey);
         }
-        continue;
+        modelRebuilt += 1;
       }
-      if (previous !== undefined) {
-        // The instance is leaving the model it was drawn from, so that model's
-        // batch has to be written again without it.
-        touchedModelKeys.add(previous.modelKey);
-        this.modelObjects.delete(model.stableKey);
-      }
-      this.modelObjects.set(model.stableKey, {
-        modelKey: model.modelKey,
-        version: model.contentVersion
-      });
-      touchedModelKeys.add(model.modelKey);
-      modelRebuilt += 1;
-      changed = true;
+      this.modelObjects.set(key, { modelKey: model.modelKey, version: model.contentVersion });
+      this.putModel(model);
+      touched.add(model.modelKey);
     }
-    for (const [key, held] of [...this.modelObjects]) {
-      if (nextModelKeys.has(key)) continue;
-      this.modelObjects.delete(key);
-      touchedModelKeys.add(held.modelKey);
-      modelRemoved += 1;
-      changed = true;
-    }
-    const liveModelKeys = new Set(modelsByKey.keys());
-    for (const [modelKey, batch] of [...this.modelBatches]) {
-      if (liveModelKeys.has(modelKey)) continue;
-      this.disposeModelBatch(batch);
-      this.modelBatches.delete(modelKey);
-      changed = true;
-    }
-    for (const [modelKey, models] of modelsByKey) {
-      const asset = modelAssetCache.loadedModel(modelKey);
-      if (asset === null) continue;
-      let batch = this.modelBatches.get(modelKey);
-      if (batch === undefined || batch.used + models.length > batch.capacity) {
-        if (batch !== undefined) this.disposeModelBatch(batch);
-        batch = this.makeModelBatch(asset, models.length);
-        this.modelBatches.set(modelKey, batch);
-        changed = true;
-      } else if (!touchedModelKeys.has(modelKey)) {
-        // Nothing in this batch moved, and writing every instance again is what
-        // made an edit cost the whole world.
-        continue;
-      }
-      this.updateModelBatch(batch, models);
-    }
+    for (const modelKey of touched) this.settleModelBatch(modelKey);
+    if (touched.size > 0) changed = true;
 
+    if (polesChanged && this.syncPolePrimitives(snapshot)) changed = true;
+    this.contentSyncStats = {
+      syncMs: performance.now() - syncStart,
+      total: snapshot.parts.length,
+      reused: snapshot.parts.length - rebuilt,
+      rebuilt,
+      removed,
+      modelTotal: this.modelObjects.size,
+      modelReused: this.modelObjects.size - modelUpdated - modelRebuilt,
+      modelUpdated,
+      modelRebuilt,
+      modelRemoved
+    };
+    return changed;
+  }
+
+  /** As the bridge tells it where that follows on what is drawn, or else by going through all there is. */
+  private contentChanges(snapshot: ViewerSnapshot): Pick<ChangedSince, "parts" | "models"> {
+    const { sceneChanges: changes, parts, models } = snapshot;
+    const before = this.synced;
+    const told = before !== null && before.changes === changes && before.parts === parts && before.models === models
+      ? changes?.since(before.revision) ?? null : null;
+    this.synced = changes === undefined ? null
+      : { changes, parts, models, revision: told?.revision ?? snapshot.sceneRevision };
+    if (told !== null) return told;
+    const changedParts = new Map<string, VisualPart | null>([...this.wireShapes.keys()].map((key) => [key, null]));
+    for (const part of parts) {
+      // A part the core did not rebuild arrives as the object it drew before.
+      if (this.wireShapes.get(part.info.partKey)?.drawn === part) changedParts.delete(part.info.partKey);
+      else changedParts.set(part.info.partKey, part);
+    }
+    const changedModels = new Map<string, VisualModelInstanceInfo | null>([...this.modelObjects.keys()].map((key) => [key, null]));
+    for (const model of models) changedModels.set(model.stableKey, model);
+    return { parts: changedParts, models: changedModels };
+  }
+
+  private awaitModel(modelKey: string): void {
+    if (this.pendingModelKeys.has(modelKey)) return;
+    this.pendingModelKeys.add(modelKey);
+    void modelAssetCache.loadModel(modelKey).then(() => {
+      this.pendingModelKeys.delete(modelKey);
+      this.synced = null;
+      if (this.snapshot !== null) this.syncContent(this.snapshot);
+    }).catch((error: unknown) => {
+      this.pendingModelKeys.delete(modelKey);
+      console.error(`[wire] model asset unavailable: ${modelKey}: ${String(error)}`);
+    });
+  }
+
+  /** Whether the pole has now come to have models of its own, or no longer has any. */
+  private notePoleModel(stableKey: string, shown: boolean): boolean {
+    if (!stableKey.startsWith("pole:")) return false;
+    const separator = stableKey.indexOf(":", 5);
+    if (separator <= 5) return false;
+    const poleId = stableKey.slice(5, separator);
+    let models = this.modeledPoles.get(poleId);
+    if (!shown) {
+      if (models === undefined || !models.delete(stableKey) || models.size > 0) return false;
+      this.modeledPoles.delete(poleId);
+      return true;
+    }
+    const first = models === undefined;
+    if (models === undefined) this.modeledPoles.set(poleId, models = new Set());
+    models.add(stableKey);
+    return first;
+  }
+
+  private syncPolePrimitives(snapshot: ViewerSnapshot): boolean {
+    let changed = false;
     const nextPoleKeys = new Set<string>();
     // An untouched pole is reused by identity, which says nothing about how it
     // is drawn, so the option is answered for the pass rather than per pole.
     const poleRenderChanged = this.poleSupportRender !== snapshot.solidSupportRender;
     this.poleSupportRender = snapshot.solidSupportRender;
+    this.drawnPoles = snapshot.poles;
     for (const pole of snapshot.poles) {
-      if (modeledPoleIds.has(pole.id)) continue;
+      if (this.modeledPoles.has(pole.id)) continue;
       const key = pole.id;
       nextPoleKeys.add(key);
       const previousPole = this.poleMeshes.get(key);
@@ -2476,18 +2482,6 @@ export class WireScene {
       this.poleMeshes.delete(key);
       changed = true;
     }
-    this.contentSyncStats = {
-      syncMs: performance.now() - syncStart,
-      total: visiblePartCount,
-      reused,
-      rebuilt,
-      removed,
-      modelTotal: visibleModelCount,
-      modelReused,
-      modelUpdated,
-      modelRebuilt,
-      modelRemoved
-    };
     return changed;
   }
 
@@ -2548,7 +2542,7 @@ export class WireScene {
       this.fittings.add(mesh);
       return mesh;
     });
-    return { meshes, capacity, meshSources, slots: new Map(), free: [], used: 0, drawn: [] };
+    return { meshes, capacity, meshSources, slots: new Map(), free: [], used: 0 };
   }
 
   private modelMeshSources(asset: LoadedModelAsset): ModelMeshSource[] {
@@ -2566,28 +2560,42 @@ export class WireScene {
     return sources;
   }
 
-  private updateModelBatch(batch: ModelBatch, models: VisualModelInstanceInfo[]): void {
-    this.regrouped.add(this.fittingsTogether);
-    const live = new Set<string>();
-    for (const model of models) live.add(model.stableKey);
-    for (const [key, slot] of [...batch.slots]) {
-      if (live.has(key)) continue;
-      batch.slots.delete(key);
-      batch.free.push(slot);
-      batch.drawn[slot] = null;
-      this.writeModelMatrix(batch, slot, null);
+  private putModel(model: VisualModelInstanceInfo): void {
+    const asset = modelAssetCache.loadedModel(model.modelKey)!;
+    let batch = this.modelBatches.get(model.modelKey);
+    if (batch === undefined) this.modelBatches.set(model.modelKey, batch = this.makeModelBatch(asset, 1));
+    let slot = batch.slots.get(model.stableKey) ?? batch.free.pop();
+    if (slot === undefined) {
+      if (batch.used === batch.capacity) this.modelBatches.set(model.modelKey, batch = this.grownModelBatch(batch, asset));
+      slot = batch.used;
+      batch.used += 1;
     }
-    for (const model of models) {
-      let slot = batch.slots.get(model.stableKey);
-      if (slot === undefined) {
-        slot = batch.free.pop() ?? batch.used;
-        if (slot === batch.used) batch.used += 1;
-        batch.slots.set(model.stableKey, slot);
-      }
-      // An untouched fitting arrives as the object it was drawn from.
-      if (batch.drawn[slot] === model) continue;
-      batch.drawn[slot] = model;
-      this.writeModelMatrix(batch, slot, model);
+    batch.slots.set(model.stableKey, slot);
+    this.writeModelMatrix(batch, slot, model);
+  }
+
+  private takeModel(modelKey: string, stableKey: string): void {
+    const batch = this.modelBatches.get(modelKey)!;
+    const slot = batch.slots.get(stableKey)!;
+    batch.slots.delete(stableKey);
+    batch.free.push(slot);
+    this.writeModelMatrix(batch, slot, null);
+  }
+
+  private grownModelBatch(batch: ModelBatch, asset: LoadedModelAsset): ModelBatch {
+    const grown = { ...batch, ...this.makeModelBatch(asset, batch.capacity), slots: batch.slots, free: batch.free, used: batch.used };
+    batch.meshes.forEach((mesh, index) => (grown.meshes[index].instanceMatrix.array as Float32Array).set(mesh.instanceMatrix.array));
+    this.disposeModelBatch(batch);
+    return grown;
+  }
+
+  private settleModelBatch(modelKey: string): void {
+    this.regrouped.add(this.fittingsTogether);
+    const batch = this.modelBatches.get(modelKey)!;
+    if (batch.slots.size === 0) {
+      this.disposeModelBatch(batch);
+      this.modelBatches.delete(modelKey);
+      return;
     }
     for (const mesh of batch.meshes) {
       mesh.count = batch.used;

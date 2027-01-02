@@ -1,3 +1,4 @@
+import { SceneChanges } from "./sceneChanges";
 import {
   loadWireModule,
   type RoadAddLaneInput,
@@ -79,6 +80,7 @@ export interface SceneData {
   supportNodes: SupportNodeInfo[];
   backboneEdges: BackboneEdgeInfo[];
   sceneRevision: number;
+  changes?: SceneChanges;
   lastGenerationTiming?: GenerationTiming | null;
 }
 
@@ -622,6 +624,7 @@ export class WireBridge {
   private dropWorldPart(partKey: string): void {
     const held = this.worldParts.get(partKey);
     if (held === undefined) return;
+    this.changes.part(partKey, null);
     this.worldParts.delete(partKey);
     for (const model of held.models) this.dropSceneModel(model.stableKey);
     const last = this.scenePartList.length - 1;
@@ -637,6 +640,7 @@ export class WireBridge {
   }
 
   private putSceneModel(model: VisualModelInstanceInfo): void {
+    this.changes.model(model.stableKey, model);
     const slot = this.sceneModelSlots.get(model.stableKey);
     if (slot !== undefined) {
       this.sceneModelList[slot] = model;
@@ -650,6 +654,7 @@ export class WireBridge {
   private dropSceneModel(stableKey: string): void {
     const slot = this.sceneModelSlots.get(stableKey);
     if (slot === undefined) return;
+    this.changes.model(stableKey, null);
     this.sceneModelSlots.delete(stableKey);
     const last = this.sceneModelList.length - 1;
     if (slot !== last) {
@@ -665,6 +670,7 @@ export class WireBridge {
   // The scene lists are kept across edits and written in place, so their
   // identity cannot say whether the viewer has to draw again.
   private sceneRevision = 0;
+  private readonly changes = new SceneChanges();
   private lines = { version: 0, text: "" };
 
   scene(): SceneData {
@@ -673,7 +679,9 @@ export class WireBridge {
         (visual.removedCount ?? 0) > 0 || (visual.removedModelCount ?? 0) > 0 ||
         visual.standaloneModelCount > 0) {
       this.sceneRevision += 1;
+      this.changes.next(this.sceneRevision);
     }
+    if (visual.whole || visual.wholeModels !== false) this.changes.forget();
     const parts = decodeVisualParts(visual);
     const decodedModels = decodeVisualModels(visual);
     // The WASM view is one scene-owned scratch buffer. Copy it before any
@@ -711,6 +719,7 @@ export class WireBridge {
       };
       const fittings = decodedModels.slice(modelIndex, modelIndex + info.fittingCount);
       modelIndex += info.fittingCount;
+      this.changes.part(info.partKey, part);
       if (held !== undefined) {
         const live = new Set(fittings.map((model) => model.stableKey));
         for (const model of held.models) {
@@ -745,6 +754,7 @@ export class WireBridge {
       supportNodes,
       backboneEdges,
       sceneRevision: this.sceneRevision,
+      changes: this.changes,
       lastGenerationTiming
     };
   }

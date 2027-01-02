@@ -1,3 +1,4 @@
+import type { SceneChanges } from "../bridge/sceneChanges";
 import { writable, type Readable } from "svelte/store";
 import type {
   BundleTemplateInfo,
@@ -83,6 +84,7 @@ export interface ViewerSnapshot {
   supportNodes: SupportNodeInfo[];
   backboneEdges: BackboneEdgeInfo[];
   sceneRevision: number;
+  sceneChanges?: SceneChanges;
   /** The same, but still while only the drawing of what is there goes on. */
   wiresRevision: number;
   error: string;

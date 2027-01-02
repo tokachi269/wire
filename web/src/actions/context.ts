@@ -101,6 +101,7 @@ export class ViewerActionContext {
       supportNodes: scene.supportNodes,
       backboneEdges: scene.backboneEdges,
       sceneRevision: scene.sceneRevision,
+      sceneChanges: scene.changes,
       wiresRevision: onlyDrawn ? current.wiresRevision : scene.sceneRevision,
       generationMs: scene.lastGenerationTiming?.totalMs ?? current.generationMs,
       generationTiming: scene.lastGenerationTiming ?? current.generationTiming

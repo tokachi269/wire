@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import serviceFittingsUrl from "../assets/service_fittings.glb?url";
 import { loadGltfScene } from "./modelAssets";
-import { Together } from "./together";
+import { Together, type Outlook } from "./together";
 
 const CELL_M = 32;
 /** From where parts this small are no more than a dot. */
@@ -59,8 +59,8 @@ interface Cell {
 /** The small things that hold the lines to the houses, drawn only where they can be seen. */
 export class ServiceParts {
   private readonly meshes = new THREE.Group();
-  private readonly together = new Together(this.meshes);
-  readonly group = this.together.group;
+  private readonly together: Together;
+  readonly group: THREE.Group;
   readonly material = partCoat();
   private cells = new Map<string, Cell>();
   private shown: string | null = null;
@@ -68,8 +68,12 @@ export class ServiceParts {
   constructor(
     private readonly models: ServiceModels,
     private readonly seenM = PARTS_SEEN_M,
-    private readonly coats: ReadonlyMap<THREE.BufferGeometry, THREE.Material> = new Map()
-  ) {}
+    private readonly coats: ReadonlyMap<THREE.BufferGeometry, THREE.Material> = new Map(),
+    outlook: Outlook | null = null
+  ) {
+    this.together = new Together(this.meshes, outlook);
+    this.group = this.together.group;
+  }
 
   sync(parts: readonly PlacedPart[]): void {
     this.cells = new Map();
@@ -106,6 +110,10 @@ export class ServiceParts {
     if (shown === this.shown) return;
     this.shown = shown;
     this.show(near.map((place) => this.cells.get(place)!));
+    this.together.update();
+  }
+
+  regroup(): void {
     this.together.update();
   }
 

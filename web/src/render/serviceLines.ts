@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { namedLines, type ServiceLine, type ServiceLineKind, type ServicesState } from "../service_lines";
 import { PARTS_SEEN_M, ServiceParts, numberOf, type ServiceModels } from "./serviceParts";
+import type { Outlook } from "./together";
 import { WireCells, type HeldWire } from "./wireCells";
 
 const BLACK = new THREE.Color(0x24282b);
@@ -27,8 +28,11 @@ export class ServiceLines {
   private known: Pick<ServicesState, "lines" | "parts"> = { lines: [], parts: [] };
   private standing: ReadonlySet<string> | null = null;
 
-  constructor(models: ServiceModels = new Map()) {
-    this.parts = new ServiceParts(models);
+  readonly shapes: readonly THREE.BufferGeometry[];
+
+  constructor(models: ServiceModels = new Map(), outlook: Outlook | null = null) {
+    this.shapes = [...models.values()].flat();
+    this.parts = new ServiceParts(models, PARTS_SEEN_M, undefined, outlook);
     this.group.add(this.cells.group, this.loops.group, this.parts.group);
   }
 
@@ -54,6 +58,11 @@ export class ServiceLines {
     this.cells.update(this.eye);
     this.loops.update(this.eye);
     this.parts.sync(parts);
+  }
+
+  /** Call when shapes for further away have been made. */
+  regroup(): void {
+    this.parts.regroup();
   }
 
   /** Draws what a change left for the next frames. */

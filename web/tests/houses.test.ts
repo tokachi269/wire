@@ -829,8 +829,8 @@ describe("the shapes of houses", () => {
     const order = plain.geometry.getAttribute("leaf");
     const corners = plain.geometry.index!.array;
     const drawnAt = (level: number) => {
-      const { from, parts } = partsDrawn(plain, PARTS.map((_, at) => at === level ? 3 : 0), 5);
-      expect([from, new Set(parts.map(([, , copies]) => copies))]).toEqual([5, new Set([3])]);
+      const parts = partsDrawn(plain, PARTS.map((_, at) => at === level ? 3 : 0));
+      expect(new Set(parts.map(([, , copies]) => copies))).toEqual(new Set([3]));
       return parts.flatMap(([start, count]) => [...corners.slice(start, start + count)]);
     };
     const drawn = PARTS.map((_, level) => drawnAt(level));
@@ -841,7 +841,7 @@ describe("the shapes of houses", () => {
       // The leaves left are the first ones of the more detailed shape, so that none comes back or moves.
       if (level > 0) expect(drawn[level - 1]).toEqual(expect.arrayContaining(drawn[level]));
     });
-    const whole = partsDrawn(outlined()!, PARTS.map((_, level) => level === 0 ? 1 : 0), 0).parts.reduce((sum, [, count]) => sum + count, 0);
+    const whole = partsDrawn(outlined()!, PARTS.map((_, level) => level === 0 ? 1 : 0)).reduce((sum, [, count]) => sum + count, 0);
     expect(whole / 3).toBe(2 * trunk + 64 * 6);
   });
 
@@ -849,14 +849,14 @@ describe("the shapes of houses", () => {
     const { plain } = readPlant(plantFile());
     const counts = PARTS.map((_, level) => [2, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0][level]);
     for (const share of [1, 0.25]) {
-      const { parts } = partsDrawn(plain, counts, 0, share);
+      const parts = partsDrawn(plain, counts, share);
       const perPlant = Array.from({ length: 7 }, () => 0);
       for (const [, count, copies] of parts) for (let copy = 0; copy < copies; copy += 1) perPlant[copy] += count / 3;
       const own = (level: number) => (PARTS[level] > 0.4 ? 16 : 8) + Math.ceil(2 * Math.ceil(64 * PARTS[level]) * share);
       expect(perPlant).toEqual([0, 0, 3, 7, 7, 7, 7].map(own));
       expect(parts.length).toBeLessThanOrEqual(4);
     }
-    expect(partsDrawn(plain, PARTS.map(() => 0), 0).parts).toEqual([]);
+    expect(partsDrawn(plain, PARTS.map(() => 0))).toEqual([]);
   });
 
   it("have plants that are seen without their outlines until these are made", async () => {

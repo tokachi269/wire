@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Together, type Drawings } from "../src/render/together";
-import { placed, type Drawn } from "./drawnTogether";
+import { copyOf, placed, type Drawn } from "./drawnTogether";
 
 describe("meshes drawn together", () => {
   const stone = new THREE.MeshStandardMaterial();
@@ -127,13 +127,13 @@ describe("meshes drawn together", () => {
   it("cast other shadows than what is seen", () => {
     const mesh = many(2, [0, 10, 20]);
     mesh.userData.drawings = {
-      seen: { from: 0, parts: [[6, 30, 1]] }, shaded: { from: 1, parts: [[0, 6, 2], [6, 6, 1]] }
+      seen: { copies: [0], parts: [[6, 30, 1]] }, shaded: { copies: [1, 2], parts: [[0, 6, 2], [6, 6, 1]] }
     } satisfies Drawings;
     sources.add(mesh);
     together.update();
     const [batch] = batches();
     const now = () => Array.from({ length: batch._multiDrawCount }, (_, draw) =>
-      [batch._multiDrawStarts[draw] / 4, batch._multiDrawCounts[draw], batch._multiDrawInstances[draw], (batch._indirectTexture.image.data as unknown as Uint32Array)[draw]]);
+      [batch._multiDrawStarts[draw] / 4, batch._multiDrawCounts[draw], batch._multiDrawInstances[draw], copyOf(batch, draw, 0)]);
     expect(now()).toEqual([[6, 30, 1, 0]]);
     batch.onBeforeShadow(...([] as unknown as Parameters<THREE.Object3D["onBeforeShadow"]>));
     expect(now()).toEqual([[0, 6, 2, 1], [6, 6, 1, 1]]);
@@ -191,7 +191,7 @@ describe("meshes drawn together", () => {
     it("cast other shadows than what is seen", () => {
       const mesh = many(2, [0, 10, 20]);
       mesh.userData.drawings = {
-        seen: { from: 0, parts: [[6, 30, 1]] }, shaded: { from: 1, parts: [[0, 6, 2], [6, 6, 1]] }
+        seen: { copies: [0], parts: [[6, 30, 1]] }, shaded: { copies: [1, 2], parts: [[0, 6, 2], [6, 6, 1]] }
       } satisfies Drawings;
       sources.add(mesh, box(4));
       together.update();

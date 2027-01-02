@@ -26,6 +26,7 @@ export interface BuiltPlant {
   /** Where each of the parts ends in the index. */
   ends: number[];
   height: number;
+  reachM: number;
   leafM: number;
   /** The thin stems and the fruits come before these, and the leaves after them. */
   trunksFrom: number;
@@ -112,6 +113,7 @@ export function buildPlant(data: ArrayBuffer, outlined: boolean): BuiltPlant {
   const leaves = surface.corners.length;
   const rings = head.blades.map((blade) => outlined ? blade : diamond(blade))
     .map((outline) => [...outline, ...outline.slice(1, -1).reverse().map(([side, up]) => [-side, up])]);
+  let reach = 0;
   const ends: number[] = [];
   const normal = new THREE.Vector3();
   const along = new THREE.Vector3();
@@ -121,6 +123,7 @@ export function buildPlant(data: ArrayBuffer, outlined: boolean): BuiltPlant {
     const row = rows.subarray(leaf * 10, leaf * 10 + 10);
     along.fromArray(row, 3);
     across.fromArray(row, 6);
+    reach = Math.max(reach, Math.hypot(row[0], row[1], row[2] - head.height / head.unit / 2));
     out.fromArray(towards, leaf * 3).normalize();
     // The whole crown turns to the light more than the single leaf does.
     normal.crossVectors(across, along).normalize();
@@ -144,6 +147,7 @@ export function buildPlant(data: ArrayBuffer, outlined: boolean): BuiltPlant {
     arrays: surface.arrays(),
     ends: PARTS.map((part) => ends[Math.ceil(part * count) - 1] ?? leaves),
     height: head.height,
+    reachM: Math.max(head.height / 2, (reach + long) * head.unit),
     leafM: long * head.unit,
     trunksFrom: trunks,
     leavesFrom: leaves

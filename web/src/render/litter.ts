@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { RoadWearData } from "../road";
+import type { Sight } from "./sight";
 import { SUBURB, type StreetConditions } from "../street_conditions";
 
 // In the order of the road's WearKind.
@@ -18,6 +19,11 @@ type Kind = (typeof KINDS)[number];
 const REACH_M: Record<Kind, number> = {
   leaf: 32, curledLeaf: 32, grass: 70, weed: 70, stone: 18, butt: 18, can: 60, wrapper: 60
 };
+
+// Blades are bent at fewer places where they are but a few points tall.
+const BLADES = [{ fromM: 0, steps: 4 }, { fromM: 10, steps: 2 }, { fromM: 25, steps: 1 }] as const;
+// As far as any of it goes from where it stands.
+const ROOM_M = 0.3;
 
 type Point = [number, number, number];
 
@@ -221,12 +227,11 @@ function leafShape(curl: number): THREE.BufferGeometry {
 }
 
 /** Blades from one root, as tall as 1, darker where they crowd at the foot. */
-export function tuft(blades: number, blade: (index: number) => { lean: number; tall: number; half: number; droop: number }): THREE.BufferGeometry {
+export function tuft(blades: number, blade: (index: number) => { lean: number; tall: number; half: number; droop: number }, steps = 4): THREE.BufferGeometry {
   const points: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];
   const faces: number[] = [];
-  const steps = 4;
   for (let index = 0; index < blades; index += 1) {
     const { lean, tall, half, droop } = blade(index);
     const turned = index * 2.4 + hash(index, 1, 7);
@@ -258,7 +263,7 @@ export function tuft(blades: number, blade: (index: number) => { lean: number; t
   return geometry;
 }
 
-function shapes(): Record<Kind, THREE.BufferGeometry> {
+function shapes(): Record<Kind, THREE.BufferGeometry[]> {
   const vary = (index: number, topic: number) => hash(index, topic, 11);
   const stone = new THREE.IcosahedronGeometry(1, 0);
   const corners = stone.getAttribute("position");
@@ -282,21 +287,21 @@ function shapes(): Record<Kind, THREE.BufferGeometry> {
   }
   can.computeVertexNormals();
   return {
-    leaf: leafShape(0.25),
-    curledLeaf: leafShape(0.95),
-    grass: tuft(24, (index) => ({
+    leaf: [leafShape(0.25)],
+    curledLeaf: [leafShape(0.95)],
+    grass: BLADES.map(({ steps }) => tuft(24, (index) => ({
       lean: 0.10 + 0.55 * vary(index, 1), tall: 0.45 + 0.55 * vary(index, 2), half: 0.012, droop: 0.35 * vary(index, 3)
-    })),
-    weed: tuft(17, (index) => ({
+    }), steps)),
+    weed: BLADES.map(({ steps }) => tuft(17, (index) => ({
       lean: 0.45 + 0.55 * vary(index, 4), tall: 0.20 + 0.45 * vary(index, 5), half: 0.075, droop: 0.75
-    })),
-    stone,
-    butt,
-    can,
-    wrapper: sheet(7, 6, (u, v) => {
+    }), steps)),
+    stone: [stone],
+    butt: [butt],
+    can: [can],
+    wrapper: [sheet(7, 6, (u, v) => {
       const crumple = noise(u * 5 + 3, v * 2.5 + 3, 31) + 0.5 * noise(u * 11, v * 6, 32);
       return [(u - 0.5) * (1.1 - 0.3 * crumple), v * 0.36 * (0.8 + 0.4 * noise(u * 4, 2, 33)), 0.34 * crumple - 0.05];
-    })
+    })]
   };
 }
 
@@ -311,7 +316,10 @@ function around(vertices: ArrayLike<number>): THREE.Sphere {
 export class Litter {
   readonly group = new THREE.Group();
   private readonly shapes = shapes();
-  private readonly meshes = new Map<Kind, THREE.InstancedMesh>();
+  private readonly meshes = new Map<THREE.BufferGeometry, THREE.InstancedMesh>();
+  private laid: ReadonlyMap<Kind, readonly Item[]> = new Map();
+  private readonly deaf: (() => void) | undefined;
+  private readonly materials = new Map<Kind, THREE.Material>();
   /** Of the roads near the camera only. */
   private readonly chunks = new Map<RoadWearData, Chunk[]>();
   private readonly middles = new Map<RoadWearData, THREE.Sphere>();
@@ -319,7 +327,9 @@ export class Litter {
   private wear: readonly RoadWearData[] = [];
   private covered = (_x: number, _y: number): boolean => false;
 
-  constructor(private readonly conditions: StreetConditions = SUBURB) {}
+  constructor(private readonly conditions: StreetConditions = SUBURB, private readonly sight: Sight | null = null) {
+    this.deaf = sight?.hear(() => this.show());
+  }
 
   setRoads(wear: readonly RoadWearData[]): void {
     if (wear === this.wear) return;
@@ -373,39 +383,58 @@ export class Litter {
         }
       }
     }
-    for (const [kind, items] of laid) this.fill(kind, items);
+    this.laid = laid;
+    this.show();
+  }
+
+  private show(): void {
+    for (const [kind, items] of this.laid) {
+      const shapes = this.shapes[kind];
+      const levels = shapes.map(() => [] as Item[]);
+      for (const item of items) {
+        const [x, y, z] = item.at;
+        if (this.sight?.sees(x, y, z, ROOM_M) === false) continue;
+        const away = this.sight?.awayM(x, y, z) ?? 0;
+        let level = shapes.length - 1;
+        while (level > 0 && away < BLADES[level].fromM) level -= 1;
+        levels[level].push(item);
+      }
+      levels.forEach((some, level) => this.fill(kind, shapes[level], some));
+    }
   }
 
   /** One mesh for each shader these are drawn with. */
   samples(): THREE.InstancedMesh[] {
     return (["grass", "leaf"] as const).map((kind) => {
-      const mesh = this.makeMesh(kind, 1);
+      const mesh = this.makeMesh(kind, this.shapes[kind][0], 1);
       mesh.setColorAt(0, new THREE.Color());
       return mesh;
     });
   }
 
-  private makeMesh(kind: Kind, room: number, material?: THREE.Material): THREE.InstancedMesh {
-    return new THREE.InstancedMesh(this.shapes[kind], material ?? new THREE.MeshStandardMaterial({
+  private makeMesh(kind: Kind, shape: THREE.BufferGeometry, room: number, material?: THREE.Material): THREE.InstancedMesh {
+    return new THREE.InstancedMesh(shape, material ?? new THREE.MeshStandardMaterial({
       roughness: kind === "can" ? 0.35 : 0.85,
       metalness: kind === "can" ? 0.6 : 0,
       side: kind === "grass" || kind === "weed" ? THREE.FrontSide : THREE.DoubleSide,
-      vertexColors: this.shapes[kind].hasAttribute("color")
+      vertexColors: shape.hasAttribute("color")
     }), room);
   }
 
-  private fill(kind: Kind, items: Item[]): void {
-    let mesh = this.meshes.get(kind);
+  private fill(kind: Kind, shape: THREE.BufferGeometry, items: Item[]): void {
+    let mesh = this.meshes.get(shape);
+    if (mesh === undefined && items.length === 0) return;
     if (mesh === undefined || mesh.instanceMatrix.count < items.length) {
       if (mesh !== undefined) {
         this.group.remove(mesh);
         mesh.dispose();
       }
-      mesh = this.makeMesh(kind, Math.max(64, items.length * 2), mesh?.material as THREE.Material | undefined);
+      mesh = this.makeMesh(kind, shape, Math.max(64, items.length * 2), this.materials.get(kind));
+      this.materials.set(kind, mesh.material as THREE.Material);
       mesh.receiveShadow = true;
       // Follows the camera, so it is never all out of view.
       mesh.frustumCulled = false;
-      this.meshes.set(kind, mesh);
+      this.meshes.set(shape, mesh);
       this.group.add(mesh);
     }
     mesh.count = items.length;
@@ -420,10 +449,9 @@ export class Litter {
   }
 
   dispose(): void {
-    for (const mesh of this.meshes.values()) {
-      (mesh.material as THREE.Material).dispose();
-      mesh.dispose();
-    }
-    for (const shape of Object.values(this.shapes)) shape.dispose();
+    this.deaf?.();
+    for (const mesh of this.meshes.values()) mesh.dispose();
+    for (const material of this.materials.values()) material.dispose();
+    for (const shape of Object.values(this.shapes).flat()) shape.dispose();
   }
 }

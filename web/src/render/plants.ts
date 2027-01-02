@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { HouseProp } from "./houseMesh";
 import { buildPlant, FEWER, LARGER, PARTS, type BuiltPlant, type Point } from "./plantBuild";
 import { metresPerPagePixelAtOneMetre } from "./thinWire";
+import type { Sight } from "./sight";
 import { Together, type Drawing, type Drawings } from "./together";
 
 // A leaf as long as this many points of the picture is worth drawing by itself.
@@ -16,7 +17,9 @@ const SHADED_SHARE = 0.25;
 const TWIGS_SHARE = 0.4;
 const CHOOSING_LASTS_MS = 2;
 const LOOKED_AT_ONCE = 200;
+// Further away only what is in sight casts a shadow.
 const SHADED_AWAY_M = 60;
+
 /** A plant that stands somewhere. */
 export interface Standing {
   name: string;
@@ -32,6 +35,8 @@ export interface PlantParts extends Pick<BuiltPlant, "ends" | "trunksFrom" | "le
 
 export interface PlantShape {
   height: number;
+  /** How far it goes from the middle of its height. */
+  reachM: number;
   leafM: number;
   plain: PlantParts;
   /** The outlines take twice the room of all the rest, and few plants are ever that near. Undefined until they are made. */
@@ -66,6 +71,7 @@ export function plantShape(plain: BuiltPlant, outline: () => BuiltPlant | Promis
   let disposed = false;
   return {
     height: plain.height,
+    reachM: plain.reachM,
     leafM: plain.leafM,
     plain: whole,
     outlined: () => {
@@ -149,7 +155,7 @@ const UNIT = 0.0002;
  * All of the plants have the fewest leaves in common, and each part more is drawn for those alone that are
  * near enough to have it. `counts` says how many plants show each part as their largest, `share` what of it.
  */
-export function partsDrawn({ ends, trunksFrom, leavesFrom }: Omit<PlantParts, "geometry">, counts: readonly number[], from: number, share = 1): Drawing {
+export function partsDrawn({ ends, trunksFrom, leavesFrom }: Omit<PlantParts, "geometry">, counts: readonly number[], share = 1): Drawing["parts"] {
   const parts: Array<[number, number, number]> = [];
   const endOf = (level: number) => leavesFrom + Math.ceil(((ends[level] - leavesFrom) * share) / 3) * 3;
   let copies = counts.reduce((sum, count) => sum + count, 0);
@@ -164,14 +170,25 @@ export function partsDrawn({ ends, trunksFrom, leavesFrom }: Omit<PlantParts, "g
   }
   const twigs = counts.reduce((sum, count, level) => sum + (PARTS[level] > TWIGS_SHARE ? count : 0), 0);
   if (twigs > 0 && trunksFrom > 0) parts.push([0, trunksFrom, twigs]);
-  return { from, parts };
+  return parts;
 }
 
-export interface SeenLot {
+export interface GrownLot {
   plants: readonly Standing[];
   awayM: number;
-  seen: boolean;
 }
+
+/** All there are of a shape around the eye, whether it sees them or not. */
+interface Around {
+  plants: Standing[];
+  levels: number[];
+  /** Middle and reach of each. */
+  spheres: Float32Array;
+  /** Whether each is near enough to cast a shadow from out of sight. */
+  close: boolean[];
+}
+
+const NOWHERE = new Float32Array();
 
 /** All that grows: from further away a plant has fewer and larger leaves, but it is always there. */
 export class Plants {
@@ -184,19 +201,24 @@ export class Plants {
   private readonly shapes = new Map<string, PlantShape | "loading">();
   private readonly whole = new Set<string>();
   private readonly drawn = new Map<PlantShape, { plain?: THREE.InstancedMesh; outlined?: THREE.InstancedMesh }>();
-  /** What each mesh shows: first what is seen, then what casts a shadow. */
-  private readonly standing = new WeakMap<THREE.InstancedMesh, { plants: readonly Standing[]; counted: string }>();
   private disposed = false;
   private readonly gone = new WeakSet<PlantShape>();
   private changed = false;
   private choosing: Generator<void> | null = null;
+  private readonly around = new Map<PlantShape, Around>();
+  private looked = false;
+  private aways = new Float32Array(64);
+  private readonly deaf: (() => void) | undefined;
   private lastRead: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly load: (file: string, part: "plant" | "sparse") => Promise<ArrayBuffer>,
     private readonly grew: () => void,
-    private readonly build: (data: ArrayBuffer, outlined: boolean) => BuiltPlant | Promise<BuiltPlant> = buildPlant
-  ) {}
+    private readonly build: (data: ArrayBuffer, outlined: boolean) => BuiltPlant | Promise<BuiltPlant> = buildPlant,
+    private readonly sight: Sight | null = null
+  ) {
+    this.deaf = sight?.hear(() => { this.looked = true; });
+  }
 
   /** Many come at the same moment, and read in one go they would stop the view. */
   private myTurn(): Promise<void> {
@@ -240,6 +262,7 @@ export class Plants {
       mesh.dispose();
     }
     this.drawn.delete(shape);
+    this.around.delete(shape);
     shape.dispose();
   }
 
@@ -251,10 +274,10 @@ export class Plants {
   }
 
   /**
-   * The eye may go `stepM` further before this is called again. What it does not see still casts its shadow.
+   * The eye may go `stepM` further before this is called again.
    * All of it takes longer than a frame may, so `see` goes on with what is not done after `lastsMs`.
    */
-  update(camera: THREE.Vector3, stepM: number, lots: Iterable<SeenLot>, lastsMs = Infinity): void {
+  update(camera: THREE.Vector3, stepM: number, lots: Iterable<GrownLot>, lastsMs = Infinity): void {
     this.choosing = this.choose(camera.clone(), stepM, lots);
     this.goOn(lastsMs);
   }
@@ -266,12 +289,11 @@ export class Plants {
     }
   }
 
-  private *choose(camera: THREE.Vector3, stepM: number, lots: Iterable<SeenLot>): Generator<void> {
+  private *choose(camera: THREE.Vector3, stepM: number, lots: Iterable<GrownLot>): Generator<void> {
     const pixelM = metresPerPagePixelAtOneMetre.value;
-    const found = new Map<PlantShape, Array<{ seen: Standing[]; shading: Standing[] } | undefined>>();
+    const found = new Map<PlantShape, Around>();
     let looked = 0;
-    for (const { plants, awayM, seen } of lots) {
-      if (!seen && awayM > SHADED_AWAY_M) continue;
+    for (const { plants, awayM } of lots) {
       looked += plants.length;
       if (looked > LOOKED_AT_ONCE) {
         looked = 0;
@@ -285,79 +307,111 @@ export class Plants {
         const [x, y, z] = plant.at;
         const away = Math.hypot(x - camera.x, y - camera.y, z - camera.z);
         if (tall < SMALLEST_PX * pixelM * away) continue;
-        let levels = found.get(shape);
-        if (levels === undefined) found.set(shape, levels = []);
-        const same = levels[levelAt(shape, plant.size, Math.max(0, away - stepM), pixelM)] ??= { seen: [], shading: [] };
-        (seen ? same.seen : same.shading).push(plant);
+        let around = found.get(shape);
+        if (around === undefined) found.set(shape, around = { plants: [], levels: [], close: [], spheres: NOWHERE });
+        around.plants.push(plant);
+        around.levels.push(levelAt(shape, plant.size, Math.max(0, away - stepM), pixelM));
+        around.close.push(awayM <= SHADED_AWAY_M);
       }
     }
     for (const shape of new Set([...this.drawn.keys(), ...found.keys()])) {
-      const levels = found.get(shape) ?? [];
-      const outlined = levels[OUTLINED] === undefined ? undefined : shape.outlined();
-      if (outlined === undefined && levels[OUTLINED] !== undefined) {
-        const { seen, shading } = levels[OUTLINED];
-        levels[0] = { seen: [...seen, ...levels[0]?.seen ?? []], shading: [...shading, ...levels[0]?.shading ?? []] };
-      }
       // One that is gone since then has no mesh to be drawn with.
       if (this.gone.has(shape)) continue;
-      this.draw(shape, "plain", shape.plain, levels.slice(0, OUTLINED));
-      this.draw(shape, "outlined", outlined, [levels[OUTLINED]]);
+      const around = found.get(shape) ?? { plants: [], levels: [], close: [], spheres: NOWHERE };
+      this.place(shape, around);
+      this.around.set(shape, around);
+      this.drawSeen(shape);
       yield;
     }
+  }
+
+  /** Which are around changes far less often than which are seen. */
+  private place(shape: PlantShape, around: Around): void {
+    const { plants } = around;
+    const before = this.around.get(shape);
+    if (before?.plants.length === plants.length && plants.every((plant, index) => plant === before.plants[index])) {
+      around.spheres = before.spheres;
+      return;
+    }
+    around.spheres = new Float32Array(plants.length * 4);
+    plants.forEach(({ at, size }, index) =>
+      around.spheres.set([at[0], at[1], at[2] + size * shape.height / 2, size * shape.reachM], index * 4));
+    let meshes = this.drawn.get(shape);
+    if (meshes === undefined) this.drawn.set(shape, meshes = {});
+    let matrices = meshes.plain?.instanceMatrix;
+    if (matrices === undefined || matrices.count < plants.length) {
+      matrices = new THREE.InstancedBufferAttribute(new Float32Array(16 * Math.max(8, Math.ceil(plants.length * 1.5))), 16);
+    }
+    plants.forEach(({ matrix }, index) => matrices.set(matrix.elements, index * 16));
+    matrices.needsUpdate = true;
+    for (const kind of ["plain", "outlined"] as const) {
+      const parts = kind === "plain" ? shape.plain : meshes.outlined && shape.outlined();
+      if (parts === undefined) continue;
+      const mesh = meshes[kind] ?? this.makeMesh(parts.geometry);
+      meshes[kind] = mesh;
+      mesh.instanceMatrix = matrices;
+      mesh.count = plants.length;
+    }
+  }
+
+  private makeMesh(geometry: THREE.BufferGeometry): THREE.InstancedMesh {
+    const mesh = new THREE.InstancedMesh(geometry, this.material, 0);
+    mesh.customDepthMaterial = this.shadow;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.visible = false;
+    this.meshes.add(mesh);
+    return mesh;
+  }
+
+  private drawSeen(shape: PlantShape): void {
+    const { plants, levels, close, spheres } = this.around.get(shape)!;
+    const meshes = this.drawn.get(shape);
+    if (meshes?.plain === undefined) return;
+    const outlined = levels.includes(OUTLINED) ? shape.outlined() : undefined;
+    const seen: number[][] = Array.from({ length: OUTLINED + 1 }, () => []);
+    const shaded: number[][] = Array.from({ length: OUTLINED + 1 }, () => []);
+    if (this.aways.length < plants.length) this.aways = new Float32Array(2 * plants.length);
+    this.sight?.look(spheres, plants.length, this.aways);
+    const casts = shape.height > SHADED_M;
+    for (let index = 0; index < plants.length; index += 1) {
+      const level = levels[index] === OUTLINED && outlined === undefined ? 0 : levels[index];
+      const sees = this.sight === null || this.aways[index] >= 0;
+      if (sees) seen[level].push(index);
+      if ((sees || close[index]) && casts && level !== PARTS.length - 1) shaded[level].push(index);
+    }
+    if (outlined !== undefined && meshes.outlined === undefined) {
+      meshes.outlined = this.makeMesh(outlined.geometry);
+      meshes.outlined.instanceMatrix = meshes.plain.instanceMatrix;
+      meshes.outlined.count = plants.length;
+    }
+    this.draw(meshes.plain, shape.plain, seen.slice(0, OUTLINED), shaded.slice(0, OUTLINED));
+    if (meshes.outlined !== undefined) this.draw(meshes.outlined, outlined, [seen[OUTLINED]], [shaded[OUTLINED]]);
   }
 
   /** The leaves go on changing while the eye moves between two updates. */
   see(camera: THREE.Vector3): void {
     eye.value.copy(camera);
     this.goOn(CHOOSING_LASTS_MS);
+    if (this.looked) for (const shape of this.around.keys()) this.drawSeen(shape);
+    this.looked = false;
     if (this.changed) this.together.update();
     this.changed = false;
   }
 
-  private draw(
-    shape: PlantShape, kind: "plain" | "outlined", parts: PlantParts | undefined,
-    levels: ReadonlyArray<{ seen: readonly Standing[]; shading: readonly Standing[] } | undefined>
-  ): void {
-    let meshes = this.drawn.get(shape);
-    if (meshes === undefined) this.drawn.set(shape, meshes = {});
-    let mesh = meshes[kind];
-    const at = PARTS.map((_, level) => levels[level]);
-    const seen = at.map((same) => same?.seen ?? []);
-    const shaded = at.map((same, level) => same === undefined || shape.height <= SHADED_M || level === PARTS.length - 1 ? [] : [...same.seen, ...same.shading]);
-    const plants = parts === undefined ? [] : [...seen, ...shaded].flat();
-    if (parts === undefined || plants.length === 0) {
-      if (mesh?.visible) this.changed = true;
-      if (mesh !== undefined) mesh.visible = false;
-      return;
-    }
-    const [seenCounts, shadedCounts] = [seen, shaded].map((all) => all.map(({ length }) => length));
-    const counted = [...seenCounts, ...shadedCounts].join();
-    const before = mesh === undefined ? undefined : this.standing.get(mesh);
-    if (mesh?.visible && before!.counted === counted && plants.every((plant, index) => plant === before!.plants[index])) return;
-    this.changed = true;
-    if (mesh === undefined || mesh.instanceMatrix.count < plants.length) {
-      mesh?.removeFromParent();
-      mesh?.dispose();
-      mesh = new THREE.InstancedMesh(parts.geometry, this.material, Math.max(8, Math.ceil(plants.length * 1.5)));
-      mesh.customDepthMaterial = this.shadow;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      meshes[kind] = mesh;
-      this.meshes.add(mesh);
-    }
-    mesh.visible = true;
-    this.standing.set(mesh, { plants, counted });
-    plants.forEach(({ matrix }, index) => mesh.setMatrixAt(index, matrix));
-    mesh.count = plants.length;
-    mesh.instanceMatrix.needsUpdate = true;
-    const from = seenCounts.reduce((sum, count) => sum + count, 0);
-    mesh.userData.drawings = {
-      seen: partsDrawn(parts, seenCounts, 0), shaded: partsDrawn(parts, shadedCounts, from, SHADED_SHARE)
-    } satisfies Drawings;
+  private draw(mesh: THREE.InstancedMesh, parts: PlantParts | undefined, seen: number[][], shaded: number[][]): void {
+    const shown = parts !== undefined && (seen.some(({ length }) => length > 0) || shaded.some(({ length }) => length > 0));
+    if (shown || mesh.visible) this.changed = true;
+    mesh.visible = shown;
+    if (!shown) return;
+    const drawing = (levels: number[][], share?: number): Drawing =>
+      ({ copies: levels.flat(), parts: partsDrawn(parts, PARTS.map((_, level) => levels[level]?.length ?? 0), share) });
+    mesh.userData.drawings = { seen: drawing(seen), shaded: drawing(shaded, SHADED_SHARE) } satisfies Drawings;
   }
 
   dispose(): void {
     this.disposed = true;
+    this.deaf?.();
     for (const meshes of this.drawn.values()) for (const mesh of Object.values(meshes)) mesh.dispose();
     for (const shape of this.shapes.values()) if (shape !== "loading") shape.dispose();
     this.together.dispose();

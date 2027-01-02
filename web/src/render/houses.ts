@@ -7,8 +7,10 @@ import { PlainHouses } from "./plainHouses";
 import { drawnFirstAs } from "./standIns";
 import { isOnCard, onlyOnCard } from "./onlyOnCard";
 import { sparsePlant } from "./plantBuild";
-import { Plants, standing, type SeenLot, type Standing } from "./plants";
+import { Plants, standing, type GrownLot, type Standing } from "./plants";
 import { THIN_LAYER } from "./thinWire";
+import type { Sight } from "./sight";
+import { metresPerPagePixelAtOneMetre } from "./thinWire";
 import { weathered } from "./weathering";
 
 // Pieces of a roof are gone by here, and the pattern below them is seen.
@@ -16,9 +18,8 @@ const PIECES_M = 18;
 const STEP_M = 4;
 // Houses come one after the other, and to go through all that grows for each of them would take every frame.
 const GROWN_LASTS_MS = 250;
-const TURN_RAD = 0.15;
-// The view may have turned on by the time the plants to the side are put there.
-const ASIDE_RAD = 0.3;
+// A longer lens shows leaves that were too small before.
+const CLOSER = 0.8;
 // From the coarsest on: how near a shape is asked for, and what is drawn as one.
 const LEVELS: ReadonlyArray<{ part: HouseLevel; reachM: number; together: (lot: HouseLot) => string }> = [
   { part: "rough", reachM: Infinity, together: ({ key }) => blockOf(key) },
@@ -109,12 +110,6 @@ export function houseGeometry({ faces, around: { center, radius } }: Omit<Joined
   return onlyOnCard(geometry, new THREE.Sphere(new THREE.Vector3(...center), radius));
 }
 
-/** Where the eye looks, and how far to the side it sees. */
-export interface View {
-  towards: THREE.Vector3;
-  spreadRad: number;
-}
-
 const SHEET = {
   // A lit wall drawn into the shadow map would stripe itself.
   side: THREE.DoubleSide, shadowSide: THREE.BackSide
@@ -154,7 +149,7 @@ export class Houses {
   private readonly seenFrom = new THREE.Vector3(Infinity, 0, 0);
   private comeLately = false;
   private lastMs = -Infinity;
-  private readonly seenTowards = new THREE.Vector3();
+  private seenPixelM = Infinity;
   private disposed = false;
   private eye: THREE.Vector3 | null = null;
   private busy = 0;
@@ -170,11 +165,12 @@ export class Houses {
 
   constructor(
     private readonly load: FetchHouse = fetchHouse,
-    private readonly join: (...of: Parameters<typeof joinHouses>) => JoinedHouses | Promise<JoinedHouses> = typeof Worker === "undefined" ? joinHouses : joinAside
+    private readonly join: (...of: Parameters<typeof joinHouses>) => JoinedHouses | Promise<JoinedHouses> = typeof Worker === "undefined" ? joinHouses : joinAside,
+    sight: Sight | null = null
   ) {
     Object.assign(this.fine, { defines: { STANDARD: "", HOUSE_FINE: "", PIECES_M: PIECES_M.toFixed(1) } });
     this.plants = new Plants((file, part) => this.load(file, part), () => { this.comeLately = true; },
-      import.meta.env.PROD ? buildPlantAside : undefined);
+      import.meta.env.PROD ? buildPlantAside : undefined, sight);
     this.group.add(this.plain.group, this.plants.group);
   }
 
@@ -493,26 +489,25 @@ export class Houses {
     return this.underfoot.get(lot) ?? null;
   }
 
-  /** Without a view the eye is taken to see all round. */
-  update(camera: THREE.Vector3, view?: View): void {
-    const turned = view !== undefined && this.seenTowards.angleTo(view.towards) > TURN_RAD;
+  update(camera: THREE.Vector3, growLastsMs = Infinity): void {
+    const closer = metresPerPagePixelAtOneMetre.value < CLOSER * this.seenPixelM;
     const late = this.comeLately && performance.now() - this.lastMs > GROWN_LASTS_MS;
-    if (this.seenFrom.distanceTo(camera) < STEP_M && !turned && !late) return;
+    if (this.seenFrom.distanceTo(camera) < STEP_M && !closer && !late) return;
     this.comeLately = false;
     const now = performance.now();
     this.follow(camera, now - this.lastMs);
     this.lastMs = now;
     this.seenFrom.copy(camera);
-    if (view !== undefined) this.seenTowards.copy(view.towards);
-    const grown: SeenLot[] = [];
+    this.seenPixelM = metresPerPagePixelAtOneMetre.value;
+    const grown: GrownLot[] = [];
     for (const block of this.blocks.values()) {
       for (const lot of block.lots) {
         if (lot.hidden) continue;
         const far = Math.hypot(lot.middle[0] - camera.x, lot.middle[1] - camera.y, lot.source.groundM - camera.z);
-        grown.push({ plants: lot.plants, awayM: Math.max(0, far - lot.reachM), seen: view === undefined || sees(camera, view, lot, far) });
+        grown.push({ plants: lot.plants, awayM: Math.max(0, far - lot.reachM) });
       }
     }
-    this.plants.update(camera, STEP_M, grown, view === undefined ? Infinity : 0);
+    this.plants.update(camera, STEP_M, grown, growLastsMs);
   }
 
   private clearBlock(block: Block): void {
@@ -536,14 +531,6 @@ export class Houses {
     this.plants.dispose();
     for (const material of [this.solid, this.fine, this.clear]) material.dispose();
   }
-}
-
-function sees(eye: THREE.Vector3, { towards, spreadRad }: View, { middle, reachM, source }: Lot, farM: number): boolean {
-  // Plants lean over the edge of their lot, and the eye moves on before the next look.
-  const roomM = reachM + STEP_M + 3;
-  if (farM <= roomM) return true;
-  const along = ((middle[0] - eye.x) * towards.x + (middle[1] - eye.y) * towards.y + (source.groundM - eye.z) * towards.z) / farM;
-  return Math.acos(THREE.MathUtils.clamp(along, -1, 1)) < spreadRad + ASIDE_RAD + Math.asin(roomM / farM);
 }
 
 function reachOf({ ring }: HouseLot, [x, y]: [number, number]): number {

@@ -40,6 +40,7 @@ import { partCoat, ServiceParts, type ServiceModels } from "./serviceParts";
 import { Litter } from "./litter";
 import { WEATHERS, type WeatherName } from "../daylight";
 import { Daylight } from "./sky";
+import { Coarser } from "./coarser";
 import { Sight } from "./sight";
 import { setViewScale } from "./thinWire";
 import { samplesTogether, Together } from "./together";
@@ -607,9 +608,12 @@ export class WireScene {
   private readonly fencesTogether = new Together(this.fences);
   private readonly fittings = new THREE.Group();
   private readonly sight = new Sight();
-  private readonly fittingsTogether = new Together(this.fittings, this.sight);
+  private readonly outlook = { sight: this.sight, coarser: new Coarser() };
+  private readonly fittingsTogether = new Together(this.fittings, this.outlook);
   /** To look through all there is for what has changed would take longer, the larger the town. */
   private readonly regrouped = new Set<Together>();
+  /** Whether shapes for further away are made; they come after all that is seen first. */
+  private coarsening = false;
   private readonly fenceBlockMaterial = weathered(
     new THREE.MeshStandardMaterial({ color: 0xa5a49e, roughness: 0.95 }), "block");
   private readonly fenceMeshMaterial = drawnFirstAs(weathered(new THREE.MeshStandardMaterial({
@@ -639,8 +643,8 @@ export class WireScene {
   private groundTiles: GroundTileData[] | null = null;
   private bareGrid: THREE.LineSegments | null = null;
   private groundDrawn = new Map<GroundTileData, { meshes: THREE.Mesh[]; grid: THREE.LineSegments }>();
-  private readonly litter = new Litter();
-  private readonly houses = new Houses((file, level) => this.loadHouse(file, level));
+  private readonly litter = new Litter(undefined, this.sight);
+  private readonly houses = new Houses((file, level) => this.loadHouse(file, level), undefined, this.sight);
   private readonly plainly: Promise<void>;
   private refined: Promise<void> = Promise.resolve();
   private modelStock = new THREE.Group();
@@ -669,7 +673,6 @@ export class WireScene {
   private resizeObserver: ResizeObserver | null = null;
   private detachInput: (() => void) | null = null;
   private snapshot: ViewerSnapshot | null = null;
-  private readonly towards = new THREE.Vector3();
   private lastFrameTime: number | null = null;
   private heldPickTargets: PickTargets | null = null;
   private readonly backboneLines = new GuideSegments({ color: GUIDE_COLORS.laid, widthPx: 2.5, opacity: 0.85, order: 20 });
@@ -1067,7 +1070,7 @@ export class WireScene {
     this.services.group.removeFromParent();
     this.stays.group.removeFromParent();
     this.signModels = signModels;
-    this.services = new ServiceLines(serviceModels);
+    this.services = new ServiceLines(serviceModels, this.outlook);
     const bead = modelAssetCache.loadedModel("strain_bead");
     this.stays = new StayWires(bead === null ? null : readStayBead(bead.source));
     this.slopes.dispose();
@@ -1107,6 +1110,15 @@ export class WireScene {
     if (!this.disposed) await this.daylight.darkenCorners().catch(() => undefined);
     await translate(samplesTogether(TRACES.map((trace) => new THREE.Mesh(new THREE.PlaneGeometry(), this.roadMaterial(trace)))));
     if (!this.disposed) this.scene.add(this.tracesTogether.group);
+    this.coarsening = true;
+    await this.coarsen();
+  }
+
+  private async coarsen(): Promise<void> {
+    const shapes = [...this.fittings.children.map((mesh) => (mesh as THREE.Mesh).geometry), ...this.services.shapes];
+    if (!await this.outlook.coarser.make(shapes) || this.disposed) return;
+    this.regrouped.add(this.fittingsTogether);
+    this.services.regroup();
   }
 
   /** What the first view is drawn with. It needs neither a place on the page nor anything of the world. */
@@ -1754,10 +1766,10 @@ export class WireScene {
     if (this.flight?.fly(this.camera, this.cameraTarget, seconds) === false) this.flight = null;
     this.keepDepthFine();
     this.followEye();
+    const { x, y, z } = this.camera.position;
+    this.sight.follow(this.camera, Math.max(0, z - this.groundHeight(x, y)));
     this.houses.see(this.camera.position);
     this.wireCells.see(this.camera.position);
-    const { x, y, z } = this.camera.position;
-    if (this.sight.follow(this.camera, Math.max(0, z - this.groundHeight(x, y)))) this.fittingsTogether.lookAgain();
     for (const together of this.regrouped) {
       if (together.update() && together !== this.tracesTogether) this.daylight.stir();
     }
@@ -1767,10 +1779,7 @@ export class WireScene {
   };
 
   private readonly following: ReadonlyArray<{ apartMs: number; lastMs: number; follow: (eye: THREE.Vector3) => void }> = [
-    { apartMs: 180, lastMs: 0, follow: (eye) => this.houses.update(eye, {
-      towards: this.camera.getWorldDirection(this.towards),
-      spreadRad: Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * Math.hypot(1, this.camera.aspect))
-    }) },
+    { apartMs: 180, lastMs: 0, follow: (eye) => this.houses.update(eye, 0) },
     { apartMs: 250, lastMs: 0, follow: () => this.standWithHouses() },
     { apartMs: 250, lastMs: 0, follow: (eye) => this.litter.update(eye, LITTER_LASTS_MS) },
     { apartMs: 0, lastMs: 0, follow: (eye) => this.wireCells.drawMore(eye) },
@@ -2552,6 +2561,7 @@ export class WireScene {
       this.fittings.add(mesh);
       return mesh;
     });
+    if (this.coarsening) void this.coarsen();
     return { meshes, capacity, meshSources, slots: new Map(), free: [], used: 0 };
   }
 

@@ -1154,6 +1154,14 @@ describe("wire wasm smoke", () => {
     target.delete();
   });
 
+  it("hands over numbers that outlive the next growth of its memory", () => {
+    const wire = createState();
+    const scene = wire.visualSceneUpdate();
+    const lists = wire.sceneListChanges();
+    const given = [scene.partFields, scene.modelFields, scene.samples, lists.poles.fields, lists.nodes.fields, lists.edges.fields];
+    expect(given.map(({ buffer, byteLength }) => buffer.byteLength === byteLength)).toEqual(given.map(() => true));
+  });
+
   it("undoes and redoes one wire edit at a time across settings, tilt and placement", () => {
     const wire = createState();
     try {

@@ -240,14 +240,14 @@ std::optional<city::road::MarkingRole> road_marking_role(
 
 // The view dies when the heap grows, so the page gets its own copy.
 template <typename T>
-[[nodiscard]] val road_number_array(const T* data, std::size_t size) {
+[[nodiscard]] val number_array(const T* data, std::size_t size) {
   return val(emscripten::typed_memory_view(size, data)).call<val>("slice");
 }
 
 template <typename Point>
 [[nodiscard]] val road_point_array(const std::vector<Point>& points) {
   static_assert(sizeof(Point) % sizeof(double) == 0);
-  return road_number_array(reinterpret_cast<const double*>(points.data()),
+  return number_array(reinterpret_cast<const double*>(points.data()),
                            points.size() * (sizeof(Point) / sizeof(double)));
 }
 
@@ -255,7 +255,7 @@ template <typename Point>
 [[nodiscard]] val drawn_array(const double* data, std::size_t size) {
   static std::vector<float> drawn{};
   drawn.assign(data, data + size);
-  return road_number_array(drawn.data(), drawn.size());
+  return number_array(drawn.data(), drawn.size());
 }
 
 template <typename Point>
@@ -279,7 +279,7 @@ template <typename Point>
   result.set("material", road_material_key(mesh.style));
   result.set("uvMapping", road_uv_mapping_key(mesh.uv_mapping));
   result.set("vertices", drawn_array(mesh.vertices));
-  result.set("indices", road_number_array(mesh.indices.data(), mesh.indices.size()));
+  result.set("indices", number_array(mesh.indices.data(), mesh.indices.size()));
   result.set("normals", drawn_array(mesh.normals));
   result.set("uv0", drawn_array(mesh.uv0));
   if (!mesh.laid.empty()) result.set("laid", drawn_array(mesh.laid));
@@ -302,7 +302,7 @@ template <typename Point>
   val result = val::object();
   result.set("ownerSegmentId", static_cast<double>(mesh.owner_segment_id));
   result.set("vertices", drawn_array(mesh.vertices));
-  result.set("indices", road_number_array(mesh.indices.data(), mesh.indices.size()));
+  result.set("indices", number_array(mesh.indices.data(), mesh.indices.size()));
   result.set("uv0", drawn_array(mesh.uv0));
   result.set("marks", drawn_array(marks));
   return result;
@@ -1129,7 +1129,7 @@ private:
     val result = val::object();
     result.set("partCount", descriptor_index);
     result.set("partFields",
-               val(emscripten::typed_memory_view(part_fields_.size(), part_fields_.data())));
+               number_array(part_fields_.data(), part_fields_.size()));
     result.set("partText", part_text_);
     result.set("whole", update == nullptr);
     if (update != nullptr) {
@@ -1183,9 +1183,9 @@ private:
     result.set("standaloneModelCount", standalone_models);
     result.set("modelCount", model_index);
     result.set("modelFields",
-               val(emscripten::typed_memory_view(model_fields_.size(), model_fields_.data())));
+               number_array(model_fields_.data(), model_fields_.size()));
     result.set("modelText", model_text_);
-    result.set("samples", val(emscripten::typed_memory_view(sample_buffer_.size(), sample_buffer_.data())));
+    result.set("samples", number_array(sample_buffer_.data(), sample_buffer_.size()));
     return result;
   }
 
@@ -1251,7 +1251,7 @@ public:
   [[nodiscard]] val packed_list(std::size_t count) const {
     val out = val::object();
     out.set("count", count);
-    out.set("fields", val(emscripten::typed_memory_view(list_fields_.size(), list_fields_.data())));
+    out.set("fields", number_array(list_fields_.data(), list_fields_.size()));
     out.set("text", list_text_);
     return out;
   }
@@ -2410,7 +2410,7 @@ template <typename Mesh>
   val value = val::object();
   value.set("vertices", drawn_array(mesh.vertices));
   value.set("normals", drawn_array(mesh.normals));
-  value.set("indices", road_number_array(mesh.triangles.data(), mesh.triangles.size()));
+  value.set("indices", number_array(mesh.triangles.data(), mesh.triangles.size()));
   return value;
 }
 
@@ -2790,7 +2790,7 @@ public:
         values.push_back(glass < sign.glasses.size() ? std::atan2(sign.glasses[glass].y, sign.glasses[glass].x)
                                                      : std::numeric_limits<double>::quiet_NaN());
     }
-    return road_number_array(values.data(), values.size());
+    return number_array(values.data(), values.size());
   }
 
   // The lines something stands on: the meshes of the last scene that show them

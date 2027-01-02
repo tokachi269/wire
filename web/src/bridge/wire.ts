@@ -322,7 +322,6 @@ export class WireBridge {
         poles: []
       };
     }
-    const sceneSamples = new Float64Array(preview.samples);
     const generatedSpanIds = new Set(preview.generatedSpanIds ?? []);
     return {
       ...preview,
@@ -332,7 +331,7 @@ export class WireBridge {
         .filter((info) => generatedSpanIds.has(info.sourceSpanId))
         .map((info) => ({
           info,
-          samples: sceneSamples.subarray(info.sampleOffset, info.sampleOffset + info.sampleCount * 3)
+          samples: preview.samples.subarray(info.sampleOffset, info.sampleOffset + info.sampleCount * 3)
         })),
       poles: preview.poles
     };
@@ -684,9 +683,6 @@ export class WireBridge {
     if (visual.whole || visual.wholeModels !== false) this.changes.forget();
     const parts = decodeVisualParts(visual);
     const decodedModels = decodeVisualModels(visual);
-    // The WASM view is one scene-owned scratch buffer. Copy it before any
-    // subsequent state call, then keep zero-copy subarray views per part.
-    const sceneSamples = new Float64Array(visual.samples);
     if (visual.whole) {
       this.worldParts.clear();
       this.scenePartList.length = 0;
@@ -715,7 +711,7 @@ export class WireBridge {
       const held = this.worldParts.get(info.partKey);
       const part = {
         info,
-        samples: sceneSamples.subarray(info.sampleOffset, info.sampleOffset + info.sampleCount * 3)
+        samples: visual.samples.subarray(info.sampleOffset, info.sampleOffset + info.sampleCount * 3)
       };
       const fittings = decodedModels.slice(modelIndex, modelIndex + info.fittingCount);
       modelIndex += info.fittingCount;

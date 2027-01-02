@@ -406,6 +406,12 @@ export class Together {
     return changed;
   }
 
+  /** Puts what came at different times into as few draws as there can be. All of it is sent again. */
+  pack(): void {
+    for (const { batches } of this.batches.values()) for (const batch of batches) this.remove(batch);
+    this.batches.clear();
+  }
+
   /** What is drawn for it, each where its shape is right. */
   private levelsOf(mesh: THREE.Mesh): readonly THREE.Mesh[] {
     const levels = this.outlook?.coarser.of(mesh.geometry) ?? [];

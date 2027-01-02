@@ -27,8 +27,9 @@ import { ArrivingBundle, bundled, openHouseFile, packHouse } from "../src/render
 import { Houses } from "../src/render/houses";
 import { plainPlace } from "../src/render/plainHouses";
 import { buildPlant, PARTS, sparsePlant, type BuiltPlant } from "../src/render/plantBuild";
-import { THIN_LAYER } from "../src/render/thinWire";
-import { partsDrawn, plantShape, readPlant, shareAt, standing, type PlantShape } from "../src/render/plants";
+import { setViewScale, THIN_LAYER } from "../src/render/thinWire";
+import type { Drawings } from "../src/render/together";
+import { partsDrawn, Plants, plantShape, readPlant, shareAt, standing, type PlantShape } from "../src/render/plants";
 import { DRIVEWAY, ROAD_TEMPLATE_PRESETS } from "../src/road_templates";
 import { RESIDENTIAL_STREETS } from "../src/street_kinds";
 import { ViewerStore } from "../src/store/viewer";
@@ -857,6 +858,31 @@ describe("the shapes of houses", () => {
       expect(parts.length).toBeLessThanOrEqual(4);
     }
     expect(partsDrawn(plain, PARTS.map(() => 0))).toEqual([]);
+  });
+
+  it.each([[100, false], [6000, true]])("have %i plants with no more leaves than the town may take", async (count, coarser) => {
+    let clock = 0;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => (clock += 1));
+    setViewScale(new THREE.PerspectiveCamera(48, 0.5), 920, 1);
+    const plants = new Plants(async () => plantFile(), () => undefined);
+    try {
+      plants.want({ bush: "bush" }, true);
+      await vi.waitFor(() => expect((plants as unknown as { shapes: Map<string, unknown> }).shapes.get("bush")).not.toBe("loading"));
+      const lot = Array.from({ length: count }, (_, at) => standing(["bush", 6 + (at % 50) * 0.001, 0, 0, 8, 0, 0]));
+      const eye = new THREE.Vector3();
+      const faces = () => (plants.meshes.children as THREE.InstancedMesh[]).filter(({ visible }) => visible)
+        .flatMap(({ userData }) => (userData.drawings as Drawings).seen.parts).reduce((sum, [, corners, copies]) => sum + corners * copies / 3, 0);
+      plants.update(eye, 0, [{ plants: lot, awayM: 6 }]);
+      plants.see(eye);
+      const first = faces();
+      for (let frame = 0; frame < 2000; frame += 1) plants.see(eye);
+      expect(first).toBe(count * (16 + 2 * 64));
+      if (coarser) expect(faces()).toBeLessThan(0.6 * first);
+      else expect(faces()).toBe(first);
+    } finally {
+      now.mockRestore();
+      plants.dispose();
+    }
   });
 
   it("have plants that are seen without their outlines until these are made", async () => {

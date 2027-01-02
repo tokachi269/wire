@@ -1,13 +1,20 @@
 import * as THREE from "three";
 import type { HouseProp } from "./houseMesh";
 import { buildPlant, FEWER, LARGER, PARTS, type BuiltPlant, type Point } from "./plantBuild";
-import { metresPerPagePixelAtOneMetre } from "./thinWire";
+import { metresPerPagePixelAtOneMetre, pageArea } from "./thinWire";
 import type { Sight } from "./sight";
 import { Together, type Drawing, type Drawings } from "./together";
 
 // A leaf as long as this many points of the picture is worth drawing by itself.
 const LEAF_PX = 12;
 const LEAST = 0.008;
+// Of what the whole town may take (docs/city_plan.md), at least and at most, and for each pixel of the page.
+const LEAF_FACES = { least: 300_000, most: 900_000, perPixel: 0.3 };
+// Where there are too many, leaves grow larger and fewer no faster than this, which is not seen to happen.
+const COARSER_PER_S = 0.25;
+const COARSEST = 2;
+// A limit that is missed by less than this is left alone, or it would be chosen for ever.
+const MISSED = 0.1;
 const SMALLEST_PX = 2;
 const OUTLINED_M = 5;
 const SHADED_M = 0.3;
@@ -97,6 +104,8 @@ export function plantShape(plain: BuiltPlant, outline: () => BuiltPlant | Promis
 export const readPlant = (data: ArrayBuffer): PlantShape => plantShape(buildPlant(data, false), () => buildPlant(data, true));
 
 const eye = { value: new THREE.Vector3() };
+/** What a leaf is measured with: a pixel of the page, or more where there are too many leaves. */
+const leafPixelM = { value: 0.001 };
 
 const LEAF_PARS = /* glsl */ `
 attribute vec4 leaf;
@@ -128,7 +137,7 @@ const LEAF_VERTEX = /* glsl */ `
 
 function leafy<T extends THREE.Material>(material: T, unit: number, coloured: boolean): T {
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, { uEye: eye, uPixelM: metresPerPagePixelAtOneMetre });
+    Object.assign(shader.uniforms, { uEye: eye, uPixelM: leafPixelM });
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>\n${LEAF_PARS}\nattribute float leafLong;\n${coloured ? "varying vec3 vTone;" : ""}`)
       .replace("#include <begin_vertex>", `${LEAF_VERTEX.replaceAll("PLANT_UNIT", unit.toFixed(5)).replaceAll("PLANT_SHARE", (coloured ? 1 : SHADED_SHARE).toFixed(2))}
@@ -206,7 +215,13 @@ export class Plants {
   private changed = false;
   private choosing: Generator<void> | null = null;
   private readonly around = new Map<PlantShape, Around>();
+  private asked: Parameters<Plants["choose"]> | null = null;
   private looked = false;
+  /** By how much leaves are coarser than they would be if there were fewer, and by how much they should be. */
+  private coarse = 1;
+  private wanted = 1;
+  private chosenFor = 1;
+  private lastMs = 0;
   private aways = new Float32Array(64);
   private readonly deaf: (() => void) | undefined;
   private lastRead: Promise<void> = Promise.resolve();
@@ -278,19 +293,25 @@ export class Plants {
    * All of it takes longer than a frame may, so `see` goes on with what is not done after `lastsMs`.
    */
   update(camera: THREE.Vector3, stepM: number, lots: Iterable<GrownLot>, lastsMs = Infinity): void {
-    this.choosing = this.choose(camera.clone(), stepM, lots);
+    this.asked = [camera.clone(), stepM, lots];
+    this.choosing = this.choose(...this.asked);
     this.goOn(lastsMs);
   }
 
   private goOn(lastsMs: number): void {
     const from = performance.now();
     while (this.choosing !== null && performance.now() - from < lastsMs) {
-      if (this.choosing.next().done) this.choosing = null;
+      if (!this.choosing.next().done) continue;
+      this.choosing = null;
+      this.looked = true;
     }
   }
 
   private *choose(camera: THREE.Vector3, stepM: number, lots: Iterable<GrownLot>): Generator<void> {
     const pixelM = metresPerPagePixelAtOneMetre.value;
+    // While the leaves are still on their way to be coarser there have to be enough of them.
+    this.chosenFor = Math.min(this.coarse, this.wanted);
+    const leafM = pixelM * this.chosenFor;
     const found = new Map<PlantShape, Around>();
     let looked = 0;
     for (const { plants, awayM } of lots) {
@@ -310,7 +331,7 @@ export class Plants {
         let around = found.get(shape);
         if (around === undefined) found.set(shape, around = { plants: [], levels: [], close: [], spheres: NOWHERE });
         around.plants.push(plant);
-        around.levels.push(levelAt(shape, plant.size, Math.max(0, away - stepM), pixelM));
+        around.levels.push(levelAt(shape, plant.size, Math.max(0, away - stepM), leafM, OUTLINED_M / this.chosenFor ** 2));
         around.close.push(awayM <= SHADED_AWAY_M);
       }
     }
@@ -323,6 +344,17 @@ export class Plants {
       this.drawSeen(shape);
       yield;
     }
+  }
+
+  /** Finds how coarse the leaves have to be for the whole of them to stay within what they may take. */
+  private weigh(): void {
+    let faces = 0;
+    for (const mesh of this.meshes.children as THREE.InstancedMesh[]) {
+      if (mesh.visible) for (const [, corners, copies] of (mesh.userData.drawings as Drawings).seen.parts) faces += corners * copies / 3;
+    }
+    const limit = THREE.MathUtils.clamp(LEAF_FACES.perPixel * pageArea.value, LEAF_FACES.least, LEAF_FACES.most);
+    const wanted = THREE.MathUtils.clamp(this.chosenFor * Math.sqrt(faces / limit), 1, COARSEST);
+    if (Math.abs(wanted / this.wanted - 1) > MISSED || (wanted === 1 && this.wanted !== 1)) this.wanted = wanted;
   }
 
   /** Which are around changes far less often than which are seen. */
@@ -393,8 +425,18 @@ export class Plants {
   see(camera: THREE.Vector3): void {
     eye.value.copy(camera);
     this.goOn(CHOOSING_LASTS_MS);
-    if (this.looked) for (const shape of this.around.keys()) this.drawSeen(shape);
+    if (this.looked) {
+      for (const shape of this.around.keys()) this.drawSeen(shape);
+      if (this.choosing === null) this.weigh();
+    }
     this.looked = false;
+    const now = performance.now();
+    const step = COARSER_PER_S * Math.min(0.1, (now - this.lastMs) / 1000);
+    this.lastMs = now;
+    this.coarse = THREE.MathUtils.clamp(this.wanted, this.coarse * (1 - step), this.coarse * (1 + step));
+    leafPixelM.value = metresPerPagePixelAtOneMetre.value * this.coarse;
+    if (this.choosing === null && this.asked !== null && Math.min(this.coarse, this.wanted) !== this.chosenFor &&
+      (this.coarse === this.wanted || this.wanted < this.chosenFor)) this.choosing = this.choose(...this.asked);
     if (this.changed) this.together.update();
     this.changed = false;
   }
@@ -423,8 +465,8 @@ export class Plants {
 // Behind the parts without outlines.
 const OUTLINED = PARTS.length;
 
-function levelAt(shape: PlantShape, size: number, awayM: number, pixelM: number): number {
-  if (awayM < OUTLINED_M) return OUTLINED;
+function levelAt(shape: PlantShape, size: number, awayM: number, pixelM: number, outlinedM: number): number {
+  if (awayM < outlinedM) return OUTLINED;
   const share = shareAt(shape.leafM * size, awayM, pixelM);
   let level = PARTS.length - 1;
   while (PARTS[level] < share) level -= 1;

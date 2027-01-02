@@ -1117,6 +1117,7 @@ export class WireScene {
   private async coarsen(): Promise<void> {
     const shapes = [...this.fittings.children.map((mesh) => (mesh as THREE.Mesh).geometry), ...this.services.shapes];
     if (!await this.outlook.coarser.make(shapes) || this.disposed) return;
+    this.fittingsTogether.pack();
     this.regrouped.add(this.fittingsTogether);
     this.services.regroup();
   }

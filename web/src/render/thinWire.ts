@@ -9,7 +9,11 @@ export const metresPerPixelAtOneMetre = { value: 0.001 };
 /** The same for a pixel of the page, of which a fine screen shows each with several of its own. What only has to look fine enough goes by this. */
 export const metresPerPagePixelAtOneMetre = { value: 0.001 };
 
+/** How large the page is, in its own pixels. */
+export const pageArea = { value: 1e6 };
+
 export function setViewScale(camera: THREE.PerspectiveCamera, pageHeightPx: number, pixelRatio: number): void {
+  pageArea.value = camera.aspect * pageHeightPx ** 2;
   metresPerPagePixelAtOneMetre.value =
     2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / Math.max(1, pageHeightPx);
   metresPerPixelAtOneMetre.value = metresPerPagePixelAtOneMetre.value / pixelRatio;

@@ -6,9 +6,7 @@ export const FEWER = 2;
 export const LARGER = 0.35;
 const TRUNK_M = 0.028;
 // The parts of the leaves that are given to the graphics card; the shader takes them away one by one.
-export const PARTS = [1, 0.4, 0.16, 0.064, 0.026, 0.01];
-/** The leaves with their outlines, then each of the parts. */
-export const PLANT_LEVELS = PARTS.length + 1;
+export const PARTS = [1, 0.63, 0.4, 0.25, 0.16, 0.1, 0.063, 0.04, 0.025, 0.016, 0.01];
 
 export type Point = [number, number, number];
 
@@ -25,10 +23,12 @@ interface Head {
 
 export interface BuiltPlant {
   arrays: { position: Int16Array; leaf: Int16Array; leafLong: Int16Array; normal: Int8Array; tone: Uint8Array; index: Uint32Array };
-  /** What each of the parts takes of the index. */
-  draws: Array<[first: number, count: number]>;
+  /** Where each of the parts ends in the index. */
+  ends: number[];
   height: number;
   leafM: number;
+  /** The thin stems and the fruits come before these, and the leaves after them. */
+  trunksFrom: number;
   leavesFrom: number;
 }
 
@@ -140,15 +140,12 @@ export function buildPlant(data: ArrayBuffer, outlined: boolean): BuiltPlant {
     for (let at = 1; at + 1 < ring.length; at += 1) surface.corners.push(first, first + at, first + at + 1);
     ends.push(surface.corners.length);
   }
-  const end = (part: number) => ends[Math.ceil(part * count) - 1] ?? leaves;
   return {
     arrays: surface.arrays(),
-    draws: PARTS.map((part, level) => {
-      const first = level === 0 ? 0 : trunks;
-      return [first, end(part) - first];
-    }),
+    ends: PARTS.map((part) => ends[Math.ceil(part * count) - 1] ?? leaves),
     height: head.height,
     leafM: long * head.unit,
+    trunksFrom: trunks,
     leavesFrom: leaves
   };
 }

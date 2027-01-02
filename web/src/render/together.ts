@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { Sight } from "./sight";
 
 // Three.js gives each draw one matrix. Here a draw has many copies, whose matrices follow each other.
 const chunks = THREE.ShaderChunk as Record<string, string>;
@@ -9,10 +10,19 @@ chunks.batching_pars_vertex = chunks.batching_pars_vertex
   .replace("#define gl_DrawID _gl_DrawID", "#define gl_DrawID int( partIndex )")
   .replace("uniform int _gl_DrawID;", "attribute float partIndex;");
 
-/** What of a mesh casts its shadow, where that is not what is seen of it. */
-export interface Shaded {
-  copies: number;
-  indices: number;
+/**
+ * Of an InstancedMesh: which of its corners are drawn for how many of its copies, which are those from
+ * `from` on. Each part starts with the same copy, so those that are to have the most come first.
+ */
+export interface Drawing {
+  from: number;
+  parts: ReadonlyArray<readonly [start: number, count: number, copies: number]>;
+}
+
+/** What is seen of a mesh, and what casts its shadow, where these differ or are more than one part. */
+export interface Drawings {
+  seen: Drawing;
+  shaded: Drawing;
 }
 
 interface Draws {
@@ -78,17 +88,11 @@ class Room {
   }
 }
 
-/** What is held of a shape, from where in it on. */
-interface Used {
-  firstVertex: number;
-  vertices: number;
-  firstIndex: number;
-  indices: number;
-}
-
-interface Held extends Used {
+interface Held {
   vertexAt: number;
+  vertices: number;
   indexAt: number;
+  indices: number;
   written: number;
   part: number;
 }
@@ -106,9 +110,6 @@ type Numbers = Float32Array | Uint8Array | Int8Array | Uint16Array | Int16Array 
 const PAGE_VERTICES = 1 << 17;
 /** How many times the room that is needed may be taken before what is out of view has to go. */
 const SPARE = 2.5;
-/** Where every draw has vertices of its own, each share of the leaves of a plant comes and goes by itself. */
-const SPARE_APART = 5;
-
 /** One draw call for many meshes of a material, each in its place in one long set of vertices. */
 class Batch extends THREE.Mesh {
   readonly isBatchedMesh = true;
@@ -128,6 +129,8 @@ class Batch extends THREE.Mesh {
   private readonly corners: Room;
   private seen = noDraws(16);
   private shading = noDraws(16);
+  /** Where the copies of each draw begin, for what is seen and for the shadow. */
+  private firsts = [firsts(16), firsts(16)];
   private sources: THREE.Mesh[] = [];
   private places: string[] = [];
   private readonly listed: number[] = [];
@@ -136,7 +139,7 @@ class Batch extends THREE.Mesh {
   private parts = 0;
   private readonly freeParts: number[] = [];
 
-  constructor(like: THREE.Mesh, readonly size: number, corners: number) {
+  constructor(like: THREE.Mesh, readonly size: number, corners: number, private readonly sight: Sight | null) {
     super(new THREE.BufferGeometry(), like.material);
     this.vertices = new Room(size);
     this.corners = new Room(corners);
@@ -158,7 +161,7 @@ class Batch extends THREE.Mesh {
     this.boundingSphere = new THREE.Sphere();
     this.geometry.boundingSphere = this.boundingSphere;
     this._matricesTexture = matrices(64);
-    this._indirectTexture = firsts(16);
+    this._indirectTexture = this.firsts[0];
     this.use(this.seen);
   }
 
@@ -167,7 +170,9 @@ class Batch extends THREE.Mesh {
   override onBeforeShadow = (): void => this.use(this.shading);
   override onAfterShadow = (): void => this.use(this.seen);
 
-  private use({ starts, counts, copies, used }: Draws): void {
+  private use(draws: Draws): void {
+    const { starts, counts, copies, used } = draws;
+    this._indirectTexture = this.firsts[draws === this.seen ? 0 : 1];
     // Three.js draws all there are where it has to do so one by one.
     this._multiDrawStarts = starts.subarray(0, used);
     this._multiDrawCounts = counts.subarray(0, used);
@@ -198,8 +203,7 @@ class Batch extends THREE.Mesh {
   }
 
   fits(geometry: THREE.BufferGeometry): boolean {
-    const { vertices, indices } = usedOf(geometry);
-    return this.vertices.largest() >= vertices && this.corners.largest() >= indices;
+    return this.vertices.largest() >= verticesOf(geometry) && this.corners.largest() >= indicesOf(geometry);
   }
 
   show(sources: THREE.Mesh[], places: string[]): void {
@@ -212,60 +216,71 @@ class Batch extends THREE.Mesh {
     this.list();
   }
 
+  /** What is seen has changed, and nothing else. */
+  lookAgain(): void {
+    if (this.sources.length > 0) this.list();
+  }
+
   private list(): void {
-    const copies = this.sources.reduce((sum, mesh) => sum + Math.max(copiesOf(mesh), shadedOf(mesh)?.copies ?? 0), 0);
+    const copies = this.sources.reduce((sum, mesh) => sum + copiesOf(mesh), 0);
     if (copies > capacity(this._matricesTexture) / 4) {
       this._matricesTexture.dispose();
       this._matricesTexture = matrices(Math.ceil(copies * 1.5));
     }
-    const wanted = Math.max(this.sources.length, this.parts);
+    const wanted = Math.max(this.parts, this.sources.reduce((sum, mesh) => {
+      const drawings = drawingsOf(mesh);
+      return sum + (drawings === undefined ? 1 : Math.max(drawings.seen.parts.length, drawings.shaded.parts.length));
+    }, 0));
     if (wanted > this.seen.starts.length) {
       const room = Math.ceil(wanted * 1.5);
       this.seen = noDraws(room);
       this.shading = noDraws(room);
-      this._indirectTexture.dispose();
-      this._indirectTexture = firsts(room);
+      for (const texture of this.firsts) texture.dispose();
+      this.firsts = [firsts(room), firsts(room)];
     }
     const places = this._matricesTexture.image.data as unknown as Float32Array;
-    const first = this._indirectTexture.image.data as unknown as Uint32Array;
+    this.seen.used = this.shading.used = 0;
     let at = 0;
-    this.sources.forEach((mesh, draw) => {
-      const held = this.held.get(this.places[draw])!;
-      const { start, count } = mesh.geometry.drawRange;
-      const shown = copiesOf(mesh);
-      const shaded = shadedOf(mesh);
-      const all = Math.max(shown, shaded?.copies ?? 0);
-      first[Together.numbered ? draw : held.part] = at;
-      if (mesh instanceof THREE.InstancedMesh) places.set((mesh.instanceMatrix.array as Float32Array).subarray(0, all * 16), at * 16);
+    this.sources.forEach((mesh, index) => {
+      const held = this.held.get(this.places[index])!;
+      const all = copiesOf(mesh);
+      const drawings = drawingsOf(mesh);
+      let shown = all;
+      if (mesh instanceof THREE.InstancedMesh && this.sight !== null && drawings === undefined) shown = seenFirst(mesh, this.sight, places, at);
+      else if (mesh instanceof THREE.InstancedMesh) places.set((mesh.instanceMatrix.array as Float32Array).subarray(0, all * 16), at * 16);
       else mesh.matrixWorld.toArray(places, at * 16);
+      this.draw(0, held, at, drawings?.seen ?? { from: 0, parts: [[0, held.indices, shown]] });
+      this.draw(1, held, at, drawings?.shaded ?? { from: 0, parts: [[0, held.indices, all]] });
       at += all;
-      const skipped = Math.max(0, start - held.firstIndex);
-      const indices = Math.max(0, Math.min(count, held.indices - skipped));
-      const from = (held.indexAt + skipped) * 4;
-      this.seen.starts[draw] = this.shading.starts[draw] = from;
-      this.seen.counts[draw] = indices;
-      this.seen.copies[draw] = shown;
-      this.shading.counts[draw] = shaded === undefined ? indices : Math.min(indices, shaded.indices);
-      this.shading.copies[draw] = shaded === undefined ? shown : shaded.copies;
     });
-    this.seen.used = this.shading.used = this.sources.length;
     if (!Together.numbered) [this.seen, this.shading] = [joined(this.seen), joined(this.shading)];
     this._matricesTexture.needsUpdate = true;
-    this._indirectTexture.needsUpdate = true;
+    for (const texture of this.firsts) texture.needsUpdate = true;
     this.visible = this.sources.length > 0;
     this.use(this.seen);
+  }
+
+  private draw(which: 0 | 1, held: Held, at: number, { from, parts }: Drawing): void {
+    const draws = which === 0 ? this.seen : this.shading;
+    const first = this.firsts[which].image.data as unknown as Uint32Array;
+    for (const [start, count, copies] of parts) {
+      first[Together.numbered ? draws.used : held.part] = at + from;
+      draws.starts[draws.used] = (held.indexAt + start) * 4;
+      draws.counts[draws.used] = count;
+      draws.copies[draws.used] = copies;
+      draws.used += 1;
+    }
   }
 
   hold(shape: string, geometry: THREE.BufferGeometry): void {
     this.moved = true;
     const written = versionOf(geometry);
-    const used = usedOf(geometry);
-    const { firstVertex, vertices, firstIndex, indices } = used;
+    const [vertices, indices] = [verticesOf(geometry), indicesOf(geometry)];
     const vertexAt = this.vertices.take(vertices)!;
     const indexAt = this.corners.take(indices)!;
     for (const [name, from] of Object.entries(geometry.attributes)) {
       const to = this.geometry.getAttribute(name) as THREE.BufferAttribute;
-      copy(from, firstVertex, vertices, to.array as Numbers, vertexAt);
+      copy(from, vertices, to.array as Numbers, vertexAt);
       to.addUpdateRange(vertexAt * to.itemSize, vertices * to.itemSize);
       to.needsUpdate = true;
     }
@@ -278,12 +293,11 @@ class Batch extends THREE.Mesh {
     }
     const to = this.geometry.index!;
     for (let index = 0; index < indices; index += 1) {
-      const corner = firstIndex + index;
-      (to.array as Uint32Array)[indexAt + index] = vertexAt - firstVertex + (geometry.index === null ? corner : geometry.index.array[corner]);
+      (to.array as Uint32Array)[indexAt + index] = vertexAt + (geometry.index === null ? index : geometry.index.array[index]);
     }
     to.addUpdateRange(indexAt, indices);
     to.needsUpdate = true;
-    this.held.set(shape, { ...used, vertexAt, indexAt, written, part });
+    this.held.set(shape, { vertexAt, vertices, indexAt, indices, written, part });
     this.over.delete(shape);
     geometry.addEventListener("dispose", this.end);
   }
@@ -291,7 +305,7 @@ class Batch extends THREE.Mesh {
   private readonly end = ({ target }: { target: THREE.BufferGeometry }): void => {
     target.removeEventListener("dispose", this.end);
     const shape = shapeOf(target);
-    for (const held of this.held.keys()) if (held === shape || held.startsWith(`${shape}:`)) this.over.add(held);
+    for (const held of this.held.keys()) if (held === shape || held.startsWith(`${shape}@`)) this.over.add(held);
   };
 
   private letGo(shape: string): void {
@@ -306,7 +320,7 @@ class Batch extends THREE.Mesh {
   dispose(): void {
     this.geometry.dispose();
     this._matricesTexture.dispose();
-    this._indirectTexture.dispose();
+    for (const texture of this.firsts) texture.dispose();
   }
 }
 
@@ -321,7 +335,13 @@ export class Together {
   private readonly batches = new Map<string, { batches: Batch[]; drawn: number[] }>();
   private readonly kinds = new WeakMap<THREE.Mesh, { key: string; material: unknown; geometry: THREE.BufferGeometry; casts: boolean }>();
 
-  constructor(private readonly sources: THREE.Object3D) {}
+  /** With a `sight`, copies that are out of it only cast their shadows. */
+  constructor(private readonly sources: THREE.Object3D, private readonly sight: Sight | null = null) {}
+
+  /** Call when the sight has changed. */
+  lookAgain(): void {
+    for (const { batches } of this.batches.values()) for (const batch of batches) batch.lookAgain();
+  }
 
   /** Cheap where nothing has changed, so nobody has to tell. Says whether something has. */
   update(): boolean {
@@ -329,7 +349,7 @@ export class Together {
     const wanted = new Map<string, THREE.Mesh[]>();
     for (const child of this.sources.children) {
       const mesh = child as THREE.Mesh;
-      if (!mesh.visible || (copiesOf(mesh) === 0 && !shadedOf(mesh)?.copies)) continue;
+      if (!mesh.visible || copiesOf(mesh) === 0) continue;
       const key = this.kindOf(mesh);
       const same = wanted.get(key);
       if (same === undefined) wanted.set(key, [mesh]);
@@ -367,17 +387,15 @@ export class Together {
       }
     }
     let cleared = false;
-    const all = [...wanted.values()].reduce((sum, geometry) => sum + usedOf(geometry).vertices, 0);
+    const all = [...wanted.values()].reduce((sum, geometry) => sum + verticesOf(geometry), 0);
     let [vertices, corners] = [0, 0];
     for (const geometry of fresh.values()) {
-      const used = usedOf(geometry);
-      vertices += used.vertices;
-      corners += used.indices;
+      vertices += verticesOf(geometry);
+      corners += indicesOf(geometry);
     }
     for (const [shape, geometry] of fresh) {
-      const used = usedOf(geometry);
       let batch = batches.find((one) => one.fits(geometry));
-      if (batch === undefined && !cleared && batches.reduce((sum, { size }) => sum + size, 0) > spare() * all) {
+      if (batch === undefined && !cleared && batches.reduce((sum, { size }) => sum + size, 0) > SPARE * all) {
         cleared = true;
         for (const one of batches) one.clearFor(wanted);
         batch = batches.find((one) => one.fits(geometry));
@@ -387,14 +405,14 @@ export class Together {
         const wantedSize = Math.max(1.5 * vertices, batches.reduce((sum, { size }) => sum + size, 0));
         const share = Math.min(wantedSize, PAGE_VERTICES) / vertices;
         const room = (all: number, own: number) => Math.max(own, Math.ceil(all * share));
-        batch = new Batch(meshes[0], room(vertices, used.vertices), room(corners, used.indices));
+        batch = new Batch(meshes[0], room(vertices, verticesOf(geometry)), room(corners, indicesOf(geometry)), this.sight);
         batches.push(batch);
         this.group.add(batch);
       }
       batch.hold(shape, geometry);
       home.set(shape, batch);
-      vertices -= used.vertices;
-      corners -= used.indices;
+      vertices -= verticesOf(geometry);
+      corners -= indicesOf(geometry);
     }
     const shown = new Map(batches.map((batch) => [batch, { meshes: [] as THREE.Mesh[], places: [] as string[] }]));
     meshes.forEach((mesh, index) => {
@@ -444,38 +462,30 @@ export function samplesTogether(meshes: readonly THREE.Mesh[]): THREE.Group {
   return together.group;
 }
 
-const spare = () => Together.numbered ? SPARE : SPARE_APART;
 const verticesOf = (geometry: THREE.BufferGeometry) => geometry.getAttribute("position").count;
 const indicesOf = (geometry: THREE.BufferGeometry) => geometry.index?.count ?? verticesOf(geometry);
 
-const parts = new WeakMap<THREE.BufferGeometry, Used & { version: number; count: number }>();
-
-/**
- * Where each draw has vertices of its own, no more of them than it draws: a plant seen from
- * afar takes the first few leaves of thousands.
- */
-function usedOf(geometry: THREE.BufferGeometry): Used {
-  const all = { firstVertex: 0, vertices: verticesOf(geometry), firstIndex: 0, indices: indicesOf(geometry) };
-  const { start, count } = geometry.drawRange;
-  if (Together.numbered || geometry.index === null || (start === 0 && count >= all.indices)) return all;
-  const version = versionOf(geometry);
-  let used = parts.get(geometry);
-  if (used === undefined || used.version !== version || used.firstIndex !== start || used.count !== count) {
-    const indices = Math.max(0, Math.min(count, all.indices - start));
-    let [low, high] = [all.vertices, -1];
-    for (let at = start; at < start + indices; at += 1) {
-      const vertex = geometry.index.array[at];
-      if (vertex < low) low = vertex;
-      if (vertex > high) high = vertex;
-    }
-    used = { version, count, firstVertex: high < 0 ? 0 : low, vertices: Math.max(0, high - low + 1), firstIndex: start, indices };
-    parts.set(geometry, used);
+/** Writes down where the copies stand, those in sight first, and says how many these are. */
+function seenFirst(mesh: THREE.InstancedMesh, sight: Sight, places: Float32Array, at: number): number {
+  const from = mesh.instanceMatrix.array as Float32Array;
+  if (mesh.geometry.boundingSphere === null) mesh.geometry.computeBoundingSphere();
+  const { center: { x, y, z }, radius } = mesh.geometry.boundingSphere!;
+  let [front, back] = [at, at + mesh.count];
+  for (let start = 0; start < mesh.count * 16; start += 16) {
+    const own = (row: number) => from[start + row] * x + from[start + 4 + row] * y + from[start + 8 + row] * z + from[start + 12 + row];
+    const size = Math.sqrt(Math.max(
+      from[start] ** 2 + from[start + 1] ** 2 + from[start + 2] ** 2,
+      from[start + 4] ** 2 + from[start + 5] ** 2 + from[start + 6] ** 2,
+      from[start + 8] ** 2 + from[start + 9] ** 2 + from[start + 10] ** 2));
+    // One of no size stands for what has been taken away.
+    const to = 16 * (size > 0 && sight.sees(own(0), own(1), own(2), radius * size) ? front++ : --back);
+    for (let index = 0; index < 16; index += 1) places[to + index] = from[start + index];
   }
-  return used;
+  return front - at;
 }
 
 const copiesOf = (mesh: THREE.Mesh) => mesh instanceof THREE.InstancedMesh ? mesh.count : 1;
-const shadedOf = (mesh: THREE.Mesh) => mesh.userData.shaded as Shaded | undefined;
+const drawingsOf = (mesh: THREE.Mesh) => mesh.userData.drawings as Drawings | undefined;
 
 /** Writes down how these meshes are, and tells whether that is new. */
 function noted(meshes: readonly THREE.Mesh[], drawn: number[]): boolean {
@@ -487,16 +497,11 @@ function noted(meshes: readonly THREE.Mesh[], drawn: number[]): boolean {
     at += 1;
   };
   for (const mesh of meshes) {
-    const shaded = shadedOf(mesh);
     note(mesh.id);
     note(mesh.geometry.id);
     note(versionOf(mesh.geometry));
-    note(mesh.geometry.drawRange.start);
-    note(mesh.geometry.drawRange.count);
     note(copiesOf(mesh));
     note(mesh instanceof THREE.InstancedMesh ? mesh.instanceMatrix.version : -1);
-    note(shaded?.copies ?? -1);
-    note(shaded?.indices ?? -1);
   }
   if (drawn.length !== at) changed = true;
   drawn.length = at;
@@ -515,7 +520,7 @@ const numberOf = (thing: object) => {
 function placesOf(meshes: readonly THREE.Mesh[]): string[] {
   const used = new Map<string, number>();
   return meshes.map(({ geometry }) => {
-    const shape = placeOf(geometry);
+    const shape = shapeOf(geometry);
     if (Together.numbered) return shape;
     const before = used.get(shape) ?? 0;
     used.set(shape, before + 1);
@@ -523,20 +528,6 @@ function placesOf(meshes: readonly THREE.Mesh[]): string[] {
   });
 }
 
-const ranged = new WeakMap<THREE.BufferGeometry, { start: number; count: number; place: string }>();
-
-function placeOf(geometry: THREE.BufferGeometry): string {
-  if (Together.numbered) return shapeOf(geometry);
-  const { start, count } = geometry.drawRange;
-  let known = ranged.get(geometry);
-  if (known === undefined || known.start !== start || known.count !== count) {
-    known = { start, count, place: `${shapeOf(geometry)}:${start}:${count}` };
-    ranged.set(geometry, known);
-  }
-  return known.place;
-}
-
-/** Parts of one shape have the same vertices and corners, and differ in which of them they draw. */
 function shapeOf(geometry: THREE.BufferGeometry): string {
   let shape = shapes.get(geometry);
   if (shape === undefined) {
@@ -558,16 +549,16 @@ function versionOf(geometry: THREE.BufferGeometry): number {
 const arrayOf = (attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): Numbers =>
   (attribute instanceof THREE.InterleavedBufferAttribute ? attribute.data.array : attribute.array) as Numbers;
 
-function copy(from: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, first: number, count: number, to: Numbers, vertexAt: number): void {
+function copy(from: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, count: number, to: Numbers, vertexAt: number): void {
   const { itemSize } = from;
   const array = arrayOf(from);
   if (!(from instanceof THREE.InterleavedBufferAttribute)) {
-    to.set(array.subarray(first * itemSize, (first + count) * itemSize), vertexAt * itemSize);
+    to.set(array.subarray(0, count * itemSize), vertexAt * itemSize);
     return;
   }
   const { offset, data: { stride } } = from;
   for (let vertex = 0; vertex < count; vertex += 1) {
-    for (let part = 0; part < itemSize; part += 1) to[(vertexAt + vertex) * itemSize + part] = array[(first + vertex) * stride + offset + part];
+    for (let part = 0; part < itemSize; part += 1) to[(vertexAt + vertex) * itemSize + part] = array[vertex * stride + offset + part];
   }
 }
 

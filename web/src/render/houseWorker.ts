@@ -1,3 +1,4 @@
+import { buffersOf, joinHouses } from "./houseMesh";
 import type { Opened, Opening } from "./houseOpener";
 import { AT_ONCE, ArrivingBundle, openHouseFile, unpackHouse } from "./housePack";
 import { buildPlant } from "./plantBuild";
@@ -10,6 +11,10 @@ async function done(work: One): Promise<[Opened, Transferable[]]> {
     if ("plant" in work) {
       const file = buildPlant(work.plant, work.outlined);
       return [{ id, file }, Object.values(file.arrays).map(({ buffer }) => buffer)];
+    }
+    if ("houses" in work) {
+      const file = joinHouses(work.houses, work.ring);
+      return [{ id, file }, buffersOf(file)];
     }
     const file = await openHouseFile(work.packed, work.part);
     return [{ id, file }, [file]];

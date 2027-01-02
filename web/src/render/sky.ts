@@ -172,25 +172,25 @@ class DepthPass extends Pass {
   }
 }
 
-/** Draws thin things once the corners are dark, or the dark behind a wire would lie over it. */
+/**
+ * Draws thin things once the corners are dark, or the dark behind a wire would lie over it. The dark is laid
+ * over the picture in the same go: each go copies the whole picture once more, which on a fine screen or
+ * a phone takes as long as much of the town.
+ */
 class ThinPass extends Pass {
-  private readonly depth = new THREE.ShaderMaterial({
-    uniforms: { uDepth: { value: null } },
-    vertexShader: "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }",
-    fragmentShader: `uniform highp sampler2D uDepth; varying vec2 vUv;
-      void main() { gl_FragDepth = texture2D(uDepth, vUv).r; gl_FragColor = vec4(0.0); }`,
-    colorWrite: false,
-    depthFunc: THREE.AlwaysDepth
-  });
-  private readonly quad = new FullScreenQuad(this.depth);
+  private readonly dark: THREE.Mesh;
 
   constructor(
     private readonly scene: THREE.Scene,
     private readonly camera: THREE.Camera,
-    private readonly corners: THREE.ShaderMaterial
+    private readonly corners: GTAOPass
   ) {
     super();
     this.needsSwap = false;
+    this.dark = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), corners.blendMaterial);
+    this.dark.layers.set(THIN_LAYER);
+    this.dark.frustumCulled = false;
+    this.dark.renderOrder = -Infinity;
   }
 
   render(renderer: THREE.WebGLRenderer, _written: THREE.WebGLRenderTarget, drawn: THREE.WebGLRenderTarget): void {
@@ -198,10 +198,11 @@ class ThinPass extends Pass {
     const { background } = scene;
     const { autoClear } = renderer;
     const { mask } = camera.layers;
-    this.depth.uniforms.uDepth.value = this.corners.uniforms.tDepth.value;
+    if (this.corners.enabled) scene.add(this.dark);
     renderer.autoClear = false;
     renderer.setRenderTarget(drawn);
-    this.quad.render(renderer);
+    // Where things lie is asked of what stands behind the wires.
+    drawn.resolveDepthBuffer = false;
     scene.background = null;
     camera.layers.set(THIN_LAYER);
     // Everything has been put in its place for the picture that this is drawn over.
@@ -210,12 +211,13 @@ class ThinPass extends Pass {
     scene.matrixWorldAutoUpdate = true;
     camera.layers.mask = mask;
     scene.background = background;
+    drawn.resolveDepthBuffer = true;
     renderer.autoClear = autoClear;
+    scene.remove(this.dark);
   }
 
   dispose(): void {
-    this.depth.dispose();
-    this.quad.dispose();
+    this.dark.geometry.dispose();
   }
 }
 
@@ -313,6 +315,7 @@ export class Daylight {
   private asked: Promise<unknown> = Promise.resolve();
   private readonly composer: EffectComposer;
   private readonly corners: GTAOPass;
+  private readonly output = new OutputPass();
   private readonly panini: PaniniPass;
   private readonly standIns = new StandIns();
   /** Nothing where shaders are made beside all else. */
@@ -363,6 +366,12 @@ export class Daylight {
     this.corners = new GTAOPass(scene, camera, 1, 1);
     const { gtaoMaterial } = this.corners;
     gtaoMaterial.fragmentShader = onPoints(gtaoMaterial.fragmentShader);
+    this.corners.output = GTAOPass.OUTPUT.Off;
+    this.corners.needsSwap = false;
+    this.corners.blendMaterial.vertexShader = "varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }";
+    this.corners.blendMaterial.uniforms.tDiffuse.value = this.corners.pdRenderTarget.texture;
+    // Among the opaque things, which are drawn first.
+    this.corners.blendMaterial.transparent = false;
     this.corners.setGBuffer(this.composer.readBuffer.depthTexture!);
     this.corners.updateGtaoMaterial({ radius: 1.1, distanceExponent: 1.4, thickness: 1.2, scale: 1.25, samples: 16 });
     this.corners.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });
@@ -370,8 +379,10 @@ export class Daylight {
     this.composer.addPass(new DepthPass(this.corners));
     this.corners.enabled = false;
     this.composer.addPass(this.corners);
-    this.composer.addPass(new ThinPass(scene, camera, this.corners.gtaoMaterial));
-    this.composer.addPass(new OutputPass());
+    this.composer.addPass(new ThinPass(scene, camera, this.corners));
+    // With nothing after it, both targets would only take turns, each as large as the other.
+    this.output.needsSwap = false;
+    this.composer.addPass(this.output);
     this.panini = new PaniniPass(camera);
     this.panini.enabled = false;
     this.composer.addPass(this.panini);
@@ -463,15 +474,14 @@ export class Daylight {
   }
 
   setPanini(on: boolean): void {
-    this.panini.enabled = on;
+    this.panini.enabled = this.output.needsSwap = on;
   }
 
   setSize(width: number, height: number): void {
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.composer.setSize(width, height);
     // The dark of a corner has no edges of its own that as many points would show.
-    const px = this.renderer.getPixelRatio() * CORNER_SHARE;
-    this.corners.setSize(Math.ceil(width * px), Math.ceil(height * px));
+    this.corners.setSize(Math.ceil(width * CORNER_SHARE), Math.ceil(height * CORNER_SHARE));
   }
 
   /** Has the shaders of these things translated all at once and off the main thread. */
@@ -547,8 +557,8 @@ export class Daylight {
     const { gtaoMaterial, pdMaterial, blendMaterial } = this.corners;
     const quad = new THREE.PlaneGeometry(2, 2);
     const passes = new THREE.Scene();
-    for (const material of [gtaoMaterial, pdMaterial, blendMaterial]) passes.add(new THREE.Mesh(quad, material));
-    await this.translate(passes, passes);
+    for (const material of [gtaoMaterial, pdMaterial]) passes.add(new THREE.Mesh(quad, material));
+    await Promise.all([this.translate(passes, passes), this.translate(new THREE.Mesh(quad, blendMaterial))]);
     quad.dispose();
     this.corners.enabled = true;
   }

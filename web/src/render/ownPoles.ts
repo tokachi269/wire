@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { blockOf } from "../houses";
 import type { OwnPole } from "../service_lines";
-import { joinFaces, readHouseFile, type HouseFaces } from "./houseMesh";
+import { aroundOf, joinFaces, readHouseFile, type HouseFaces } from "./houseMesh";
 import { houseGeometry, type FetchHouse } from "./houses";
 
 const ROUND_M = 0.06;
@@ -84,7 +84,8 @@ export class OwnPoles {
       return shape === undefined || shape === "loading" ? [] : [placed(shape, pole)];
     });
     if (parts.length === 0) return null;
-    const mesh = new THREE.Mesh(houseGeometry(joinFaces(parts)), this.material);
+    const faces = joinFaces(parts);
+    const mesh = new THREE.Mesh(houseGeometry({ faces, around: aroundOf(faces.positions) }), this.material);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     this.group.add(mesh);

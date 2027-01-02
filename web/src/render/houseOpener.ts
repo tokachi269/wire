@@ -1,11 +1,13 @@
-import type { HousePart } from "../houses";
+import type { HousePart, LotRing } from "../houses";
+import type { JoinedHouses } from "./houseMesh";
 import { AT_ONCE } from "./housePack";
 import type { BuiltPlant } from "./plantBuild";
 
-type Work = { packed: Blob; part: HousePart } | { plant: ArrayBuffer; outlined: boolean }
+type Work = { packed: Blob; part: HousePart } | { houses: ReadonlyArray<{ data: ArrayBuffer; groundM: number }>; ring: LotRing | null } | { plant: ArrayBuffer; outlined: boolean }
   | { town: string; part: HousePart };
+type Answer = ArrayBuffer | BuiltPlant | JoinedHouses;
 export type Opening = Work & { id: number };
-export type Opened = { id: number; file: ArrayBuffer | BuiltPlant } | { id: number; failed: string }
+export type Opened = { id: number; file: Answer } | { id: number; failed: string }
   /** Of a whole town, and after the last of them one without any. */
   | { id: number; some: ReadonlyArray<[name: string, file: ArrayBuffer]> };
 
@@ -16,6 +18,10 @@ const lines: { houses?: Line; plants?: Line } = {};
 export const openAside = (packed: Blob, part: HousePart) => aside("houses", { packed, part }) as Promise<ArrayBuffer>;
 
 export const buildPlantAside = (plant: ArrayBuffer, outlined: boolean) => aside("plants", { plant, outlined }) as Promise<BuiltPlant>;
+
+/** What joinHouses does. */
+export const joinAside = (houses: ReadonlyArray<{ data: ArrayBuffer; groundM: number }>, ring: LotRing | null) =>
+  aside("houses", { houses, ring }) as Promise<JoinedHouses>;
 
 const aside = (kind: keyof typeof lines, work: Work) => lineOf(kind).ask(work);
 const lineOf = (kind: keyof typeof lines) => lines[kind] ??= new Line();
@@ -65,7 +71,7 @@ export class TownFiles {
 
 class Line {
   private readonly worker = new Worker(new URL("./houseWorker.ts", import.meta.url), { type: "module" });
-  private readonly waiting = new Map<number, { resolve: (file: ArrayBuffer | BuiltPlant) => void; reject: (error: Error) => void }>();
+  private readonly waiting = new Map<number, { resolve: (file: Answer) => void; reject: (error: Error) => void }>();
   private readonly many = new Map<number, (some: ReadonlyArray<[string, ArrayBuffer]>) => void>();
   private asked = 0;
   private unsent: Opening[] = [];
@@ -91,7 +97,7 @@ class Line {
     };
   }
 
-  ask(work: Work): Promise<ArrayBuffer | BuiltPlant> {
+  ask(work: Work): Promise<Answer> {
     const opening: Opening = { id: this.asked++, ...work };
     if (this.unsent.push(opening) === 1) setTimeout(() => this.send());
     return new Promise((resolve, reject) => this.waiting.set(opening.id, { resolve, reject }));
@@ -107,7 +113,8 @@ class Line {
     const all = this.unsent;
     this.unsent = [];
     for (let at = 0; at < all.length; at += AT_ONCE) {
-      this.worker.postMessage(all.slice(at, at + AT_ONCE));
+      const some = all.slice(at, at + AT_ONCE);
+      this.worker.postMessage(some, { transfer: some.flatMap((work) => "houses" in work ? work.houses.map(({ data }) => data) : []) });
     }
   }
 }

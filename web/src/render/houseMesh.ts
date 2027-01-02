@@ -1,3 +1,5 @@
+import type { LotRing } from "../houses";
+import { mapFooting, type FootingMap } from "./footing";
 import { houseKind, OWN_TONES } from "./houseSurface";
 
 /** A plant: its kind and the number of its shape, place, size, turn, and how far it leans before that. */
@@ -95,4 +97,59 @@ export function joinFaces(parts: HouseFaces[]): HouseFaces {
     first += part.positions.length / 3;
   }
   return joined;
+}
+
+/** What of some lots is drawn in one go. */
+export interface JoinedFaces {
+  faces: HouseFaces;
+  /** How many of the indices are those of each lot. */
+  counts: number[];
+  around: { center: [number, number, number]; radius: number };
+}
+
+export interface JoinedHouses {
+  files: Array<Omit<HouseFile, "groups">>;
+  groups: Record<string, JoinedFaces>;
+  footing: FootingMap | null;
+}
+
+/** With a `ring` it also maps where one can walk on the lot, which then is the only one. */
+export function joinHouses(houses: ReadonlyArray<{ data: ArrayBuffer; groundM: number }>, ring: LotRing | null): JoinedHouses {
+  const files = houses.map(({ data, groundM }) => readHouseFile(data, groundM));
+  const groups: JoinedHouses["groups"] = {};
+  for (const name of ["big", "narrow", "clear"]) {
+    const parts = files.map((file) => file.groups[name]);
+    const faces = parts.length === 1 ? parts[0] : joinFaces(parts);
+    // Cut out of the file, which has to be let go.
+    const indices = faces.indices.buffer === houses[0]?.data ? faces.indices.slice() : faces.indices;
+    groups[name] = { faces: { ...faces, indices }, counts: parts.map((part) => part.indices.length), around: aroundOf(faces.positions) };
+  }
+  return {
+    files: files.map(({ origin, props, plants }) => ({ origin, props, plants })),
+    groups,
+    footing: ring === null ? null : mapFooting(ring, houses[0].groundM, Object.values(files[0].groups))
+  };
+}
+
+export const buffersOf = ({ groups, footing }: JoinedHouses): Transferable[] => [...new Set([
+  ...Object.values(groups).flatMap(({ faces }) => Object.values(faces as unknown as Record<string, Float32Array>).map(({ buffer }) => buffer as ArrayBuffer)),
+  ...(footing === null ? [] : [footing.awayM.buffer as ArrayBuffer])
+])];
+
+/** Three.js takes many times as long. */
+export function aroundOf(positions: Float32Array): JoinedFaces["around"] {
+  const low = [Infinity, Infinity, Infinity];
+  const high = [-Infinity, -Infinity, -Infinity];
+  for (let at = 0; at < positions.length; at += 3) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      const value = positions[at + axis];
+      if (value < low[axis]) low[axis] = value;
+      if (value > high[axis]) high[axis] = value;
+    }
+  }
+  const middle = (axis: number) => (low[axis] + high[axis]) / 2;
+  return {
+    center: [middle(0), middle(1), middle(2)],
+    radius: positions.length === 0 ? 0 : Math.hypot(high[0] - low[0], high[1] - low[1], high[2] - low[2]) / 2
+  };
 }

@@ -26,9 +26,9 @@ import { HOUSE_KINDS, houseKind } from "../src/render/houseSurface";
 import { ArrivingBundle, bundled, openHouseFile, packHouse } from "../src/render/housePack";
 import { Houses } from "../src/render/houses";
 import { plainPlace } from "../src/render/plainHouses";
-import { buildPlant, PLANT_LEVELS, sparsePlant, type BuiltPlant } from "../src/render/plantBuild";
+import { buildPlant, PARTS, sparsePlant, type BuiltPlant } from "../src/render/plantBuild";
 import { THIN_LAYER } from "../src/render/thinWire";
-import { plantShape, readPlant, shareAt, standing, type PlantShape } from "../src/render/plants";
+import { partsDrawn, plantShape, readPlant, shareAt, standing, type PlantShape } from "../src/render/plants";
 import { DRIVEWAY, ROAD_TEMPLATE_PRESETS } from "../src/road_templates";
 import { RESIDENTIAL_STREETS } from "../src/street_kinds";
 import { ViewerStore } from "../src/store/viewer";
@@ -823,35 +823,52 @@ describe("the shapes of houses", () => {
   });
 
   it("have plants that lose leaves with the distance and never their trunk", () => {
-    const { level: shapeAt, leafM } = readPlant(plantFile());
-    const levels = Array.from({ length: PLANT_LEVELS }, (_, at) => shapeAt(at));
-    expect(shapeAt(0)).toBe(levels[0]);
+    const { plain, outlined, leafM } = readPlant(plantFile());
     expect(leafM).toBeCloseTo(0.01);
     const trunk = 4 * 2;
-    const drawn = levels.map(({ index, drawRange }) =>
-      Array.from(index!.array.slice(drawRange.start, drawRange.start + drawRange.count)));
-    expect(drawn.map((corners) => corners.length / 3)).toEqual([
-      2 * trunk + 64 * 6, 2 * trunk + 64 * 2, ...[26, 11, 5, 2, 1].map((leaves) => trunk + leaves * 2)
-    ]);
-    // The leaves left are the first ones of the more detailed shape, so that none comes back or moves.
-    for (let level = 2; level < drawn.length; level += 1) expect(drawn[1].slice(trunk * 3)).toEqual(expect.arrayContaining(drawn[level]));
-    levels.forEach((geometry, level) => {
-      const order = geometry.getAttribute("leaf");
-      const last = Math.max(...drawn[level].map((corner) => order.getW(corner)));
-      expect(last).toBeLessThan([1, 1, 0.4, 0.16, 0.064, 0.026, 0.01][level]);
+    const order = plain.geometry.getAttribute("leaf");
+    const corners = plain.geometry.index!.array;
+    const drawnAt = (level: number) => {
+      const { from, parts } = partsDrawn(plain, PARTS.map((_, at) => at === level ? 3 : 0), 5);
+      expect([from, new Set(parts.map(([, , copies]) => copies))]).toEqual([5, new Set([3])]);
+      return parts.flatMap(([start, count]) => [...corners.slice(start, start + count)]);
+    };
+    const drawn = PARTS.map((_, level) => drawnAt(level));
+    PARTS.forEach((part, level) => {
+      const leaves = Math.ceil(64 * part);
+      expect([level, drawn[level].length / 3]).toEqual([level, (part > 0.4 ? 2 : 1) * trunk + leaves * 2]);
+      expect(Math.max(...drawn[level].map((corner) => order.getW(corner)))).toBeLessThan(32767 * part);
+      // The leaves left are the first ones of the more detailed shape, so that none comes back or moves.
+      if (level > 0) expect(drawn[level - 1]).toEqual(expect.arrayContaining(drawn[level]));
     });
+    const whole = partsDrawn(outlined()!, PARTS.map((_, level) => level === 0 ? 1 : 0), 0).parts.reduce((sum, [, count]) => sum + count, 0);
+    expect(whole / 3).toBe(2 * trunk + 64 * 6);
+  });
+
+  it("have plants of one kind drawn at once, each with the leaves for its distance", () => {
+    const { plain } = readPlant(plantFile());
+    const counts = PARTS.map((_, level) => [2, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0][level]);
+    for (const share of [1, 0.25]) {
+      const { parts } = partsDrawn(plain, counts, 0, share);
+      const perPlant = Array.from({ length: 7 }, () => 0);
+      for (const [, count, copies] of parts) for (let copy = 0; copy < copies; copy += 1) perPlant[copy] += count / 3;
+      const own = (level: number) => (PARTS[level] > 0.4 ? 16 : 8) + Math.ceil(2 * Math.ceil(64 * PARTS[level]) * share);
+      expect(perPlant).toEqual([0, 0, 3, 7, 7, 7, 7].map(own));
+      expect(parts.length).toBeLessThanOrEqual(4);
+    }
+    expect(partsDrawn(plain, PARTS.map(() => 0), 0).parts).toEqual([]);
   });
 
   it("have plants that are seen without their outlines until these are made", async () => {
     let finish = (_: BuiltPlant) => {};
     let grown = 0;
     const file = plantFile();
-    const { level } = plantShape(buildPlant(file, false), () => new Promise((resolve) => { finish = resolve; }), () => { grown += 1; });
-    expect(level(0)).toBe(level(1));
+    const { plain, outlined } = plantShape(buildPlant(file, false), () => new Promise((resolve) => { finish = resolve; }), () => { grown += 1; });
+    expect(outlined()).toBeUndefined();
     finish(buildPlant(file, true));
     await Promise.resolve().then(() => undefined);
     expect(grown).toBe(1);
-    expect(level(0).drawRange.count).toBeGreaterThan(level(1).drawRange.count);
+    expect(outlined()!.ends[0]).toBeGreaterThan(plain.ends[0]);
   });
 
   it("have sparse plants that look from afar as the whole ones do", () => {
@@ -862,10 +879,9 @@ describe("the shapes of houses", () => {
       const [all, few] = [whole, sparse].map(({ leafM }) => shareAt(leafM, awayM, pixelM));
       if (all > 0.03) expect(few * 0.25).toBeCloseTo(Math.min(all, 0.25), 2);
     }
-    const leaves = ({ level, leavesFrom }: PlantShape) => {
-      const { index, drawRange, attributes } = level(1);
+    const leaves = ({ plain: { geometry: { index, attributes }, ends, leavesFrom } }: PlantShape) => {
       const from = index!.getX(leavesFrom);
-      return { count: (drawRange.start + drawRange.count - leavesFrom) / 6, long: attributes.position.getZ(from + 2), at: attributes.leaf.getX(from) };
+      return { count: (ends[0] - leavesFrom) / 6, long: attributes.position.getZ(from + 2), at: attributes.leaf.getX(from) };
     };
     expect(leaves(sparse).count).toBe(leaves(whole).count / 4);
     expect(leaves(sparse).at).toBe(leaves(whole).at);
@@ -875,7 +891,7 @@ describe("the shapes of houses", () => {
   it("have plants whose leaves go steadily", () => {
     const pixelM = 0.001;
     const shares = Array.from({ length: 300 }, (_, awayM) => shareAt(0.05, awayM, pixelM));
-    expect(shares[5]).toBe(1);
+    expect(shares[4]).toBe(1);
     expect(shares.at(-1)).toBeGreaterThan(0);
     shares.slice(1).forEach((share, at) => {
       expect(share).toBeLessThanOrEqual(shares[at]);
@@ -985,7 +1001,7 @@ describe("the shapes of houses", () => {
       expect(asked).toEqual([]);
       await from(0);
       await from(0);
-      expect(asked.sort()).toEqual(["a/0.mesh", "a/0.mid"]);
+      expect(asked.sort()).toEqual(["a/0.mesh", "a/0.mid", "a/0.near"]);
     });
 
     it("stand by themselves until their block is whole", async () => {
@@ -1040,9 +1056,10 @@ describe("the shapes of houses", () => {
       const plants = () => shown.plants.meshes.children.reduce((sum, child) => sum + (child as THREE.InstancedMesh).count, 0);
       // From the eye at x: what is asked for on the way there. Shapes go at 1.4 times the distance they come at.
       for (const [x, files] of [
-        [-88, ["a@0.mid", "a@60.mid"]], [-40, ["a@0.mesh"]], [-60, []], [-75, []], [-40, ["a@0.mesh"]],
-        [20, ["a@60.mesh"]], [115, ["b@200.mid"]], [160, ["b@200.mesh"]], [225, []], [240, []], [225, []],
-        [20, ["a@0.mesh", "a@0.mid", "a@60.mesh", "a@60.mid"]]
+        [-88, ["a@0.mid", "a@60.mid"]], [-40, ["a@0.near"]], [-60, []], [-75, []], [-40, ["a@0.near"]],
+        [-15, ["a@0.mesh"]], [-28, []], [-36, []], [-15, ["a@0.mesh"]], [20, ["a@60.near"]], [45, ["a@60.mesh"]],
+        [115, ["b@200.mid"]], [160, ["b@200.near"]], [245, []], [255, []], [245, []],
+        [20, ["a@0.mesh", "a@0.mid", "a@0.near", "a@60.mid", "a@60.near"]]
       ] as Array<[number, string[]]>) {
         asked.length = 0;
         await from(x);

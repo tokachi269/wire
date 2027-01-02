@@ -5,7 +5,7 @@ import path from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { Plugin } from "vite";
 
-const FILE = /^\/([0-9a-f]{32}\.(?:mesh|mid|far|rough|plant))$/;
+const FILE = /^\/([0-9a-f]{32}\.(?:mesh|near|mid|far|rough|plant))$/;
 
 /** Hands requests for houses to the generator next door. docs/houses/architecture.md. */
 export function housesPlugin(

@@ -60,7 +60,7 @@ function publish(saved: SavedLots): void {
     away.get(blockOf(a))! - away.get(blockOf(b))! || blockOf(a).localeCompare(blockOf(b)));
   const shapes = new Set(nearest.flatMap(({ mesh, service }) => [mesh, service?.stands?.mesh]).filter((mesh) => mesh != null));
   for (const mesh of shapes) {
-    for (const part of ["mesh", "mid", "far", "rough"] as const) {
+    for (const part of ["mesh", "near", "mid", "far", "rough"] as const) {
       const file = path.join(BUILT, `${mesh}.${part}`);
       // A small pole is the same from any distance.
       if (!existsSync(file)) continue;

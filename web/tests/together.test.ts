@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Together } from "../src/render/together";
+import { Together, type Drawings } from "../src/render/together";
 import { placed, type Drawn } from "./drawnTogether";
 
 describe("meshes drawn together", () => {
@@ -124,34 +124,21 @@ describe("meshes drawn together", () => {
     expect(batches().length).toBeLessThan(12);
   });
 
-  it("keep the vertices of parts of one shape once", () => {
-    const whole = new THREE.BoxGeometry(2, 2, 2);
-    const parts = [[0, 6], [6, 12]].map(([start, count]) => {
-      const part = new THREE.BufferGeometry();
-      part.attributes = { ...whole.attributes };
-      part.setIndex(whole.index).setDrawRange(start, count);
-      return new THREE.Mesh(part, stone);
-    });
-    sources.add(...parts);
-    together.update();
-    const [batch] = batches();
-    expect([...batch._multiDrawStarts.slice(0, 2)]).toEqual([0, 24]);
-    expect([...batch._multiDrawCounts.slice(0, 2)]).toEqual([6, 12]);
-  });
-
   it("cast other shadows than what is seen", () => {
     const mesh = many(2, [0, 10, 20]);
-    mesh.count = 1;
-    mesh.userData.shaded = { copies: 3, indices: 12 };
+    mesh.userData.drawings = {
+      seen: { from: 0, parts: [[6, 30, 1]] }, shaded: { from: 1, parts: [[0, 6, 2], [6, 6, 1]] }
+    } satisfies Drawings;
     sources.add(mesh);
     together.update();
     const [batch] = batches();
-    const now = () => [batch._multiDrawCounts[0], batch._multiDrawInstances[0]];
-    expect(now()).toEqual([36, 1]);
+    const now = () => Array.from({ length: batch._multiDrawCount }, (_, draw) =>
+      [batch._multiDrawStarts[draw] / 4, batch._multiDrawCounts[draw], batch._multiDrawInstances[draw], (batch._indirectTexture.image.data as unknown as Uint32Array)[draw]]);
+    expect(now()).toEqual([[6, 30, 1, 0]]);
     batch.onBeforeShadow(...([] as unknown as Parameters<THREE.Object3D["onBeforeShadow"]>));
-    expect(now()).toEqual([12, 3]);
+    expect(now()).toEqual([[0, 6, 2, 1], [6, 6, 1, 1]]);
     batch.onAfterShadow(...([] as unknown as Parameters<THREE.Object3D["onAfterShadow"]>));
-    expect(now()).toEqual([36, 1]);
+    expect(now()).toEqual([[6, 30, 1, 0]]);
   });
 
   // Three.js works a material out anew at every draw where these are not what it looks for.
@@ -188,30 +175,6 @@ describe("meshes drawn together", () => {
       expect(along(batch)).toEqual([[-2, 2], [9, 11], [19, 21], [29, 31], [59, 61]]);
     });
 
-    it("take no more vertices than they draw, and the right ones", () => {
-      const row = new THREE.BufferGeometry();
-      const beside = [0, 10, 20, 30].map((x) => new THREE.BoxGeometry(2, 2, 2).translate(x, 0, 0));
-      row.setAttribute("position", new THREE.Float32BufferAttribute(beside.flatMap((one) => [...one.getAttribute("position").array]), 3));
-      row.setIndex(beside.flatMap((one, at) => [...one.index!.array].map((corner) => corner + at * 24)));
-      const part = (first: number, boxes: number) => {
-        const shown = new THREE.BufferGeometry();
-        shown.attributes = { ...row.attributes };
-        shown.setIndex(row.index).setDrawRange(first * 36, boxes * 36);
-        return new THREE.Mesh(shown, stone);
-      };
-      const spread = vi.spyOn(THREE.BufferAttribute.prototype, "addUpdateRange");
-      sources.add(part(1, 1), part(2, 2));
-      together.update();
-      const sent = spread.mock.calls.filter((_, at) => (spread.mock.contexts[at] as THREE.BufferAttribute) === batches()[0].geometry.getAttribute("position"));
-      spread.mockRestore();
-      expect(sent.map(([, count]) => count / 3)).toEqual([24, 48]);
-      expect(along(batches()[0])).toEqual([[9, 11], [19, 31]]);
-      const first = sources.children[0] as THREE.Mesh;
-      first.geometry.setDrawRange(0, 36);
-      together.update();
-      expect(batches().flatMap(along).sort(([a], [b]) => a - b)).toEqual([[-1, 1], [19, 31]]);
-    });
-
     it("keep their numbers apart while others come and go", () => {
       sources.add(box(2), box(4), box(6));
       together.update();
@@ -227,14 +190,16 @@ describe("meshes drawn together", () => {
 
     it("cast other shadows than what is seen", () => {
       const mesh = many(2, [0, 10, 20]);
-      mesh.count = 1;
-      mesh.userData.shaded = { copies: 3, indices: 12 };
+      mesh.userData.drawings = {
+        seen: { from: 0, parts: [[6, 30, 1]] }, shaded: { from: 1, parts: [[0, 6, 2], [6, 6, 1]] }
+      } satisfies Drawings;
       sources.add(mesh, box(4));
       together.update();
       const [batch] = batches();
-      expect(draws(batch)).toEqual([[0, 72, 1]]);
+      expect(draws(batch)).toEqual([[6, 66, 1]]);
       batch.onBeforeShadow(...([] as unknown as Parameters<THREE.Object3D["onBeforeShadow"]>));
-      expect(draws(batch)).toEqual([[0, 12, 3], [36, 36, 1]]);
+      expect(draws(batch)).toEqual([[0, 6, 2], [6, 6, 1], [36, 36, 1]]);
+      expect(along(batch)).toEqual([[-2, 2], [9, 9], [11, 11], [21, 21]]);
     });
   });
 });

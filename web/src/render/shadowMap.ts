@@ -50,6 +50,11 @@ THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fra
       vec2 off = vec2(at % 3 - 1, at / 3 - 1) * (read < 9 ? 1.0 : 0.5);
       float lies = unpackRGBAToDepth(textureLod(shadowMap, shadowCoord.xy + off * shadowRadius * texelSize, 0.0));
       shadow += step(shadowCoord.z, lies);
+      // Most places lie wholly in the sun or wholly out of it, and the other eight would only say so again.
+      if (read == 8 && (shadow < 0.5 || shadow > 8.5)) {
+        shadow = shadow > 8.5 ? 17.0 : 0.0;
+        break;
+      }
     }
     shadow /= 17.0;`);
 
@@ -60,7 +65,7 @@ THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begi
     directionalLight = directionalLights[ i ];`)
   .replace(/directLight\.color \*= \( directLight\.visible && receiveShadow \) \? getShadow\( directionalShadowMap[^;]*;/, `
     #if NUM_DIR_LIGHT_SHADOWS > 1
-    if (directLight.visible && receiveShadow) {
+    if (directLight.visible && receiveShadow && dot(geometryNormal, directLight.direction) > 0.0) {
       vec2 fineAt = abs(vDirectionalShadowCoord[0].xy - 0.5) * 2.0;
       vec2 coarseAt = abs(vDirectionalShadowCoord[1].xy - 0.5) * 2.0;
       float further = smoothstep(0.86, 0.98, max(fineAt.x, fineAt.y));

@@ -327,7 +327,7 @@ const SERVICE = "/__wire_houses";
 export const PUBLISHED_HOUSES = "houses";
 
 /** The shape of a house as built, as it looks from some way off and from afar, and what stands there before any of these has come. */
-export type HouseLevel = "mesh" | "mid" | "far" | "rough";
+export type HouseLevel = "mesh" | "near" | "mid" | "far" | "rough";
 /** A plant is "sparse" from as far off as its house is "far"; the development server has only whole ones. */
 export type HousePart = HouseLevel | "plant" | "sparse";
 

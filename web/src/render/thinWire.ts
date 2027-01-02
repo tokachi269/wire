@@ -6,9 +6,13 @@ export const THIN_LAYER = 1;
 
 export const metresPerPixelAtOneMetre = { value: 0.001 };
 
-export function setViewScale(camera: THREE.PerspectiveCamera, heightPx: number): void {
-  metresPerPixelAtOneMetre.value =
-    2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / Math.max(1, heightPx);
+/** The same for a pixel of the page, of which a fine screen shows each with several of its own. What only has to look fine enough goes by this. */
+export const metresPerPagePixelAtOneMetre = { value: 0.001 };
+
+export function setViewScale(camera: THREE.PerspectiveCamera, pageHeightPx: number, pixelRatio: number): void {
+  metresPerPagePixelAtOneMetre.value =
+    2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / Math.max(1, pageHeightPx);
+  metresPerPixelAtOneMetre.value = metresPerPagePixelAtOneMetre.value / pixelRatio;
 }
 
 /** Casts a shadow as wide as the shadow map can hold, as one thinner breaks up. A coarse map gets none. */

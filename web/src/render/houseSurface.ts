@@ -274,7 +274,7 @@ export const HOUSE_SURFACE = /* glsl */ `
   if (skin.w > 0.5) at = p.xy;
   #ifdef HOUSE_FINE
     // Pieces of a roof, which alone are large here, go grain by grain: a pattern lies below them.
-    float left = vMade.w < 150.0 ? 1.0 : 1.0 - smoothstep(30.0, PIECES_M, length(cameraPosition - p));
+    float left = vMade.w < 150.0 ? 1.0 : 1.0 - smoothstep(0.6 * PIECES_M, PIECES_M, length(cameraPosition - p));
     if (left < 1.0 && left <= fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
   #endif
   vec3 paint = fromScreen(vPaint.rgb);

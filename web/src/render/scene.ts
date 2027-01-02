@@ -40,6 +40,7 @@ import { partCoat, ServiceParts, type ServiceModels } from "./serviceParts";
 import { Litter } from "./litter";
 import { WEATHERS, type WeatherName } from "../daylight";
 import { Daylight } from "./sky";
+import { Sight } from "./sight";
 import { setViewScale } from "./thinWire";
 import { samplesTogether, Together } from "./together";
 import { drawnFirstAs } from "./standIns";
@@ -605,7 +606,8 @@ export class WireScene {
   private readonly fences = new THREE.Group();
   private readonly fencesTogether = new Together(this.fences);
   private readonly fittings = new THREE.Group();
-  private readonly fittingsTogether = new Together(this.fittings);
+  private readonly sight = new Sight();
+  private readonly fittingsTogether = new Together(this.fittings, this.sight);
   /** To look through all there is for what has changed would take longer, the larger the town. */
   private readonly regrouped = new Set<Together>();
   private readonly fenceBlockMaterial = weathered(
@@ -1226,7 +1228,7 @@ export class WireScene {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
     this.daylight.setSize(width, height);
-    setViewScale(this.camera, height * this.renderer.getPixelRatio());
+    setViewScale(this.camera, height, this.renderer.getPixelRatio());
   }
 
   private addGroundPoint(event: PointerEvent): void {
@@ -1753,6 +1755,8 @@ export class WireScene {
     this.followEye();
     this.houses.see(this.camera.position);
     this.wireCells.see(this.camera.position);
+    const { x, y, z } = this.camera.position;
+    if (this.sight.follow(this.camera, Math.max(0, z - this.groundHeight(x, y)))) this.fittingsTogether.lookAgain();
     for (const together of this.regrouped) {
       if (together.update() && together !== this.tracesTogether) this.daylight.stir();
     }

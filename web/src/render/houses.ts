@@ -1,17 +1,18 @@
 import * as THREE from "three";
 import { blockOf, meshAddress, type HouseLevel, type HouseLot, type HousePart } from "../houses";
-import { joinFaces, readHouseFile, type HouseFaces, type HouseFile } from "./houseMesh";
-import { TownFiles, buildPlantAside, openAside } from "./houseOpener";
+import { joinHouses, type HouseFile, type JoinedFaces, type JoinedHouses } from "./houseMesh";
+import { Footing } from "./footing";
+import { TownFiles, buildPlantAside, joinAside, openAside } from "./houseOpener";
 import { PlainHouses } from "./plainHouses";
 import { drawnFirstAs } from "./standIns";
 import { isOnCard, onlyOnCard } from "./onlyOnCard";
 import { sparsePlant } from "./plantBuild";
-import { Plants, standing, type Standing } from "./plants";
+import { Plants, standing, type SeenLot, type Standing } from "./plants";
 import { THIN_LAYER } from "./thinWire";
 import { weathered } from "./weathering";
 
 // Pieces of a roof are gone by here, and the pattern below them is seen.
-const PIECES_M = 45;
+const PIECES_M = 18;
 const STEP_M = 4;
 // Houses come one after the other, and to go through all that grows for each of them would take every frame.
 const GROWN_LASTS_MS = 250;
@@ -23,6 +24,7 @@ const LEVELS: ReadonlyArray<{ part: HouseLevel; reachM: number; together: (lot: 
   { part: "rough", reachM: Infinity, together: ({ key }) => blockOf(key) },
   { part: "far", reachM: Infinity, together: ({ key }) => blockOf(key) },
   { part: "mid", reachM: 90, together: ({ key }) => `${blockOf(key)} ${Math.floor(Number(key.slice(key.lastIndexOf("/") + 1)) / NEIGHBOURS)}` },
+  { part: "near", reachM: 50, together: ({ key }) => key },
   { part: "mesh", reachM: PIECES_M + STEP_M, together: ({ key }) => key }
 ];
 // Of a block, where not all of it is as near.
@@ -34,6 +36,8 @@ const SETTLE_MS = 200;
 // What the eye is past again so soon is not asked for.
 const PASSED_MS = 2000;
 const FILES_AT_ONCE = 8;
+const DRAWS_LAST_MS = 4;
+const DRAWS_APART_MS = 12;
 
 export type FetchHouse = (mesh: string, part: HousePart) => Promise<ArrayBuffer>;
 
@@ -94,21 +98,7 @@ interface Block {
   within: boolean;
 }
 
-/** Three.js takes many times as long, which is felt while houses come in on the way through a town. */
-function around(positions: Float32Array): THREE.Sphere {
-  const low = [Infinity, Infinity, Infinity];
-  const high = [-Infinity, -Infinity, -Infinity];
-  for (let at = 0; at < positions.length; at += 3) {
-    for (let axis = 0; axis < 3; axis += 1) {
-      const value = positions[at + axis];
-      if (value < low[axis]) low[axis] = value;
-      if (value > high[axis]) high[axis] = value;
-    }
-  }
-  return new THREE.Box3(new THREE.Vector3(...low), new THREE.Vector3(...high)).getBoundingSphere(new THREE.Sphere());
-}
-
-export function houseGeometry(faces: HouseFaces): THREE.BufferGeometry {
+export function houseGeometry({ faces, around: { center, radius } }: Omit<JoinedFaces, "counts">): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(faces.positions, 3));
   geometry.setAttribute("normal", new THREE.BufferAttribute(faces.normals, 4, true));
@@ -116,7 +106,7 @@ export function houseGeometry(faces: HouseFaces): THREE.BufferGeometry {
   geometry.setAttribute("made", new THREE.BufferAttribute(faces.made, 4, true));
   geometry.setAttribute("laid", new THREE.BufferAttribute(faces.laid, 4, true));
   geometry.setIndex(new THREE.BufferAttribute(faces.indices, 1));
-  return onlyOnCard(geometry, around(faces.positions));
+  return onlyOnCard(geometry, new THREE.Sphere(new THREE.Vector3(...center), radius));
 }
 
 /** Where the eye looks, and how far to the side it sees. */
@@ -170,11 +160,18 @@ export class Houses {
   private busy = 0;
   private readonly waiting: Array<{ block: Block; start: () => void }> = [];
   private readonly unsent = new Set<THREE.Mesh>();
+  private readonly underfoot = new Map<string, Footing>();
   private stood: ReadonlySet<string> = new Set();
   private due = 0;
   private sending: THREE.Mesh | null = null;
 
-  constructor(private readonly load: FetchHouse = fetchHouse) {
+  /** What has come and is not drawn yet. */
+  private readonly come: Array<() => void> = [];
+
+  constructor(
+    private readonly load: FetchHouse = fetchHouse,
+    private readonly join: (...of: Parameters<typeof joinHouses>) => JoinedHouses | Promise<JoinedHouses> = typeof Worker === "undefined" ? joinHouses : joinAside
+  ) {
     Object.assign(this.fine, { defines: { STANDARD: "", HOUSE_FINE: "", PIECES_M: PIECES_M.toFixed(1) } });
     this.plants = new Plants((file, part) => this.load(file, part), () => { this.comeLately = true; },
       import.meta.env.PROD ? buildPlantAside : undefined);
@@ -304,44 +301,65 @@ export class Houses {
 
   private async loadLot(block: Block, source: HouseLot): Promise<void> {
     block.loading.add(source.mesh!);
-    const [file] = await this.read(block, [source]);
+    const joined = await this.read(block, [source]);
     block.loading.delete(source.mesh!);
-    if (file === undefined) this.show();
+    this.inGoodTime(block, () => this.drawLot(block, source, joined));
+  }
+
+  private drawLot(block: Block, source: HouseLot, joined: JoinedHouses | null): void {
     const stands = block.lots.find((lot) => lot.source.key === source.key);
-    if (file === undefined || this.disposed || !block.within || !block.wanted.some((lot) => sameLot(lot, source)) ||
+    if (joined === null || !block.within || !block.wanted.some((lot) => sameLot(lot, source)) ||
       (stands !== undefined && sameLot(stands.source, source))) return;
     if (stands !== undefined) {
       this.hide(stands, true);
       block.lots.splice(block.lots.indexOf(stands), 1);
     }
-    this.draw(block, [source], [file]);
+    this.draw(block, [source], joined);
   }
 
   private async loadBlock(block: Block): Promise<void> {
     const turn = ++block.turn;
     const wanted = block.wanted;
-    const files = await this.read(block, wanted);
-    if (files.length < wanted.length && !this.disposed) this.show();
-    if (files.length < wanted.length || this.disposed || block.turn !== turn) return;
-    this.clearBlock(block);
-    this.draw(block, wanted, files);
+    const joined = await this.read(block, wanted);
+    this.inGoodTime(block, () => {
+      if (joined === null || block.turn !== turn) return;
+      this.clearBlock(block);
+      this.draw(block, wanted, joined);
+    });
   }
 
-  /** None where one of them cannot be had, or the block is left behind on the way. */
-  private async read(block: Block, lots: readonly HouseLot[]): Promise<HouseFile[]> {
+  /** Many come between two frames, and drawn in one go they would stop the view. */
+  private inGoodTime(block: Block, draw: () => void): void {
+    const first = this.come.push(() => {
+      block.loads -= 1;
+      draw();
+    }) === 1;
+    if (first) setTimeout(() => this.drawCome());
+  }
+
+  private drawCome(): void {
+    if (this.disposed) return;
+    const from = performance.now();
+    do this.come[0]();
+    while (this.come.shift() !== undefined && this.come.length > 0 && performance.now() - from < DRAWS_LAST_MS);
+    this.show();
+    if (this.come.length > 0) setTimeout(() => this.drawCome(), DRAWS_APART_MS);
+  }
+
+  /** Null where one of them cannot be had, or the block is left behind on the way. */
+  private async read(block: Block, lots: readonly HouseLot[]): Promise<JoinedHouses | null> {
     block.loads += 1;
     try {
       const { part } = LEVELS[block.level];
       // What comes in one file comes in the order of that file.
       const ask = <T>(load: () => Promise<T>) => bundledPart(part) ? load() : this.inTurn(block, load);
       const files = await Promise.all(lots.map(({ mesh, groundM }) => ask(async () =>
-        block.within ? readHouseFile(await this.load(mesh!, part), groundM) : null)));
-      return files.filter((file) => file !== null);
+        block.within ? { data: await this.load(mesh!, part), groundM } : null)));
+      const here = files.filter((file) => file !== null);
+      return here.length < lots.length || !block.within ? null : await this.join(here, part === "near" ? lots[0].ring : null);
     } catch (error) {
       console.warn("[houses]", error);
-      return [];
-    } finally {
-      block.loads -= 1;
+      return null;
     }
   }
 
@@ -405,7 +423,7 @@ export class Houses {
   }
 
   /** The same in every shape of a house but the first, which has none. */
-  private grownOn(source: HouseLot, { props }: HouseFile, level: number): Standing[] {
+  private grownOn(source: HouseLot, { props }: Pick<HouseFile, "props">, level: number): Standing[] {
     if (LEVELS[level].part === "rough") return [];
     const known = this.grown.get(source.key);
     if (known !== undefined && sameLot(known.source, source)) return known.plants;
@@ -414,17 +432,18 @@ export class Houses {
     return plants;
   }
 
-  private draw(block: Block, sources: readonly HouseLot[], files: readonly HouseFile[]): void {
+  private draw(block: Block, sources: readonly HouseLot[], { files, groups, footing }: JoinedHouses): void {
     const lots: Lot[] = sources.map((source, index) => ({
       source, middle: files[index].origin, reachM: reachOf(source, files[index].origin), plants: this.grownOn(source, files[index], block.level),
       parts: [], hidden: false
     }));
     block.lots.push(...lots);
-    for (const { plants } of files) this.plants.want(plants, LEVELS[block.level].part === "mesh");
+    if (footing !== null) this.underfoot.set(sources[0].key, new Footing(sources[0].ring, sources[0].groundM, footing));
+    for (const { plants } of files) this.plants.want(plants, LEVELS[block.level].reachM <= 50);
     for (const [name, material] of [["big", this.solid], ["narrow", this.fine], ["clear", this.clear]] as const) {
-      const faces = joinFaces(files.map((file) => file.groups[name]));
-      if (faces.indices.length === 0) continue;
-      const mesh = new THREE.Mesh(houseGeometry(faces), material);
+      const { faces: { indices: corners }, counts } = groups[name];
+      if (corners.length === 0) continue;
+      const mesh = new THREE.Mesh(houseGeometry(groups[name]), material);
       mesh.castShadow = name === "big";
       mesh.receiveShadow = true;
       // Glass writes no depth, so the dark corners behind it would be laid over it.
@@ -437,15 +456,13 @@ export class Houses {
       block.drawn.push(mesh);
       this.unsent.add(mesh);
       let first = 0;
-      files.forEach((file, index) => {
-        const count = file.groups[name].indices.length;
-        const indices = files.length === 1 ? null : faces.indices.slice(first, first + count);
+      counts.forEach((count, index) => {
+        const indices = files.length === 1 ? null : corners.slice(first, first + count);
         if (count > 0) lots[index].parts.push({ mesh, first, indices });
         first += count;
       });
     }
     this.comeLately = true;
-    this.show();
   }
 
   /** The leaves go on changing while the eye moves between two updates. */
@@ -471,6 +488,11 @@ export class Houses {
     }
   }
 
+  /** Where one can walk on this lot, for those nearby whose shape is here. */
+  footingOf(lot: string): Footing | null {
+    return this.underfoot.get(lot) ?? null;
+  }
+
   /** Without a view the eye is taken to see all round. */
   update(camera: THREE.Vector3, view?: View): void {
     const turned = view !== undefined && this.seenTowards.angleTo(view.towards) > TURN_RAD;
@@ -482,7 +504,7 @@ export class Houses {
     this.lastMs = now;
     this.seenFrom.copy(camera);
     if (view !== undefined) this.seenTowards.copy(view.towards);
-    const grown: Array<{ plants: readonly Standing[]; awayM: number; seen: boolean }> = [];
+    const grown: SeenLot[] = [];
     for (const block of this.blocks.values()) {
       for (const lot of block.lots) {
         if (lot.hidden) continue;
@@ -490,10 +512,11 @@ export class Houses {
         grown.push({ plants: lot.plants, awayM: Math.max(0, far - lot.reachM), seen: view === undefined || sees(camera, view, lot, far) });
       }
     }
-    this.plants.update(camera, STEP_M, grown);
+    this.plants.update(camera, STEP_M, grown, view === undefined ? Infinity : 0);
   }
 
   private clearBlock(block: Block): void {
+    if (LEVELS[block.level].part === "near") for (const { source } of block.lots) this.underfoot.delete(source.key);
     for (const mesh of block.drawn) this.drop(mesh);
     block.drawn = [];
     block.lots = [];

@@ -370,7 +370,7 @@ class Lots(unittest.TestCase):
             serve.build_lot(self.out, 'a', ())
         self.assertEqual(asked, [(True, off) for off in serve.COARSE.values()])
         found = {p.suffix: {name for name, g in read(p.read_bytes())[1].items() if g['indices']} for p in self.out.iterdir()}
-        self.assertEqual(found, {'.mesh': {'narrow'}, '.mid': {'big'}, '.far': {'big'}, '.rough': {'big'}})
+        self.assertEqual(found, {'.mesh': {'narrow'}, '.near': {'big'}, '.mid': {'big'}, '.far': {'big'}, '.rough': {'big'}})
 
     def test_outlives_the_process_but_not_the_code_or_the_file(self):
         self.ask(self.lots(), ('a/0', 9., None))

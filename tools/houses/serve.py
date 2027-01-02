@@ -47,7 +47,7 @@ UNSEEN = 4.
 # The page lays out its plain houses anew for every answer.
 DIVIDED_EVERY = .4
 # How far the shapes for a distance may be off, in metres.
-COARSE = {'mid': .1, 'far': .3, 'rough': 1.}
+COARSE = {'near': .04, 'mid': .1, 'far': .3, 'rough': 1.}
 # The first that is seen of a town comes before all else, so it is not to carry what grows there.
 BARE = {'rough'}
 

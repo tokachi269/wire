@@ -8,8 +8,9 @@ import { get } from "svelte/store";
 import { expect, it, vi } from "vitest";
 import { ViewerActions } from "../src/actions/viewer";
 import { WireBridge } from "../src/bridge/wire";
-import { PUBLISHED_HOUSES, blockOf, markOf, type HouseAnswer, type SavedLots } from "../src/houses";
+import { PUBLISHED_HOUSES, blockOf, farFrom, markOf, type HouseAnswer, type SavedLots } from "../src/houses";
 import { keepingKerbs } from "../src/kerb_slopes";
+import { FIRST_VIEW } from "../src/render/cameraRig";
 import { readHouseFile } from "../src/render/houseMesh";
 import { bundled, packHouse } from "../src/render/housePack";
 import { sparsePlant } from "../src/render/plantBuild";
@@ -40,33 +41,36 @@ async function build(body: string): Promise<Omit<SavedLots, "roads"> | null> {
 
 function publish(saved: SavedLots): void {
   const plants = new Set<string>();
-  const far = new Map<string, Uint8Array>();
+  const whole = { far: new Map<string, Uint8Array>(), rough: new Map<string, Uint8Array>() };
   let bytes = 0;
   const put = (name: string, data: Uint8Array) => {
     const packed = gzipSync(data, { level: 9 });
     bytes += packed.length;
     writeFileSync(path.join(PUBLISHED, name), packed);
   };
-  // As the page opens it looks at the middle of the town, and a block is drawn once all of it is there.
+  // A block is drawn once all of it is there.
+  const { eye, at } = FIRST_VIEW;
+  const long = Math.hypot(at[0] - eye[0], at[1] - eye[1]);
+  const far = farFrom({ at: [eye[0], eye[1]], toward: [(at[0] - eye[0]) / long, (at[1] - eye[1]) / long], wide: 0.7 });
   const away = new Map<string, number>();
   for (const { lot, ring } of saved.sites) {
-    away.set(blockOf(lot), Math.min(away.get(blockOf(lot)) ?? Infinity, ...ring.map(([x, y]) => Math.hypot(x, y))));
+    away.set(blockOf(lot), Math.min(away.get(blockOf(lot)) ?? Infinity, ...ring.map(far)));
   }
   const nearest = [...saved.sites].sort(({ lot: a }, { lot: b }) =>
     away.get(blockOf(a))! - away.get(blockOf(b))! || blockOf(a).localeCompare(blockOf(b)));
   const shapes = new Set(nearest.flatMap(({ mesh, service }) => [mesh, service?.stands?.mesh]).filter((mesh) => mesh != null));
   for (const mesh of shapes) {
-    for (const part of ["mesh", "mid", "far"] as const) {
+    for (const part of ["mesh", "mid", "far", "rough"] as const) {
       const file = path.join(BUILT, `${mesh}.${part}`);
       // A small pole is the same from any distance.
       if (!existsSync(file)) continue;
       const data = new Uint8Array(readFileSync(file));
       for (const plant of Object.values(readHouseFile(data.buffer, 0).plants)) plants.add(plant);
-      if (part === "far") far.set(mesh, packHouse(data));
+      if (part === "far" || part === "rough") whole[part].set(mesh, packHouse(data));
       else put(`${mesh}.${part}`, packHouse(data));
     }
   }
-  put("town.far", bundled(far));
+  for (const [part, files] of Object.entries(whole)) put(`town.${part}`, bundled(files));
   const sparse = new Map<string, Uint8Array>();
   for (const plant of plants) {
     const data = new Uint8Array(readFileSync(path.join(BUILT, `${plant}.plant`)));

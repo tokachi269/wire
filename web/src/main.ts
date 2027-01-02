@@ -6,6 +6,7 @@ import { WireBridge } from "./bridge/wire";
 import { startConsoleLogging } from "./consoleLog";
 import { loadDefaultModelBootstrap } from "./render/modelAssets";
 import { loadKerbSlopes } from "./render/kerbSlopeParts";
+import { fetchTownAhead } from "./render/houses";
 import { loadRoadShapes } from "./render/roadShapes";
 import { loadServiceModels } from "./render/serviceParts";
 import { loadRoadSigns } from "./render/roadSigns";
@@ -25,6 +26,7 @@ const mountTarget = target;
 
 async function main(): Promise<void> {
   const sample = sampleIn(window.location.search);
+  if (sample === "town") fetchTownAhead();
   const savedTown = sample === null ? Promise.resolve(null) : fetchSavedTown();
   const store = new ViewerStore();
   const stopConsoleLogging = startConsoleLogging(store);
@@ -58,7 +60,8 @@ async function main(): Promise<void> {
       continueStroke: (point) => world?.actions.continueGroundStroke(point),
       endStroke: () => world?.actions.endGroundStroke()
     },
-    (style) => world?.actions.setWalking(style)
+    (style) => world?.actions.setWalking(style),
+    (coming) => world?.actions.housesCome(coming)
   );
   const [bridge, runtimeBuildInfo, roadShapes] = await Promise.all([
     core,

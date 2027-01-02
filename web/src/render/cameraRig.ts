@@ -23,6 +23,9 @@ const CLOSER_PER_S = 14;
 const NEAR_PART = 0.02;
 const LEAST_NEAR_M = 0.05;
 
+/** Where the page opens. The houses of the published page come in the order this sees them. */
+export const FIRST_VIEW = { eye: [24, -30, 20], at: [16, 0, 5] } as const;
+
 const UP = new THREE.Vector3(0, 0, 1);
 
 export interface KeyMoves {

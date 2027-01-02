@@ -67,6 +67,10 @@ export async function openHouseFile(packed: Blob, part: HousePart): Promise<Arra
   return part === "plant" ? data : unpackHouse(new Uint8Array(data)).buffer;
 }
 
+// While a page opens, Firefox lets every message of a worker wait behind all else, so a town takes few of them.
+// All of it in one would have to be drawn in one go.
+export const AT_ONCE = 24;
+
 /** Files one after the other, with where each begins. */
 export function bundled(files: ReadonlyMap<string, Uint8Array>): Uint8Array {
   let end = 0;
@@ -113,6 +117,20 @@ export class ArrivingBundle {
       };
       if (!ready()) this.waiting.add(ready);
     });
+  }
+
+  /** In the order they come. */
+  async names(): Promise<string[]> {
+    await new Promise<void>((resolve, reject) => {
+      const ready = () => {
+        if (this.places !== null) resolve();
+        else if (this.failed !== null) reject(this.failed);
+        else return false;
+        return true;
+      };
+      if (!ready()) this.waiting.add(ready);
+    });
+    return Object.entries(this.places!).sort(([, [a]], [, [b]]) => a - b).map(([name]) => name);
   }
 
   private hand(): void {

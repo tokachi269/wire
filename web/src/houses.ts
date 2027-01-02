@@ -42,6 +42,8 @@ export interface HousesState extends HousesDocument {
   covered: ReadonlySet<string>;
   /** Houses that stand of those a running request will bring; of none until the lots are known. */
   working: { built: number; of: number } | null;
+  /** Those that are built and on their way to the view. */
+  coming: { built: number; of: number } | null;
   refused: readonly string[];
   /** Where cars and people get in and out. */
   openings: readonly HouseOpening[];
@@ -51,7 +53,7 @@ export interface HousesState extends HousesDocument {
 }
 
 export function createHousesState(): HousesState {
-  return { built: false, district: "suburb", areas: [], seed: 1, plan: null, lots: [], covered: new Set(), working: null, refused: [], openings: [], waysIn: [], error: "" };
+  return { built: false, district: "suburb", areas: [], seed: 1, plan: null, lots: [], covered: new Set(), working: null, coming: null, refused: [], openings: [], waysIn: [], error: "" };
 }
 
 /** Everything of a block is named after the block. */
@@ -324,8 +326,8 @@ const SERVICE = "/__wire_houses";
 /** Beside the published page, as tests/townLots.test.ts puts them there while it is built. */
 export const PUBLISHED_HOUSES = "houses";
 
-/** The shape of a house as built, and as it looks from some way off and from afar. */
-export type HouseLevel = "mesh" | "mid" | "far";
+/** The shape of a house as built, as it looks from some way off and from afar, and what stands there before any of these has come. */
+export type HouseLevel = "mesh" | "mid" | "far" | "rough";
 /** A plant is "sparse" from as far off as its house is "far"; the development server has only whole ones. */
 export type HousePart = HouseLevel | "plant" | "sparse";
 

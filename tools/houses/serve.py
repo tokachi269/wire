@@ -47,7 +47,9 @@ UNSEEN = 4.
 # The page lays out its plain houses anew for every answer.
 DIVIDED_EVERY = .4
 # How far the shapes for a distance may be off, in metres.
-COARSE = {'mid': .1, 'far': .3}
+COARSE = {'mid': .1, 'far': .3, 'rough': 1.}
+# The first that is seen of a town comes before all else, so it is not to carry what grows there.
+BARE = {'rough'}
 
 
 def code_version():
@@ -191,7 +193,7 @@ def build_lot(out, name, args):
     built, why = _house(*args)
     about = built.props, built.place.points, plants.files(out, {prop[0] for prop in built.props})
     for level, off in COARSE.items():
-        write(out/f'{name}.{level}', mesh.pack(coarse(built.parts, off), *about, off=off))
+        write(out/f'{name}.{level}', mesh.pack(coarse(built.parts, off), *(([], built.place.points, {}) if level in BARE else about), off=off))
     write(out/f'{name}.mesh', mesh.pack(built.parts, *about))
     return replace(built, parts=Parts(), props=[]), why
 

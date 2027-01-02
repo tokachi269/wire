@@ -450,6 +450,10 @@ export class ViewerActions {
     else this.houses.clear();
   }
 
+  housesCome(left: number): void {
+    this.houses.come(left);
+  }
+
   buildHousesFrom(view: () => HouseView | null): void {
     this.houses.watchFrom(view);
     this.poleRows.watchFrom(view);

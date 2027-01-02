@@ -45,7 +45,7 @@ import { samplesTogether, Together } from "./together";
 import { drawnFirstAs } from "./standIns";
 import { Flight } from "./flight";
 import { roadNear, Walker } from "./walker";
-import { CameraRig, Lens, nearFor, wheelZoom, type KeyMoves } from "./cameraRig";
+import { CameraRig, FIRST_VIEW, Lens, nearFor, wheelZoom, type KeyMoves } from "./cameraRig";
 import { GUIDE_COLORS, GuideMarks, GuideSegments, guideBand, guideDots, guideLine, moveGuideLine } from "./guides";
 import { WireCells } from "./wireCells";
 import { makeSurfaceNoise } from "./surfaceNoise";
@@ -579,7 +579,7 @@ export class WireScene {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(48, 1, 0.05, 2000);
   private readonly renderer = new THREE.WebGLRenderer({ antialias: false });
-  private readonly cameraTarget = new THREE.Vector3(16, 0, 5);
+  private readonly cameraTarget = new THREE.Vector3(...FIRST_VIEW.at);
   private readonly rig: CameraRig;
   private readonly keysDown = new Set<string>();
   private looksCloser = false;
@@ -615,6 +615,8 @@ export class WireScene {
   }), "wire_mesh"), new THREE.MeshLambertMaterial({ color: 0xa9aeab, transparent: true, opacity: 0.1, depthWrite: false }));
   private drawnFences: FenceData[] | null = null;
   private drawnHouses: readonly HouseLot[] = [];
+  private stoodWith: ReadonlySet<string> | null = null;
+  private housesCome = 0;
   private coveredHouses: ReadonlySet<string> = new Set();
   private readonly signs = new THREE.Group();
   private drawnSigns: SignData[] = [];
@@ -737,7 +739,8 @@ export class WireScene {
     private readonly onRoadEditPreview?: (handleIndex: number, point: WorldPoint) => void,
     private readonly onRoadEditCommit?: () => void,
     private readonly groundAccess?: GroundAccess,
-    private readonly onWalk?: (style: WalkStyle | null) => void
+    private readonly onWalk?: (style: WalkStyle | null) => void,
+    private readonly onHousesCome?: (coming: number) => void
   ) {
     Together.numbered = this.renderer.extensions.has("WEBGL_multi_draw");
     this.backbone.add(this.backboneLines.object, this.backboneMarks.object);
@@ -766,7 +769,7 @@ export class WireScene {
     this.scene.add(this.groundRing);
 
     this.camera.up.set(0, 0, 1);
-    this.camera.position.set(24, -30, 20);
+    this.camera.position.set(...FIRST_VIEW.eye);
     this.rig = new CameraRig(this.camera, this.cameraTarget, (x, y) => this.groundAccess?.heightAt(x, y) ?? 0);
     this.unsubscribe = this.store.value.subscribe((snapshot) => this.applySnapshot(snapshot));
     this.plainly = this.prepare();
@@ -1072,6 +1075,7 @@ export class WireScene {
     this.scene.add(this.services.group, this.stays.group, this.slopes.group);
     this.drawnSigns = [];
     this.drawnServices = null;
+    this.stoodWith = null;
     this.drawnStays = null;
     this.modelsReady = true;
     if (this.snapshot !== null) this.applySnapshot(this.snapshot);
@@ -1145,7 +1149,7 @@ export class WireScene {
   /** The shaders of built houses take many times as long as all others, and many a page shows none. */
   private loadHouse: FetchHouse = async (file, level) => {
     this.houseShaders ??= this.translateHouses();
-    const [house] = await Promise.all([fetchHouse(file, level), level === "mid" || level === "far" ? this.houseShaders.plain : this.houseShaders.own]);
+    const [house] = await Promise.all([fetchHouse(file, level), level === "mesh" || level === "plant" || level === "sparse" ? this.houseShaders.own : this.houseShaders.plain]);
     return house;
   };
 
@@ -1762,6 +1766,7 @@ export class WireScene {
       towards: this.camera.getWorldDirection(this.towards),
       spreadRad: Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * Math.hypot(1, this.camera.aspect))
     }) },
+    { apartMs: 250, lastMs: 0, follow: () => this.standWithHouses() },
     { apartMs: 250, lastMs: 0, follow: (eye) => this.litter.update(eye, LITTER_LASTS_MS) },
     { apartMs: 0, lastMs: 0, follow: (eye) => this.wireCells.drawMore(eye) },
     { apartMs: 0, lastMs: 0, follow: (eye) => this.services.drawMore(eye) },
@@ -1782,6 +1787,18 @@ export class WireScene {
       one.follow(this.camera.position);
       if (performance.now() - from > FOLLOWING_LASTS_MS) return;
     }
+  }
+
+  private standWithHouses(): void {
+    const { standing, coming } = this.houses;
+    if (this.stoodWith !== standing) {
+      this.stoodWith = standing;
+      this.services.standWith(standing);
+      this.ownPoles.standWith(standing);
+    }
+    if (this.housesCome === coming) return;
+    this.housesCome = coming;
+    this.onHousesCome?.(coming);
   }
 
   private applySnapshot(snapshot: ViewerSnapshot): void {
@@ -1862,6 +1879,7 @@ export class WireScene {
       this.coveredHouses = covered;
       this.houses.sync(lots, covered);
     }
+    this.standWithHouses();
     if (this.drawnServices !== snapshot.services) {
       this.drawnServices = snapshot.services;
       this.services.sync(snapshot.services);

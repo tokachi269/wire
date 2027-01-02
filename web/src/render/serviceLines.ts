@@ -24,13 +24,28 @@ export class ServiceLines {
   private readonly parts: ServiceParts;
   private drawn = new Map<string, ServiceLine>();
   private eye: THREE.Vector3 | undefined;
+  private known: Pick<ServicesState, "lines" | "parts"> = { lines: [], parts: [] };
+  private standing: ReadonlySet<string> | null = null;
 
   constructor(models: ServiceModels = new Map()) {
     this.parts = new ServiceParts(models);
     this.group.add(this.cells.group, this.loops.group, this.parts.group);
   }
 
-  sync({ lines, parts }: Pick<ServicesState, "lines" | "parts">): void {
+  /** Of a house that is not drawn yet they would hang in the air. */
+  standWith(houses: ReadonlySet<string>): void {
+    this.standing = houses;
+    this.draw();
+  }
+
+  sync(services: Pick<ServicesState, "lines" | "parts">): void {
+    this.known = services;
+    this.draw();
+  }
+
+  private draw(): void {
+    const held = <T extends { key: string }>(all: readonly T[]) => all.filter(({ key }) => this.standing?.has(key) ?? true);
+    const [lines, parts] = [held(this.known.lines), held(this.known.parts)];
     const wanted = namedLines(lines);
     const cellsOf = (line: ServiceLine): WireCells => seenNear(line) ? this.loops : this.cells;
     for (const [name, line] of this.drawn) if (wanted.get(name) !== line) cellsOf(line).drop(name);

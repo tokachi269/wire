@@ -898,7 +898,7 @@ describe("the shapes of houses", () => {
       asked = [];
       shown = new Houses(async (mesh, part) => {
         if (part === "plant" || part === "sparse") return plantFile();
-        asked.push(`${mesh}.${part}`);
+        if (part !== "rough") asked.push(`${mesh}.${part}`);
         if (mesh === "broken") throw new Error("no such file");
         const x = Number(mesh.split("@")[1] ?? 0);
         return houseFile([x, 0], "big", "tile", [["azalea 1", x, 0, 0, 1, 0, 0]]);
@@ -955,13 +955,20 @@ describe("the shapes of houses", () => {
       expect(sent).toHaveLength(5);
     });
 
+    it("are drawn the nearest first where all of them are here already", async () => {
+      shown.update(new THREE.Vector3(600, 0, 2));
+      shown.sync([lot("a/0", 0), lot("b/0", 300), lot("c/0", 600)]);
+      await load();
+      expect(asked.slice(0, 3)).toEqual(["c/0.far", "b/0.far", "a/0.far"]);
+    });
+
     it("load once for lots that come one after the other", async () => {
       shown.sync([lot("a/0", 0)]);
       await load();
       asked.length = 0;
       shown.sync([lot("a/0", 0), lot("a/1", 5)]);
       shown.sync([lot("a/0", 0), lot("a/1", 5), lot("a/2", 9)]);
-      expect([triangles(), plain()]).toEqual([1, 2]);
+      expect([triangles(), plain()]).toEqual([1, 0]);
       await load();
       expect([asked.length, plain()]).toEqual([3, 0]);
       expect(triangles()).toBe(3);
@@ -1076,7 +1083,7 @@ describe("the shapes of houses", () => {
       warned.mockRestore();
     });
 
-    it("come a few at a time, those from afar first and the nearest block before others", async () => {
+    it("come a few at a time, the roughest first and the nearest block before others", async () => {
       shown.dispose();
       const files: string[] = [];
       const ready: Array<() => void> = [];
@@ -1095,14 +1102,51 @@ describe("the shapes of houses", () => {
         ready.shift()!();
         await vi.advanceTimersByTimeAsync(0);
       }
-      const far = files.filter((name) => name.endsWith(".far"));
-      expect(far.length).toBe(30);
-      expect(files.slice(0, 30)).toEqual(far);
+      const rough = files.filter((name) => name.endsWith(".rough"));
+      expect(rough.length).toBe(30);
+      expect(files.slice(0, 30)).toEqual(rough);
       // Once every lot has a shape the near ones get theirs as built, without waiting for all that are further off.
       expect(files.slice(30).findIndex((name) => name.endsWith(".mesh"))).toBeLessThan(9);
-      expect(files.slice(8, 18).every((name) => name.startsWith("near"))).toBe(true);
-      expect(files.slice(18, 28).every((name) => name.startsWith("mid"))).toBe(true);
+      expect(files.slice(0, 10).every((name) => name.startsWith("near"))).toBe(true);
+      expect(files.slice(10, 20).every((name) => name.startsWith("mid"))).toBe(true);
       expect(plain()).toBe(0);
+    });
+
+    it("stand roughly before any other shape is there, and never as another house", async () => {
+      shown.dispose();
+      const ready = new Map<string, () => void>();
+      shown = new Houses(async (mesh, part) => {
+        if (part === "plant" || part === "sparse") return plantFile();
+        await new Promise<void>((resolve) => ready.set(part, resolve));
+        if (mesh === "broken") throw new Error("no such file");
+        return houseFile([0, 0], "big", "tile", [["azalea 1", 0, 0, 0, 1, 0, 0]]);
+      });
+      const state = () => [triangles(), plain(), shown.coming, [...shown.standing]];
+      shown.sync([lot("a/0", 0), lot("b/0", 200, null)]);
+      expect(state()).toEqual([0, 1, 1, []]);
+      await load();
+      expect(state()).toEqual([0, 1, 1, []]);
+      ready.get("rough")!();
+      await load();
+      expect(state()).toEqual([1, 1, 0, ["a/0"]]);
+      expect(shown.plants.meshes.children).toEqual([]);
+      const before = shown.standing;
+      ready.get("far")!();
+      await load();
+      await from(0);
+      expect(state()).toEqual([1, 1, 0, ["a/0"]]);
+      expect(shown.standing).toBe(before);
+      expect(shown.plants.meshes.children.length).toBeGreaterThan(0);
+      const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      shown.sync([lot("a/0", 0, "broken"), lot("b/0", 200, null)]);
+      await load();
+      for (const part of ["rough", "far"]) {
+        expect(state()).toEqual([0, 1, 1, []]);
+        ready.get(part)!();
+        await load();
+      }
+      expect(state()).toEqual([0, 2, 0, []]);
+      warned.mockRestore();
     });
 
     it("come back after the card has lost them", async () => {
@@ -1179,6 +1223,7 @@ describe("the files of the published page", () => {
     }
     expect(at).toBe(all.length);
     for (const [name, data] of houses) expect(await asked.get(name)).toEqual(data);
+    expect(await bundle.names()).toEqual(["one", "two", "three"]);
     await expect(bundle.file("four")).rejects.toThrow("four");
     send.close();
     await bundle.ended;

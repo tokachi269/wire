@@ -63,6 +63,12 @@ export class HouseActions {
     this.view = view;
   }
 
+  /** So many are yet to be seen. */
+  come(left: number): void {
+    const of = Math.max(this.state().coming?.of ?? 0, left);
+    this.set({ coming: left === 0 ? null : { built: of - left, of } });
+  }
+
   entrances(): HouseEntrances {
     const world = this.world;
     return {

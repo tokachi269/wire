@@ -13,10 +13,20 @@ export class OwnPoles {
   private readonly shapes = new Map<string, HouseFaces | "loading">();
   private readonly blocks = new Map<string, { poles: readonly OwnPole[]; mesh: THREE.Mesh | null }>();
   private disposed = false;
+  private known: readonly OwnPole[] = [];
+  private standing: ReadonlySet<string> | null = null;
 
   constructor(private readonly material: THREE.Material, private readonly load: FetchHouse) {}
 
-  sync(poles: readonly OwnPole[]): void {
+  /** As ServiceLines.standWith: the line to one comes with its house. */
+  standWith(houses: ReadonlySet<string>): void {
+    this.standing = houses;
+    this.sync(this.known);
+  }
+
+  sync(known: readonly OwnPole[]): void {
+    this.known = known;
+    const poles = known.filter(({ key }) => this.standing?.has(key) ?? true);
     const wanted = new Map<string, OwnPole[]>();
     for (const pole of poles) {
       const block = wanted.get(blockOf(pole.key));

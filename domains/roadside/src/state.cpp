@@ -1,4 +1,5 @@
 #include "city/roadside/roadside.hpp"
+#include "follow.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -99,21 +100,28 @@ Result RoadsideState::SetSignShown(const SignKey& sign, bool shown) {
   return {true};
 }
 
-void RoadsideState::Follow(const RoadChange& change) {
-  const auto gone = [&change](std::uint64_t road) {
-    return std::find(change.roads.begin(), change.roads.end(), road) == change.roads.end();
-  };
+std::optional<Standing> followed(Standing standing, const RoadChange& change, const Roads& roads) {
   for (const RoadSplit& split : change.splits) {
-    for (Standing& standing : standings_) {
-      if (standing.edge.road != split.road) continue;
-      Distance& at = standing.at;
-      if (absolute(at, split.length_m) >= split.at_m) {
-        standing.edge.road = split.rest;
-        if (at.from == End::kStart) at.value_m -= split.at_m;
-      } else if (at.from == End::kEnd) {
-        at.value_m -= split.length_m - split.at_m;
-      }
+    if (standing.edge.road != split.road) continue;
+    Distance& at = standing.at;
+    if (absolute(at, split.length_m) >= split.at_m) {
+      standing.edge.road = split.rest;
+      if (at.from == End::kStart) at.value_m -= split.at_m;
+    } else if (at.from == End::kEnd) {
+      at.value_m -= split.length_m - split.at_m;
     }
+  }
+  return roads.contains(standing.edge.road) ? std::optional{standing} : std::nullopt;
+}
+
+void RoadsideState::Follow(const RoadChange& change) {
+  const Roads roads(change.roads.begin(), change.roads.end());
+  const auto gone = [&roads](std::uint64_t road) { return !roads.contains(road); };
+  std::vector<Standing> standings{};
+  for (const Standing& standing : standings_)
+    if (const auto now = followed(standing, change, roads)) standings.push_back(*now);
+  standings_ = std::move(standings);
+  for (const RoadSplit& split : change.splits) {
     for (auto& [mouth, use] : signs_down_) {
       if (mouth.road == split.road && mouth.end == End::kEnd) mouth.road = split.rest;
     }
@@ -149,7 +157,6 @@ void RoadsideState::Follow(const RoadChange& change) {
     }
   }
   std::erase_if(fences_, [&gone](const Fence& fence) { return gone(fence.range.edge.road); });
-  std::erase_if(standings_, [&gone](const Standing& standing) { return gone(standing.edge.road); });
   std::erase_if(signs_down_, [&gone](const SignKey& sign) { return gone(sign.mouth.road); });
 }
 

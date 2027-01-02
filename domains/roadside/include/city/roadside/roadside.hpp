@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -327,8 +330,17 @@ private:
   struct KeptPost {
     Post post{};
     std::optional<Standing> standing{};
+
+    bool operator==(const KeptPost&) const = default;
   };
-  std::vector<std::vector<KeptPost>> steps_{};
+  // Steps share those in which nothing differs, as few of them change at a step.
+  static constexpr std::size_t kTogether = 64;
+  using Together = std::shared_ptr<const std::vector<KeptPost>>;
+  using Step = std::vector<Together>;
+
+  void change_kept(const std::function<std::optional<Standing>(const KeptPost&)>& standing_of);
+
+  std::vector<Step> steps_{};
   std::optional<OwnerStep> last_{};
 };
 

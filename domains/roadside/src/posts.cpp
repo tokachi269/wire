@@ -1,8 +1,10 @@
 #include "city/roadside/roadside.hpp"
+#include "follow.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -99,7 +101,8 @@ std::vector<Post> PostHistory::Settle(RoadsideState& state, const OwnerStep& ste
   if (!first) {
     const std::size_t from = travelled ? step.at : last_->at;
     if (from < steps_.size()) {
-      for (const KeptPost& kept : steps_[from]) before.emplace(kept.post.object, &kept);
+      for (const auto& some : steps_[from])
+        for (const KeptPost& kept : *some) before.emplace(kept.post.object, &kept);
     }
   }
   std::unordered_map<std::uint64_t, const Post*> now{};
@@ -107,9 +110,9 @@ std::vector<Post> PostHistory::Settle(RoadsideState& state, const OwnerStep& ste
 
   if (travelled && step.at < steps_.size()) {
     std::vector<Standing> standings{};
-    for (const KeptPost& kept : steps_[step.at]) {
-      if (kept.standing.has_value()) standings.push_back(*kept.standing);
-    }
+    for (const auto& some : steps_[step.at])
+      for (const KeptPost& kept : *some)
+        if (kept.standing.has_value()) standings.push_back(*kept.standing);
     state.Restore(std::move(standings));
   }
   std::vector<std::uint64_t> gone{};
@@ -141,14 +144,12 @@ std::vector<Post> PostHistory::Settle(RoadsideState& state, const OwnerStep& ste
   }
   // A road that has come to a post is beside it at the earlier steps too.
   if (!found.empty()) {
-    for (std::vector<KeptPost>& kept_step : steps_) {
-      for (KeptPost& kept : kept_step) {
-        const auto standing = found.find(kept.post.object);
-        if (standing != found.end() && !kept.standing.has_value() &&
-            same_place(kept.post.at, now.at(kept.post.object)->at))
-          kept.standing = standing->second;
-      }
-    }
+    change_kept([&](const KeptPost& kept) -> std::optional<Standing> {
+      const auto standing = found.find(kept.post.object);
+      if (standing != found.end() && !kept.standing.has_value() && same_place(kept.post.at, now.at(kept.post.object)->at))
+        return standing->second;
+      return kept.standing;
+    });
   }
   last_ = step;
 
@@ -170,34 +171,29 @@ void PostHistory::Keep(const RoadsideState& state, const std::vector<Post>& post
   if (!last_.has_value()) return;
   std::unordered_map<std::uint64_t, const Standing*> standings{};
   for (const Standing& standing : state.standings()) standings.emplace(standing.object, &standing);
-  std::vector<KeptPost> kept{};
-  for (const Post& post : posts) {
-    const auto standing = standings.find(post.object);
-    kept.push_back({post, standing == standings.end() ? std::nullopt : std::optional{*standing->second}});
+  Step kept{};
+  const Step* before = steps_.empty() ? nullptr : &steps_[std::min(std::max<std::size_t>(last_->at, 1), steps_.size()) - 1];
+  for (std::size_t begin = 0; begin < posts.size(); begin += kTogether) {
+    std::vector<KeptPost> some{};
+    for (const Post& post : std::span(posts).subspan(begin, std::min(kTogether, posts.size() - begin))) {
+      const auto standing = standings.find(post.object);
+      some.push_back({post, standing == standings.end() ? std::nullopt : std::optional{*standing->second}});
+    }
+    const bool same = before != nullptr && kept.size() < before->size() && *(*before)[kept.size()] == some;
+    kept.push_back(same ? (*before)[kept.size()] : std::make_shared<const std::vector<KeptPost>>(std::move(some)));
   }
   for (std::size_t step = 0; step < std::min(last_->oldest, steps_.size()); ++step)
     steps_[step] = {};
   if (steps_.size() <= last_->at)
-    steps_.resize(last_->at + 1, steps_.empty() ? kept : std::vector<KeptPost>(steps_.back()));
+    steps_.resize(last_->at + 1, steps_.empty() ? kept : Step(steps_.back()));
   steps_[last_->at] = std::move(kept);
 }
 
 void PostHistory::Follow(const RoadChange& change) {
-  for (std::vector<KeptPost>& step : steps_) {
-    RoadsideState at_step{};
-    std::vector<Standing> standings{};
-    for (const KeptPost& kept : step) {
-      if (kept.standing.has_value()) standings.push_back(*kept.standing);
-    }
-    at_step.Restore(std::move(standings));
-    at_step.Follow(change);
-    std::unordered_map<std::uint64_t, const Standing*> followed{};
-    for (const Standing& standing : at_step.standings()) followed.emplace(standing.object, &standing);
-    for (KeptPost& kept : step) {
-      const auto standing = followed.find(kept.post.object);
-      kept.standing = standing == followed.end() ? std::nullopt : std::optional{*standing->second};
-    }
-  }
+  const Roads roads(change.roads.begin(), change.roads.end());
+  change_kept([&](const KeptPost& kept) {
+    return kept.standing.has_value() ? followed(*kept.standing, change, roads) : std::nullopt;
+  });
 }
 
 void PostHistory::Return(RoadsideState& state, const std::vector<Standing>& after, const std::vector<Standing>& now) {
@@ -217,9 +213,21 @@ void PostHistory::Return(RoadsideState& state, const std::vector<Standing>& afte
     if (const auto found = back(standing)) standings.push_back(*found);
   }
   state.Restore(std::move(standings));
-  for (std::vector<KeptPost>& step : steps_) {
-    for (KeptPost& kept : step) {
-      if (kept.standing.has_value()) kept.standing = back(*kept.standing);
+  change_kept([&](const KeptPost& kept) { return kept.standing.has_value() ? back(*kept.standing) : std::nullopt; });
+}
+
+void PostHistory::change_kept(const std::function<std::optional<Standing>(const KeptPost&)>& standing_of) {
+  // The old ones are held on to, or a new one could take the address of one still to come.
+  std::unordered_map<const std::vector<KeptPost>*, std::pair<Together, Together>> changed{};
+  for (Step& step : steps_) {
+    for (Together& some : step) {
+      const auto [known, fresh] = changed.try_emplace(some.get(), some, some);
+      if (fresh) {
+        std::vector<KeptPost> now = *some;
+        for (KeptPost& kept : now) kept.standing = standing_of(kept);
+        if (now != *some) known->second.second = std::make_shared<const std::vector<KeptPost>>(std::move(now));
+      }
+      some = known->second.second;
     }
   }
 }

@@ -938,6 +938,23 @@ describe("the shapes of houses", () => {
       expect(triangles()).toBe(0);
     });
 
+    it("are sent to the card one in a frame, before they come into view", async () => {
+      shown.sync(Array.from({ length: 5 }, (_, at) => lot(`${at}/0`, 200 * at)));
+      await load();
+      const sent: THREE.Mesh[] = [];
+      for (let frame = 0; frame < 8; frame += 1) {
+        shown.see(new THREE.Vector3());
+        const sending = meshes().filter(({ frustumCulled }) => !frustumCulled);
+        expect(sending.length).toBeLessThan(2);
+        for (const { geometry } of sending) {
+          for (const attribute of Object.values(geometry.attributes)) (attribute as THREE.BufferAttribute).onUploadCallback();
+        }
+        sent.push(...sending);
+      }
+      expect(new Set(sent)).toEqual(new Set(meshes()));
+      expect(sent).toHaveLength(5);
+    });
+
     it("load once for lots that come one after the other", async () => {
       shown.sync([lot("a/0", 0)]);
       await load();

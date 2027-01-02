@@ -5,7 +5,7 @@ import { buildPlantAside, openAside } from "./houseOpener";
 import { ArrivingBundle, unpackHouse } from "./housePack";
 import { PlainHouses } from "./plainHouses";
 import { drawnFirstAs } from "./standIns";
-import { onlyOnCard } from "./onlyOnCard";
+import { isOnCard, onlyOnCard } from "./onlyOnCard";
 import { sparsePlant } from "./plantBuild";
 import { Plants, standing, type Standing } from "./plants";
 import { THIN_LAYER } from "./thinWire";
@@ -168,6 +168,8 @@ export class Houses {
   private eye: THREE.Vector3 | null = null;
   private busy = 0;
   private readonly waiting: Array<{ block: Block; start: () => void }> = [];
+  private readonly unsent = new Set<THREE.Mesh>();
+  private sending: THREE.Mesh | null = null;
 
   constructor(private readonly load: FetchHouse = fetchHouse) {
     Object.assign(this.fine, { defines: { STANDARD: "", HOUSE_FINE: "", PIECES_M: PIECES_M.toFixed(1) } });
@@ -388,9 +390,14 @@ export class Houses {
       mesh.castShadow = name === "big";
       mesh.receiveShadow = true;
       // Glass writes no depth, so the dark corners behind it would be laid over it.
-      if (name === "clear") mesh.layers.set(THIN_LAYER);
+      if (name === "clear") {
+        mesh.layers.set(THIN_LAYER);
+        // By distance, panes and wires would take turns, and each turn costs more than to draw a pane.
+        mesh.renderOrder = -1;
+      }
       this.group.add(mesh);
       block.drawn.push(mesh);
+      this.unsent.add(mesh);
       let first = 0;
       files.forEach((file, index) => {
         const count = file.groups[name].indices.length;
@@ -406,6 +413,24 @@ export class Houses {
   /** The leaves go on changing while the eye moves between two updates. */
   see(camera: THREE.Vector3): void {
     this.plants.see(camera);
+    this.sendOne();
+  }
+
+  /**
+   * What is out of view goes to the card as it comes into it, and a turn of the head would bring a
+   * hundred houses at once. So one in each frame is drawn there unseen.
+   */
+  private sendOne(): void {
+    if (this.sending !== null) this.sending.frustumCulled = true;
+    this.sending = null;
+    for (const mesh of this.unsent) {
+      if (isOnCard(mesh.geometry)) this.unsent.delete(mesh);
+      else if (mesh.visible) {
+        this.sending = mesh;
+        mesh.frustumCulled = false;
+        return;
+      }
+    }
   }
 
   /** Without a view the eye is taken to see all round. */
@@ -437,6 +462,7 @@ export class Houses {
   }
 
   private drop(mesh: THREE.Mesh): void {
+    this.unsent.delete(mesh);
     mesh.removeFromParent();
     mesh.geometry.dispose();
   }

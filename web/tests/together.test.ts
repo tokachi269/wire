@@ -75,6 +75,25 @@ describe("meshes drawn together", () => {
     taken.mockRestore();
   });
 
+  it.each([true, false])("keep no room for a shape that is thrown away (numbered: %s)", (numbered) => {
+    Together.numbered = numbered;
+    sources.add(box(1), box(2));
+    together.update();
+    const room = () => batches().reduce((sum, { geometry }) => sum + geometry.getAttribute("position").count, 0);
+    const first = room();
+    for (let turn = 0; turn < 20; turn += 1) {
+      const old = sources.children[0] as THREE.Mesh;
+      sources.remove(old);
+      old.geometry.dispose();
+      together.update();
+      sources.add(box(turn + 3));
+      together.update();
+    }
+    Together.numbered = true;
+    expect(room()).toBe(first);
+    expect(batches().flatMap(along)).toHaveLength(2);
+  });
+
   it("need hardly more room for what comes in the place of something else", () => {
     sources.add(box(1), box(2), box(3));
     together.update();
@@ -167,6 +186,30 @@ describe("meshes drawn together", () => {
       const [batch] = batches();
       expect(draws(batch)).toEqual([[0, 72, 1], [72, 36, 2], [108, 36, 1]]);
       expect(along(batch)).toEqual([[-2, 2], [9, 11], [19, 21], [29, 31], [59, 61]]);
+    });
+
+    it("take no more vertices than they draw, and the right ones", () => {
+      const row = new THREE.BufferGeometry();
+      const beside = [0, 10, 20, 30].map((x) => new THREE.BoxGeometry(2, 2, 2).translate(x, 0, 0));
+      row.setAttribute("position", new THREE.Float32BufferAttribute(beside.flatMap((one) => [...one.getAttribute("position").array]), 3));
+      row.setIndex(beside.flatMap((one, at) => [...one.index!.array].map((corner) => corner + at * 24)));
+      const part = (first: number, boxes: number) => {
+        const shown = new THREE.BufferGeometry();
+        shown.attributes = { ...row.attributes };
+        shown.setIndex(row.index).setDrawRange(first * 36, boxes * 36);
+        return new THREE.Mesh(shown, stone);
+      };
+      const spread = vi.spyOn(THREE.BufferAttribute.prototype, "addUpdateRange");
+      sources.add(part(1, 1), part(2, 2));
+      together.update();
+      const sent = spread.mock.calls.filter((_, at) => (spread.mock.contexts[at] as THREE.BufferAttribute) === batches()[0].geometry.getAttribute("position"));
+      spread.mockRestore();
+      expect(sent.map(([, count]) => count / 3)).toEqual([24, 48]);
+      expect(along(batches()[0])).toEqual([[9, 11], [19, 31]]);
+      const first = sources.children[0] as THREE.Mesh;
+      first.geometry.setDrawRange(0, 36);
+      together.update();
+      expect(batches().flatMap(along).sort(([a], [b]) => a - b)).toEqual([[-1, 1], [19, 31]]);
     });
 
     it("keep their numbers apart while others come and go", () => {

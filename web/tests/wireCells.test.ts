@@ -122,6 +122,28 @@ describe("WireCells", () => {
     expect(meshes(cells).every((mesh) => now.includes(mesh))).toBe(true);
   });
 
+  it("lets points go only once the eye is slow, and brings them at any speed", () => {
+    const cells = new WireCells();
+    const eye = new THREE.Vector3(0, 0, 2);
+    cells.put("one", wire(1, 200));
+    cells.update(eye);
+    const held = () => meshes(cells)[0].geometry.getAttribute("position").count;
+    const whole = held();
+    const to = (x: number, stepM: number) => {
+      while (eye.x !== x) {
+        eye.x += Math.sign(x - eye.x) * Math.min(stepM, Math.abs(x - eye.x));
+        cells.drawMore(eye);
+        cells.see(eye);
+      }
+    };
+    to(400, 5);
+    expect(held()).toBe(whole);
+    to(402, 0.02);
+    expect(held()).toBeLessThan(whole / 10);
+    to(0, 5);
+    expect(held()).toBe(whole);
+  });
+
   it("keeps the ends and stays within the distance it is given", () => {
     const line = Float64Array.from({ length: 101 * 3 }, (_, at) => at % 3 === 0 ? at / 3 : at % 3 === 2 ? Math.sin(at / 30) : 0);
     for (const offM of [0.01, 0.1, 5]) {

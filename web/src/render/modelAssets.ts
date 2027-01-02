@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { materializeFixedWiring } from "./fixedWiring";
+import { shareMaterials } from "./sharedMaterials";
 import { drawnFirstAs } from "./standIns";
 import { weathered, type Surface } from "./weathering";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -408,6 +409,7 @@ function assetFromScene(kind: string, adapter: ModelAssetAdapter, scene: THREE.G
     rawSource = scene.clone(true);
   }
   materializeFixedWiring(rawSource);
+  shareMaterials(rawSource);
   rawSource.updateMatrixWorld(true);
   const bounds = new THREE.Box3().setFromObject(rawSource, true);
   if (bounds.isEmpty()) throw new Error(`GLB has no visible bounds: ${kind}`);

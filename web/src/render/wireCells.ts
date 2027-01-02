@@ -18,6 +18,8 @@ const FINE_M = { withinM: 170, beyondM: 200 } as const;
 const AT_ONCE_M = 40;
 const DRAWING_LASTS_MS = 8;
 const REFITTING_LASTS_MS = 2;
+/** Less than this from one frame to the next, as on foot, leaves time to let points go. */
+const SLOW_M = 0.3;
 
 /** One wire, and what the drawing takes from it. */
 export interface HeldWire {
@@ -55,6 +57,7 @@ export class WireCells {
   /** Drawn rightly, but with more points than it needs by now or with too few. */
   private readonly misfit = new Set<string>();
   private readonly seenFrom = new THREE.Vector3(Infinity, 0, 0);
+  private readonly drewFrom = new THREE.Vector3(Infinity, 0, 0);
   readonly material = drawnFirstAs(
     thinWire(new THREE.MeshStandardMaterial({ ...TUBE, metalness: 0.12, roughness: 0.58 })),
     thinWire(new THREE.MeshLambertMaterial(TUBE)));
@@ -99,9 +102,13 @@ export class WireCells {
 
   /** Draws what was left, the nearest first and only as much as a frame has time for. */
   drawMore(eye: THREE.Vector3): void {
+    const slow = this.drewFrom.distanceTo(eye) < SLOW_M;
+    this.drewFrom.copy(eye);
     if (this.stale.size + this.misfit.size === 0) return;
+    // More points than are needed cannot be seen, and by the end of a long move they may be needed again.
+    const misfit = slow ? [...this.misfit] : [...this.misfit].filter((place) => this.cells.get(place)?.fine === false);
     const until = performance.now() + (this.stale.size > 0 ? DRAWING_LASTS_MS : REFITTING_LASTS_MS);
-    for (const place of [...new Set([...this.stale, ...this.misfit])].sort((a, b) => awayM(a, eye) - awayM(b, eye))) {
+    for (const place of [...new Set([...this.stale, ...misfit])].sort((a, b) => awayM(a, eye) - awayM(b, eye))) {
       this.draw(place, eye);
       if (performance.now() > until) return;
     }

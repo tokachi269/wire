@@ -192,7 +192,10 @@ class ThinPass extends Pass {
     this.quad.render(renderer);
     scene.background = null;
     camera.layers.set(THIN_LAYER);
+    // Everything has been put in its place for the picture that this is drawn over.
+    scene.matrixWorldAutoUpdate = false;
     renderer.render(scene, camera);
+    scene.matrixWorldAutoUpdate = true;
     camera.layers.mask = mask;
     scene.background = background;
     renderer.autoClear = autoClear;

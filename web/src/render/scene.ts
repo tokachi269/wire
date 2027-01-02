@@ -1753,7 +1753,7 @@ export class WireScene {
   };
 
   private readonly following: ReadonlyArray<{ apartMs: number; lastMs: number; follow: (eye: THREE.Vector3) => void }> = [
-    { apartMs: 120, lastMs: 0, follow: (eye) => this.houses.update(eye, {
+    { apartMs: 180, lastMs: 0, follow: (eye) => this.houses.update(eye, {
       towards: this.camera.getWorldDirection(this.towards),
       spreadRad: Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * Math.hypot(1, this.camera.aspect))
     }) },

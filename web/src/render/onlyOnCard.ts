@@ -10,3 +10,5 @@ export function onlyOnCard(geometry: THREE.BufferGeometry, around: THREE.Sphere)
   }
   return geometry;
 }
+
+export const isOnCard = (geometry: THREE.BufferGeometry): boolean => geometry.getAttribute("position").array.length === 0;

@@ -1,20 +1,22 @@
 import type { Opened, Opening } from "./houseOpener";
-import { openHouseFile } from "./housePack";
+import { openHouseFile, unpackHouse } from "./housePack";
 import { buildPlant } from "./plantBuild";
 
-const answer = (opened: Opened, moved: Transferable[] = []) => self.postMessage(opened, { transfer: moved });
-
-self.onmessage = async ({ data: work }: MessageEvent<Opening>) => {
+async function done(work: Opening): Promise<[Opened, Transferable[]]> {
   const { id } = work;
   try {
     if ("plant" in work) {
       const file = buildPlant(work.plant, work.outlined);
-      answer({ id, file }, Object.values(file.arrays).map(({ buffer }) => buffer));
-    } else {
-      const file = await openHouseFile(work.packed, work.part);
-      answer({ id, file }, [file]);
+      return [{ id, file }, Object.values(file.arrays).map(({ buffer }) => buffer)];
     }
+    const file = "mixed" in work ? unpackHouse(work.mixed).buffer : await openHouseFile(work.packed, work.part);
+    return [{ id, file }, [file]];
   } catch (error) {
-    answer({ id, failed: String(error) });
+    return [{ id, failed: String(error) }, []];
   }
+}
+
+self.onmessage = async ({ data }: MessageEvent<Opening[]>) => {
+  const all = await Promise.all(data.map(done));
+  self.postMessage(all.map(([opened]) => opened), { transfer: all.flatMap(([, moved]) => moved) });
 };

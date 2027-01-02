@@ -1,8 +1,8 @@
 import * as THREE from "three";
 import { blockOf, meshAddress, type HouseLevel, type HouseLot, type HousePart } from "../houses";
 import { joinFaces, readHouseFile, type HouseFaces, type HouseFile } from "./houseMesh";
-import { buildPlantAside, openAside } from "./houseOpener";
-import { ArrivingBundle, unpackHouse } from "./housePack";
+import { buildPlantAside, openAside, unpackAside } from "./houseOpener";
+import { ArrivingBundle } from "./housePack";
 import { PlainHouses } from "./plainHouses";
 import { drawnFirstAs } from "./standIns";
 import { isOnCard, onlyOnCard } from "./onlyOnCard";
@@ -63,9 +63,7 @@ async function fromBundle(name: string, part: HousePart): Promise<ArrayBuffer> {
     void asked.then(({ ended }) => ended).catch(() => undefined).then(() => bundles.set(part, new WeakRef(asked)));
   }
   const data = await (await bundle).file(name);
-  // All at once they would stop the view.
-  await new Promise((resolve) => setTimeout(resolve));
-  return part === "far" ? unpackHouse(data).buffer : new Uint8Array(data).buffer;
+  return part === "far" ? unpackAside(data) : new Uint8Array(data).buffer;
 }
 
 interface Lot {

@@ -90,7 +90,7 @@ function contentScene(): any {
   return Object.assign(Object.create(WireScene.prototype), {
     content: new THREE.Group(),
     fittings: new THREE.Group(),
-    wireShapes: new Map(),
+    drawnWires: new Map(),
     wireCells: new WireCells(),
     camera: new THREE.PerspectiveCamera(),
     modelObjects: new Map(),
@@ -444,15 +444,17 @@ describe("scene part reuse", () => {
       total: 2, reused: 0, rebuilt: 2, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
-    const first = scene.wireShapes.get("edge:1:lane:0").geometry;
-    const second = scene.wireShapes.get("edge:2:lane:0").geometry;
+    const drawnAt = () => [...new Set((scene.wireCells.group.children as THREE.Mesh[]).flatMap(({ geometry }) => {
+      const at = geometry.getAttribute("position");
+      return Array.from({ length: at.count }, (_, index) => Math.round(at.getY(index)));
+    }))].sort();
+    expect(drawnAt()).toEqual([0, 1]);
     snapshot.logs.push("unrelated store update");
     expect(scene.syncContent(snapshot)).toBe(false);
     expect(scene.contentSyncStats).toMatchObject({
       total: 2, reused: 2, rebuilt: 0, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
-    expect(scene.wireShapes.get("edge:1:lane:0").geometry).toBe(first);
 
     // A redrawn part comes back as a new object; the rest keep theirs.
     snapshot.parts[0] = {
@@ -464,22 +466,14 @@ describe("scene part reuse", () => {
       total: 2, reused: 1, rebuilt: 1, removed: 0,
       modelTotal: 0, modelReused: 0, modelUpdated: 0, modelRebuilt: 0, modelRemoved: 0
     });
-    expect(scene.wireShapes.get("edge:1:lane:0").geometry).toBe(first);
-    expect(scene.wireShapes.get("edge:2:lane:0").geometry).toBe(second);
-    first.computeBoundingBox();
-    const center = new THREE.Vector3();
-    first.boundingBox!.getCenter(center);
-    expect(center.y).toBeCloseTo(2, 2);
+    expect(drawnAt()).toEqual([1, 2]);
 
     snapshot.parts[0] = {
       info: snapshot.parts[0].info,
       samples: new Float64Array([0, 3, 0, 10, 3, 0])
     };
     expect(scene.syncContent(snapshot)).toBe(true);
-    expect(scene.wireShapes.get("edge:1:lane:0").geometry).toBe(first);
-    first.computeBoundingBox();
-    first.boundingBox!.getCenter(center);
-    expect(center.y).toBeCloseTo(3, 2);
+    expect(drawnAt()).toEqual([1, 3]);
 
     snapshot.parts.splice(1, 1);
     expect(scene.syncContent(snapshot)).toBe(true);
@@ -639,7 +633,7 @@ describe("scene geometry from wasm", () => {
     expect(new Set(hvKeys).size).toBe(3);
 
     const centers = hvKeys.map((key) => {
-      const geometry = scene.wireShapes.get(key).geometry as THREE.BufferGeometry;
+      const geometry = makeSampledTubeGeometry(scene.drawnWires.get(key).samples, 0.01);
       geometry.computeBoundingBox();
       const center = new THREE.Vector3();
       geometry.boundingBox!.getCenter(center);
@@ -675,7 +669,7 @@ describe("drawing only what changed", () => {
       expect(mesh.count).toBe(batch.used);
     }
     return {
-      wires: new Map([...scene.wireShapes].map(([key, { drawn }]: any) => [key, drawn] as const).sort()),
+      wires: new Map([...scene.drawnWires].sort()),
       fittings: new Map([...fittings].sort()),
       poles: [...scene.poleMeshes.keys()].sort(),
       modeled: [...scene.modeledPoles.keys()].sort()
@@ -882,7 +876,7 @@ describe("scene model reuse", () => {
     }];
 
     expect(scene.syncContent(snapshot)).toBe(true);
-    expect(scene.wireShapes.size).toBe(1);
+    expect(scene.drawnWires.size).toBe(1);
     expect(scene.wireCells.group.children).toHaveLength(1);
     expect(scene.fittings.children).toHaveLength(0);
     expect(scene.pendingModelKeys.size).toBe(0);

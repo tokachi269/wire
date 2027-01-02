@@ -1,6 +1,5 @@
 import * as THREE from "three";
 import { namedLines, type ServiceLine, type ServiceLineKind, type ServicesState } from "../service_lines";
-import { makeSampledTubeGeometry } from "./sampledTube";
 import { PARTS_SEEN_M, ServiceParts, numberOf, type ServiceModels } from "./serviceParts";
 import { WireCells, type HeldWire } from "./wireCells";
 
@@ -66,8 +65,8 @@ function wireOf({ key, kind, points }: ServiceLine, name: string): HeldWire {
   const color = colors[numberOf(kind === "conduit" ? key : name) % colors.length];
   return {
     at: [points[0], points[1]],
-    geometry: null,
-    make: () => makeSampledTubeGeometry(points, radiusM, kind === "conduit" ? PIPE_SIDES : undefined),
+    line: () => points,
+    sides: kind === "conduit" ? PIPE_SIDES : undefined,
     color, opacity: 1, radiusM
   };
 }

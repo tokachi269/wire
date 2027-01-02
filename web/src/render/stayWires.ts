@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { StayWire } from "../stay_wires";
-import { makeSampledTubeGeometry } from "./sampledTube";
 import { ServiceParts } from "./serviceParts";
 import { WireCells } from "./wireCells";
 
@@ -92,7 +91,7 @@ export class StayWires {
       const piece = `${name} ${index}`;
       const points = new Float64Array([fromM, toM].flatMap((atM) => from.clone().addScaledVector(way, atM).toArray()));
       this.cells.put(piece, {
-        at: [points[0], points[1]], geometry: makeSampledTubeGeometry(points, radiusM, sides), color, opacity: 1, radiusM
+        at: [points[0], points[1]], line: () => points, sides, color, opacity: 1, radiusM
       });
       return piece;
     });

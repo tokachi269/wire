@@ -5,7 +5,7 @@ import { pointsWithin, WireCells, type HeldWire } from "../src/render/wireCells"
 
 function wire(x: number, points = 3, radiusM = 0.01): HeldWire & { geometry: THREE.BufferGeometry } {
   const samples = Float64Array.from({ length: points * 3 }, (_, index) => index % 3 === 0 ? x + index : 0);
-  return { at: [x, 0], geometry: makeSampledTubeGeometry(samples, radiusM), color: new THREE.Color(0.1, 0.2, 0.3), opacity: 1, radiusM };
+  return { at: [x, 0], line: () => samples, geometry: makeSampledTubeGeometry(samples, radiusM), color: new THREE.Color(0.1, 0.2, 0.3), opacity: 1, radiusM };
 }
 
 const meshes = (cells: WireCells): THREE.Mesh[] => [...cells.group.children] as THREE.Mesh[];
@@ -79,8 +79,7 @@ describe("WireCells", () => {
       const turn = along * 200;
       return axis === 0 ? along * 30 : axis === 1 ? 0.01 * Math.cos(turn) : 8 - 2 * along * (1 - along) + 0.01 * Math.sin(turn);
     });
-    const held = { ...wire(0), geometry: makeSampledTubeGeometry(samples, 0.01) };
-    cells.put("wound", held);
+    cells.put("wound", { ...wire(0), line: () => samples });
     cells.update();
     const whole = corners(cells);
     const from = (awayM: number) => {
@@ -95,6 +94,32 @@ describe("WireCells", () => {
     expect(far).toBeGreaterThan(2 * 18);
     expect(from(20)).toBe(whole);
     expect(meshes(cells)).toHaveLength(1);
+  });
+
+  it("holds few points for what is far, and all of them once the eye is near", () => {
+    const cells = new WireCells();
+    const eye = new THREE.Vector3(0, 0, 2);
+    for (const [key, x] of [["near", 1], ["far", 1000]] as const) cells.put(key, wire(x, 200));
+    const held = () => {
+      for (let frame = 0; frame < 4; frame += 1) {
+        cells.drawMore(eye);
+        cells.see(eye);
+      }
+      return meshes(cells).sort((a, b) => a.geometry.boundingSphere!.center.x - b.geometry.boundingSphere!.center.x)
+        .map(({ geometry }) => geometry.getAttribute("position").count);
+    };
+    cells.update(eye);
+    const first = held();
+    expect(first[1]).toBeLessThan(first[0] / 20);
+    eye.x = 1000;
+    expect(held()).toEqual([...first].reverse());
+    // Going to and fro over the limit makes nothing anew.
+    const now = meshes(cells);
+    for (const x of [800, 820, 800]) {
+      eye.x = x;
+      held();
+    }
+    expect(meshes(cells).every((mesh) => now.includes(mesh))).toBe(true);
   });
 
   it("keeps the ends and stays within the distance it is given", () => {
@@ -132,7 +157,7 @@ describe("WireCells", () => {
     const made: string[] = [];
     for (const [key, x] of [["farthest", 900], ["near", 1], ["far", 500]] as const) {
       const whole = wire(x);
-      cells.put(key, { ...whole, geometry: null, make: () => { made.push(key); return whole.geometry; } });
+      cells.put(key, { ...whole, line: () => { made.push(key); return whole.line(); } });
     }
     cells.update(eye);
     expect(made).toEqual(["near"]);

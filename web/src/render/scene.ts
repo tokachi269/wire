@@ -1,6 +1,5 @@
 import type { ChangedSince, SceneChanges } from "../bridge/sceneChanges";
 import * as THREE from "three";
-import { makeSampledTubeGeometry, writeSampledTubeBuffers, WIRE_RADIAL_SEGMENTS } from "./sampledTube";
 export { makeSampledTubeGeometry, WIRE_RADIAL_SEGMENTS } from "./sampledTube";
 import type {
   PathPickInfo,
@@ -49,7 +48,7 @@ import { Flight } from "./flight";
 import { roadNear, Walker } from "./walker";
 import { CameraRig, Lens, nearFor, wheelZoom, type KeyMoves } from "./cameraRig";
 import { GUIDE_COLORS, GuideMarks, GuideSegments, guideBand, guideDots, guideLine, moveGuideLine } from "./guides";
-import { WireCells, type HeldWire } from "./wireCells";
+import { WireCells } from "./wireCells";
 import { makeSurfaceNoise } from "./surfaceNoise";
 import { setAsphaltScan, setLids, setSurfaceNoise, traceOf, TRACES, weathered, type Trace } from "./weathering";
 import { colorFromRgba } from "./wireColor";
@@ -565,6 +564,15 @@ function makeTraceMaterial(trace: Trace): THREE.MeshStandardMaterial {
   }), trace);
 }
 
+function lineOf(part: VisualPart): Float64Array | null {
+  try {
+    return materializeWirePattern(part.info, part.samples);
+  } catch (error) {
+    console.error(`[wire] pattern asset unavailable for ${part.info.partKey}: ${String(error)}`);
+    return null;
+  }
+}
+
 export class WireScene {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(48, 1, 0.05, 2000);
@@ -681,7 +689,7 @@ export class WireScene {
   private roadPiers: RoadPierData[] | null = null;
   private piersDrawn = new Map<RoadPierData, { feet: string; mesh: THREE.Mesh }>();
   private cameraFov: number | null = null;
-  private readonly wireShapes = new Map<string, HeldWire & { drawn: VisualPart }>();
+  private readonly drawnWires = new Map<string, VisualPart>();
   private readonly wireCells = new WireCells();
   private readonly modelObjects = new Map<string, {
     modelKey: string;
@@ -1169,7 +1177,7 @@ export class WireScene {
     this.wireCells.dispose();
     for (const batch of this.modelBatches.values()) this.disposeModelBatch(batch);
     for (const item of this.poleMeshes.values()) this.disposePoleObject(item);
-    this.wireShapes.clear();
+    this.drawnWires.clear();
     this.modelObjects.clear();
     this.modelBatches.clear();
     this.poleMeshes.clear();
@@ -2308,22 +2316,17 @@ export class WireScene {
     for (const [key, part] of parts) {
       if (part === null || part.samples.length < 6) {
         this.wireCells.drop(key);
-        if (this.wireShapes.delete(key)) removed += 1;
+        if (this.drawnWires.delete(key)) removed += 1;
         changed = true;
         continue;
       }
-      const radius = THREE.MathUtils.clamp(part.info.wireRadius, 0.003, 0.08);
-      const held = this.wireShapes.get(key)?.geometry ?? null;
-      const wire = {
-        at: [part.samples[0], part.samples[1]] as const,
-        geometry: null,
-        make: () => this.makeWire(part, radius, held),
-        radiusM: radius,
-        ...colorFromRgba(part.info.colorRgba),
-        drawn: part
-      };
-      this.wireCells.put(key, wire);
-      this.wireShapes.set(key, wire);
+      this.wireCells.put(key, {
+        at: [part.samples[0], part.samples[1]],
+        line: () => lineOf(part),
+        radiusM: THREE.MathUtils.clamp(part.info.wireRadius, 0.003, 0.08),
+        ...colorFromRgba(part.info.colorRgba)
+      });
+      this.drawnWires.set(key, part);
       rebuilt += 1;
       changed = true;
     }
@@ -2392,10 +2395,10 @@ export class WireScene {
     this.synced = changes === undefined ? null
       : { changes, parts, models, revision: told?.revision ?? snapshot.sceneRevision };
     if (told !== null) return told;
-    const changedParts = new Map<string, VisualPart | null>([...this.wireShapes.keys()].map((key) => [key, null]));
+    const changedParts = new Map<string, VisualPart | null>([...this.drawnWires.keys()].map((key) => [key, null]));
     for (const part of parts) {
       // A part the core did not rebuild arrives as the object it drew before.
-      if (this.wireShapes.get(part.info.partKey)?.drawn === part) changedParts.delete(part.info.partKey);
+      if (this.drawnWires.get(part.info.partKey) === part) changedParts.delete(part.info.partKey);
       else changedParts.set(part.info.partKey, part);
     }
     const changedModels = new Map<string, VisualModelInstanceInfo | null>([...this.modelObjects.keys()].map((key) => [key, null]));
@@ -2483,49 +2486,6 @@ export class WireScene {
       changed = true;
     }
     return changed;
-  }
-
-  private makeWire(part: VisualPart, radius: number, held: THREE.BufferGeometry | null): THREE.BufferGeometry | null {
-    let samples: Float64Array;
-    try {
-      samples = materializeWirePattern(part.info, part.samples);
-    } catch (error) {
-      console.error(`[wire] pattern asset unavailable for ${part.info.partKey}: ${String(error)}`);
-      return null;
-    }
-    return held !== null && this.updateSampledTubeGeometry(held, samples, radius)
-      ? held : makeSampledTubeGeometry(samples, radius);
-  }
-
-  private updateSampledTubeGeometry(geometry: THREE.BufferGeometry, samples: Float64Array, radius: number): boolean {
-    const position = geometry.getAttribute("position");
-    const normal = geometry.getAttribute("normal");
-    const index = geometry.getIndex();
-    if (!(position instanceof THREE.BufferAttribute) ||
-        !(normal instanceof THREE.BufferAttribute) ||
-        !(index instanceof THREE.BufferAttribute) ||
-        !(position.array instanceof Float32Array) ||
-        !(normal.array instanceof Float32Array) ||
-        !(index.array instanceof Uint16Array || index.array instanceof Uint32Array)) {
-      return false;
-    }
-    const pointCount = Math.floor(samples.length / 3);
-    if (position.count !== pointCount * WIRE_RADIAL_SEGMENTS ||
-        normal.count !== pointCount * WIRE_RADIAL_SEGMENTS ||
-        index.count !== (pointCount - 1) * WIRE_RADIAL_SEGMENTS * 6) {
-      return false;
-    }
-    writeSampledTubeBuffers(samples, radius, {
-      positions: position.array,
-      normals: normal.array,
-      indices: index.array
-    });
-    position.needsUpdate = true;
-    normal.needsUpdate = true;
-    index.needsUpdate = true;
-    geometry.computeBoundingSphere();
-    geometry.computeBoundingBox();
-    return true;
   }
 
   private makeModelBatch(asset: LoadedModelAsset, wanted: number): ModelBatch {

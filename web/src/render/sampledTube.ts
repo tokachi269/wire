@@ -18,7 +18,8 @@ export function makeSampledTubeGeometry(
   if (pointCount < 2) return geometry;
 
   const buffers = makeSampledTubeBuffers(pointCount, sides);
-  writeSampledTubeBuffers(samples, radius, buffers, sides);
+  writeTubeRings(samples, radius, buffers.positions, buffers.normals, sides);
+  writeTubeFaces(Array.from({ length: pointCount }, (_, index) => index), sides, buffers.indices);
   geometry.setAttribute("position", new THREE.BufferAttribute(buffers.positions, 3));
   geometry.setAttribute("normal", new THREE.BufferAttribute(buffers.normals, 3));
   geometry.setIndex(new THREE.BufferAttribute(buffers.indices, 1));
@@ -73,14 +74,15 @@ function segmentDirections(samples: Float64Array, pointCount: number): Float64Ar
   return directions;
 }
 
-export function writeSampledTubeBuffers(
+/** The corners around every point of the line, in turn. */
+export function writeTubeRings(
   samples: Float64Array,
   radius: number,
-  buffers: SampledTubeBuffers,
+  positions: Float32Array,
+  normals: Float32Array,
   radialSegments: number = WIRE_RADIAL_SEGMENTS
 ): void {
   const pointCount = Math.floor(samples.length / 3);
-  const { positions, normals } = buffers;
   const directions = segmentDirections(samples, pointCount);
   const turns = Array.from({ length: radialSegments }, (_, side) => {
     const angle = side / radialSegments * Math.PI * 2;
@@ -132,8 +134,6 @@ export function writeSampledTubeBuffers(
       normals[out++] = radialZ;
     }
   }
-
-  writeTubeFaces(Array.from({ length: pointCount }, (_, index) => index), radialSegments, buffers.indices);
 }
 
 function writeTubeFaces(rings: readonly number[], sides: number, indices: Uint16Array | Uint32Array): void {

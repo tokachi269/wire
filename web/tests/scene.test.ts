@@ -115,6 +115,7 @@ describe("road rendering", () => {
     scene.roadDrawn = new Map();
     scene.roadMaterials = new Map();
     scene.litter = { setRoads: () => {} };
+    scene.regrouped = new Set();
     const mesh = (ownerSegmentId: number, x: number) => ({
       ownerSegmentId,
       material: "asphalt",
@@ -377,6 +378,7 @@ describe("scene part reuse", () => {
     scene.camera = new THREE.PerspectiveCamera();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
+    scene.regrouped = new Set();
     scene.pendingModelKeys = new Set();
     scene.poleMeshes = new Map();
     const snapshot = createViewerSnapshot();
@@ -491,6 +493,7 @@ describe("scene part reuse", () => {
     scene.camera = new THREE.PerspectiveCamera();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
+    scene.regrouped = new Set();
     scene.pendingModelKeys = new Set();
     scene.poleMeshes = new Map();
     const snapshot = createViewerSnapshot();
@@ -635,6 +638,7 @@ describe("scene geometry from wasm", () => {
     scene.camera = new THREE.PerspectiveCamera();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
+    scene.regrouped = new Set();
     scene.pendingModelKeys = new Set();
     scene.poleMeshes = new Map();
 
@@ -691,6 +695,7 @@ describe("scene model reuse", () => {
     scene.camera = new THREE.PerspectiveCamera();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
+    scene.regrouped = new Set();
     scene.pendingModelKeys = new Set();
     scene.poleMeshes = new Map();
     const snapshot = createViewerSnapshot();
@@ -762,6 +767,7 @@ describe("scene model reuse", () => {
     scene.camera = new THREE.PerspectiveCamera();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
+    scene.regrouped = new Set();
     scene.pendingModelKeys = new Set();
     scene.poleMeshes = new Map();
     const model = (stableKey: string, x: number) => ({
@@ -811,6 +817,7 @@ describe("scene model reuse", () => {
     scene.camera = new THREE.PerspectiveCamera();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
+    scene.regrouped = new Set();
     scene.pendingModelKeys = new Set();
     scene.poleMeshes = new Map();
     const snapshot = createViewerSnapshot();
@@ -917,6 +924,7 @@ describe("scene model reuse", () => {
     scene.camera = new THREE.PerspectiveCamera();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
+    scene.regrouped = new Set();
     scene.pendingModelKeys = new Set();
     scene.poleMeshes = new Map();
     const snapshot = createViewerSnapshot();
@@ -960,6 +968,7 @@ describe("scene model reuse", () => {
     scene.camera = new THREE.PerspectiveCamera();
     scene.modelObjects = new Map();
     scene.modelBatches = new Map();
+    scene.regrouped = new Set();
     scene.pendingModelKeys = new Set();
     scene.poleMeshes = new Map();
     const model = (stableKey: string, modelKey: string, x: number) => ({

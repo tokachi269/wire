@@ -300,12 +300,21 @@ function shapes(): Record<Kind, THREE.BufferGeometry> {
   };
 }
 
+function around(vertices: ArrayLike<number>): THREE.Sphere {
+  const box = new THREE.Box3();
+  const at = new THREE.Vector3();
+  for (let index = 0; index + 2 < vertices.length; index += 3) box.expandByPoint(at.set(vertices[index], vertices[index + 1], vertices[index + 2]));
+  return box.getBoundingSphere(new THREE.Sphere());
+}
+
 /** Leaves, weeds and rubbish with a height of their own, kept only around the camera. */
 export class Litter {
   readonly group = new THREE.Group();
   private readonly shapes = shapes();
   private readonly meshes = new Map<Kind, THREE.InstancedMesh>();
+  /** Of the roads near the camera only. */
   private readonly chunks = new Map<RoadWearData, Chunk[]>();
+  private readonly middles = new Map<RoadWearData, THREE.Sphere>();
   private readonly laidAt = new THREE.Vector3(Infinity, 0, 0);
   private wear: readonly RoadWearData[] = [];
   private covered = (_x: number, _y: number): boolean => false;
@@ -316,7 +325,12 @@ export class Litter {
     if (wear === this.wear) return;
     this.wear = wear;
     const kept = new Set(wear);
-    for (const data of this.chunks.keys()) if (!kept.has(data)) this.chunks.delete(data);
+    for (const data of this.middles.keys()) {
+      if (kept.has(data)) continue;
+      this.middles.delete(data);
+      this.chunks.delete(data);
+    }
+    for (const data of wear) if (!this.middles.has(data)) this.middles.set(data, around(data.vertices));
     this.laidAt.setX(Infinity);
   }
 
@@ -335,6 +349,10 @@ export class Litter {
     const furthest = Math.max(...Object.values(REACH_M));
     const laid = new Map<Kind, Item[]>(KINDS.map((kind) => [kind, []]));
     for (const data of this.wear) {
+      if (this.middles.get(data)!.distanceToPoint(camera) > furthest + CHUNK_M) {
+        this.chunks.delete(data);
+        continue;
+      }
       let chunks = this.chunks.get(data);
       if (chunks === undefined) this.chunks.set(data, chunks = litterChunks(data));
       for (const chunk of chunks) {

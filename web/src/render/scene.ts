@@ -596,6 +596,8 @@ export class WireScene {
   private readonly fencesTogether = new Together(this.fences);
   private readonly fittings = new THREE.Group();
   private readonly fittingsTogether = new Together(this.fittings);
+  /** To look through all there is for what has changed would take longer, the larger the town. */
+  private readonly regrouped = new Set<Together>();
   private readonly fenceBlockMaterial = weathered(
     new THREE.MeshStandardMaterial({ color: 0xa5a49e, roughness: 0.95 }), "block");
   private readonly fenceMeshMaterial = drawnFirstAs(weathered(new THREE.MeshStandardMaterial({
@@ -1731,8 +1733,10 @@ export class WireScene {
     this.services.update(this.camera.position);
     this.stays.update(this.camera.position);
     this.slopes.update(this.camera.position);
-    this.tracesTogether.update();
-    for (const together of [this.roadTogether, this.fencesTogether, this.fittingsTogether]) if (together.update()) this.daylight.stir();
+    for (const together of this.regrouped) {
+      if (together.update() && together !== this.tracesTogether) this.daylight.stir();
+    }
+    this.regrouped.clear();
     this.daylight.render(this.cameraTarget);
     this.frame = requestAnimationFrame(this.animate);
   };
@@ -1944,6 +1948,7 @@ export class WireScene {
   }
 
   private syncFences(fences: FenceData[]): void {
+    this.regrouped.add(this.fencesTogether);
     const drawn: typeof this.fenceDrawn = new Map();
     for (const fence of fences) {
       let meshes = this.fenceDrawn.get(fence);
@@ -2007,6 +2012,7 @@ export class WireScene {
 
   // Core hands back the same object for a mesh it did not make again.
   private syncRoadContent(snapshot: ViewerSnapshot): void {
+    this.regrouped.add(this.roadTogether).add(this.tracesTogether);
     const drawn = new Map<RoadMeshData | RoadWearData, readonly THREE.Mesh[]>();
     const draw = (data: RoadMeshData | RoadWearData, make: () => THREE.Mesh | THREE.Mesh[], group = this.road) => {
       const kept = this.roadDrawn.get(data);
@@ -2561,6 +2567,7 @@ export class WireScene {
   }
 
   private updateModelBatch(batch: ModelBatch, models: VisualModelInstanceInfo[]): void {
+    this.regrouped.add(this.fittingsTogether);
     const live = new Set<string>();
     for (const model of models) live.add(model.stableKey);
     for (const [key, slot] of [...batch.slots]) {
@@ -2618,6 +2625,7 @@ export class WireScene {
   }
 
   private disposeModelBatch(batch: { meshes: THREE.InstancedMesh[] }): void {
+    this.regrouped.add(this.fittingsTogether);
     for (const mesh of batch.meshes) {
       this.fittings.remove(mesh);
       mesh.dispose();

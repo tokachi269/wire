@@ -1,4 +1,5 @@
 import type { WireBridge } from "../bridge/wire";
+import { framePassed } from "../frames";
 import type {
   BundleTemplateInfo,
   CableTemplateInfo,
@@ -8,6 +9,8 @@ import type {
 } from "../model";
 import type { ViewerSnapshot, ViewerStore } from "../store/viewer";
 import type { WorkspaceCache } from "../store/workspace";
+
+const DRAW_STEP_MS = { least: 30, most: 50 };
 
 export class ViewerActionContext {
   private pendingPreview: ReturnType<typeof setTimeout> | null = null;
@@ -67,13 +70,26 @@ export class ViewerActionContext {
     this.readSigns();
   }
 
+  /** What a loaded town still lacks, from the view outwards, with the page drawn and answering between. */
+  async drawFromNear(near: () => readonly [number, number]): Promise<void> {
+    // A small world shows whole at once.
+    for (let left = 1, most = 64, asked = performance.now(); left > 0; asked = performance.now(), await framePassed()) {
+      const from = performance.now();
+      left = this.bridge.drawNearest(...near(), most);
+      this.readScene(true);
+      // As long as the page takes for everything else, so that neither keeps the other waiting.
+      const wantedMs = Math.max(DRAW_STEP_MS.least, Math.min(DRAW_STEP_MS.most, from - asked));
+      most = Math.max(8, Math.min(most * 2, Math.round(most * wantedMs / Math.max(1, performance.now() - from))));
+    }
+  }
+
   private readSigns(): void {
     const signs = this.bridge.signs();
     if (signs === this.readSnapshot().roadside.signs) return;
     this.store.update((current) => ({ ...current, roadside: { ...current.roadside, signs } }));
   }
 
-  private readScene(): void {
+  private readScene(onlyDrawn = false): void {
     const readStart = performance.now();
     const scene = this.bridge.scene();
     this.sceneReadMs = performance.now() - readStart;
@@ -85,6 +101,7 @@ export class ViewerActionContext {
       supportNodes: scene.supportNodes,
       backboneEdges: scene.backboneEdges,
       sceneRevision: scene.sceneRevision,
+      wiresRevision: onlyDrawn ? current.wiresRevision : scene.sceneRevision,
       generationMs: scene.lastGenerationTiming?.totalMs ?? current.generationMs,
       generationTiming: scene.lastGenerationTiming ?? current.generationTiming
     }));

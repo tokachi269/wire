@@ -1495,11 +1495,13 @@ EditResult<bool> CoreState::regenerate_backbone_span_override(ObjectId span_id, 
                                           BackboneRegenerateCause::kSpanOverride);
 }
 
-EditResult<bool> CoreState::rebuild_loaded_outputs() {
+EditResult<bool> CoreState::rebuild_loaded_outputs(bool draws_later) {
   runtime_.cache_state = {};
   const BackboneSpec nothing_new{};
   EditResult<bool> drawn = generation::backbone::pipeline(*this, nothing_new).draw_saved();
-  return drawn.ok ? redraw_from_caches() : drawn;
+  if (!drawn.ok || !draws_later) return drawn.ok ? redraw_from_caches() : drawn;
+  leave_undrawn();
+  return drawn;
 }
 
 EditResult<bool> CoreState::redraw_from_caches() {

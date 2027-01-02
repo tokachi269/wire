@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -52,6 +53,11 @@ struct CoreStateRuntimeStorage {
   // Told anew by whoever knows the surroundings, so never saved.
   std::shared_ptr<const PoleShareFactors> pole_share_factors = std::make_shared<PoleShareFactors>();
   VisualPartUpdate visual_part_update{};
+  // Loaded, laid out and curved, but without models and parts yet.
+  std::unordered_set<ObjectId> undrawn_poles{};
+  std::unordered_set<ObjectId> undrawn_spans{};
+  // The same by square of ground. Some of them may be drawn already, with a neighbour.
+  std::map<std::pair<int, int>, std::vector<ObjectId>> undrawn_squares{};
   // Which spans this edit drew again. A route that finishes an edit only has to
   // draw those of its own once more, not every span it owns.
   std::unordered_set<ObjectId> redrawn_spans{};

@@ -4,11 +4,22 @@
 
 #include <unordered_set>
 
+namespace city::wire {
+
+// How much ground DrawNearest() draws together. Less than the viewer joins its
+// wires by (CELL_M in wireCells.ts) would have it join them over and over.
+inline constexpr double kDrawnSquareM = 32.0;
+
+} // namespace city::wire
+
 namespace city::wire::generation::backbone {
 
 [[nodiscard]] EditResult<VisualCurvePartCache> make_visual_curve_parts(
     const CoreState& state, const layout& made, const std::vector<ObjectId>& scope_span_ids = {},
     const curve* built_curves = nullptr, VisualCurvePartScope* scope = nullptr);
+
+// Where the spans end that drawing these looks at.
+[[nodiscard]] std::unordered_set<ObjectId> nodes_read_for(const CoreState& state, const std::vector<ObjectId>& spans);
 
 // Copies out only the share belonging to the named spans and nodes, so a caller
 // keeping what it overwrites does not copy the whole world.

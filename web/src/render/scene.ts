@@ -1108,7 +1108,7 @@ export class WireScene {
     const coloured = [both, cut, printed.clone()].map((material) => new THREE.InstancedMesh(shape, material, 1));
     for (const mesh of coloured) mesh.setColorAt(0, new THREE.Color());
     stock.add(new THREE.Mesh(shape, front), new THREE.InstancedMesh(shape, printed, 1), ...coloured,
-      samplesTogether([front, both, cut].map((material) => new THREE.Mesh(shape, material))));
+      samplesTogether([...[front, both, cut].map((material) => new THREE.Mesh(shape, material)), this.houses.plants.sample(shape)]));
     stock.add(this.wireCells.sample());
     stock.traverse((thing) => {
       thing.castShadow = true;
@@ -1128,7 +1128,7 @@ export class WireScene {
     const { solid, fine, clear, plants } = this.houses;
     const shape = new THREE.PlaneGeometry();
     const large = new THREE.Group().add(...[solid, clear].map((material) => new THREE.Mesh(shape, material)));
-    const all = new THREE.Group().add(large, new THREE.Mesh(shape, fine), samplesTogether([new THREE.Mesh(shape, plants.material)]));
+    const all = new THREE.Group().add(large, new THREE.Mesh(shape, fine), samplesTogether([plants.sample(shape)]));
     const plain = this.plainly.then(() => this.disposed ? undefined : this.daylight.translateLatePlainly(large)).catch(() => undefined);
     const own = Promise.all([plain, this.refined, loadHousePictures()])
       .then(() => this.disposed ? undefined : this.daylight.translate(all)).catch(() => undefined);

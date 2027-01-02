@@ -2258,14 +2258,10 @@ public:
     return result_value(loaded.ok, loaded.error);
   }
 
-  val load_state_bytes_with_models(const val& bytes, const val& input) {
+  val load_state_bytes_with_models(const val& bytes, const val& input, bool draws_later) {
     copy_load_bytes(bytes);
-    return load_state_with_models(load_bytes_, input);
-  }
-
-  val load_state_with_models(const std::string& text, const val& input) {
     CoreState trial = *state_;
-    const auto loaded = trial.DeserializeAuthoritative(text);
+    const auto loaded = trial.DeserializeAuthoritative(load_bytes_, draws_later);
     if (!loaded.ok) {
       return result_value(false, loaded.error);
     }
@@ -2277,6 +2273,14 @@ public:
     state_->EnableHistory();
     ++loaded_;
     return result_value(true, {});
+  }
+
+  // How much is still undrawn after this step.
+  val draw_nearest(double x, double y, std::size_t most) {
+    const auto drawn = state_->DrawNearest({x, y, 0.0}, most);
+    val result = result_value(drawn.ok, drawn.error);
+    result.set("left", static_cast<double>(drawn.value));
+    return result;
   }
 
   [[nodiscard]] CoreState& core() { return *state_; }
@@ -5330,6 +5334,7 @@ EMSCRIPTEN_BINDINGS(wire_web_core) {
       .function("saveStateBytes", &WireState::save_state_bytes)
       .function("loadStateBytes", &WireState::load_state_bytes)
       .function("loadStateBytesWithModels", &WireState::load_state_bytes_with_models)
+      .function("drawNearest", &WireState::draw_nearest)
       .function("pushUndoSnapshot", &WireState::push_undo_snapshot)
       .function("beginPreviewEdit", &WireState::begin_preview_edit)
       .function("cancelPreviewEdit", &WireState::cancel_preview_edit)

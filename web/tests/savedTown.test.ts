@@ -31,8 +31,11 @@ async function openTown(saved: WorkspaceDocument | null) {
   actions.initialize();
   actions.dressFor("town", Promise.resolve(saved));
   const lay = vi.spyOn(bridge, "layStreets");
+  const stays = vi.spyOn(bridge, "stayWires");
   await actions.open("town", Promise.resolve().then(() =>
     expect(bridge.configureModelAssemblies(fittings)).toMatchObject({ ok: true })));
+  // What is only drawn follows an edit a moment later.
+  await new Promise((done) => setTimeout(done, 20));
   const { poles, parts, models, houses, roadside, road, error } = get(store.value);
   return {
     actions,
@@ -40,6 +43,7 @@ async function openTown(saved: WorkspaceDocument | null) {
     seen: {
       error: error + houses.error,
       lots: houses.lots.length,
+      stayed: stays.mock.calls.length > 0,
       surfaces: road.scene.surfaceMeshes.length,
       things: new Map<string, ArrayLike<number>>([
         ...poles.map((pole) => [`pole ${pole.id}`, [pole.positionX, pole.positionY, pole.positionZ]] as const),
@@ -76,12 +80,14 @@ it("opens the sample town as it was laid", { timeout: 60_000 }, async () => {
   expect(laid.laid).toBe(true);
   expect(laid.seen).toMatchObject({ error: "" });
   expect(polesIn(laid)).toBeGreaterThan(100);
+  expect(laid.seen.stayed).toBe(true);
   const packed = gzipSync(laid.actions.exportWorkspaceRecord());
   const opened = await openTown(await openSavedTown(new Blob([packed])));
   expect(opened.laid).toBe(false);
   const { things, ...rest } = laid.seen;
   expect(opened.seen).toMatchObject(rest);
-  expect(opened.seen.things.size).toBe(things.size);
+  const lacking = onlyIn(opened.seen.things, things).map(([key]) => key);
+  expect(opened.seen.things.size, `not in the town as laid: ${lacking.slice(0, 20).join()}`).toBe(things.size);
   // Branches redrawn all at once settle a little away from where edits one by one left them,
   // and a wire or a closure that could as well be another then is that one, close by.
   const instead = onlyIn(opened.seen.things, things);
@@ -95,6 +101,33 @@ it("opens the sample town as it was laid", { timeout: 60_000 }, async () => {
   if (process.env.SAVE_TOWN === undefined) return;
   mkdirSync(path.join(web, "public"), { recursive: true });
   writeFileSync(path.join(web, "public", SAVED_TOWN), packed);
+});
+
+it.each([[8, [0, 0]], [40, [80, -60]]] as const)("draws the town %i lines at a time from %j as it would at once", { timeout: 60_000 }, async (most, [x, y]) => {
+  const packed = new Blob([gzipSync(laid.actions.exportWorkspaceRecord())]);
+  const { coreState } = (await openSavedTown(packed))!;
+  const drawn = async (later: boolean) => {
+    const bridge = await WireBridge.create();
+    bridge.configureModelAssemblies(fittings);
+    expect(bridge.loadStateBytes(coreState, later)).toMatchObject({ ok: true });
+    let steps = 0;
+    let scene = bridge.scene();
+    for (let left = later ? 1 : 0; left > 0; steps += 1) {
+      left = bridge.drawNearest(x, y, most);
+      scene = bridge.scene();
+    }
+    return { steps, things: new Map<string, ArrayLike<number>>([
+      ...scene.parts.map(({ info, samples }) => [`line ${info.partKey}`, samples] as const),
+      ...scene.models.map(({ modelKey, stableKey, positionX, positionY, positionZ }) => [`${modelKey} ${stableKey}`, [positionX, positionY, positionZ]] as const)
+    ]) };
+  };
+  const [whole, bits] = [await drawn(false), await drawn(true)];
+  expect(bits.steps).toBeGreaterThan(20);
+  expect(bits.things.size).toBe(whole.things.size);
+  expect([...whole.things].filter(([key, at]) => {
+    const there = bits.things.get(key);
+    return there?.length !== at.length || Array.from(at).some((value, index) => Math.abs(value - there[index]) > 1e-6);
+  }).map(([key]) => key)).toEqual([]);
 });
 
 it("lays the town where the saved one cannot be read", { timeout: 60_000 }, async () => {

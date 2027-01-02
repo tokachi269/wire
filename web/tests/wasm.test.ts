@@ -1146,7 +1146,7 @@ describe("wire wasm smoke", () => {
     );
     expect(sourceGenerated.ok, sourceGenerated.error).toBe(true);
 
-    const loaded = target.loadStateBytesWithModels(savedBytes(source), invalid);
+    const loaded = target.loadStateBytesWithModels(savedBytes(source), invalid, false);
     expect(loaded.ok).toBe(false);
     expect(sameBytes(savedBytes(target), before)).toBe(true);
 
@@ -1350,7 +1350,7 @@ describe("wire wasm smoke", () => {
 
     const saved = savedBytes(modelState);
     const loadedState = createState();
-    const loaded = loadedState.loadStateBytesWithModels(saved, bootstrap);
+    const loaded = loadedState.loadStateBytesWithModels(saved, bootstrap, false);
     expect(loaded.ok, loaded.error).toBe(true);
     expect(visualSceneOf(loadedState).models).toEqual(models);
     modelState.delete();
@@ -1840,7 +1840,7 @@ describe("wire wasm smoke", () => {
     row.endpointMountSocket = { partId: 1, socketName: "endpoint_mount" };
 
     const restored = createState();
-    const loaded = restored.loadStateBytesWithModels(savedBytes(oldState), upgraded);
+    const loaded = restored.loadStateBytesWithModels(savedBytes(oldState), upgraded, false);
     expect(loaded.ok, loaded.error).toBe(true);
     const newModels = visualSceneOf(restored).models;
     expect(new Set(newModels.map((model) => model.stableKey)))
@@ -2159,7 +2159,7 @@ describe("wire wasm smoke", () => {
     expect(branch.generatedSpanCount).toBe(8);
 
     const restored = createState();
-    const loaded = restored.loadStateBytesWithModels(savedBytes(runState), bootstrap);
+    const loaded = restored.loadStateBytesWithModels(savedBytes(runState), bootstrap, false);
     expect(loaded.ok, loaded.error).toBe(true);
     expect(visualSceneOf(restored).models.some((model) => model.modelKey === "hv_crossarm")).toBe(true);
     expect(visualSceneOf(restored).models.some((model) => model.modelKey === "hv_insulator")).toBe(true);
@@ -2351,7 +2351,7 @@ describe("wire wasm smoke", () => {
       hv.inlineMinSpanM = 4;
       expect(state.configureModelAssemblies(config).ok).toBe(true);
       expect(beads()).toHaveLength(1);
-      expect(state.loadStateBytesWithModels(saved, config).ok).toBe(true);
+      expect(state.loadStateBytesWithModels(saved, config, false).ok).toBe(true);
       expect(beads()).toHaveLength(0);
       const before = savedBytes(state);
       for (const invalid of [-1, NaN, Infinity]) {
@@ -2487,7 +2487,7 @@ describe("wire wasm smoke", () => {
       expect(saved.configureModelAssemblies(older).ok).toBe(true);
       expect(saved.generate(new Float64Array([0, 0, 0, 20, 0, 0]), [101], 0, 2, [0], 0, 0, []).ok).toBe(true);
       expect(visualSceneOf(saved).models.some(m => m.modelKey === "ground_peak")).toBe(false);
-      const result = restored.loadStateBytesWithModels(savedBytes(saved), config);
+      const result = restored.loadStateBytesWithModels(savedBytes(saved), config, false);
       expect(result.ok, result.error).toBe(true);
       const peaks = visualSceneOf(restored).models.filter(m => m.modelKey === "ground_peak");
       expect(peaks).toHaveLength(2);

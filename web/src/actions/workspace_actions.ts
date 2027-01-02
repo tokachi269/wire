@@ -6,6 +6,7 @@ import {
   placementUsesTransientZeroDefaults
 } from "./draw_defaults";
 import { DEFAULT_BUNDLE_RULES, DEFAULT_PREFERRED_SIDE_SIGN } from "../profile/defaultBundlePreset";
+import type { HouseView } from "../houses";
 import { seedRoadSections } from "../road_templates";
 import { createViewerSnapshot } from "../store/viewer";
 import {
@@ -31,10 +32,16 @@ export class WorkspaceActions {
     initialId: number;
   } | null = null;
 
+  private view: () => HouseView | null = () => null;
+
   constructor(
     private readonly ctx: ViewerActionContext,
     private readonly houses: Pick<HouseActions, "restore">
   ) {}
+
+  watchFrom(view: () => HouseView | null): void {
+    this.view = view;
+  }
 
   // A new workspace starts with no road section at all, so the product
   // catalogue is registered once, here. Reopening a saved workspace goes
@@ -132,7 +139,7 @@ export class WorkspaceActions {
   async restoreWorkspace(): Promise<void> {
     const cached = await this.ctx.readWorkspaceCache();
     if (cached !== null) {
-      const result = this.ctx.bridge.loadStateBytes(cached.coreState);
+      const result = this.ctx.bridge.loadStateBytes(cached.coreState, true);
       if (result.ok) {
         const roadError = this.loadGroundAndRoads(cached);
         if (roadError !== "") await this.ctx.setAsideWorkspaceCache();
@@ -147,6 +154,7 @@ export class WorkspaceActions {
           error: roadError
         }));
         this.ctx.refreshScene();
+        this.drawWhileUsed();
         this.refreshGroundAndRoads();
         this.houses.restore(roadError === "" ? cached.houses : undefined);
       } else {
@@ -212,7 +220,7 @@ export class WorkspaceActions {
       this.ctx.store.setError("Workspace import failed: invalid workspace document");
       return;
     }
-    const result = this.ctx.bridge.loadStateBytes(document.coreState);
+    const result = this.ctx.bridge.loadStateBytes(document.coreState, true);
     if (!result.ok) {
       this.ctx.store.setError(`Workspace import failed: ${result.error}`);
       return;
@@ -229,6 +237,7 @@ export class WorkspaceActions {
       error: roadError
     }));
     this.ctx.refreshScene();
+    this.drawWhileUsed();
     this.refreshGroundAndRoads();
     this.houses.restore(roadError === "" ? document.houses : undefined);
     await this.flushWorkspaceCache();
@@ -302,11 +311,20 @@ export class WorkspaceActions {
 
   /** For the roads they were saved with. False where this build cannot read them. */
   async openPoles({ coreState }: WorkspaceDocument): Promise<boolean> {
-    if (!this.ctx.bridge.loadStateBytes(coreState).ok) return false;
+    if (!this.ctx.bridge.loadStateBytes(coreState, true).ok) return false;
     await framePassed();
     this.ctx.refreshCatalogs();
     this.ctx.refreshScene();
+    await this.drawFromView();
     return true;
+  }
+
+  private drawFromView(): Promise<void> {
+    return this.ctx.drawFromNear(() => this.view()?.at ?? [0, 0]);
+  }
+
+  private drawWhileUsed(): void {
+    void this.drawFromView().catch((error: unknown) => this.ctx.store.setError(String(error)));
   }
 
   private refreshGroundAndRoads(): void {

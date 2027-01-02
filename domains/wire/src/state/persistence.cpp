@@ -1522,7 +1522,7 @@ bool CoreState::authoritative_equals(const CoreState& other) const {
   return authoritative_signature(authoritative_) == authoritative_signature(other.authoritative_);
 }
 
-EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
+EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text, bool draws_later) {
   EditResult<bool> result{};
   StateReader reader{};
   if (!reader.parse(text)) {
@@ -1672,7 +1672,7 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
     }
   }
 
-  const auto rebuilt = trial.rebuild_from_authoritative();
+  const auto rebuilt = trial.rebuild_from_authoritative(draws_later);
   if (!rebuilt.ok) {
     result.error = rebuilt.error;
     result.failure_category = rebuilt.effective_failure_category();
@@ -1706,15 +1706,17 @@ EditResult<bool> CoreState::DeserializeAuthoritative(const std::string& text) {
   history_.redo.clear();
   history_.pending = false;
   history_.preview.reset();
+  // Only what goes through the history draws the rest before it edits.
+  history_.enabled = history_.enabled || draws_later;
   result.ok = true;
   result.value = true;
   return result;
 }
 
-EditResult<bool> CoreState::rebuild_from_authoritative() {
+EditResult<bool> CoreState::rebuild_from_authoritative(bool draws_later) {
   const CoreStateIdentityStorage persisted_identity = identity_;
   const CoreStateAuthoritativeStorage persisted_authoritative = authoritative_;
-  EditResult<bool> rebuilt = rebuild_loaded_outputs();
+  EditResult<bool> rebuilt = rebuild_loaded_outputs(draws_later);
   if (!rebuilt.ok) {
     return rebuilt;
   }
@@ -1757,6 +1759,8 @@ void CoreState::DropUndoSnapshot() {
 }
 
 void CoreState::BeginPreview() {
+  // Where they cannot be drawn, the edit after this says so.
+  static_cast<void>(draw_the_rest());
   if (!history_.preview) history_.preview = std::make_unique<EditVersion>(static_cast<const EditVersion&>(*this));
 }
 

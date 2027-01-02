@@ -44,7 +44,7 @@ bool C892_generic_pipeline_and_rebuild_do_not_read_variation_retention() {
   std::string rebuild_body{};
   if (!function_body(
           regenerate_text,
-          "EditResult<bool> CoreState::rebuild_loaded_outputs()",
+          "EditResult<bool> CoreState::rebuild_loaded_outputs(bool draws_later)",
           &rebuild_body)) {
     return false;
   }

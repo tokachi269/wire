@@ -2097,24 +2097,14 @@ VisualCurvePartCache merge_visual_changes(const CoreState& state, VisualCurvePar
   return merged;
 }
 
-} // namespace
+// Which lines hang from which, by where `layout_of` has them.
+template<class LayoutOf>
+struct tapped_lines {
+  const CoreState& state;
+  LayoutOf layout_of;
 
-EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state, const layout& made,
-                                                         const std::vector<ObjectId>& scope_span_ids,
-                                                         const curve* built_curves,
-                                                         VisualCurvePartScope* scope) {
-  EditResult<VisualCurvePartCache> result{};
-  auto changed_spans = span_set_from(scope_span_ids);
-  std::unordered_map<ObjectId, const SpanLayoutEntry*> entry_by_span{};
-  entry_by_span.reserve(made.entries.size());
-  for (const SpanLayoutEntry& entry : made.entries) entry_by_span.emplace(entry.span_id, &entry);
-  const auto layout_of = [&](ObjectId span_id) -> const SpanLayoutEntry* {
-    const auto held = entry_by_span.find(span_id);
-    if (held != entry_by_span.end()) return held->second;
-    return state.view().cache_state().span_layout_cache.layout_view(span_id).entry;
-  };
   // What a span taps is written on the span itself.
-  const auto carriers_of = [&](ObjectId span_id) {
+  std::vector<ObjectId> carriers_of(ObjectId span_id) const {
     std::vector<ObjectId> out{};
     const SpanLayoutEntry* entry = layout_of(span_id);
     if (entry == nullptr) return out;
@@ -2124,26 +2114,69 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
         out.push_back(source->span_id);
     }
     return out;
-  };
-  const auto branches_of = [&](ObjectId carrier_span_id) {
+  }
+  std::vector<ObjectId> branches_of(ObjectId carrier_span_id) const {
     std::vector<ObjectId> out = spans_leaving_edge_of(state, carrier_span_id);
     std::erase_if(out, [&](ObjectId span_id) {
       const std::vector<ObjectId> carriers = carriers_of(span_id);
       return std::ranges::find(carriers, carrier_span_id) == carriers.end();
     });
     return out;
-  };
+  }
   // A branch puts its clamp on the carrier and pulls it, which takes along
   // whatever else hangs off that carrier.
-  for (const auto branch : scope_span_ids) {
-    for (ObjectId carrier : carriers_of(branch)) changed_spans.insert(carrier);
+  std::unordered_set<ObjectId> moved_with(const std::vector<ObjectId>& spans) const {
+    auto moved = span_set_from(spans);
+    for (const auto branch : spans) {
+      for (ObjectId carrier : carriers_of(branch)) moved.insert(carrier);
+    }
+    std::vector<ObjectId> pulled(moved.begin(), moved.end());
+    for (std::size_t i = 0; i < pulled.size(); ++i) {
+      for (ObjectId branch : branches_of(pulled[i])) {
+        if (moved.insert(branch).second) pulled.push_back(branch);
+      }
+    }
+    return moved;
   }
-  std::vector<ObjectId> pulled(changed_spans.begin(), changed_spans.end());
-  for (std::size_t i = 0; i < pulled.size(); ++i) {
-    for (ObjectId branch : branches_of(pulled[i])) {
-      if (changed_spans.insert(branch).second) pulled.push_back(branch);
+  // Where a line stands depends on everything that hangs from it, and on what it hangs from.
+  void add_hanging_together(std::unordered_set<ObjectId>& spans) const {
+    std::vector<ObjectId> work(spans.begin(), spans.end());
+    for (std::size_t i = 0; i < work.size(); ++i) {
+      const ObjectId span = work[i];
+      for (const auto& next : {carriers_of(span), branches_of(span)}) {
+        for (const ObjectId id : next) {
+          if (spans.insert(id).second) work.push_back(id);
+        }
+      }
     }
   }
+};
+
+} // namespace
+
+std::unordered_set<ObjectId> nodes_read_for(const CoreState& state, const std::vector<ObjectId>& spans) {
+  const tapped_lines lines{state, [&](ObjectId span_id) {
+    return state.view().cache_state().span_layout_cache.layout_view(span_id).entry;
+  }};
+  auto read = visual_context_spans(state, lines.moved_with(spans));
+  lines.add_hanging_together(read);
+  return saved_nodes_for_spans(state, read);
+}
+
+EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state, const layout& made,
+                                                         const std::vector<ObjectId>& scope_span_ids,
+                                                         const curve* built_curves,
+                                                         VisualCurvePartScope* scope) {
+  EditResult<VisualCurvePartCache> result{};
+  std::unordered_map<ObjectId, const SpanLayoutEntry*> entry_by_span{};
+  entry_by_span.reserve(made.entries.size());
+  for (const SpanLayoutEntry& entry : made.entries) entry_by_span.emplace(entry.span_id, &entry);
+  const tapped_lines lines{state, [&](ObjectId span_id) -> const SpanLayoutEntry* {
+    const auto held = entry_by_span.find(span_id);
+    if (held != entry_by_span.end()) return held->second;
+    return state.view().cache_state().span_layout_cache.layout_view(span_id).entry;
+  }};
+  auto changed_spans = lines.moved_with(scope_span_ids);
   const auto affected_nodes = saved_nodes_for_spans(state, changed_spans);
   std::unordered_set<ObjectId> met_spans{};
   // What a new line runs on from is now cut short of the pole it was drawn right up to.
@@ -2166,22 +2199,11 @@ EditResult<VisualCurvePartCache> make_visual_curve_parts(const CoreState& state,
       }
     }
   }
-  const auto read_nodes = saved_nodes_for_spans(state, changed_spans);
   auto context_spans = visual_context_spans(state, changed_spans);
-  if (!context_spans.empty()) {
-    // Where a carrier stands depends on everything that taps it.
-    std::vector<ObjectId> work(context_spans.begin(), context_spans.end());
-    std::unordered_set<ObjectId> seen_carriers;
-    for (std::size_t i = 0; i < work.size(); ++i) {
-      for (ObjectId carrier : carriers_of(work[i])) {
-        if (context_spans.insert(carrier).second) work.push_back(carrier);
-        if (!seen_carriers.insert(carrier).second) continue;
-        for (ObjectId branch : branches_of(carrier)) {
-          if (context_spans.insert(branch).second) work.push_back(branch);
-        }
-      }
-    }
-  }
+  lines.add_hanging_together(context_spans);
+  // Each of those is cut short where it runs on, at its far end as well.
+  const auto read_nodes = saved_nodes_for_spans(state, context_spans);
+  context_spans = visual_context_spans(state, context_spans);
   const layout placed = visual_curve_layouts_for(state, made, context_spans);
   std::unordered_map<ObjectId, const DetailCurve*> built_curve_by_span{};
   if (built_curves != nullptr) {

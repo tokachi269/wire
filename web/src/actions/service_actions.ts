@@ -14,12 +14,12 @@ export class ServiceActions {
   private readonly stop: () => void;
 
   constructor(private readonly ctx: ViewerActionContext) {
-    this.stop = ctx.store.value.subscribe(({ houses, sceneRevision, laying }) => {
+    this.stop = ctx.store.value.subscribe(({ houses, wiresRevision, laying }) => {
       // Every row of poles would plan the whole town once more.
       if (laying !== null && !laying.waiting) return;
-      if (houses.lots === this.seenLots && (sceneRevision === this.seenWires || houses.lots.length === 0)) return;
+      if (houses.lots === this.seenLots && (wiresRevision === this.seenWires || houses.lots.length === 0)) return;
       this.seenLots = houses.lots;
-      this.seenWires = sceneRevision;
+      this.seenWires = wiresRevision;
       // An edit tells of the wires and of the houses one after the other. While houses come
       // one by one, planning the lines for all of them takes a small part of the time.
       this.timer ??= setTimeout(() => {

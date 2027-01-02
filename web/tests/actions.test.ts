@@ -687,6 +687,7 @@ function actionBridge(overrides: BridgeOverrides = {}): WireBridge {
     sceneRevision: 0
   };
   const bridge = {
+    drawNearest: () => 0,
     spanById: (spanId: string) => ({
       id: spanId, portAId: "0", portBId: "0", bundleId: "501"
     }),

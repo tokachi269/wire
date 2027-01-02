@@ -569,6 +569,10 @@ EditResult<ObjectId> CoreState::MovePole(ObjectId pole_id, const Transformd& new
 
 EditResult<std::vector<ObjectId>> CoreState::CarryPoles(const std::vector<PoleMove>& moves) {
   EditResult<std::vector<ObjectId>> result{};
+  if (const EditResult<bool> drawn = draw_the_rest(); !drawn.ok) {
+    result.error = drawn.error;
+    return result;
+  }
   result.ok = true;
   // What the viewer has yet to read stays in the update, and this adds to it.
   CoreState trial(*this);
@@ -628,6 +632,7 @@ EditResult<std::vector<ObjectId>> CoreState::SetPoleSurroundings(const std::vect
   VisualPartUpdate waiting = std::exchange(runtime_.visual_part_update, {});
   const auto held = std::exchange(runtime_.pole_share_factors, std::move(now));
   result.value = generation::backbone::poles_to_dress_again(*this, other);
+  std::erase_if(result.value, [&](ObjectId id) { return runtime_.undrawn_poles.contains(id); });
   const EditResult<bool> drawn = refresh_model_instances_for_poles(result.value);
   if (!drawn.ok) {
     runtime_.pole_share_factors = held;

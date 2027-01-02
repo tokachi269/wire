@@ -8,10 +8,10 @@ export class StayActions {
   private readonly stop: () => void;
 
   constructor(private readonly ctx: ViewerActionContext) {
-    this.stop = ctx.store.value.subscribe(({ houses, sceneRevision, road, laying }) => {
+    this.stop = ctx.store.value.subscribe(({ houses, wiresRevision, road, laying }) => {
       // They would move about while the houses come one by one.
       if (laying !== null || houses.working !== null) return;
-      const seen = [sceneRevision, road.scene.surfaceMeshes, houses.lots, houses.openings];
+      const seen = [wiresRevision, road.scene.surfaceMeshes, houses.lots, houses.openings];
       if (seen.every((item, index) => item === this.seen[index])) return;
       this.seen = seen;
       this.timer ??= setTimeout(() => {

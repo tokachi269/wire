@@ -208,6 +208,13 @@ export class Plants {
     shape.dispose();
   }
 
+  /** Something drawn as the plants are, to have their shaders made before there are any. */
+  sample(shape: THREE.BufferGeometry): THREE.Mesh {
+    const mesh = new THREE.Mesh(shape, this.material);
+    mesh.customDepthMaterial = this.shadow;
+    return mesh;
+  }
+
   /** The eye may go `stepM` further before this is called again. What it does not see still casts its shadow. */
   update(camera: THREE.Vector3, stepM: number, lots: Iterable<{ plants: readonly Standing[]; awayM: number; seen: boolean }>): void {
     const pixelM = metresPerPixelAtOneMetre.value;

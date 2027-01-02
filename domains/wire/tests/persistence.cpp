@@ -1,4 +1,5 @@
 #include "backbone/fixtures.hpp"
+#include "helpers.hpp"
 #include "registry.hpp"
 
 #include "city/wire/core_state.hpp"
@@ -11,6 +12,7 @@
 #include <bit>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <sstream>
 #include <string>
 #include <unordered_set>
@@ -457,6 +459,98 @@ bool C751_authoritative_load_roundtrip_rederives_bit_exact_outputs() {
   return true;
 }
 
+bool same_models(const city::wire::CoreState& a, const city::wire::CoreState& b) {
+  const auto keyed = [](const city::wire::CoreState& state) {
+    std::map<std::string, city::wire::VisualModelInstance> out{};
+    for (const auto& item : state.view().visual_model_instances().instances) out.emplace(item.stable_key, item);
+    return out;
+  };
+  const auto x = keyed(a);
+  const auto y = keyed(b);
+  return x.size() == y.size() && std::ranges::equal(x, y, [](const auto& p, const auto& q) {
+    return p.first == q.first && p.second.model_key == q.second.model_key &&
+           p.second.owner_pole_id == q.second.owner_pole_id &&
+           same_vec3(p.second.world_transform.position, q.second.world_transform.position) &&
+           same_vec3(p.second.world_transform.rotation_euler_deg, q.second.world_transform.rotation_euler_deg);
+  });
+}
+
+// The same with lines that run over several of the squares drawn together.
+bool make_long_source(city::wire::CoreState* state, std::string* saved) {
+  DerivedSnapshot ignored{};
+  if (!make_roundtrip_source(state, saved, &ignored)) return false;
+  city::wire::BackboneSpec line = backbone_tests::line_req(*state);
+  line.path.polyline = {{-90.0, 60.0, 0.0}, {-60.0, 60.0, 0.0}, {-30.0, 61.0, 0.0}, {0.0, 60.0, 0.0},
+                        {30.0, 60.0, 0.0},  {60.0, 64.0, 0.0},  {90.0, 60.0, 0.0}};
+  helpers::add_backbone_bundle(line, city::wire::BundleKind::kHighVoltage);
+  const auto made = state->GenerateFromBackboneSpec(line);
+  if (!made.ok || made.value.generated_pole_ids.size() < 5) return false;
+  const city::wire::ObjectId forks_at = made.value.generated_pole_ids[3];
+  const auto branch = state->GenerateFromBackboneSpec(
+      backbone_tests::hv_branch_req(*state, forks_at, state->view().poles().find(forks_at)->world_transform.position));
+  return branch.ok && state->SerializeAuthoritative(saved).ok;
+}
+
+bool C963_drawing_a_loaded_state_bit_by_bit_matches_drawing_it_at_once() {
+  city::wire::CoreState source;
+  std::string saved{};
+  WIRE_TEST_EXPECT_PRESENCE(make_long_source(&source, &saved), "source");
+  city::wire::CoreState whole;
+  WIRE_TEST_EXPECT_PRESENCE(whole.DeserializeAuthoritative(saved).ok, "load at once");
+  WIRE_TEST_EXPECT_PRESENCE(whole.view().visual_curve_parts().parts.size() > 20, "nothing drawn at once");
+  for (const city::wire::Vec3d from : {city::wire::Vec3d{}, city::wire::Vec3d{500.0, -300.0, 0.0}}) {
+    for (const std::size_t most : {std::size_t{1}, std::size_t{3}}) {
+      city::wire::CoreState later;
+      WIRE_TEST_EXPECT_PRESENCE(later.DeserializeAuthoritative(saved, true).ok, "load to draw later");
+      std::string resaved{};
+      WIRE_TEST_EXPECT(later.draws_later() && later.view().visual_curve_parts().parts.empty() &&
+                           later.SerializeAuthoritative(&resaved).ok && resaved == saved,
+                       "the undrawn state is not the saved one");
+      int steps = 0;
+      for (std::size_t left = saved.size(); left > 0; ++steps) {
+        const auto drawn = later.DrawNearest(from, most);
+        WIRE_TEST_EXPECT(drawn.ok && drawn.value < left, "a step drew nothing: " + drawn.error);
+        left = drawn.value;
+      }
+      WIRE_TEST_EXPECT_PRESENCE(steps > 3, "all was drawn together");
+      std::string why{};
+      WIRE_TEST_EXPECT_DIFFERENTIAL(backbone_tests::visual_parts_match_full_rebuild(later, &why), why);
+      WIRE_TEST_EXPECT_DIFFERENTIAL(same_models(whole, later), "models differ from those drawn at once");
+    }
+  }
+  return true;
+}
+
+bool C964_an_edit_draws_what_was_left_undrawn_first() {
+  city::wire::CoreState source;
+  std::string saved{};
+  WIRE_TEST_EXPECT_PRESENCE(make_long_source(&source, &saved), "source");
+  city::wire::CoreState whole;
+  city::wire::CoreState later;
+  WIRE_TEST_EXPECT_PRESENCE(whole.DeserializeAuthoritative(saved).ok && later.DeserializeAuthoritative(saved, true).ok &&
+                                later.DrawNearest({}, 1).ok && later.draws_later(),
+                            "load");
+  whole.EnableHistory();
+  DerivedSnapshot before{};
+  WIRE_TEST_EXPECT_PRESENCE(snapshot_derived(whole, &before), "nothing drawn at once");
+  const auto move = [](city::wire::CoreState& state) {
+    const auto pole = state.view().poles().items().front();
+    auto to = pole.world_transform;
+    to.position.y += 1.0;
+    return state.MovePole(pole.id, to).ok;
+  };
+  WIRE_TEST_EXPECT(move(whole) && move(later), "move a pole");
+  DerivedSnapshot expected{};
+  DerivedSnapshot edited{};
+  WIRE_TEST_EXPECT_PRESENCE(snapshot_derived(whole, &expected) && snapshot_derived(later, &edited), "nothing drawn");
+  WIRE_TEST_EXPECT_DIFFERENTIAL(!later.draws_later() && same_derived_values(expected, edited) && same_models(whole, later),
+                                "the edit met an undrawn state");
+  DerivedSnapshot undone{};
+  WIRE_TEST_EXPECT(later.UndoLastEdit().ok && snapshot_derived(later, &undone), "undo");
+  WIRE_TEST_EXPECT_DIFFERENTIAL(same_derived_values(before, undone), "undo went back to an undrawn state");
+  return true;
+}
+
 bool C752_authoritative_load_resave_is_byte_identical() {
   city::wire::CoreState source;
   std::string saved{};
@@ -651,6 +745,12 @@ void register_tests(test_registry::TestRegistry& tests) {
   test_registry::AddTest(tests, "C751_authoritative_load_roundtrip_rederives_bit_exact_outputs",
                          "authoritative load preserves source derived values and repeated-load bit equality",
                          "Invariant", false, C751_authoritative_load_roundtrip_rederives_bit_exact_outputs);
+  test_registry::AddTest(tests, "C963_drawing_a_loaded_state_bit_by_bit_matches_drawing_it_at_once",
+                         "a loaded state drawn from near to far ends as one drawn at once",
+                         "Invariant", false, C963_drawing_a_loaded_state_bit_by_bit_matches_drawing_it_at_once);
+  test_registry::AddTest(tests, "C964_an_edit_draws_what_was_left_undrawn_first",
+                         "an edit and its undo never meet an undrawn state",
+                         "Invariant", false, C964_an_edit_draws_what_was_left_undrawn_first);
   test_registry::AddTest(tests, "C752_authoritative_load_resave_is_byte_identical",
                          "authoritative load resaves to identical bytes", "Exact", false,
                          C752_authoritative_load_resave_is_byte_identical);

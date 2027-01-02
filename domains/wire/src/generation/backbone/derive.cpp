@@ -113,6 +113,82 @@ EditResult<bool> CoreState::refresh_model_instances_for_poles(
   return out;
 }
 
+void CoreState::leave_undrawn() {
+  cache_visual_model_instances({});
+  cache_visual_curve_parts({});
+  for (const Pole& pole : view().poles().items()) runtime_.undrawn_poles.insert(pole.id);
+  const auto along = [](double m) { return static_cast<int>(std::floor(m / kDrawnSquareM)); };
+  for (const SavedBackboneSpanBinding& binding : view().backbone().span_bindings) {
+    const SpanLayoutEntry* placed = runtime_.cache_state.span_layout_cache.layout_view(binding.span_id).entry;
+    const Vec3d at = placed == nullptr ? Vec3d{} : placed->start.endpoint_world;
+    runtime_.undrawn_spans.insert(binding.span_id);
+    runtime_.undrawn_squares[{along(at.x), along(at.y)}].push_back(binding.span_id);
+  }
+}
+
+EditResult<std::size_t> CoreState::DrawNearest(const Vec3d& from, std::size_t most) {
+  EditResult<std::size_t> out{};
+  auto& squares = runtime_.undrawn_squares;
+  const auto away = [&](const auto& square) {
+    return DistanceSquared({(square.first.first + 0.5) * kDrawnSquareM, (square.first.second + 0.5) * kDrawnSquareM, from.z},
+                           from);
+  };
+  std::vector<ObjectId> spans{};
+  while (!squares.empty() && spans.size() < most) {
+    const auto nearest = std::ranges::min_element(squares, {}, away);
+    for (const ObjectId id : nearest->second) {
+      if (runtime_.undrawn_spans.contains(id)) spans.push_back(id);
+    }
+    squares.erase(nearest);
+  }
+  std::vector<ObjectId> poles{};
+  if (spans.empty()) {
+    poles.assign(runtime_.undrawn_poles.begin(), runtime_.undrawn_poles.end());
+    std::ranges::sort(poles);
+  } else {
+    // A wire that ends on a fitting reads where the fitting is.
+    for (const ObjectId node_id : generation::backbone::nodes_read_for(*this, spans)) {
+      const SavedBackboneNode* node = view().backbone_node(node_id);
+      if (node != nullptr && runtime_.undrawn_poles.contains(node->pole_id)) poles.push_back(node->pole_id);
+    }
+  }
+  if (const EditResult<bool> models = refresh_model_instances_for_poles(poles); !models.ok) {
+    out.error = models.error;
+    return out;
+  }
+  for (const ObjectId id : poles) runtime_.undrawn_poles.erase(id);
+  if (!spans.empty()) {
+    generation::backbone::VisualCurvePartScope scope{};
+    EditResult<VisualCurvePartCache> parts =
+        generation::backbone::make_visual_curve_parts(*this, {}, spans, nullptr, &scope);
+    if (!parts.ok) {
+      out.error = parts.error;
+      return out;
+    }
+    merge_visual_curve_parts(scope.changed_spans, scope.affected_nodes, std::move(parts.value));
+    runtime_.redrawn_spans.clear();
+    for (const ObjectId id : spans) runtime_.undrawn_spans.erase(id);
+    for (const ObjectId id : scope.changed_spans) runtime_.undrawn_spans.erase(id);
+  }
+  out.ok = true;
+  out.value = runtime_.undrawn_spans.size() + runtime_.undrawn_poles.size();
+  return out;
+}
+
+EditResult<bool> CoreState::draw_the_rest() {
+  EditResult<bool> out{};
+  while (draws_later()) {
+    const EditResult<std::size_t> drawn =
+        DrawNearest({}, runtime_.undrawn_spans.size() + runtime_.undrawn_poles.size());
+    if (!drawn.ok) {
+      out.error = drawn.error;
+      return out;
+    }
+  }
+  out.ok = out.value = true;
+  return out;
+}
+
 EditResult<bool> CoreState::execute_update_plan(const UpdatePlan& plan) {
   const auto started = std::chrono::steady_clock::now();
   UpdateTiming timing{};

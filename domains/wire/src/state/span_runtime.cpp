@@ -448,6 +448,9 @@ void CoreState::cache_span_render(ObjectId span_id, SpanRenderCacheEntry render)
 }
 
 void CoreState::cache_visual_curve_parts(VisualCurvePartCache visual_curves) {
+  runtime_.undrawn_poles.clear();
+  runtime_.undrawn_spans.clear();
+  runtime_.undrawn_squares.clear();
   runtime_.redrawn_spans.clear();
   runtime_.visual_part_update = {};
   runtime_.visual_part_update.whole_cache = true;

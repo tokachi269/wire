@@ -451,6 +451,7 @@ export class ViewerActions {
   buildHousesFrom(view: () => HouseView | null): void {
     this.houses.watchFrom(view);
     this.poleRows.watchFrom(view);
+    this.workspace.watchFrom(view);
   }
 
   setDistrict(district: District): void {

@@ -157,7 +157,14 @@ public:
                                             bool mark_dependent_spans_dirty = true);
   EditResult<bool> ResetAllSpanReferenceLengths(bool mark_all_spans_dirty = true);
   [[nodiscard]] EditResult<bool> SerializeAuthoritative(std::string* out) const;
-  EditResult<bool> DeserializeAuthoritative(const std::string& text);
+  // `draws_later` leaves the models and parts to DrawNearest().
+  EditResult<bool> DeserializeAuthoritative(const std::string& text, bool draws_later = false);
+  // Draws the nearest squares of ground still undrawn until that makes `most`
+  // spans, and tells how many are left. An edit draws all of them first.
+  EditResult<std::size_t> DrawNearest(const Vec3d& from, std::size_t most);
+  [[nodiscard]] bool draws_later() const {
+    return !runtime_.undrawn_spans.empty() || !runtime_.undrawn_poles.empty();
+  }
   // Start recording. The next successful edit retains its pre-edit version.
   EditResult<bool> PushUndoSnapshot();
   // Puts the newest kept state back and drops it.
@@ -323,7 +330,9 @@ private:
                                                     BackboneRegenerateCause cause = BackboneRegenerateCause::kBundleCount,
                                                     const BackboneLaneCountTransition* lane_count_transition = nullptr);
   EditResult<bool> regenerate_backbone_span_override(ObjectId span_id, ChangeSet* change_set);
-  EditResult<bool> rebuild_loaded_outputs();
+  EditResult<bool> rebuild_loaded_outputs(bool draws_later = false);
+  void leave_undrawn();
+  EditResult<bool> draw_the_rest();
   [[nodiscard]] bool authoritative_equals(const CoreState& other) const;
   void cache_span_rules(const SpanLayoutRules& rules);
   void remove_span_from_caches(ObjectId span_id);
@@ -404,6 +413,11 @@ private:
                                        PlacementMode placement_mode);
   EditResult<bool> navigate_history(std::deque<EditVersion>& from, std::deque<EditVersion>& to);
   template<class Apply> auto commit_edit(Apply apply) {
+    if (const EditResult<bool> drawn = draw_the_rest(); !drawn.ok) {
+      decltype(apply(*this)) undrawn{};
+      undrawn.error = drawn.error;
+      return undrawn;
+    }
     // Taken out first: a copy of the state would copy all that waits to be read.
     VisualPartUpdate waiting = std::exchange(runtime_.visual_part_update, {});
     CoreState trial(*this);
@@ -433,7 +447,7 @@ private:
   }
 
   // Reads the derived outputs back by replaying the saved routes.
-  EditResult<bool> rebuild_from_authoritative();
+  EditResult<bool> rebuild_from_authoritative(bool draws_later);
   // Draws the models and curve parts again from the per span caches.
   EditResult<bool> redraw_from_caches();
 

@@ -553,10 +553,18 @@ export class WireBridge {
     return this.state.undoDepth();
   }
 
-  loadStateBytes(bytes: Uint8Array): OperationResult {
+  /** `drawsLater` leaves the wires and what hangs on the poles to drawNearest(). */
+  loadStateBytes(bytes: Uint8Array, drawsLater = false): OperationResult {
     return this.modelBootstrap === null
       ? this.state.loadStateBytes(bytes)
-      : this.state.loadStateBytesWithModels(bytes, this.modelBootstrap);
+      : this.state.loadStateBytesWithModels(bytes, this.modelBootstrap, drawsLater);
+  }
+
+  /** Draws about `most` of the wires still undrawn, the nearest first, and tells how many are left. */
+  drawNearest(x: number, y: number, most: number): number {
+    const drawn = this.state.drawNearest(x, y, most);
+    if (!drawn.ok) throw new Error(drawn.error);
+    return drawn.left;
   }
 
   // An edit leaves most of the world alone, and the lists it did not touch are

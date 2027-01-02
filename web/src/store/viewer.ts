@@ -83,6 +83,8 @@ export interface ViewerSnapshot {
   supportNodes: SupportNodeInfo[];
   backboneEdges: BackboneEdgeInfo[];
   sceneRevision: number;
+  /** The same, but still while only the drawing of what is there goes on. */
+  wiresRevision: number;
   error: string;
   lastCommitFailure: CommitFailure | null;
   lastDrawActionResult: DrawActionResult | null;
@@ -181,6 +183,7 @@ export function createViewerSnapshot(): ViewerSnapshot {
     models: [],
     poles: [],
     sceneRevision: 0,
+    wiresRevision: 0,
     supportNodes: [],
     backboneEdges: [],
     error: "",

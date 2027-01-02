@@ -43,6 +43,8 @@ Evidence列には、共通の検査で記録したものを含め、ケースの
 | C752 | Behavior | Symptom | load後の再saveは元byteと一致する | `legacy_unclassified` | 保存と再読込の反復でプロジェクトfileを変質させない |
 | C753 | Behavior | Symptom | load後もID衝突なく編集を継続できる | `anchor` `presence` | 読込後の編集で既存objectを上書きしない |
 | C754 | Behavior | Boundary | 不正loadは正本・派生出力・保留branchとその再試行結果を変更しない | `presence` `anchor` `differential` | 保存byteだけでは見えないキャッシュ破損、pending消費、識別情報採番の変化を防ぐ |
+| C963 | Behavior | Invariant | 描画を後に回して読み込み、近い所から少しずつ描いた結果は、一度に描いた結果と一致する | `presence` `differential` | 描く順番や1回の量で、継ぎ目の線、分岐の引っ張り、機材につながる線が変わる回帰を防ぐ |
+| C964 | Behavior | Invariant | 描き残しがあるときの編集は残りを先に描き、取り消しても描き残しの状態へ戻らない | `presence` `differential` | 描き残しの上に編集を重ねて線が欠ける故障と、取り消しで線が消える故障を防ぐ |
 | C762 | Behavior | Boundary | ModelDescriptorからassembly partへstable socketを値コピーする | `legacy_unclassified` | transient descriptorへのpointer保持やscene幾何からのsocket再推測を防ぐ |
 | C763 | Behavior | Boundary | assembly登録は検証後だけ反映し、wire socketとendpoint mount socketを含めsave/load対象になる | `legacy_unclassified` | adapterが正本mapを直書きする、不完全assemblyを部分反映する、またはmount追加で旧saveを読めなくする回帰を防ぐ |
 | C01 | Behavior | Symptom | ID生成の単調増加 | `legacy_unclassified` | 永続ID衝突防止 |

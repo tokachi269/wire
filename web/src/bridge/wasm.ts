@@ -236,7 +236,8 @@ export interface WireStateHandle {
   resetSpanReferenceLengths(): OperationResult;
   saveStateBytes(): Uint8Array;
   loadStateBytes(bytes: Uint8Array): OperationResult;
-  loadStateBytesWithModels(bytes: Uint8Array, models: unknown): OperationResult;
+  loadStateBytesWithModels(bytes: Uint8Array, models: unknown, drawsLater: boolean): OperationResult;
+  drawNearest(x: number, y: number, most: number): OperationResult & { left: number };
   pushUndoSnapshot(): OperationResult;
   beginPreviewEdit(): void;
   cancelPreviewEdit(): void;
